@@ -66,6 +66,9 @@ pub(crate) const HIDDEN: &str = r#"hidden(kind,id,ref) AS (
             SELECT 'comment',c.id FROM comments c WHERE c.workspace_id=$1 AND c.issue_id=i.id) r
         WHERE i.workspace_id=$1 AND i.scope='private' AND CASE WHEN a.kind='agent' THEN a.owner_id ELSE a.id END<>$2
     UNION
+    SELECT 'contact',k.id,'contact:'||k.id FROM contacts k JOIN actors a ON a.workspace_id=$1 AND a.id=k.creator_id
+        WHERE k.workspace_id=$1 AND k.scope='private' AND CASE WHEN a.kind='agent' THEN a.owner_id ELSE a.id END<>$2
+    UNION
     SELECT 'fact',f.id,'fact:'||f.id FROM memory_facts f
         JOIN pages p ON p.workspace_id=$1 AND p.id=f.page_id
         WHERE f.workspace_id=$1 AND (p.scope='private' AND p.owner_id<>$2 OR f.scope='private' AND f.owner_id<>$2)
@@ -96,6 +99,12 @@ pub(crate) const OBJECTS: &str = r#"objects(kind,id,rev,title,body,at,changed_at
     UNION ALL
     SELECT 'comment',c.id,c.rev,i.title,c.body,c.created_at,c.updated_at,i.project_id,c.archived_at IS NOT NULL OR i.archived_at IS NOT NULL,NULL,NULL,NULL
         FROM comments c JOIN issues i ON i.workspace_id=$1 AND i.id=c.issue_id WHERE c.workspace_id=$1
+    UNION ALL
+    SELECT 'contact',k.id,k.rev,k.name,concat_ws(E'\n',k.company,k.email,k.phone,n.text),greatest(k.updated_at,n.changed_at),
+        greatest(k.updated_at,n.changed_at),k.project_id,k.archived_at IS NOT NULL,NULL,NULL,NULL
+        FROM contacts k LEFT JOIN (SELECT contact_id,string_agg(concat_ws(E'\n',text,array_to_string(attendees,', ')),E'\n' ORDER BY at DESC,id DESC) AS text,
+            max(updated_at) AS changed_at FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL GROUP BY contact_id) n
+        ON n.contact_id=k.id WHERE k.workspace_id=$1
 )"#;
 
 pub(crate) struct Object {

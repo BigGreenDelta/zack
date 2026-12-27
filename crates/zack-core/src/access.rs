@@ -224,6 +224,18 @@ macro_rules! page_visible {
     };
 }
 
+/// Row filter for contact alias `k`, with the same binds. A note is as private as its contact.
+#[macro_export]
+macro_rules! contact_visible {
+    () => {
+        concat!(
+            "(k.scope='workspace' OR ($4 AND (k.creator_id=$2 OR $3=",
+            $crate::human_of!("k.workspace_id", "k.creator_id"),
+            ")))"
+        )
+    };
+}
+
 /// Row filter for request alias `r`, with the same binds. It decides who may know that a request
 /// exists. Its body, issue and outcome need the closer look in `requests`.
 #[macro_export]
@@ -363,6 +375,18 @@ pub async fn visible(
         "project" => {
             "SELECT EXISTS(SELECT FROM projects WHERE workspace_id=$1 AND id=$5)"
         }
+        // Archived contacts and notes stay in every replica, with a flag, as projects do.
+        "contact" => concat!(
+            "SELECT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=$5 AND ",
+            contact_visible!(),
+            ")"
+        ),
+        "contact_note" => concat!(
+            "SELECT EXISTS(SELECT FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
+              WHERE n.workspace_id=$1 AND n.id=$5 AND ",
+            contact_visible!(),
+            ")"
+        ),
         "milestone" => {
             "SELECT EXISTS(SELECT FROM milestones WHERE workspace_id=$1 AND id=$5 AND archived_at IS NULL)"
         }
@@ -582,7 +606,11 @@ pub(crate) async fn concealed(
               OR i.id IN (SELECT issue_id FROM requests WHERE workspace_id=$1 AND id=ANY($9))) AND NOT ",
         issue_visible!(),
         ") OR EXISTS(SELECT FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=ANY($8) AND f.scope='private'
-              AND NOT ($4 AND f.owner_id IN ($2,$3)))"
+              AND NOT ($4 AND f.owner_id IN ($2,$3)))
+         OR EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND (k.id=ANY($10)
+              OR k.id IN (SELECT contact_id FROM contact_notes WHERE workspace_id=$1 AND id=ANY($11))) AND NOT ",
+        contact_visible!(),
+        ")"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -593,6 +621,8 @@ pub(crate) async fn concealed(
     .bind(of("comment"))
     .bind(of("fact"))
     .bind(of("request"))
+    .bind(of("contact"))
+    .bind(of("contact_note"))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)
@@ -704,6 +734,7 @@ pub async fn check_proof(
              FROM issues WHERE workspace_id=$1 AND id=$2"
         }
         "comment" => "SELECT body FROM comments WHERE workspace_id=$1 AND id=$2",
+        "contact_note" => "SELECT text FROM contact_notes WHERE workspace_id=$1 AND id=$2",
         "page" => "SELECT title||E'\\n'||markdown FROM pages WHERE workspace_id=$1 AND id=$2",
         "fact" | "memory_fact" => "SELECT text FROM memory_facts WHERE workspace_id=$1 AND id=$2",
         "request" => {

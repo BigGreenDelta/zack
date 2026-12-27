@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-**43 application tables** in Postgres: 40 core domain tables and 3 v1-compat tables (`api_tokens`, `removed_logins`, `files`). This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+**45 application tables** in Postgres: 42 core domain tables and 3 v1-compat tables (`api_tokens`, `removed_logins`, `files`). This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -69,6 +69,8 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 41 | api_tokens | v1 `zk_` tokens: actor_id, name, prefix unique, token_hash, app_session, last_used_at, revoked_at |
 | 42 | removed_logins | primary key(workspace_id,email), removed_at |
 | 43 | files | v1 uploads: name, mime, size, data, owner_only, created_by, deleted_at |
+| 44 | contacts | project_id, name, company, email, phone, stage, owner_id, next_id, scope, creator_id. The next step is the issue in next_id. Index (project_id,lower(name),id) |
+| 45 | contact_notes | contact_id, kind, at, text, attendees, author_id. Audience of the contact. Index (contact_id,at,id) |
 
 ## Commit, visibility and sync
 
@@ -195,7 +197,7 @@ Fuse by source with `RRF(d) = sum(1 / (60 + rank_channel(d)))` over contributing
 
 ## Migration and acceptance
 
-`zack migrate-v1 --from <old_pg> --dry-run` reads a consistent read-only source snapshot using a DSN without inline credentials. Report counts, unresolved owners, ACL or relation conflicts, excluded rows and unreadable encrypted versions. No target writes or secret output. Map draft to proposal, doing to in_progress, review to in_review, trash to archived canceled, mid to medium. Preserve issue numbers, timestamps, links, sourced history and privacy. Read v1 envelopes with the original current and previous root epochs and exact source AAD (workspace identity, bundle ID, name and version). Preserve each identifier and version, verify decryption in memory and re-encrypt through the v2 vault. Do not copy ciphertext into a different AAD format. Never import old sessions or grants. Apply mode uses a local target, migration_map and checked batches. Stop on unmapped live data. Validate counts and digests against a restored copy before cutover. Retain the old store and rollback point.
+`zack migrate-v1 --from <old_pg> --dry-run` reads a consistent read-only source snapshot using a DSN without inline credentials. Report counts, unresolved owners, ACL or relation conflicts, excluded rows and unreadable encrypted versions. No target writes or secret output. Map draft to proposal, doing to in_progress, review to in_review, trash to archived canceled, mid to medium. Preserve issue numbers, timestamps, links, sourced history and privacy. Read v1 envelopes with the original current and previous root epochs and exact source AAD (workspace identity, bundle ID, name and version). Preserve each identifier and version, verify decryption in memory and re-encrypt through the v2 vault. Do not copy ciphertext into a different AAD format. Never import old sessions or grants. Apply mode uses a local target, migration_map and checked batches. Stop on unmapped live data. Validate counts and digests against a restored copy before cutover. Retain the old store and rollback point. `--contacts` brings only the contacts and what was said to them into a workspace that was imported before. Other changes in v1 do not stop it, and a contact that arrived once is never touched again.
 
 For tear-pbt enumerate every state × event pair above, including both sides of each guard, boundary clocks (deadline − 1 ms, equal, + 1 ms), wrong principals, stale bases and repeated keys. Model-check short traces and shrink failing long concurrent schedules. Compare reducer effects to committed Postgres state through the same public operations. Acceptance requires these witnesses.
 

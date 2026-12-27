@@ -432,7 +432,7 @@ pub(crate) async fn sync(tx: &mut Tx<'_>, workspace: Id, text: Text<'_>) -> Resu
     Ok(())
 }
 
-/// Re-derives the links of every page, issue and comment that mentions one of `keys`, whose
+/// Re-derives the links of every page, issue, comment and contact that mentions one of `keys`, whose
 /// meaning changed. With a project, also of those that already lead to it or its pages by a
 /// qualified link, because its previous name is not known here.
 pub(crate) async fn revisit(
@@ -448,7 +448,7 @@ pub(crate) async fn revisit(
                 OR t.kind='page' AND t.object_id IN (SELECT id FROM pages WHERE workspace_id=$1 AND project_id=$3))
          ) SELECT o.kind,o.id,o.rev,o.changed_at,o.body,e.id FROM objects o
          JOIN memory_entities e ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id
-         WHERE o.kind IN ('page','issue','comment') AND strpos(o.body,'[[')>0
+         WHERE o.kind IN ('page','issue','comment','contact') AND strpos(o.body,'[[')>0
          AND (EXISTS (SELECT FROM unnest($2::text[]) k WHERE strpos(o.body,k)>0)
             OR o.body ~ '\\[\\[[^]|]*:' AND e.id IN (SELECT from_id FROM qualified))
          ORDER BY o.kind,o.id"

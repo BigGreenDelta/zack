@@ -59,6 +59,7 @@ pub enum EntityKind {
     Fact,
     Actor,
     Comment,
+    Contact,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -431,6 +432,95 @@ pub struct View {
     pub layout: Layout,
     pub visibility: Scope,
     pub owner: Id,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Lead,
+    Talking,
+    Offer,
+    Won,
+    Lost,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// A person or a company that a project talks to.
+pub struct Contact {
+    pub id: Id,
+    pub rev: Rev,
+    pub project: Id,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub company: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub email: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub phone: Option<String>,
+    pub stage: Stage,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub owner: Option<Id>,
+    /// The issue that is the next step. Its due date is the date of the step.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub next: Option<Id>,
+    pub scope: Scope,
+    pub creator: Id,
+    pub archived: bool,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Note,
+    Meeting,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// One entry in the timeline of a contact. `[[Z-12]]` and `[[page-name]]` in the text are links.
+pub struct ContactNote {
+    pub id: Id,
+    pub rev: Rev,
+    pub contact: Id,
+    pub kind: NoteKind,
+    pub at: Time,
+    pub text: String,
+    pub attendees: Vec<String>,
+    pub author: Id,
+    pub archived: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactDetail {
+    pub contact: Contact,
+    /// Newest first. A plain list holds only the last one.
+    pub notes: List<ContactNote>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1961,6 +2051,8 @@ pub enum PublicDto {
     PublicKey(Box<PublicKey>),
     Connector(Box<Connector>),
     PrLink(Box<PrLink>),
+    Contact(Box<Contact>),
+    ContactNote(Box<ContactNote>),
 }
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]
@@ -2338,6 +2430,131 @@ pub struct ViewSaveInput {
     pub visibility: Scope,
 }
 pub type ViewSaveOutput = View;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub project: Option<Id>,
+    /// One contact with its whole timeline. `limit` and `cursor` then page the notes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub id: Option<Id>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Stage")]
+    pub stage: Option<Stage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32", range(min = 1, max = 100))]
+    pub limit: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub cursor: Option<String>,
+}
+pub type ContactListOutput = List<ContactDetail>;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactSaveInput {
+    pub id: Id,
+    pub expected: Rev,
+    pub project: Id,
+    #[schemars(length(min = 1, max = 180))]
+    #[serde(deserialize_with = "text::<_, 180>")]
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_text::<_, 160>"
+    )]
+    #[schemars(with = "String", length(max = 160))]
+    pub company: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_text::<_, 254>"
+    )]
+    #[schemars(with = "String", length(max = 254))]
+    pub email: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_text::<_, 60>"
+    )]
+    #[schemars(with = "String", length(max = 60))]
+    pub phone: Option<String>,
+    pub stage: Stage,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub owner: Option<Id>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub next: Option<Id>,
+    pub scope: Scope,
+    pub archived: bool,
+}
+pub type ContactSaveOutput = Contact;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteSaveInput {
+    pub id: Id,
+    pub expected: Rev,
+    pub contact: Id,
+    pub kind: NoteKind,
+    /// When it happened. A new note without it happened now, an existing one keeps its time.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Time")]
+    pub at: Option<Time>,
+    #[serde(deserialize_with = "text::<_, 20000>")]
+    #[schemars(length(min = 1, max = 20000))]
+    pub text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Vec<String>", length(max = 50))]
+    pub attendees: Option<Vec<String>>,
+    pub archived: bool,
+}
+pub type NoteSaveOutput = ContactNote;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IssueListInput {

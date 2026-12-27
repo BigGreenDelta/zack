@@ -2771,6 +2771,9 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     old_edge(by_old, plan, "wikilink").await;
     old_edge(by_new, plan, "wikilink").await;
     migrate(7).await;
+    // The code of today also reads contacts. Their tables touch nothing that is tested here.
+    let contacts = std::fs::read_to_string(directory.join("0015_contacts.sql")).unwrap();
+    sqlx::raw_sql(&contacts).execute(&pool).await.unwrap();
 
     let rev = |n: i64| PageGetInput {
         r#ref: object("page", plan),
@@ -2905,7 +2908,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
             .total_count,
         2
     );
-    assert_eq!(tables(&pool).await, (43, 43));
+    assert_eq!(tables(&pool).await, (45, 45));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();

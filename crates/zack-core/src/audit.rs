@@ -79,6 +79,11 @@ macro_rules! readable {
                  AND r.id=CASE WHEN x LIKE 'request:%' THEN split_part(x,':',2)::uuid END
                JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id WHERE NOT ",
             issue_visible!(),
+            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN contacts k ON k.workspace_id=e.workspace_id AND k.id=CASE
+                 WHEN x LIKE 'contact:%' THEN split_part(x,':',2)::uuid
+                 WHEN x LIKE 'contact_note:%' THEN (SELECT n.contact_id FROM contact_notes n WHERE n.workspace_id=e.workspace_id AND n.id=split_part(x,':',2)::uuid) END
+               WHERE NOT ",
+            $crate::contact_visible!(),
             ")"
         )
     };
@@ -317,6 +322,7 @@ pub async fn event_undo(
             archive(tx, call, kind, id, audience, &json(&comment)?).await?;
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
+        "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
         _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
     }
     let row = sqlx::query(
@@ -427,7 +433,7 @@ async fn undo_page(
     after(tx, call.auth, seen, &Output::Public(json(&saved)?)).await
 }
 
-/// Projects, milestones, cycles, labels and views share one shape: a full save under a revision.
+/// Projects, milestones, cycles, labels, views, contacts and their notes share one shape: a full save under a revision.
 async fn undo_save(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -437,7 +443,7 @@ async fn undo_save(
     changes: &[Change],
     created: bool,
 ) -> Result<(), ErrorCode> {
-    use crate::projects;
+    use crate::{contacts, projects};
     let workspace = viewer.workspace;
     let (table, current, audience) = match kind {
         "project" => (
@@ -489,6 +495,19 @@ async fn undo_save(
             }
             ("saved_views", view.map(|v| json(&v)), audience)
         }
+        "contact" => {
+            let contact = contacts::contacts(tx, viewer, &[id]).await?.pop();
+            let audience = contacts::audience(tx, workspace, id).await?;
+            ("contacts", contact.map(|v| json(&v)), audience)
+        }
+        "contact_note" => {
+            let note = contacts::notes(tx, viewer, &[id]).await?.pop();
+            let audience = match &note {
+                Some(n) => contacts::audience(tx, workspace, n.contact).await?,
+                None => Audience::default(),
+            };
+            ("contact_notes", note.map(|v| json(&v)), audience)
+        }
         _ => return Err(InvalidTransition),
     };
     let current = current.ok_or(StaleRevision)??;
@@ -525,21 +544,34 @@ async fn undo_save(
                 other => other,
             });
         }
-        if kind == "project" {
+        if matches!(kind, "project" | "contact") {
             index::forget(tx, workspace, kind, id).await?;
         }
         removed(tx, call, kind, id, Rev::from(2), audience, &current).await?;
+        if kind == "contact_note" {
+            contacts::indexed(tx, call, unjson(current["contact"].clone())?).await?;
+        }
         return around.stage(tx, call.auth, false).await;
     }
     let fields = value.as_object_mut().ok_or(Unavailable)?;
     fields.remove("rev");
-    fields.remove("owner");
+    // Who made a record is no part of a save. The owner of a contact is.
+    let made_by: &[&str] = match kind {
+        "contact" => &["creator"],
+        "contact_note" => &["author"],
+        _ => &["owner"],
+    };
+    for field in made_by {
+        fields.remove(*field);
+    }
     fields.insert("expected".into(), rev);
     match kind {
         "project" => drop(projects::project_save(tx, call, unjson(value)?).await?),
         "milestone" => drop(projects::milestone_save(tx, call, unjson(value)?).await?),
         "cycle" => drop(projects::cycle_save(tx, call, unjson(value)?).await?),
         "label" => drop(projects::label_save(tx, call, unjson(value)?).await?),
+        "contact" => drop(contacts::contact_save(tx, call, unjson(value)?).await?),
+        "contact_note" => drop(contacts::note_save(tx, call, unjson(value)?).await?),
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())

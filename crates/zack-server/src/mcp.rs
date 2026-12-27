@@ -512,6 +512,8 @@ impl Named {
                 "issue.list" | "issue.get" | "issue.create" | "issue.update"
                 | "issue.transition" => Some("issue"),
                 "issue.comment" => Some("comment"),
+                "contact.list" | "contact.save" => Some("contact"),
+                "note.save" => Some("contact_note"),
                 "proposal.list" | "proposal.resolve" => Some("proposal"),
                 "page.get" | "page.save" => Some("page"),
                 "fact.list" | "fact.record" => Some("fact"),
@@ -532,8 +534,9 @@ impl Named {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
                         ("page", _) => self.rows.insert(access::object("page", id)),
-                        // Relations carry bare issue IDs.
-                        ("issue" | "children" | "parent" | "from" | "to", _) => {
+                        ("contact", _) => self.others.insert(access::object("contact", id)),
+                        // Relations carry bare issue IDs, and so does the next step of a contact.
+                        ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
                         }
                         _ => false,
@@ -577,7 +580,8 @@ impl Named {
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" => row,
+                        "value" | "proposal" | "contact" => row,
+                        "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,
                     };
@@ -603,7 +607,7 @@ impl Named {
                 }
                 Err(ErrorCode::NotFound) => {
                     let content = matches!(reference, Ref::Object { kind, .. }
-                        if kind == "issue" || kind == "page");
+                        if matches!(kind.as_str(), "issue" | "page" | "contact" | "contact_note"));
                     if quoted && content {
                         return Ok(None);
                     }
@@ -1140,7 +1144,7 @@ mod tests {
     #[test]
     fn catalog_bytes_survive_framing() {
         for (catalog, bytes) in [
-            (MCP_GROUPED_TOOLS_LIST_JSON, 2866),
+            (MCP_GROUPED_TOOLS_LIST_JSON, 2918),
             (MCP_CODE_TOOLS_LIST_JSON, 830),
         ] {
             let frame = framed(&json!(7), Ok(catalog.into()));

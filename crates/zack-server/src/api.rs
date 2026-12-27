@@ -305,6 +305,8 @@ pub(crate) async fn failure(
         "cycle.save" => "cycles",
         "label.save" => "labels",
         "view.save" => "saved_views",
+        "contact.save" => "contacts",
+        "note.save" => "contact_notes",
         "page.save" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
@@ -443,7 +445,7 @@ mod tests {
 
     #[test]
     fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 55), (true, 52)] {
+        for (mcp, total) in [(false, 58), (true, 55)] {
             let mut input = OpsInput {
                 name: None,
                 kind: None,
