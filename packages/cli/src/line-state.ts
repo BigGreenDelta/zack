@@ -37,6 +37,8 @@ export type LineScope = {
 };
 export type OpenQuestions = {
   list: LineQuestion[];
+  /** Later questions came from the same turn, even after a restart. */
+  private?: true;
   replies: LineMessage[][];
   ref: string;
   before: string[];

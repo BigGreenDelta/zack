@@ -679,6 +679,7 @@ export async function runLine(options: LineOptions) {
           questions,
           outgoing.length + 1,
           !!unsafe || !!snapshots,
+          !!agent.ownSetup && parent.chat === "private",
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -1337,7 +1338,7 @@ export async function runLine(options: LineOptions) {
         await store.change((state) => {
           state.queue = state.queue.filter((m) => !pieces.includes(m));
           state.done.push(...pieces.map((m) => m.id));
-          enqueueQuestion(state, parent, open.list, 1, true, [
+          enqueueQuestion(state, parent, open.list, 1, true, !!open.private, [
             ...open.replies,
             pieces,
           ]);

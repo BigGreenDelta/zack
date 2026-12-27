@@ -1856,6 +1856,11 @@ it.each([false, true])(
     });
     sendFile(thread, false);
     await until(() => door.answers.length === 3);
+    for (const question of door.answers.slice(1)) {
+      expect(question).toHaveProperty("question");
+      if (own) expect(question).toHaveProperty("private", true);
+      else expect(question).not.toHaveProperty("private");
+    }
     const last = topic(thread, "Tomorrow");
     await until(() => answered(last));
     expect(await attempt(last)).toMatchObject({
@@ -2359,6 +2364,7 @@ it("takes only marked messages of the current link for private and loses no answ
   door.chat = undefined;
   topic("2", "Today");
   await until(() => asked("Backup day?"));
+  expect(door.answers.at(-1)).toHaveProperty("private", true);
   door.chat = "private";
   const last = topic("2", "Tomorrow");
   await until(() => answered(last));
