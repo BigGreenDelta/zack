@@ -87,3 +87,13 @@ ol{padding-left:24px;margin-top:8px;color:var(--ink2)}
 li,blockquote{overflow-wrap:anywhere}
 blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;color:var(--ink2)}
 @media(hover:hover) and (pointer:fine){button:hover{background:var(--sel)}button.p:hover,a.p:hover{background:var(--solid2)}.rows a:hover b{color:var(--link)}.back a:hover,.bar a:hover{color:var(--ink)}}
+.logo{width:56px;height:56px;margin-bottom:16px;background:url(/icon-192.png) center/contain no-repeat}
+.line{-webkit-user-select:all;user-select:all;cursor:text;color:var(--ink);border:1px solid var(--field);white-space:pre-wrap;overflow-wrap:anywhere}
+.more{display:flex;flex-wrap:wrap;gap:0 16px;margin-top:12px}
+.more a,summary{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink2);text-decoration:none}
+p code{font-size:.93em}
+p b{color:var(--ink);font-weight:500}
+summary{cursor:pointer}
+.files{list-style:none;padding:0;margin:0}
+.files a{display:flex;align-items:center;min-height:44px;border-top:1px solid var(--line);font-size:14px;text-decoration:none}
+a.chip{text-decoration:none;display:inline-flex;align-items:center;min-height:28px}

@@ -53,6 +53,9 @@ pub struct ServerConfig {
     pub release_base_url: Option<String>,
     /// PEM of the pinned Ed25519 release key.
     pub release_public_key: Option<String>,
+    /// Apple has notarized the disk image, so a browser download opens without a dead end.
+    /// The download page then leads with it.
+    pub release_notarized: bool,
     pub commit: Option<String>,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
@@ -71,6 +74,8 @@ impl ServerConfig {
             slack_client_id: get("ZACK_SLACK_CLIENT_ID"),
             release_base_url: get("ZACK_RELEASE_BASE_URL"),
             release_public_key: get("ZACK_RELEASE_PUBLIC_KEY"),
+            release_notarized: get("ZACK_RELEASE_NOTARIZED")
+                .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
         }

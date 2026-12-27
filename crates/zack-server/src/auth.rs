@@ -540,6 +540,25 @@ pub(crate) async fn burn(
     Ok(stored == 1)
 }
 
+/// Whether `burn` has stored one of these digests.
+pub(crate) async fn burned(
+    app: &App,
+    workspace: Id,
+    digests: &[[u8; 32]],
+) -> Result<bool, ErrorCode> {
+    let digests: Vec<&[u8]> = digests.iter().map(<[u8; 32]>::as_slice).collect();
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM auth_challenges WHERE workspace_id=$1 AND purpose='replay'
+         AND lookup_digest=ANY($2))",
+    )
+    .bind(workspace)
+    .bind(digests)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)
+}
+
 /// Drops spent replay digests and challenges nobody can answer any more.
 pub(crate) async fn purge(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     // Workspace before families, as everywhere. The inserts that follow take this
@@ -551,7 +570,8 @@ pub(crate) async fn purge(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCod
         .map_err(db)?;
     sqlx::query(
         "DELETE FROM auth_challenges WHERE workspace_id=$1 AND expires_at<now()
-         AND (purpose='replay' OR expires_at<now()-interval '1 hour')",
+         AND (purpose='replay' OR expires_at<now()-CASE kind WHEN 'device' THEN interval '1 day'
+           ELSE interval '1 hour' END)",
     )
     .bind(workspace)
     .execute(&mut **tx)
@@ -638,19 +658,31 @@ fn address(email: &str) -> Result<String, ErrorCode> {
     valid.then_some(email).ok_or(ErrorCode::InvalidInput)
 }
 
+/// Seconds in which a second press of the same button counts as the first one.
+const SAME_TAP: u64 = 10;
+
 /// Issues a code when the address may sign in. Every caller gets an ID and the
-/// same answer, so the reply does not tell members from strangers.
+/// same answer, so the reply does not tell members from strangers. `once` names one
+/// submitted form.
 pub(crate) async fn start_login(
     app: &Arc<App>,
     parts: &Parts,
     email: &str,
     workspace: Option<Id>,
     next: Option<&str>,
+    once: Option<Id>,
 ) -> Result<Id, ErrorCode> {
     let email = address(email)?;
     throttle(app, parts, "email", 30)?;
-    app.limiter
-        .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
+    let again = once.is_some_and(|id| {
+        app.limiter
+            .hit(format!("tap/{id}"), 1, Duration::from_secs(SAME_TAP))
+            .is_err()
+    });
+    if !again {
+        app.limiter
+            .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
+    }
     let console = app.core.dev_mode && is_loopback(&app.core.public_origin);
     let mailer = app
         .config
@@ -661,7 +693,7 @@ pub(crate) async fn start_login(
         tracing::error!("sign-in mail needs RESEND_API_KEY and RESEND_FROM");
         return Err(ErrorCode::Unavailable);
     }
-    let id = Id::new_v4();
+    let mut id = once.unwrap_or_else(Id::new_v4);
     let Some((workspace, actor)) = login_target(app, &email, workspace).await? else {
         tracing::info!(target: "security", "sign-in requested for an unknown or removed login");
         return Ok(id);
@@ -676,23 +708,46 @@ pub(crate) async fn start_login(
     let magic = b64(&random::<32>());
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     purge(&mut tx, workspace).await?;
-    sqlx::query(
-        "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
-         VALUES($1,$2,$3,'otp',$4,$5,$6,now()+interval '10 minutes')",
-    )
-    .bind(workspace)
-    .bind(id)
-    .bind(actor)
-    .bind(format!("login:{email}"))
-    .bind(sha256(magic.as_bytes()).as_slice())
-    .bind(
-        app.keys
-            .mac("otp", &[id.as_bytes(), code.as_bytes()])
-            .as_slice(),
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
+    loop {
+        let stored = sqlx::query(
+            "INSERT INTO auth_challenges(workspace_id,id,actor_id,kind,purpose,lookup_digest,verifier_digest,expires_at)
+             VALUES($1,$2,$3,'otp',$4,$5,$6,now()+interval '10 minutes')
+             ON CONFLICT (workspace_id,id) DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(id)
+        .bind(actor)
+        .bind(format!("login:{email}"))
+        .bind(sha256(magic.as_bytes()).as_slice())
+        .bind(
+            app.keys
+                .mac("otp", &[id.as_bytes(), code.as_bytes()])
+                .as_slice(),
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if stored == 1 {
+            break;
+        }
+        // Another tap on the same form was first. Its code is on the way.
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT created_at>now()-make_interval(secs=>$3) FROM auth_challenges
+             WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(workspace)
+        .bind(id)
+        .bind(SAME_TAP as f64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if fresh {
+            return Ok(id);
+        }
+        // The same page again after a while: the person wants another code.
+        id = Id::new_v4();
+    }
     tx.commit().await.map_err(db)?;
     let link = next.map(|path| format!("{}{path}?m={magic}", app.core.public_origin));
     if console {
@@ -1005,7 +1060,7 @@ async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem
     if next.is_none() && input.next.is_some() {
         return Err(ErrorCode::InvalidInput.into());
     }
-    let id = start_login(&app, &parts, &input.email, input.workspace, next).await?;
+    let id = start_login(&app, &parts, &input.email, input.workspace, next, None).await?;
     let body = serde_json::json!({
         "challenge_id": id, "expires_in": 600,
         "message": "If this address has access, a code is on its way.",

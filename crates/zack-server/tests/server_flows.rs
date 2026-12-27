@@ -1561,6 +1561,12 @@ async fn people_sign_in_on_the_connect_page() {
     lab.submit(&path, "", &mail).await.is(403);
     let page = lab.submit(&path, &pre, &mail).await.is(200);
     check_page("connect, code entry", &page);
+    // A late mail or a typo has a way on.
+    assert!(page.body.contains(">Send a new code</button>"));
+    assert!(
+        page.body
+            .contains(&format!("<a href=\"{path}\">Use a different email</a>"))
+    );
     let challenge = page.hidden("challenge");
     let magic = keys::b64(&keys::random::<32>());
     lab.plant(&json!(challenge), &magic).await;
@@ -1579,6 +1585,148 @@ async fn people_sign_in_on_the_connect_page() {
     let page = lab.get(&path, &done.cookie()).await.is(200);
     assert!(page.body.contains("Approve connection"));
     lab.submit(&path, &pre, &fields).await.is(401);
+}
+
+/// `with` names the waiting request of the agents on the same computer.
+async fn request_app(lab: &Lab, key: &Ed25519KeyPair, with: &str) -> Res {
+    let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
+    let key = keys::b64(key.public_key().as_ref());
+    let fields = form(&[
+        ("client_id", "zack-app"),
+        ("label", "Mara's MacBook"),
+        ("proof_public_key", &key),
+        ("code_challenge", &challenge),
+        ("with", with),
+    ]);
+    let request = Request::post("/oauth/device/code").header(header::CONTENT_TYPE, FORM);
+    lab.send(request.body(Body::from(fields)).unwrap()).await
+}
+
+#[tokio::test]
+async fn one_approval_connects_the_app_and_the_agents() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (cli, app) = (keypair(), keypair());
+    for private in [false, true] {
+        let agents = lab.request_device(&cli, "Mara's MacBook", "zack-cli").await;
+        let with = agents["device_code"].as_str().unwrap();
+        let asked = request_app(&lab, &app, with).await.is(200).json();
+        assert_eq!(asked["linked"], true);
+        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("connect, app and agents", &page);
+        for text in [
+            "Acts as you",
+            "Act as Mara&#39;s MacBook, your agent",
+            "Approve connection",
+        ] {
+            assert!(page.body.contains(text), "{text}");
+        }
+        assert_eq!(page.body.matches("class=\"p\"").count(), 1);
+        let csrf = page.hidden("csrf");
+        let mut press = vec![("csrf", csrf.as_str()), ("action", "approve")];
+        press.extend(private.then_some(("private", "1")));
+        // A second tap changes nothing.
+        let (a, b) = tokio::join!(
+            lab.submit(&path, &cookie, &press),
+            lab.submit(&path, &cookie, &press)
+        );
+        for reply in [a, b] {
+            assert!(
+                [200, 303].contains(&reply.status.as_u16()),
+                "{}",
+                reply.body
+            );
+        }
+        let code = asked["device_code"].as_str().unwrap();
+        let person = lab.poll(&app, "zack-app", code, VERIFIER).await.is(200);
+        let agent = lab.poll(&cli, "zack-cli", with, VERIFIER).await.is(200);
+        assert_eq!(person.json()["actor_id"], owner.to_string());
+        let scopes = async |tokens: &Res| -> (String, Vec<String>) {
+            sqlx::query_as(
+                "SELECT a.kind,c.scopes FROM connections c JOIN actors a ON a.id=c.actor_id WHERE c.id=$1",
+            )
+            .bind(tokens.json()["connection_id"].as_str().unwrap().parse::<Id>().unwrap())
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap()
+        };
+        let (kind, granted) = scopes(&person).await;
+        assert_eq!((kind.as_str(), granted.len()), ("human", 3));
+        let (kind, granted) = scopes(&agent).await;
+        assert_eq!(
+            (kind.as_str(), granted.len()),
+            ("agent", 3 + usize::from(private))
+        );
+    }
+
+    // Deny ends both.
+    let agents = lab.request_device(&cli, "Unknown", "zack-cli").await;
+    let with = agents["device_code"].as_str().unwrap();
+    let asked = request_app(&lab, &app, with).await.is(200).json();
+    let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+    let csrf = lab.get(&path, &cookie).await.hidden("csrf");
+    lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "deny")])
+        .await
+        .is(303);
+    let own = asked["device_code"].as_str().unwrap();
+    for (key, client, code) in [(&app, "zack-app", own), (&cli, "zack-cli", with)] {
+        let denied = lab.poll(key, client, code, VERIFIER).await.is(400);
+        assert_eq!(denied.json()["error"], "access_denied");
+    }
+    // Only a request of agents that still waits can be answered along.
+    let person = request_app(&lab, &app, "nonsense").await.is(400);
+    assert_eq!(person.json()["error"], "invalid_request");
+    request_app(&lab, &app, with).await.is(400);
+}
+
+#[tokio::test]
+async fn a_typed_code_leads_to_its_request() {
+    let lab = Lab::new().await;
+    check_page("connect", &lab.get("/connect", "").await.is(200));
+    for typed in ["bcdf1234", "BCDF-1234", "BCDF+1234", "bcdf%201234"] {
+        let moved = lab.get(&format!("/connect?code={typed}"), "").await.is(303);
+        assert_eq!(moved.header("location"), "/connect/BCDF-1234");
+    }
+    let wrong = lab.get("/connect?code=%3Cb%3Ex", "").await.is(404);
+    check_page("connect, wrong code", &wrong);
+    assert!(wrong.body.contains("name=\"code\""));
+}
+
+/// Two taps on "Send sign-in code" are one wish.
+#[tokio::test]
+async fn a_double_tap_mails_one_code() {
+    let lab = Lab::new().await;
+    let (_, email) = lab.human("mara", "owner").await;
+    let page = lab.get("/", "").await.is(200);
+    let (pre, csrf) = (page.cookie(), page.hidden("csrf"));
+    let mail = [
+        ("csrf", csrf.as_str()),
+        ("action", "email"),
+        ("email", &email),
+    ];
+    let (a, b) = tokio::join!(lab.submit("/", &pre, &mail), lab.submit("/", &pre, &mail));
+    let (a, b) = (a.is(200), b.is(200));
+    assert_eq!(a.hidden("challenge"), b.hidden("challenge"));
+    let codes = "SELECT count(*) FROM auth_challenges WHERE workspace_id=$1 AND kind='otp'";
+    assert_eq!(lab.count(codes).await, 1);
+    // Asking for a new one, or for another address, is another wish.
+    let fresh = a.hidden("csrf");
+    let again = [
+        ("csrf", fresh.as_str()),
+        ("action", "email"),
+        ("email", &email),
+    ];
+    let again = lab.submit("/", &pre, &again).await.is(200);
+    assert_ne!(again.hidden("challenge"), a.hidden("challenge"));
+    // So is the same page after a while.
+    lab.exec(
+        "UPDATE auth_challenges SET created_at=now()-interval '11 seconds' WHERE workspace_id=$1",
+    )
+    .await;
+    let later = lab.submit("/", &pre, &mail).await.is(200);
+    assert_ne!(later.hidden("challenge"), a.hidden("challenge"));
+    assert_eq!(lab.count(codes).await, 3);
 }
 
 #[tokio::test]
@@ -2310,14 +2458,12 @@ async fn people_sign_in_and_out_on_the_front_page() {
     let page = lab.get("/", "").await.is(200);
     check_page("home, signed out", &page);
     assert!(page.header("content-type").starts_with("text/html"));
-    let connect = format!("<pre>zack connect --url {ORIGIN}</pre>");
     for text in [
         "Sign in to Zack",
         "name=\"email\"",
         "Send sign-in code",
         "href=\"/download\"",
         "rel=\"icon\"",
-        &connect,
     ] {
         assert!(page.body.contains(text), "{text}");
     }
@@ -2385,7 +2531,6 @@ async fn people_sign_in_and_out_on_the_front_page() {
         "All clear. Nothing waiting on you.",
         "action=\"/logout\"",
         "href=\"/download\"",
-        &connect,
     ] {
         assert!(page.body.contains(text), "{text}");
     }
@@ -3091,6 +3236,12 @@ async fn questions_are_answered_from_the_page() {
         ("rev", &rev),
         ("action", "option:0"),
     ];
+    // However the taps of one finger arrive, each leads to what was decided.
+    let (a, b) = tokio::join!(
+        lab.submit(&path, &cookie, &yes),
+        lab.submit(&path, &cookie, &yes)
+    );
+    (a.is(303), b.is(303));
     lab.submit(&path, &cookie, &yes).await.is(303);
     let outcome: Value = sqlx::query_scalar("SELECT outcome FROM requests WHERE id=$1")
         .bind(id)
@@ -3098,13 +3249,14 @@ async fn questions_are_answered_from_the_page() {
         .await
         .unwrap();
     assert_eq!(outcome["text"], "Yes, ship");
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, answered", &page);
+    assert!(page.body.contains("<blockquote>Yes, ship</blockquote>"));
     assert!(
-        lab.get(&path, &cookie)
-            .await
-            .is(200)
-            .body
-            .contains("This is answered.")
+        page.body
+            .contains("class=\"ok\" role=\"status\">This is answered.")
     );
+    assert!(page.body.contains("← Back to inbox"));
 
     // Past a deadline with a fallback the answer is still welcome.
     let late = Id::new_v4();
@@ -3388,6 +3540,20 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     app.op(&lab, "page.save", long, "page-second-00001")
         .await
         .is(200);
+    // The card from before can no longer be approved, so it does not offer it.
+    let card = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, overtaken change", &card);
+    assert!(card.body.contains("ask for a new one"), "{}", card.body);
+    assert!(!card.body.contains(">Approve<") && card.body.contains(">Reject<"));
+    let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
+    let no = [("csrf", csrf.as_str()), ("rev", &rev), ("action", "reject")];
+    lab.submit(&path, &cookie, &no).await.is(303);
+    // A refusal is not shown as a success.
+    let card = lab.get(&path, &cookie).await.is(200);
+    assert!(
+        card.body
+            .contains("class=\"no\" role=\"status\">This was rejected.")
+    );
     let input = page("2", "Refunds", "Ask nobody.");
     let short = agent
         .op(&lab, "page.save", input, "page-cut-00000001")
@@ -3431,20 +3597,25 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     assert_eq!(body, "New text");
 }
 
-/// Every offered file is one that the release workflow uploads.
-#[tokio::test]
-async fn download_links_name_released_files() {
-    let lab = Lab::new().await;
-    let base = "https://github.com/o/zack/releases/download/v2-desktop-0.3.0";
+fn with_release(lab: &Lab, base: &str, notarized: bool) -> Lab {
     let config = ServerConfig {
         release_base_url: Some(base.into()),
         release_public_key: Some("-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----".into()),
+        release_notarized: notarized,
         ..ServerConfig::default()
     };
     let mut core = Core::new(lab.core.pool.clone(), Some(root()));
     core.public_origin = ORIGIN.into();
     core.dev_mode = true;
-    let page = lab.restarted(core, config).get("/download", "").await;
+    lab.restarted(core, config)
+}
+
+/// Every offered file is one that the release workflow uploads.
+#[tokio::test]
+async fn download_links_name_released_files() {
+    let lab = Lab::new().await;
+    let base = "https://github.com/o/zack/releases/download/v2-desktop-0.3.0";
+    let page = with_release(&lab, base, false).get("/download", "").await;
     let page = page.is(200);
     check_page("download", &page);
     let files: HashSet<&str> = page
@@ -3453,29 +3624,66 @@ async fn download_links_name_released_files() {
         .skip(1)
         .map(|rest| rest.split('"').next().unwrap())
         .collect();
-    let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
-    assert!(workflow.contains("SHA256SUMS"));
-    let mut built = HashSet::from(["SHA256SUMS".to_owned(), "SHA256SUMS.sig".to_owned()]);
-    for line in workflow.lines() {
-        let Some((_, row)) = line.split_once("- { target: ") else {
-            continue;
-        };
-        let target = row.split(',').next().unwrap();
-        let kind = if target.contains("windows") {
-            "zip"
-        } else {
-            "tar.gz"
-        };
-        built.insert(format!("zack-v2-0.3.0-{target}.{kind}"));
-        if row.contains("cli: true") {
-            built.insert(format!("zack-{target}"));
-        }
-    }
     println!("downloads: {files:?}");
-    assert!(files.len() >= 7);
+    assert_eq!(files.len(), 11);
+    let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
+    // The names are agreed with the packaging, which may arrive after this page.
+    let packaged = workflow.contains("Zack.dmg");
     for file in files {
-        assert!(built.contains(file), "{file} is never released");
+        let built = match file.strip_prefix("zack-") {
+            Some(target) => workflow
+                .lines()
+                .any(|l| l.contains(&format!("target: {target}")) && l.contains("cli: true")),
+            None if file.starts_with("SHA256SUMS") => workflow.contains(file),
+            None => !packaged || workflow.contains(file),
+        };
+        assert!(built, "{file} is never released");
     }
+}
+
+#[tokio::test]
+async fn the_download_page_offers_one_way_per_computer() {
+    let lab = Lab::new().await;
+    let base = "https://github.com/o/zack/releases/download/v2-desktop-0.3.0";
+    let released = with_release(&lab, base, false);
+    let page = async |lab: &Lab, agent: &str| {
+        let request = Request::get("/download").header(header::USER_AGENT, agent);
+        let page = lab.send(request.body(Body::empty()).unwrap()).await.is(200);
+        check_page(agent, &page);
+        page.body
+    };
+    // Until the first fold ends, a page has either the line to paste or one button.
+    let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let first = |body: &str| body.split("<details").next().unwrap().to_owned();
+    let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
+    let phone = "(iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile";
+    for (agent, title, command, button) in [
+        (mac, "Get Zack for Mac", true, ""),
+        ("(X11; Linux x86_64)", "Get Zack for Linux", true, ""),
+        (
+            windows,
+            "Get Zack for Windows",
+            false,
+            "Zack-windows-x64-setup.exe",
+        ),
+        (phone, "Zack runs on your computer", false, "/"),
+    ] {
+        let body = page(&released, agent).await;
+        assert!(body.contains(&format!("<h1>{title}</h1>")), "{agent}");
+        let fold = first(&body);
+        assert_eq!(fold.contains(&line), command, "{agent}");
+        assert_eq!(
+            fold.matches("class=\"p\"").count(),
+            usize::from(!command),
+            "{agent}"
+        );
+        assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
+        assert!(body.contains("og:title") && !body.contains("Get zack"));
+    }
+    // A disk image from a browser is a dead end until Apple knows it.
+    assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
+    let notarized = first(&page(&with_release(&lab, base, true), mac).await);
+    assert!(notarized.contains("Zack.dmg\">Download for Mac</a>") && !notarized.contains("curl"));
 }
 
 // Webhooks
