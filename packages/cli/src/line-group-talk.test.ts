@@ -292,6 +292,29 @@ it("puts the files of a further message into the running turn, up to ten in all"
   answer.resolve("one answer");
   await until(() => door.replies.has(many));
   expect(runs[1].prompt).toContain("First: many");
+  // Nothing of it was fetched for the turn it could not join.
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(11);
+});
+
+it("joins only the turn it was sent for, and only if both sides can", async () => {
+  const { read, answer } = reader();
+  await start();
+  const run = send();
+  await until(() => runs.length === 1);
+  const other = send(job({ add: crypto.randomUUID(), text: "other turn" }));
+  await until(() =>
+    door.joins.some((j) => j.run === other && j.result === "late"),
+  );
+  expect(read).toEqual([]);
+  answer.resolve("one answer");
+  await until(() => door.replies.has(run) && door.replies.has(other));
+  door.workAdd = false;
+  const count = door.streams;
+  door.drop();
+  await until(() => door.streams > count);
+  send(job({ add: run }));
+  await until(() => log.includes("ignored invalid group work"));
+  expect(runs).toHaveLength(2);
 });
 
 it("does not ask for further messages with --no-follow-ups and gives the program no input", async () => {
@@ -373,6 +396,25 @@ it("stays silent only when nobody spoke to it, and never shows the word", async 
   expect(body(loud)).toMatchObject({
     parts: [{ text: expect.stringContaining("ended with an error") }],
   });
+});
+
+it("keeps the word out of the steps of a running turn", async () => {
+  await start();
+  const held = Promise.withResolvers<string>();
+  reply = async ({ onStep }) => {
+    onStep?.({ name: "", text: silentWord, said: true });
+    onStep?.({ name: "Read", text: "" });
+    return held.promise;
+  };
+  const run = send(job({ quiet: true }));
+  const steps = () =>
+    door.calls
+      .map((c) => c.body as { kind?: string; steps?: object[] })
+      .find((b) => b?.kind === "steps")?.steps;
+  await until(steps);
+  expect(steps()).toEqual([{ name: "Read", text: "" }]);
+  held.resolve(silentWord);
+  await until(() => door.replies.has(run));
 });
 
 it("owes an answer once somebody who asked joined the talk", async () => {

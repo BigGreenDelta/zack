@@ -211,6 +211,18 @@ it("lets a message that came too late go on once as its own request", async () =
   expect(stream.of("workAnswer")[0]).not.toHaveProperty("joined");
 });
 
+it("lets nothing join a turn that is answered already", async () => {
+  const { agent, send } = await start();
+  const { run } = (await send(home)).data;
+  const add = (await send(peer, { add: run })).data.run;
+  await answer(run);
+  expect((await join(add, run)).data).toEqual({ join: false });
+  expect((await join(add, run, "joined")).data).toEqual({ join: false });
+  expect((await join(add, run, "late")).data).toEqual({ join: true });
+  expect((await answer(add)).data).toEqual({ accepted: true });
+  expect(agent.of("work")).toHaveLength(2);
+});
+
 it("says that joining is off and keeps the message as an ordinary request", async () => {
   const { agent, send } = await start(`${base}&workTalk=1`);
   expect(agent.of("ready")[0].workAdd).toBeUndefined();
@@ -329,6 +341,16 @@ it("continues a turn cut short once, only for its asker, not after a reset", asy
   expect((await send(peer, { ...go, resume: cut })).error.reason).toBe(
     "unknown",
   );
+});
+
+it("continues in the person's own conversation if the turn was there", async () => {
+  const { agent, send } = await start();
+  const { run } = (await send(peer, { own: true })).data;
+  await answer(run, { resume: true });
+  await send(peer, { resume: run, text: "continue" });
+  await agent.until(() => agent.of("work").length === 2);
+  const [cut, next] = agent.of("work");
+  expect(next.own).toBe(cut.own);
 });
 
 it("keeps a person's own conversation apart from the shared one and from others", async () => {

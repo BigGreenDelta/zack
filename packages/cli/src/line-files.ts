@@ -523,7 +523,6 @@ export async function removeGroup(
       const device = dir && (await mount(dir));
       if (handle && (await mount(handle)) !== device) refused();
       const own = Object.entries(saved.own ?? {});
-      if (own.some(([name]) => !ownFolder.test(name))) refused();
       for (const [name, stamp] of [...Object.entries(saved.topics), ...own]) {
         if (!ownFolder.test(name) && !/^(main|[1-9]\d{0,18})$/.test(name))
           refused();

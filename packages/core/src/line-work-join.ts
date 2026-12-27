@@ -8,13 +8,7 @@ import {
   type Listener,
   lineOpen,
 } from "./line.ts";
-import {
-  conversationOf,
-  currentWork,
-  sameConversation,
-  workEnabled,
-  workListener,
-} from "./line-work.ts";
+import { currentWork, workEnabled, workListener } from "./line-work.ts";
 
 const input = z.strictObject({
   run: z.guid().toLowerCase(),
@@ -53,13 +47,9 @@ export async function joinWork(
         .where(and(eq(work.id, run), eq(work.addTo, to)));
       return true;
     }
+    // Both were in one conversation when it was sent, and never leave it.
     const turn = await currentWork(db, to, agent.id);
-    return (
-      !!turn &&
-      !turn.done &&
-      !turn.answer &&
-      sameConversation(conversationOf(turn), conversationOf(row))
-    );
+    return !!turn && !turn.done && !turn.answer;
   });
   if (join && result) lineOpen.bot?.added?.(run, to, result);
   return { join };

@@ -329,7 +329,7 @@ const inConversation = ({ link, thread, own }: Conversation) =>
     eq(work.own, !!own),
     own ? eq(work.fromLinkId, own) : undefined,
   );
-export const conversationOf = (row: {
+const conversationOf = (row: {
   link: string;
   thread: string | null;
   own: boolean;
@@ -339,7 +339,7 @@ export const conversationOf = (row: {
   thread: row.thread,
   own: row.own && row.sourceId,
 });
-export const sameConversation = (a: Conversation, b: Conversation) =>
+const sameConversation = (a: Conversation, b: Conversation) =>
   a.link === b.link &&
   (a.thread ?? null) === (b.thread ?? null) &&
   (a.own || null) === (b.own || null);
