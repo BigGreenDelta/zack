@@ -7,7 +7,7 @@ import {
   schema,
 } from "@zack/core";
 import { createTestDb } from "@zack/core/testing";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 // Real Better Auth on PGlite: tokens are minted by the provider, not faked.
@@ -1469,4 +1469,50 @@ it("keeps the renamed agent and one connection after a CLI language change", asy
   expect(rows.filter((row) => row.client?.endsWith(" BÜROPC1"))).toEqual([
     expect.objectContaining({ agent: first.agent, agentName: "Scout" }),
   ]);
+});
+
+it("uses the last authenticated CLI version per sign-in and writes only changes", async () => {
+  const { oauthActor } = await import("./oauth.server");
+  const human = { ...(await humanContext()), distributionVersion: "2.0.0" };
+  const client = await register("Codex on maple", "zack-cli");
+  const first = await approve(client, { name: "Elm", access: "read" });
+  const sibling = await register("Codex on pine", "zack-cli");
+  await approve(sibling, { agent: "elm-toni", access: "read" });
+  await database.db
+    .update(schema.oauthClient)
+    .set({ softwareVersion: "1.0.0" })
+    .where(eq(schema.oauthClient.clientId, client));
+  await database.db
+    .update(schema.agentConnection)
+    .set({ hooks: { wakeCheck: { version: "1.0.0", runnerExpected: false } } })
+    .where(eq(schema.agentConnection.clientId, sibling));
+  const status = async (name = "Codex on maple") =>
+    (await callOp(human, "connection.list", {})).find(
+      (row) => row.client === name,
+    )?.wakeStatus;
+  const report = (version: string, touch = true) =>
+    oauthActor(
+      new Request(`${origin}/api/v1/op/me`, {
+        headers: {
+          authorization: `Bearer ${first.access_token}`,
+          "x-zack-cli-version": version,
+        },
+      }),
+      new Date(),
+      touch,
+    );
+  const tuple = () =>
+    database.db.execute(sql`select ctid::text from ours_connection_cli`);
+  await report("2.0.0", false);
+  expect(await status()).toBe("cli_outdated");
+  await report("2.0.0");
+  expect(await status()).toBe("listener");
+  expect(await status("Codex on pine")).toBe("cli_outdated");
+  const before = await tuple();
+  await report("2.0.0");
+  await whoIs(first.access_token);
+  expect(await tuple()).toEqual(before);
+  expect(await status()).toBe("listener");
+  await report("1.0.0");
+  expect(await status()).toBe("cli_outdated");
 });

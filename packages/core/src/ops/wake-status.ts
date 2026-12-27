@@ -6,6 +6,7 @@ import {
   oauthClient,
   worker as w,
 } from "../db/schema.ts";
+import { connectionCli } from "../db/schema-ours.ts";
 import type { OpContext } from "./define.ts";
 import { workerTtl } from "./handoff-work.ts";
 import { connectionAudience, liveConnection } from "./key-destinations.ts";
@@ -19,10 +20,12 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       client: oauthClient.name,
       software: oauthClient.softwareId,
       version: oauthClient.softwareVersion,
+      reported: connectionCli.version,
       hooks: c.hooks,
       enabled: sql<boolean>`${c.wakeEnabled} and ${actor.wakeEnabled}`,
     })
     .from(c)
+    .leftJoin(connectionCli, eq(connectionCli.connectionId, c.id))
     .innerJoin(actor, eq(actor.id, c.agentId))
     .innerJoin(oauthClient, eq(oauthClient.clientId, c.clientId))
     .leftJoin(
@@ -46,6 +49,7 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       .filter(
         (row) =>
           row.software === "zack-cli" ||
+          row.reported ||
           Object.keys(row.hooks).length ||
           (ctx.connectionId === row.id && ctx.via === "cli"),
       )
@@ -55,7 +59,8 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
         const otherReady =
           hooks["claude-code"] === "ready" ||
           resume.some((h) => hooks[h] === "ready");
-        const observed = wakeCheck?.version ?? row.version ?? worker?.version;
+        const observed =
+          row.reported ?? wakeCheck?.version ?? row.version ?? worker?.version;
         const ready = otherReady || codex === "ready";
         const outdated =
           !!ctx.distributionVersion &&
