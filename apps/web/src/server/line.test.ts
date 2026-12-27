@@ -1866,3 +1866,157 @@ it("checks picks, replays choices and keeps usage off generic messages", async (
   expect(row?.body).toBe("Reply");
   expect(JSON.stringify([row, logged])).not.toContain("reported-model");
 });
+
+const historyAsk = (linkId: string) => ({
+  kind: "ask",
+  ask: crypto.randomUUID(),
+  chat: miasChat,
+  linkId,
+  agent: "desk",
+  what: "history",
+  thread: "37",
+  session: crypto.randomUUID(),
+  count: 30,
+});
+const liveSessions = () =>
+  emit({ ...snapshot(1), caps: ["sessions", "folders"] });
+const historyReply = (ask: string) => ({
+  kind: "reply",
+  instance,
+  ask,
+  ok: true,
+  data: { messages: [{ from: "person", text: "Private sample".repeat(1500) }] },
+});
+
+it("delivers one private session reply to the asking stream only", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const desk = await liveDesk();
+  const stream = await liveBot();
+  const request = historyAsk(linkId);
+  expect((await bot("event", request)).data).toEqual({ sent: false });
+  await liveSessions();
+  const traffic: LiveEvent[] = [];
+  const unsubscribe = bus.subscribe((event) => traffic.push(event));
+  for (const change of [
+    { agent: "scout" },
+    { chat: leosChat },
+    { linkId: "wrong" },
+  ])
+    expect(await bot("event", { ...request, ...change })).toMatchObject(
+      refusedWith(404, "unknown"),
+    );
+  for (const change of [
+    { count: 31 },
+    { session: "../bad" },
+    { ask: "bad" },
+    { thread: "0" },
+    { what: "folder", name: "../bad" },
+    { what: "rename", title: " ".repeat(100) },
+  ])
+    expect(await bot("event", { ...request, ...change })).toMatchObject(
+      refusedWith(422, "input"),
+    );
+  for (let i = 0; i < 2; i++)
+    expect((await bot("event", request)).data).toEqual({ sent: true });
+  await desk.until(() => desk.of("event").length === 1);
+  const { ask, what, thread, count, session } = request;
+  expect(desk.of("event")).toEqual([
+    { kind: "ask", ask, what, thread, count, session },
+  ]);
+  const reply = historyReply(ask);
+  expect(
+    await emit({ ...reply, data: { message: "Private sample" } }),
+  ).toMatchObject(refusedWith(422, "input"));
+  expect(await emit({ ...reply, extra: "x".repeat(65536) })).toMatchObject(
+    refusedWith(422, "input"),
+  );
+  expect((await post(tokens.laptop, "agent/event", reply)).data).toEqual({
+    sent: false,
+  });
+  expect((await emit(reply)).data).toEqual({ sent: true });
+  expect((await emit(reply)).data).toEqual({ sent: false });
+  await stream.until(() => stream.of("reply").length === 1);
+  expect(stream.of("reply")).toEqual([
+    {
+      chat: chat(miasChat),
+      linkId,
+      agent: stream.of("state")[0].agent,
+      ask,
+      ok: true,
+      data: reply.data,
+    },
+  ]);
+  expect(traffic).toEqual([]);
+  unsubscribe();
+  expect(JSON.stringify(logged)).not.toContain("Private sample");
+  const replacement = await liveBot();
+  await replacement.until(() => replacement.of("state").length === 1);
+  expect(replacement.of("reply")).toEqual([]);
+});
+
+it("drops session replies on replacement, disconnect or relink", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const desk = await liveDesk();
+  await liveSessions();
+  const query = async () => {
+    const item = historyAsk(linkId);
+    expect((await bot("event", item)).data).toEqual({ sent: true });
+    return historyReply(item.ask);
+  };
+  const stream = await liveBot();
+  const a = await query();
+  const next = await liveBot();
+  await stream.ended();
+  expect((await emit(a)).data).toEqual({ sent: false });
+  const b = await query();
+  await liveDesk();
+  await desk.ended();
+  await liveSessions();
+  expect((await emit(b)).data).toEqual({ sent: false });
+  const c = await query();
+  await connect("mia", miasChat);
+  expect((await emit(c)).data).toEqual({ sent: false });
+  expect(next.of("reply")).toEqual([]);
+  await next.close();
+  expect((await emit(c)).data).toEqual({ sent: false });
+});
+
+it("limits concurrent session asks and expires them after thirty seconds", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  await liveDesk();
+  const stream = await liveBot();
+  await liveSessions();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const first = historyAsk(linkId);
+    for (let i = 0; i < 32; i++)
+      expect((await bot("event", i ? historyAsk(linkId) : first)).data).toEqual(
+        { sent: true },
+      );
+    expect(await bot("event", historyAsk(linkId))).toMatchObject(
+      refusedWith(409, "slow_down"),
+    );
+    vi.setSystemTime(Date.now() + 30_001);
+    expect((await emit(historyReply(first.ask))).data).toEqual({ sent: false });
+    const item = historyAsk(linkId);
+    expect((await bot("event", item)).data).toEqual({ sent: true });
+    expect(
+      (
+        await emit({
+          kind: "reply",
+          instance,
+          ask: item.ask,
+          ok: false,
+          reason: "gone",
+        })
+      ).data,
+    ).toEqual({ sent: true });
+    expect(stream.of("reply")[0]).toMatchObject({
+      ask: item.ask,
+      ok: false,
+      reason: "gone",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
