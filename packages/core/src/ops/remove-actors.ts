@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
 import { asServer } from "../acl/identity.ts";
 import { actorHandle } from "../agent-handles.ts";
+import { isAiAuthor } from "../agent-name.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { visibleInboxAreas } from "../db/inbox.ts";
 import { recordIsVisible } from "../db/record-areas.ts";
@@ -854,6 +855,7 @@ const agentDelete = defineOp({
       }),
       "Agent",
     );
+    if (isAiAuthor(agent)) found(undefined, "Agent");
     if (agent.ownerId !== ctx.actor.id && ctx.actor.role !== "owner")
       forbidden("Ask the agent's owner or the workspace owner to remove it.");
     await ensureIdle(ctx, [], [agent]);

@@ -4,6 +4,7 @@ import { actor } from "../src/db/schema.ts";
 import { callOp } from "../src/index.ts";
 import { systemWrite } from "../src/meetings/arrive.ts";
 import { aiIdentity } from "../src/ops/ai-actor.ts";
+import { sendRelayMessage } from "../src/relay.ts";
 import { realRules } from "./any-db.ts";
 
 it("keeps a single author and reserves both names in the same write", async () => {
@@ -68,6 +69,12 @@ it("keeps a person's agent even with the preferred handle and name", async () =>
       await expect(
         callOp(ctx, "actor.update", { handle, name: "Other" }),
       ).rejects.toMatchObject({ code: "forbidden" });
+      await expect(
+        callOp(ctx, "agent.delete", { handle, dryRun: true }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      await expect(
+        sendRelayMessage(ctx, { to: handle, body: "Hello" }),
+      ).rejects.toMatchObject({ code: "not_found" });
     }
     expect(await agentIdFor(db, "zack-ki")).toBe(ai.id);
     await expect(

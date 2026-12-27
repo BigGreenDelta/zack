@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { shellQueries, useActors } from "../shell/data";
+import { opKey } from "../lib/api";
+import { useActors } from "../shell/data";
 import { aliasesQuery } from "./handles";
 
 const ai = {
@@ -23,7 +24,7 @@ function Check() {
 }
 it("keeps signatures and aliases resolvable without seating or offering the author", () => {
   const client = new QueryClient();
-  client.setQueryData(shellQueries.actors.queryKey, [ai, owned]);
+  client.setQueryData(opKey("actor.list", {}), [ai, owned]);
   client.setQueryData(aliasesQuery.queryKey, [
     { handle: "zack-ki", agentId: ai.id },
   ]);

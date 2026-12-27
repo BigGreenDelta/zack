@@ -112,13 +112,11 @@ describe.skipIf(!admin)("our own migrations on Postgres", () => {
             ),
           ).toEqual(row);
           await expect(
-            db
-              .insert(actor)
-              .values({
-                kind: "agent",
-                name: "Zack KI",
-                handle: "zack-ki-another",
-              }),
+            db.insert(actor).values({
+              kind: "agent",
+              name: "Zack KI",
+              handle: "zack-ki-another",
+            }),
           ).rejects.toThrow();
           expect(await db.select().from(actor).where(aiIdentity)).toEqual([
             row,
