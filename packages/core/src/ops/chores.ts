@@ -5,6 +5,7 @@ import { z } from "zod";
 import { scopesFor } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
+import { appendScope, requestedScope } from "../chores/scope.ts";
 import { candidates, coverage, dashboard } from "../chores/status.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -86,8 +87,7 @@ const picks = defineOp({
     ownerInApp(ctx);
     return asServer(ctx.db, async () => {
       const agents = await candidates(ctx);
-      // A disabled agent can stay in its current scopes while the owner
-      // edits other picks. It cannot be added to any new ones.
+      // Retaining an existing choice must never turn the switch back on.
       const existing = await ctx.db
         .select({
           id: chorePick.agentId,
@@ -111,8 +111,17 @@ const picks = defineOp({
         if (keys.has(key))
           validation("An agent can appear only once in each scope.");
         keys.add(key);
-        if (!active?.enabled && !retained)
-          conflict("Ask the agent's person to enable workspace chores first.");
+        if (!active?.enabled && !retained) {
+          if (
+            active?.personId !== ctx.actor.id ||
+            existing.some((p) => p.id === agent.id)
+          )
+            conflict(
+              "Ask the agent's person to enable workspace chores first.",
+            );
+          await setSwitch(ctx, agent.id, true);
+          active.enabled = true;
+        }
         rows.push({ agentId: agent.id, projectId, position: rows.length });
       }
       await ctx.db.delete(chorePick);
@@ -182,6 +191,7 @@ const request = defineOp({
   input: z.strictObject({
     agent: actorRef,
     project: projectRef.optional(),
+    projects: z.array(projectRef).min(1).max(500).nullable().optional(),
     connection: z.uuid().optional(),
   }),
   async handler(ctx, input) {
@@ -192,7 +202,10 @@ const request = defineOp({
       const project = input.project
         ? await getProject(ctx, input.project)
         : null;
-      if (project && input.connection)
+      if (
+        (project && input.connection) ||
+        (input.projects !== undefined && (project || input.connection))
+      )
         validation("Ask for one change at a time.");
       const work = input.connection
         ? await workConnection(ctx, who, input.connection)
@@ -201,6 +214,13 @@ const request = defineOp({
       if (project) await mayRequest(ctx, who, project.id);
       else if (!work && who.enabled)
         conflict("Workspace chores are already enabled.");
+      if (kind === "enable" && who.personId === ctx.actor.id)
+        conflict("Turn on workspace chores for your own agent directly.");
+      const { scope, visible } = await requestedScope(
+        db,
+        input.projects,
+        who.personId,
+      );
       const [open] = await db
         .select()
         .from(choreAccess)
@@ -227,6 +247,7 @@ const request = defineOp({
         if (
           open.kind !== kind ||
           open.projectId !== (project?.id ?? null) ||
+          JSON.stringify(open.scope) !== JSON.stringify(scope) ||
           (work && card?.meta?.connection !== input.connection)
         )
           conflict("This agent already has an open request.");
@@ -253,7 +274,15 @@ const request = defineOp({
                 agent: who.agent,
                 project: project.name,
               })
-            : t(language, "serverInbox.choresEnable", { agent: who.agent }),
+            : t(
+                language,
+                scope?.length
+                  ? "serverInbox.choresSelected"
+                  : scope
+                    ? "serverInbox.choresAll"
+                    : "serverInbox.choresEnable",
+                { agent: who.agent },
+              ),
         meta: {
           kind: "chore_access",
           agentId: who.id,
@@ -261,6 +290,7 @@ const request = defineOp({
           agent: who.agent,
           project: project?.slug ?? null,
           access: kind,
+          ...(scope && { selected: !!scope.length, projects: visible }),
           ...(work && {
             connection: work.connection.id,
             connectionName: connection,
@@ -272,6 +302,7 @@ const request = defineOp({
         agentId: who.id,
         personId: who.personId,
         kind,
+        scope,
         projectId: project?.id ?? null,
         cardId: card.id,
       });
@@ -296,7 +327,9 @@ const decide = defineOp({
         .where(
           and(
             eq(choreAccess.id, id),
-            eq(choreAccess.personId, ctx.actor.id),
+            !allow && ctx.actor.role === "owner"
+              ? sql`(${choreAccess.personId}=${ctx.actor.id} or ${choreAccess.kind}='enable')`
+              : eq(choreAccess.personId, ctx.actor.id),
             eq(choreAccess.state, "requested"),
           ),
         );
@@ -305,7 +338,7 @@ const decide = defineOp({
         .from(s.inboxItem)
         .where(
           and(
-            eq(s.inboxItem.actorId, ctx.actor.id),
+            eq(s.inboxItem.actorId, ask?.personId ?? ctx.actor.id),
             eq(s.inboxItem.action, "chore-access"),
             isNull(s.inboxItem.clearedAt),
             sql`${s.inboxItem.meta}->>'id' = ${id}`,
@@ -314,7 +347,11 @@ const decide = defineOp({
         );
       if (!ask && !card) conflict("There is no open request for you.");
       const grant = allow && ask && !(await hidden(ctx, ask));
-      const state = grant ? ("allowed" as const) : ("declined" as const);
+      const state = grant
+        ? ("allowed" as const)
+        : ask && ask.personId !== ctx.actor.id
+          ? ("cancelled" as const)
+          : ("declined" as const);
       if (grant) {
         const who = found(
           (await candidates(ctx)).find(
@@ -322,8 +359,10 @@ const decide = defineOp({
           ),
           "Agent",
         );
-        if (ask.kind === "enable") await setSwitch(ctx, who.id, true);
-        else if (ask.kind === "work") {
+        if (ask.kind === "enable") {
+          await setSwitch(ctx, who.id, true);
+          if (ask.scope) await appendScope(db, who.id, ask.scope);
+        } else if (ask.kind === "work") {
           if (!card || card.actorId !== ctx.actor.id || card.meta?.id !== id)
             conflict("This card no longer applies.");
           const { connection } = await workConnection(
@@ -365,7 +404,7 @@ const decide = defineOp({
           .update(choreAccess)
           .set({ state })
           .where(eq(choreAccess.id, id));
-      ctx.audit.restrictTo([ctx.actor.id]);
+      ctx.audit.restrictTo([ask?.personId ?? ctx.actor.id]);
 
       if (card)
         await ctx.audit.update("inbox_item", card, {

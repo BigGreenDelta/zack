@@ -247,8 +247,8 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 ### Set up nightly wiki checks
 
 1. On the agent's computer, sign in to Claude Code and connect the agent to Zack with Collaborate access. Start `zack line --agent claude`. Telegram is optional.
-2. On the Agents page, the agent's own person turns on `Can do workspace chores`.
-3. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose `Everything` or select projects and save. Each project includes its subprojects.
+2. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose an agent and select `Everything` or specific projects. Each project includes its subprojects. Offline agents can join the list before their listener starts.
+3. Save to add your own agent and turn on `Can do workspace chores`. For another person's agent with the switch off, choose `Request`. The row shows `Requested` until the person answers in the Inbox or you cancel. Allow adds the agent at the end with the projects still available. Each person can also change their own switch on the Agents page.
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
@@ -269,12 +269,12 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
-| `ai.chore_request` | Ask for opt-in, view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
-| `ai.chore_decide` | Allow or decline the request by ID. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
+| `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
 The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
-The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migration is `0015_chores.sql`.
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql` and `0017_chore_scope.sql`.
 
 ## Nightly wiki check
 

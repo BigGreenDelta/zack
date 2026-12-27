@@ -2,19 +2,23 @@ import { useId, useState } from "react";
 import { useT } from "../i18n";
 import { useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
-import type { Choice } from "./chores";
+import type { Candidate, Choice } from "./chores";
 
 export function ChoreScope({
   agent,
   rows,
   busy,
+  adding,
+  request,
   onSave,
   onCancel,
 }: {
   agent: string;
   rows: Choice[];
   busy: boolean;
-  onSave: (choices: Choice[]) => void;
+  adding?: Candidate;
+  request?: boolean;
+  onSave: (projects: string[] | null) => void;
   onCancel: () => void;
 }) {
   const t = useT();
@@ -37,6 +41,13 @@ export function ChoreScope({
         {t("webAgents.choreScope", { agent })}
       </legend>
       <p className="text-text-2">{t("webAgents.choreScopeHelp")}</p>
+      {adding && !adding.enabled && (
+        <p className="mt-1">
+          {request
+            ? t("webAgents.choreRequestHelp", { agent, person: adding.person })
+            : t("webAgents.choreSaveHelp", { agent })}
+        </p>
+      )}
       {[true, false].map((value) => (
         <label
           key={String(value)}
@@ -80,15 +91,9 @@ export function ChoreScope({
         <Button
           size="sm"
           disabled={!all && !selected.length}
-          onClick={() =>
-            onSave(
-              all
-                ? [{ agent, project: null }]
-                : selected.map((project) => ({ agent, project })),
-            )
-          }
+          onClick={() => onSave(all ? null : selected)}
         >
-          {t("webAgents.save")}
+          {t(request ? "webAgents.choreRequest" : "webAgents.save")}
         </Button>
       </div>
     </fieldset>

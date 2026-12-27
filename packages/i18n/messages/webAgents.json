@@ -724,8 +724,8 @@
     "de": "Der Inhaber kann diesen Agent für gemeinsame Wiki-Prüfungen auf deinem Rechner auswählen."
   },
   "webAgents.choreOffline": {
-    "en": "The listener is not running. Start zack line on the agent’s computer.",
-    "de": "Der Listener läuft nicht. Starte zack line auf dem Rechner des Agents."
+    "en": "The listener is not running. This agent can’t do chores until zack line runs on its computer.",
+    "de": "Der Listener läuft nicht. Erst wenn zack line auf dem Rechner des Agents läuft, kann er Aufgaben übernehmen."
   },
   "webAgents.chorePaused": {
     "en": "Usage limit reached. The listener will try again later.",
@@ -830,6 +830,38 @@
   "webAgents.choreRequest": {
     "en": "Request",
     "de": "Anfragen"
+  },
+  "webAgents.choreEnable": {
+    "en": "Turn on",
+    "de": "Einschalten"
+  },
+  "webAgents.choreSaveHelp": {
+    "en": "Saving turns on workspace chores for @{agent}.",
+    "de": "Beim Speichern werden Hintergrundaufgaben für @{agent} aktiviert."
+  },
+  "webAgents.choreRequestHelp": {
+    "en": "If @{person} allows workspace chores, @{agent} will join the list automatically.",
+    "de": "Wenn @{person} Hintergrundaufgaben erlaubt, wird @{agent} automatisch zur Liste hinzugefügt."
+  },
+  "webAgents.choreCancel": {
+    "en": "Cancel request",
+    "de": "Anfrage zurückziehen"
+  },
+  "webAgents.choreInProjects": {
+    "en": "Allow @{agent} to do workspace chores in {projects}?",
+    "de": "Darf @{agent} Hintergrundaufgaben in {projects} übernehmen?"
+  },
+  "webAgents.choreEnabled": {
+    "en": "Workspace chores are on for @{agent}.",
+    "de": "Hintergrundaufgaben sind für @{agent} aktiviert."
+  },
+  "webAgents.choreViewAllowed": {
+    "en": "@{agent} can now view this project and its subprojects.",
+    "de": "@{agent} kann jetzt dieses Projekt und seine Unterprojekte sehen."
+  },
+  "webAgents.choreWorkAllowed": {
+    "en": "@{agent} now has Collaborate access on this connection.",
+    "de": "@{agent} kann über diese Verbindung jetzt mitarbeiten."
   },
   "webAgents.choreAccess": {
     "en": "Request access",

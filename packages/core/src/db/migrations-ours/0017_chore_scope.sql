@@ -1,0 +1,1 @@
+ALTER TABLE "ours_chore_access" ADD COLUMN "scope" uuid[];

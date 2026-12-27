@@ -166,18 +166,17 @@ it("keeps a grouped task's wiki check with its listener across a rename", async 
   await night(`Z-${task.num}`);
   const lease = await next(first);
   expect(lease.data.prompt).toContain("Update opening hours");
-  await callOp(ctx(owner), "actor.update", {
+  const { handle } = await callOp(ctx(owner), "actor.update", {
     handle: first.handle,
     newHandle: "sky",
   });
+  expect(handle).not.toBe(first.handle);
   expect((await answer(first, lease.data.id, supported)).data.state).toBe(
     "done",
   );
   const dashboard = await callOp(ctx(owner), "ai.chores", {});
-  expect(dashboard.picks).toMatchObject([
-    { agent: "sky-ada", project: "print" },
-  ]);
-  expect(dashboard.work).toMatchObject([{ agent: "sky-ada", state: "done" }]);
+  expect(dashboard.picks).toMatchObject([{ agent: handle, project: "print" }]);
+  expect(dashboard.work).toMatchObject([{ agent: handle, state: "done" }]);
 });
 
 it("orders project, parent and workspace, skips hidden pages and checks every lease again", async () => {

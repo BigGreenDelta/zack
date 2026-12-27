@@ -8,8 +8,9 @@ import { cx } from "../ui/cx";
 import { FieldMessage } from "../ui/Input";
 import { IconArrowUp, IconMore, IconPlus } from "../ui/icons";
 import { Menu } from "../ui/Menu";
-import { ChoreAccess, ChoreRequest } from "./ChoreAccess";
+import { ChoreAccess } from "./ChoreAccess";
 import { ChoreActivity } from "./ChoreActivity";
+import { ChoreCandidate } from "./ChoreCandidate";
 import { ChoreScope } from "./ChoreScope";
 import { type Choice, groupPicks, liveChores, movePick } from "./chores";
 
@@ -49,7 +50,8 @@ export function ChoreSettings() {
     if (!busy && from !== to && from >= 0)
       save.mutate(movePick(groups, from, to).flatMap((g) => g.rows));
   };
-  const change = (agent: string, choices: Choice[]) => {
+  const change = (agent: string, projects: string[] | null) => {
+    const choices = (projects ?? [null]).map((project) => ({ agent, project }));
     const next = groups.flatMap<Choice>((g) =>
       g.agent === agent ? choices : g.rows,
     );
@@ -63,7 +65,7 @@ export function ChoreSettings() {
       rows={rows}
       busy={busy}
       onCancel={() => setEditing(undefined)}
-      onSave={(choices) => change(agent, choices)}
+      onSave={(projects) => change(agent, projects)}
     />
   );
   return (
@@ -216,32 +218,18 @@ export function ChoreSettings() {
           {t("webAgents.choreAdd")}
         </Button>
         {adding && (
-          <div className="well max-h-80 overflow-auto rounded-card px-3 py-2">
+          <div className="well divide-y divide-line rounded-card px-3 py-2">
             {!available.length && <p>{t("webAgents.choreAllAdded")}</p>}
             {available.map((a) => (
-              <div key={a.id} className="py-1">
-                <div className="flex min-h-11 flex-wrap items-center justify-between gap-2">
-                  <span>
-                    <span className="font-mono text-text">@{a.agent}</span> · @
-                    {a.person}
-                  </span>
-                  {a.enabled ? (
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setEditing(a.agent)}
-                    >
-                      {t("webAgents.choreAdd")}
-                    </Button>
-                  ) : (
-                    <ChoreRequest
-                      ask={{ agent: a.agent }}
-                      requests={requests}
-                    />
-                  )}
-                </div>
-                {editing === a.agent && scope(a.agent, [])}
-              </div>
+              <ChoreCandidate
+                key={a.id}
+                who={a}
+                requests={requests}
+                editing={editing === a.agent}
+                busy={busy}
+                onEdit={setEditing}
+                onSave={(projects) => change(a.agent, projects)}
+              />
             ))}
           </div>
         )}
