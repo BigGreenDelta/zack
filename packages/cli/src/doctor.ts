@@ -29,7 +29,7 @@ export function wakeLines(view: OpOutput<"session.list">) {
     ? [view.listenerMode]
     : (view.connections ?? []).map(
         (c) =>
-          `${c.client ? connectionName(c.client, "en") : c.id}: ${wakeModeText(c.wakeStatus)}`,
+          `${c.signInName ?? (c.client ? connectionName(c.client, "en") : c.id)}: ${wakeModeText(c.wakeStatus)}`,
       );
 }
 

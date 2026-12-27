@@ -39,6 +39,17 @@ Never add files to `packages/core/src/db/migrations`: that numbering is the auth
 
 At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
 
+## Project task keys
+
+A task has one permanent number (`num`) and a display key (`key`). Keep the number for links such as `?t=294`, integrations and stored references. Show the key when available. A task without a visible prefix uses `Z-294`. The number, `Z-294`, the current key and previous keys all work in task reference fields, in either case.
+
+- Call `project.prefix` with `name` for a free suggestion. For example, "Home and life" gives `HOME` if it is free. With an existing project's `slug` and a proposed `prefix`, it reports `available` and `changes`, the count of visible tasks that would change keys. A preview reserves nothing.
+- Set `prefix` on `project.create` or `project.update` with the usual settings rights. Use 2 to 10 ASCII letters and digits starting with a letter. Storage is uppercase. Omit it to leave a setting alone. Pass `null` to remove one. The project returns its own `prefix` and the nearest visible `effectivePrefix`.
+- Each prefix owner has a separate counter. A subproject without a setting follows its nearest ancestor with one. First assignment numbers existing tasks by creation time, breaking ties by `num`. Renaming a prefix keeps the numbers. Moving back to a project recovers its original number. All spellings claimed by a project stay reserved to it, including after a deletion or undo.
+- Migration `0020_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
+- Before moving tasks or projects with manual SQL, run `SELECT pg_advisory_xact_lock(60217002)` in the same transaction to take locks in the same order as Zack.
+- Use `keyOf(db, task)` or `keyOf(db, tasks)` in `packages/core/src/task-keys.ts` under the reader's rights. Hidden or missing tasks return `undefined`. For operations use `taskRef` and `getTask` from `ops/fields.ts`. Register new nested task results in `ops/task-replies.ts`. The operation wrapper adds keys in one query and keeps them out of the stored task snapshots.
+
 ## Hidden projects
 
 PostgreSQL itself hides projects from people and agents who may not see them. A new project is hidden: only the workspace owner sees it until a group gets a level in it, or Everyone does. The answer to creating a project says who sees it. The workspace owner sets up groups in the browser: Settings, Groups, or the button "Groups" on the Projects page.
@@ -252,7 +263,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
-The weekly summary shows who worked and what is waiting. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
+The weekly summary shows who worked and what is waiting. A failed check shows the reason and the number of tries. A changed page shows `No longer needed`. Owners can choose `Try again` for a failed wiki check. This reads the current pages and sources and queues one new check. A failed pair also stays eligible for later nightly runs, subject to the usual limits. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
 
 ### Routing and access
 
@@ -269,12 +280,15 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
+| `ai.chore_retry` | Queue a failed wiki check by its `retryId` from the owner report. A newer check supersedes the button. |
 | `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
 | `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
-The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. Stopping the listener returns its lease with failure reason `stopped`. This costs an attempt only when the job is more than a day old. Removing its pick or disabling its switch returns affected wiki leases immediately without spending an attempt. If the listener disappears silently, expiry counts as an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
-The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql` and `0017_chore_scope.sql`.
+An invalid answer gets one correction within the same lease. The note identifies the field and rule without quoting the reply. Only an explanation up to 60 characters over its limit may be shortened at a sentence boundary. Page text is never cut to fit. The listener sends the same answer again if the server restarts during delivery. The optional `x-zack-chore-round` header distinguishes redelivery of the first answer from the correction. Older listeners keep the original two-answer protocol. Older servers ignore the header and reject `stopped`, leaving the lease to expire.
+
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql`, `0017_chore_scope.sql` and `0022_chore_result.sql`.
 
 ## Nightly wiki check
 
@@ -359,11 +373,19 @@ In Agents, open the menu on an agent's card and choose Rename. Change the displa
 
 New agent handles end in their person's handle. The editable part follows the display name until you type your own. Clear it to follow the name again. If a suggestion is taken, the number goes before the ending, as in `home-helper-2-anna`. Older agents keep their handles until renamed.
 
-Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. The old personal handle becomes available again.
+Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. New personal renames reserve the previous handle until you release it. Earlier personal renames have no reservation.
 
-Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Renaming alone leaves the words in place. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
 
-The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+Choose `Replace and drop` on your agent's card or in Settings under your own profile. The workspace owner can do this for any agent. Each old handle becomes available when no matching mention remains. The count includes texts you cannot edit, without identifying them. Try again once a writer has finished or access has changed.
+
+- The signed-in apps read counts with `actor.mentions_preview`. The write `actor.mentions` scans again under the write lock. The list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
+- Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
+- The workspace owner can replace mentions in anyone's ordinary comments. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
+- Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
+- Migration `0019_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
+
+The table `ours_agent_alias` records the old handle, actor ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
 
 Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 
@@ -416,6 +438,14 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
 
+### Progress and Stop on the Telegram line
+
+The bot asks for `events=1` on its stream. A listener with a workspace asks for both `events=1` and `files=1`, even with file storage off. Each side checks `ready` for `events: 1`. Set `ZACK_LINE_EVENTS=off` to disable this on the next connection.
+
+`packages/core/src/line-events.ts` checks each run against the last direct message of its turn. The server keeps the latest list from `POST agent/event` only while that listener is connected. A returning bot gets the list after `ready`. Steps may be lost. Stop goes through `POST event` to the connected listener and is never queued for a reconnect.
+
+The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
+
 ### Photos and files on the Telegram line
 
 A member can send up to 10 photos or documents of 20 MiB each. An album reaches the program in one turn with each caption beside its file. An agent can return one file of up to 50 MiB and a separate text answer. A reply to the file goes to the agent that sent it.
@@ -464,9 +494,14 @@ zack line install --agent claude    # the same as a user service (systemd)
 - With `--agent claude`, the listener also asks `/api/v1/chores/next` for background work, even if the person has no Telegram connected. Use `--no-chores` to turn it off here. For a service, include the flag at install time. An older Zack that answers 404 is asked again in an hour.
 - Chat goes first. One chore at a time runs in a separate Claude Code process, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
 - Each attempt gets an empty temporary folder, up to two turns and no saved conversation. Claude Code uses `StructuredOutput` to return the answer. The listener stops if startup lists any other tool, an MCP server, a skill or a plugin whose source does not end in `@builtin`. Only the answer schema goes in an argument. Instructions, data and any correction arrive on standard input. The listener keeps none of them in its state or log. Managed settings still apply.
-- Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. If the listener stops, Zack can give the chore out again when the lease ends.
+- Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. A listener that shuts down returns the chore immediately. If it disappears without reporting the stop, Zack can give the chore out again when the lease ends.
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
-- `/stop` ends the running answer and drops every message that waited before it, except `/new`.
+- Each thread has its own conversation for each built-in program. The previous conversation stays outside threads. All threads share the work folder. Each turn gets its own folder for transfers. Other threads can see those folders and overwrite changes to shared files, so read a file again before editing and leave other turn folders alone.
+- `--parallel=3` runs up to three threads at once by default. Choose 1 to 8. The oldest waiting thread goes first. Each message that waits for a free place gets one notice. Answers stay in order within a thread. Up to two files can upload at once while other threads send text.
+- `/new` resets this thread. `/stop` ends its running answer and drops its waiting messages except `/new`. The Stop button ends just the named run.
+- The Linux service stops the whole control group. If you run the listener by hand, stop it normally. Killing it with `SIGKILL` can leave programs running.
+- The built-in listener asks for `threads=1` with files and events and reports `caps: ["threads"]`. A wait notice has ref `<message id>.waiting`. The server marks it `waiting: true` for the bot so it can keep tracking the run.
+- Before downgrading the listener or turning off events, finish the threads. Older versions read the main session, queue and unsent answers, then discard the extra fields for threads and other programs. Keep the updated server in place so it skips topic messages on replay to older listeners. Confirming a later message in the main chat can pass those skipped messages for good.
 - Telegram and the bot cut a long text. After a message of more than 2,000 characters the listener waits until nothing has come for a second, and makes one question of all that reached Zack within 2 seconds of each other.
 - A connection that was good is made anew at once, then with pauses of up to 12 seconds. For its first 25 seconds the server calls no agent offline that has not been back yet (`returnMs` in `packages/core/src/line.ts`). Change both together.
 - An answer that does not come from Zack itself (a proxy's 404 during an update) counts as a lost connection. Only Zack's own words end the listener.
@@ -479,6 +514,8 @@ zack line install --agent claude    # the same as a user service (systemd)
 - Codex keeps a shell, and we cannot check its limits from outside. We tell it to give that shell no API keys. It needs `--allow-broader-permissions`.
 - Claude Code connects Zack before its first turn and opens a subscription (`subscriptions/listen`), whose answer is a stream that does not end. `zack mcp --code` passes each message on as it comes (`code-bridge.ts`, the author's file, tested in `code-bridge.test.ts`). When it held them back until the end, every start waited 27 seconds. If answers get slow, look at the time until the `init` event first: it is about 0.2 seconds.
 - `lineInstruction` in `line-text.ts` holds one ready lookup, the person's open tasks. It saves the agent most of its searches, and keeps it from `mine: true`, which lists the agent's own tasks. It also says when the list is cut at 100, and names the projects of an agent limited to some, so that it answers "none that I can see". After a merge, check that it still runs in `execute`; a test checks only the names of its operations. Claude Code keeps the instruction a conversation began with, so a changed one counts after `/new`.
+- With events and a workspace, the listener asks for normal Markdown. Start a new conversation with `/new` to pick up the instruction.
+- Only program text carries `format: "md"` to bots with `events=1`. Notices and file captions stay plain. Long replies reopen code fences and keep table rows together.
 - The service takes over the proxy variables you have at `zack line install`, but none that holds a password: the install names it and says where to set it. As everywhere in the CLI, Node uses them only with `NODE_USE_ENV_PROXY=1`, which is taken over too.
 - When you merge a release, check that `sseFrames` in `relay-command.ts`, `bridgeCommand` in `connect-harnesses.ts`, `linuxServiceEnv` in `runner-service.ts` and the passing on in `code-bridge.ts` are still there.
 

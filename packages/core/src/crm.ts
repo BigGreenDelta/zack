@@ -44,6 +44,7 @@ import {
 import { callOp } from "./ops/index.ts";
 import { currentWriter } from "./ops/people.ts";
 import { scrubSecrets } from "./relay.ts";
+import { taskLabels, taskName } from "./task-keys.ts";
 import { fieldLimits } from "./text-limits.ts";
 
 const clean = (max: number) =>
@@ -264,15 +265,29 @@ export async function listCrmContacts(
     "contact",
     rows.map((r) => r.id),
   );
+  const taskKey = await taskLabels(
+    ctx.db,
+    rows.map((row) => row.nextStepTask),
+  );
   return {
-    contacts: rows.map((row) => ({ ...row, ...marks.get(row.id) })),
+    contacts: rows.map((row) => ({
+      ...row,
+      ...marks.get(row.id),
+      ...(row.nextStepTask && { nextStepKey: taskKey(row.nextStepTask) }),
+    })),
     pipeline,
   };
 }
 
 async function one(db: Db, id: string) {
   const [row] = await contacts(db, eq(contact.id, recordId.parse(id)));
-  return found(row, "Contact");
+  const contactRow = found(row, "Contact");
+  return {
+    ...contactRow,
+    ...(contactRow.nextStepTask && {
+      nextStepKey: await taskName(db, { num: contactRow.nextStepTask }),
+    }),
+  };
 }
 
 async function visibleMeetings(ctx: OpContext, projectId: string) {
@@ -343,7 +358,18 @@ export async function getCrmContact(ctx: OpContext, id: string) {
     recentMeetings(ctx.db, visible),
   ]);
   const marks = await noteMarks(ctx, "contact", [id]);
-  return { contact: { ...row, ...marks.get(id) }, interactions, meetings };
+  const key = await taskLabels(
+    ctx.db,
+    interactions.map((e) => e.taskNum),
+  );
+  return {
+    contact: { ...row, ...marks.get(id) },
+    interactions: interactions.map((e) => ({
+      ...e,
+      ...(e.taskNum && { taskKey: key(e.taskNum) }),
+    })),
+    meetings,
+  };
 }
 
 /**
@@ -377,11 +403,13 @@ async function setNextStep(
     reworded &&
     tx.actor.kind === "agent" &&
     !(title && open.status === "draft" && open.creatorId === tx.actor.id)
-  )
+  ) {
+    const ref = await taskName(db, open);
     forbidden(
-      `Only a person can replace this contact's next step, Z-${open.num}. Nothing was saved.`,
-      `Leave the next step out, or suggest new words with task.update on Z-${open.num}. Once Z-${open.num} is done you can set the next one.`,
+      `Only a person can replace this contact's next step, ${ref}. Nothing was saved.`,
+      `Leave the next step out, or suggest new words with task.update on ${ref}. Once ${ref} is done you can set the next one.`,
     );
+  }
   let next: { id: string; num: number; title: string } | undefined;
   if (open && title && !(replace && reworded && tx.actor.kind === "human")) {
     next = open;
@@ -606,6 +634,9 @@ export async function logCrmInteraction(
       .update(contact)
       .set({ updatedAt: now, stage: advance ? "meeting" : undefined })
       .where(eq(contact.id, contactId));
-    return { interaction: entry, ...(task && { task }) };
+    return {
+      interaction: entry,
+      ...(task && { task: { ...task, key: await taskName(tx.db, task) } }),
+    };
   });
 }

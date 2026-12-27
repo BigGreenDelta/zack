@@ -262,6 +262,7 @@ export function verifyEntry(
   entry: AuthorizedWrite,
   context: {
     request: string;
+    tasks?: ReadonlyMap<string, { num: number }>;
     requester: PersonFacts;
     refs: Refs;
     /** This Zack instance's public URL: only its task links name a task. */
@@ -282,11 +283,20 @@ export function verifyEntry(
       return null;
   }
   const numbers = taskNumbers(written, context.appUrl);
+  // Only keys actually written outside links and resolved for this requester.
+  const stable = (ref: string | number | null) => {
+    if (typeof ref !== "string") return ref;
+    const num = context.tasks?.get(ref.toUpperCase())?.num;
+    if (num) numbers.add(num);
+    return num;
+  };
+  const task = stable(entry.task);
+  const to = stable(entry.to);
   if (entry.op === "task.create") {
     if (entry.task !== null) return null;
-  } else if (entry.task === null || !numbers.has(entry.task)) return null;
+  } else if (!task || !numbers.has(task)) return null;
   const input: Record<string, unknown> =
-    entry.op === "task.create" ? {} : { id: entry.task };
+    entry.op === "task.create" ? {} : { id: task };
   for (const field of ["title", "body", "text", "reason", "note"] as const) {
     if (entry[field] === null) continue;
     const value = span(written, entry[field]);
@@ -313,8 +323,8 @@ export function verifyEntry(
   ] as const)
     if (entry[field] !== null) input[field] = entry[field];
   if (entry.to !== null) {
-    if (!numbers.has(entry.to) || entry.to === entry.task) return null;
-    input.to = entry.to;
+    if (!to || !numbers.has(to) || to === task) return null;
+    input.to = to;
   }
   if (entry.op === "task.update" && Object.keys(input).length < 2) return null;
   if (entry.op === "task.status") {

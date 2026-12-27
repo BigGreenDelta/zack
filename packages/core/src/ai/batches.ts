@@ -14,7 +14,7 @@ const overlap = 1_500;
  */
 export function normalizeEvidence(text: string) {
   return text
-    .replace(/‹(\s*\/?\s*data\b)/giu, "<$1")
+    .replace(/‹(\s*(?:\/\s*)?data\b)/giu, "<$1")
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();

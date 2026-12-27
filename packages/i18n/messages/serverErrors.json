@@ -4,8 +4,8 @@
     "de": "Kürze das Kürzel der Person, damit Platz für den Agentennamen bleibt."
   },
   "serverErrors.reservedHandle": {
-    "en": "This handle belonged to an agent and remains reserved for its owner.",
-    "de": "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert."
+    "en": "This handle remains reserved for its former owner.",
+    "de": "Dieses Kürzel bleibt für seinen bisherigen Besitzer reserviert."
   },
   "serverErrors.aiBudget": {
     "en": "The AI budget for this month is used up. The owner can raise it on the Agents page.",

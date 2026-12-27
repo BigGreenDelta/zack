@@ -73,8 +73,13 @@ function summarize(results: string[]) {
         ? data
             .slice(0, 7)
             .map(
-              (task: { num: number; title: string; assignee?: string }) =>
-                `- Z-${task.num} ${task.title}${task.assignee ? ` (@${task.assignee})` : ""}`,
+              (task: {
+                num: number;
+                key?: string;
+                title: string;
+                assignee?: string;
+              }) =>
+                `- ${task.key ?? `Z-${task.num}`} ${task.title}${task.assignee ? ` (@${task.assignee})` : ""}`,
             )
             .join("\n")
         : "Nichts offen."; // i18n-ignore
@@ -86,6 +91,8 @@ function summarize(results: string[]) {
   return first.slice(0, 200) || "Fertig.";
 }
 
+const replayRef = (ref: string) =>
+  /^z-/i.test(ref) ? Number(ref.slice(2)) : ref;
 export function replayModel(): AgentModel {
   return {
     async respond(request) {
@@ -100,22 +107,24 @@ export function replayModel(): AgentModel {
           title: match[2].trim(),
           assignee: match[1].toLowerCase(),
         });
-      match = /setz(?:e)? z-(\d+) auf erledigt/i.exec(text);
+      match = /setz(?:e)? \b((?:z|[a-z][a-z0-9]{1,9})-\d+) auf erledigt/i.exec(
+        text,
+      );
       if (match)
         return use("zack_task", {
           action: "status",
-          id: Number(match[1]),
+          id: replayRef(match[1]),
           status: "done",
           note: "Laut Slack erledigt.", // i18n-ignore
         });
       match =
-        /(?:wirf|papierkorb|lösch\w*).*z-(\d+)|z-(\d+).*(?:weg|papierkorb)/i.exec(
+        /(?:wirf|papierkorb|lösch\w*).*\b((?:z|[a-z][a-z0-9]{1,9})-\d+)|\b((?:z|[a-z][a-z0-9]{1,9})-\d+).*(?:weg|papierkorb)/i.exec(
           text,
         );
       if (match)
         return use("zack_task", {
           action: "status",
-          id: Number(match[1] ?? match[2]),
+          id: replayRef(match[1] ?? match[2]),
           status: "trash",
         });
       if (/aufgaben|entwürfe/i.test(text) && attachments.length)
@@ -163,25 +172,27 @@ export function replayAuthorizer(): Authorizer {
             }),
           ],
         };
-      match = /setz(?:e)? z-(\d+) auf erledigt/i.exec(text);
+      match = /setz(?:e)? \b((?:z|[a-z][a-z0-9]{1,9})-\d+) auf erledigt/i.exec(
+        text,
+      );
       if (match)
         return {
           writes: [
             authorizedWrite("task.status", {
-              task: Number(match[1]),
+              task: replayRef(match[1]),
               status: "done",
             }),
           ],
         };
       match =
-        /(?:wirf|papierkorb|lösch\w*).*z-(\d+)|z-(\d+).*(?:weg|papierkorb)/i.exec(
+        /(?:wirf|papierkorb|lösch\w*).*\b((?:z|[a-z][a-z0-9]{1,9})-\d+)|\b((?:z|[a-z][a-z0-9]{1,9})-\d+).*(?:weg|papierkorb)/i.exec(
           text,
         );
       if (match)
         return {
           writes: [
             authorizedWrite("task.status", {
-              task: Number(match[1] ?? match[2]),
+              task: replayRef(match[1] ?? match[2]),
               status: "trash",
             }),
           ],

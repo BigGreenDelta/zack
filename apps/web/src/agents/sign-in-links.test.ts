@@ -24,12 +24,19 @@ it.each(["en", "de"] as const)(
     const row = { agent: "fern-may", agentName: "Fern", verifiedHost: null };
     const settings = signInSettings(
       [
-        { ...row, id: "one", client: "Codex on maple" },
+        {
+          ...row,
+          id: "one",
+          client: "Codex on maple",
+          signInName: "Evening shift",
+        },
         { ...row, id: "two", client: "Codex on birch" },
       ],
       language,
       translator(language),
     );
+    expect(findSettings(settings, "evening")[0].title).toBe("Evening shift");
+    expect(findSettings(settings, "maple")).toHaveLength(0);
     expect(findSettings(settings, "fern-may")).toHaveLength(2);
     expect(findSettings(settings, "birch")[0]).toMatchObject({
       section: "agents",

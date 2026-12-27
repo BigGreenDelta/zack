@@ -1,0 +1,127 @@
+import type { Step } from "./line-steps.ts";
+
+type Run = { id: string; startedAt: string };
+
+type Options = {
+  instance: string;
+  program: "claude" | "codex";
+  runs: () => Run[];
+  post: (body: object, signal: AbortSignal) => Promise<void>;
+  backoff: (failures: number) => number;
+};
+
+/** One stream. Only a snapshot goes on the wire, never a queue of changes. */
+export function lineEvents({
+  instance,
+  program,
+  runs,
+  post,
+  backoff,
+}: Options) {
+  const stream = new AbortController();
+  const { signal } = stream;
+  let seq = 0;
+  let failures = 0;
+  let busy = false;
+  let pending = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  let announced: Run[] = [];
+  const batches = new Map<string, Step[]>();
+  let sendingSteps = false;
+  let nextSteps = 0;
+  let stepTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function scheduleSteps() {
+    if (sendingSteps || signal.aborted || stepTimer) return;
+    if (!announced.some(({ id }) => batches.has(id))) return;
+    stepTimer = setTimeout(sendSteps, Math.max(0, nextSteps - Date.now()));
+  }
+
+  async function sendSteps() {
+    stepTimer = undefined;
+    if (signal.aborted) return;
+    // Oldest batch first. New steps for this run go to the back.
+    const run = Array.from(batches.keys()).find((key) =>
+      announced.some(({ id }) => id === key),
+    );
+    if (!run) return;
+    const steps = batches.get(run);
+    batches.delete(run);
+    sendingSteps = true;
+    nextSteps = Date.now() + 1000;
+    await post({ kind: "steps", instance, run, steps }, signal).catch(
+      () => undefined,
+    );
+    sendingSteps = false;
+    scheduleSteps();
+  }
+
+  async function send() {
+    timer = undefined;
+    if (signal.aborted) return;
+    if (busy) {
+      pending = true;
+      return;
+    }
+    busy = true;
+    clearTimeout(heartbeat);
+    const snapshot = runs();
+    if (snapshot.length) heartbeat = setTimeout(now, 15_000);
+    try {
+      await post(
+        {
+          kind: "state",
+          instance,
+          seq: ++seq,
+          program,
+          caps: ["threads"],
+          runs: snapshot,
+        },
+        signal,
+      );
+      failures = 0;
+      announced = snapshot;
+      scheduleSteps();
+    } catch {
+      failures += 1;
+    }
+    busy = false;
+    if (signal.aborted) return;
+    if (failures) {
+      clearTimeout(timer);
+      timer = setTimeout(send, backoff(failures));
+    } else if (pending) now();
+    pending = false;
+  }
+
+  function now() {
+    if (failures || signal.aborted) return;
+    clearTimeout(timer);
+    void send();
+  }
+
+  return {
+    now,
+    step(run: string, step: Step) {
+      if (signal.aborted) return;
+      const steps = batches.get(run) ?? [];
+      steps.push(step);
+      if (steps.length > 8) steps.shift();
+      batches.set(run, steps);
+      scheduleSteps();
+    },
+    changed() {
+      const active = runs();
+      for (const run of batches.keys())
+        if (!active.some(({ id }) => id === run)) batches.delete(run);
+      if (!signal.aborted) timer ??= setTimeout(send, 250);
+    },
+    close() {
+      stream.abort();
+      clearTimeout(timer);
+      clearTimeout(heartbeat);
+      clearTimeout(stepTimer);
+    },
+  };
+}

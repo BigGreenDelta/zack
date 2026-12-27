@@ -5,6 +5,7 @@ import { StoredText } from "../markdown/StoredText";
 import { useClassic } from "../settings/view";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { type Actor, timeAgo } from "../tasks/model";
+import { taskAddress } from "../tasks/task-link";
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconArrowRight, IconInbox } from "../ui/icons";
@@ -522,7 +523,7 @@ function Sub({
               {" · "}
             </span>
           )}
-          {card.open && /^Z-\d+$/.test(fact) ? (
+          {card.open && taskAddress(fact) ? (
             <button
               type="button"
               tabIndex={active ? 0 : -1}

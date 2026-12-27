@@ -122,29 +122,25 @@ export async function sourceOwner(db: Db, id: string) {
   return row;
 }
 
-async function personalAccess(
+async function personalProblem(
   db: Db,
   id: string,
   subject: Personal,
   data: string,
   answering: boolean,
-) {
+): Promise<"changed" | "access" | null> {
   const owner = await sourceOwner(db, subject.source);
-  if (
-    !owner ||
-    owner.person !== subject.person ||
-    owner.attempt !== subject.attempt
-  )
-    return false;
-  if (owner.meeting && !(await isAreaOn(db, "meetings"))) return false;
+  if (!owner || owner.person !== subject.person) return "access";
+  if (owner.attempt !== subject.attempt) return "changed";
+  if (owner.meeting && !(await isAreaOn(db, "meetings"))) return "changed";
   if (owner.project && !(await mayEdit(db, id, "project", owner.project)))
-    return false;
+    return "access";
   if (
     !owner.project &&
     process.env.ZACK_ACL !== "off" &&
     resultRows(await db.execute(sql`select 1 where acl.own_set(${id})`)).length
   )
-    return false;
+    return "access";
   const input: Input = JSON.parse(data);
   const tasks = [
     ...input.recentDoneTasks,
@@ -162,16 +158,15 @@ async function personalAccess(
           projects.map((p) => p.slug),
         ),
       );
-    if (
-      !projects.every((p) =>
-        visible.some(
-          (v) =>
-            v.slug === p.slug &&
-            (answering || (v.name === p.name && v.statusText === p.statusText)),
-        ),
+    for (const p of projects) {
+      const current = visible.find((v) => v.slug === p.slug);
+      if (!current) return "access";
+      if (
+        !answering &&
+        (current.name !== p.name || current.statusText !== p.statusText)
       )
-    )
-      return false;
+        return "changed";
+    }
     // Each catalog project is a possible destination for a generated draft.
     if (
       process.env.ZACK_ACL !== "off" &&
@@ -184,7 +179,7 @@ async function personalAccess(
       )}) limit 1`),
       ).length
     )
-      return false;
+      return "access";
   }
   if (tasks.length) {
     const visible = await db
@@ -197,60 +192,63 @@ async function personalAccess(
         ),
       );
     const titles = new Map(visible.map((t) => [t.num, t.title]));
-    if (
-      !tasks.every((t) =>
-        answering ? titles.has(t.num) : titles.get(t.num) === t.title,
-      )
-    )
-      return false;
+    for (const task of tasks) {
+      if (!titles.has(task.num)) return "access";
+      if (!answering && titles.get(task.num) !== task.title) return "changed";
+    }
   }
   const [source] = await db
     .select()
     .from(s.source)
     .where(eq(s.source.id, subject.source));
+  if (!source) return "access";
   if (
-    !source?.text.includes(input.sourceText) ||
+    !source.text.includes(input.sourceText) ||
     source.title !== input.sourceTitle
   )
-    return false;
+    return "changed";
   if (source.kind === "voice") {
     const [task] = await db
       .select()
       .from(s.task)
       .where(eq(s.task.sourceId, source.id));
-    if (!task || !(await mayEdit(db, id, "task", task.id))) return false;
+    if (!task || !(await mayEdit(db, id, "task", task.id))) return "access";
   }
-  return true;
+  return null;
 }
 
-export async function readable(
+async function readProblem(
   db: Db,
   row: Chore,
   id: string,
   answering = false,
-) {
+): Promise<"changed" | "access" | null> {
   const { subject, request } = row;
-  if (!request) return false;
+  if (!request) return "changed";
   return readFor(db, id, async (tx) => {
     if (subject.kind === "personal")
-      return personalAccess(tx, id, subject, request.data, answering);
-    if (!(await isAreaOn(tx, "wiki"))) return false;
+      return personalProblem(tx, id, subject, request.data, answering);
+    if (!(await isAreaOn(tx, "wiki"))) return "changed";
     const projects = await wikiProjects(tx, subject, request.data, id);
-    return projects !== null && projects.join() === row.projects.join();
+    return projects !== null && projects.join() === row.projects.join()
+      ? null
+      : "access";
   });
+}
+
+type Choice = { holder?: string; free?: boolean; paused?: boolean };
+
+export async function choose(db: Db, row: Chore, now: Date, options?: Choice) {
+  return (await selectAgent(db, row, now, options)).id;
 }
 
 /** Candidates are ordered by the nearest ancestor, then the owner's order.
  * Rechecking an answer ignores presence and other listeners' priority. */
-export async function choose(
+export async function selectAgent(
   db: Db,
   row: Chore,
   now: Date,
-  {
-    holder,
-    free,
-    paused,
-  }: { holder?: string; free?: boolean; paused?: boolean } = {},
+  { holder, free, paused }: Choice = {},
 ) {
   const personal = row.subject.kind === "personal";
   const scope = row.projects.length === 1 ? row.projects[0] : null;
@@ -271,9 +269,13 @@ export async function choose(
     ${personal ? sql`c.seen_at desc` : sql`path.depth nulls last,pick.position`},a.id
   `),
   );
-  for (const id of new Set(candidates.map((c) => c.id)))
-    if (await readable(db, row, id, !!holder)) return id;
-  return null;
+  let reason: "timeout" | "changed" | "access" = holder ? "access" : "timeout";
+  for (const id of new Set(candidates.map((c) => c.id))) {
+    const problem = await readProblem(db, row, id, !!holder);
+    if (!problem) return { id, reason: null };
+    if (reason !== "changed") reason = problem;
+  }
+  return { id: null, reason };
 }
 
 export async function seen(

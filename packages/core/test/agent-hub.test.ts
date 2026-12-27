@@ -3233,3 +3233,36 @@ it("asks a person on a hub hand-over only while they can still decide it", async
     }),
   ).rejects.toThrow();
 });
+
+it("renders a queued mention with the reader's current key and leaves quoted text alone", async () => {
+  await online(laptop);
+  await call(ctx(toni), "project.create", {
+    slug: "orchard",
+    name: "Orchard",
+    prefix: "TREE",
+  });
+  const task = await call(ctx(toni), "task.create", {
+    title: "Plant trees",
+    project: "orchard",
+  });
+  const since = await cursorOf(laptop);
+  const text = `@claude-toni check blocking Z-${task.num} in this quote`;
+  await call(ctx(toni), "comment.add", { id: task.num, text });
+  await call(ctx(toni), "project.update", { slug: "orchard", prefix: "LEAF" });
+  const stored = (await signalsFor(laptop, since)).find(
+    (s) => s.kind === "mention",
+  );
+  expect(stored?.message).toContain(`on Z-${task.num}:`);
+  const { events } = await call(ctx(laptop), "request.wait", {
+    since,
+    seconds: 0,
+  });
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      cursor: stored?.cursor,
+      task: task.num,
+      taskKey: "LEAF-1",
+      message: `@toni mentioned you on LEAF-1: ${text} · read comment.list LEAF-1`,
+    }),
+  );
+});

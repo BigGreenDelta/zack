@@ -18,6 +18,7 @@ import {
   existingProject,
   useProjectActions,
 } from "./data";
+import { usePrefixSetting } from "./PrefixSetting";
 
 /**
  * What to do when the name is already a project: restore it from the
@@ -106,6 +107,7 @@ export function CreateProject({
   const archived = useQuery(archivedProjectsQuery);
   const client = useQueryClient();
   const [name, setName] = useState("");
+  const prefix = usePrefixSetting(name, parent, undefined, open);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Project | null>(null);
@@ -135,6 +137,7 @@ export function CreateProject({
   const submit = () => {
     const value = name.trim();
     if (!value) return close();
+    if (prefix.blocked || pending) return;
     setError(null);
     const place = parent?.id ?? null;
     const known = existingProject(
@@ -148,7 +151,7 @@ export function CreateProject({
     // the name, the message and the way forward.
     setPending(true);
     const current = ticket();
-    actions.create({ name: value, tier, parent }).then(
+    actions.create({ name: value, tier, parent, ...prefix.patch }).then(
       (project) => {
         // The project exists either way; only a form still on screen is
         // closed, and only then does the page follow it.
@@ -251,6 +254,22 @@ export function CreateProject({
         )}
         <Kbd keys={["Enter"]} className="pointer-coarse:hidden" />
       </div>
+      <fieldset
+        disabled={pending}
+        className="mt-2 px-1"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") close();
+          if (
+            event.key === "Enter" &&
+            event.target instanceof HTMLInputElement
+          ) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      >
+        {prefix.control}
+      </fieldset>
       {/* Pointer and touch need buttons too, not only Enter and Esc. */}
       <div className="mt-1.5 flex items-center justify-end gap-1.5">
         {onTierChange && !error && !existing && (
@@ -269,7 +288,7 @@ export function CreateProject({
         </Button>
         <Button
           size="sm"
-          disabled={pending || !name.trim()}
+          disabled={pending || !name.trim() || prefix.blocked}
           onPointerDown={(event) => event.preventDefault()}
           onClick={submit}
         >

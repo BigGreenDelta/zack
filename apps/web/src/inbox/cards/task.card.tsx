@@ -284,7 +284,14 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ? lead.options
         : null;
     const patch = lead.patch as { title?: string } | null;
-    const task = num == null ? undefined : { num, title };
+    const task =
+      num == null
+        ? undefined
+        : {
+            num,
+            title,
+            key: isIdea ? ideaId(num) : (lead.taskKey ?? taskId(num)),
+          };
 
     const clears = (kinds: InboxKind[], action: string): ClearStep[] =>
       group
@@ -757,13 +764,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
     ]
       .filter(Boolean)
       .join("\n");
-    const ref = proposal
-      ? t("webInbox.aces")
-      : num == null
-        ? undefined
-        : isIdea
-          ? ideaId(num)
-          : taskId(num);
+    const ref = proposal ? t("webInbox.aces") : task?.key;
     const who = sender?.kind === "human" ? sender.name : (handle ?? "");
     const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
     const returned = kind === "assigned" && !!lead.commentId;

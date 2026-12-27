@@ -1,4 +1,8 @@
 {
+  "webHistory.signInRenamed": {
+    "en": "renamed a sign-in to “{name}”",
+    "de": "hat eine Anmeldung in „{name}“ umbenannt"
+  },
   "webHistory.beforePrefix": {
     "en": "Before:",
     "de": "Vorher:"

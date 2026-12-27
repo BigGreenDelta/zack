@@ -17,6 +17,7 @@ import {
 } from "../db/schema-ours.ts";
 import { conflict, forbidden, OpError, validation } from "../errors.ts";
 import { taskFieldLimits } from "../task-field-limits.ts";
+import { taskNames } from "../task-keys.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -656,7 +657,7 @@ const update = defineOp({
     const losing = used.filter(({ value }) => moves.get(value.value) === null);
     if (losing.length && !input.clearRemoved)
       conflict(
-        `${losing.length} tasks use a choice this removes (${list(removed)}): ${list(losing.slice(0, 5).map(({ num }) => `Z-${num}`))}${losing.length > 5 ? " and more" : ""}.`,
+        `${losing.length} tasks use a choice this removes (${list(removed)}): ${list(await taskNames(ctx.db, losing.slice(0, 5)))}${losing.length > 5 ? " and more" : ""}.`,
         "Rename the choice with renameChoices, or send clearRemoved: true to clear it on these tasks.",
       );
     await touchProject(ctx, project);

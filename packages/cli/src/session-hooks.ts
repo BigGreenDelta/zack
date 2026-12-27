@@ -382,10 +382,11 @@ ESCAPED=$(
         brief = brief "\\nTasks (" t_n "):"
         lim = (t_n < 5 ? t_n : 5)
         for (i = 1; i <= lim; i++) {
-          num = extract_num(t_items[i], "num")
+          num = extract_str(t_items[i], "key")
+          if (num == "") num = "Z-" extract_num(t_items[i], "num")
           st = extract_str(t_items[i], "status")
           ti = trim_utf8(extract_str(t_items[i], "title"), 60)
-          brief = brief "\\n- Z-" num " [" st "] " ti
+          brief = brief "\\n- " num " [" st "] " ti
         }
         if (t_n > lim) brief = brief "\\n- (+" (t_n - lim) " more)"
       }

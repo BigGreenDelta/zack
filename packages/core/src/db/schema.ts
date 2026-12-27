@@ -951,6 +951,7 @@ export type PriorKeyRelease = {
   id: string;
   handle: string;
   machine: string | null;
+  named?: boolean;
   installation?: boolean;
   until: string;
   names: string[];
@@ -964,6 +965,7 @@ export type KeyReviewCard = {
   reason: string;
   minutes: number;
   machine: string | null;
+  named?: boolean;
   installation?: boolean;
   task: number | null;
   /** The parts this reviewer decides, one per bundle. */

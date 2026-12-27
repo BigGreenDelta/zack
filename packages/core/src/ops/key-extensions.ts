@@ -22,6 +22,7 @@ import {
   assertRequestTaskVisible,
 } from "./request-access.ts";
 import { effectiveActionMode } from "./request-policy.ts";
+import { labelFor } from "./sign-in-name.ts";
 
 type Lease = typeof keyLease.$inferSelect;
 type Actor = typeof actor.$inferSelect;
@@ -127,6 +128,7 @@ export async function priorRelease(
       if (!intent.connectionId) differences.push("machine");
       return {
         id: lease.id,
+        connectionId: lease.connectionId,
         handle,
         machine: lease.machine,
         installation: !!lease.connectionId,
@@ -135,7 +137,14 @@ export async function priorRelease(
         differences,
       };
     });
-  return prior.find((p) => !p.differences.length) ?? prior[0];
+  const selected = prior.find((p) => !p.differences.length) ?? prior[0];
+  if (!selected) return;
+  const { connectionId, ...release } = selected;
+  const label = await labelFor(ctx.db, connectionId ?? undefined);
+  return {
+    ...release,
+    ...(label ? { machine: label, named: true } : {}),
+  };
 }
 
 /** The registered client label describes the connection; capabilities are editable. */
@@ -329,11 +338,13 @@ export const extend = defineOp({
         revision: lease.revision,
       }));
     if (!existing) await recordExtension(ctx, row);
+    const label = await labelFor(ctx.db, connection);
     return {
       id: row.id,
       originId: id,
       agent,
-      machine,
+      machine: label ?? machine,
+      ...(label ? { named: true } : {}),
       collection: collectionOf(bundle),
       names: row.selected,
       expiresAt: row.expiresAt,

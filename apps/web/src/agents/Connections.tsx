@@ -8,15 +8,18 @@ import {
   suggestedCapabilities,
 } from "@zack/core/access";
 import { connectionName, connectionProgram } from "@zack/core/connection-name";
+import { fieldLimits } from "@zack/core/text-limits";
 import { translator } from "@zack/i18n";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import { Input } from "../ui/Input";
 import { IconChevron } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { signInHash } from "./sign-in-links";
@@ -27,6 +30,7 @@ type Connection = {
   agentName: string;
   owner: string;
   client: string | null;
+  signInName?: string | null;
   verifiedHost: string | null;
   access: Access | null;
   createdAt: string;
@@ -128,10 +132,13 @@ function useConnectionAction() {
 export function Connections({
   rows,
   own,
+  hasSettings,
 }: {
   rows: Connection[];
   own: boolean;
+  hasSettings?: boolean;
 }) {
+  const keyFor = useTaskKeyLookup();
   const t = useT();
   const language = useLanguage();
   const format = useFormat();
@@ -158,27 +165,19 @@ export function Connections({
         <details
           key={row.id}
           id={signInHash(row.id)}
-          className="group scroll-mt-24"
+          className="group scroll-mt-24 open:well open:my-2 open:rounded-card open:px-3 open:pt-1.5"
         >
           <SignInSummary row={row} />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3 [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1.5 pb-3 [overflow-wrap:anywhere]">
             <div className="min-w-0 flex-1 basis-[220px]">
-              {row.client && (
-                <p className="text-text">
-                  {connectionName(row.client, language)}
-                </p>
-              )}
               <p className="text-meta text-text-2" suppressHydrationWarning>
                 {[
-                  row.verifiedHost,
+                  row.client &&
+                    row.client !== row.verifiedHost &&
+                    row.verifiedHost,
                   t("webAgents.connectedWhen", {
                     when: timeAgo(row.createdAt, undefined, language),
                   }),
-                  row.lastUsedAt
-                    ? t("webAgents.lastUsed", {
-                        when: timeAgo(row.lastUsedAt, undefined, language),
-                      })
-                    : t("webAgents.notUsedYet"),
                   row.expiresAt &&
                     t("webAgents.expires", {
                       date: format.dayMonth(row.expiresAt),
@@ -193,9 +192,11 @@ export function Connections({
                 <p className="text-meta text-glut">
                   {t("webAgents.connectionLost", {
                     date: format.dayMonth(row.lastUsedAt ?? row.createdAt),
-                    harness: row.client
-                      ? connectionProgram(row.client)
-                      : row.agentName,
+                    harness:
+                      row.signInName ??
+                      (row.client
+                        ? connectionProgram(row.client)
+                        : row.agentName),
                   })}
                 </p>
               )}
@@ -215,7 +216,7 @@ export function Connections({
                     })}{" "}
                     · <code>{session.session.slice(0, 12)}</code>
                   </span>
-                  {session.taskNum ? ` · Z-${session.taskNum}` : ""}
+                  {session.taskNum ? ` · ${keyFor(session.taskNum)}` : ""}
                   {session.wakes?.map((wake) => (
                     <p key={wake.id}>
                       {t("agentsConnect.wake", {
@@ -322,6 +323,11 @@ export function Connections({
           </div>
         </details>
       ))}
+      {(first || hasSettings) && (
+        <h3 className="mt-2 border-t border-line pt-3 font-medium text-text">
+          {t("webAgents.agentSettings")}
+        </h3>
+      )}
       {first && (
         <div className="flex flex-wrap gap-x-5">
           {first.owner === me.handle && (
@@ -378,10 +384,32 @@ function SignInSummary({ row }: { row: Connection }) {
   const language = useLanguage();
   const t = useT();
   const format = useFormat();
-  const name = row.client
-    ? connectionName(row.client, language)
-    : (row.verifiedHost ?? row.agentName);
-  const program = row.client ? connectionProgram(row.client) : name;
+  const name =
+    row.signInName ??
+    (row.client
+      ? connectionName(row.client, language)
+      : (row.verifiedHost ?? row.agentName));
+  const program =
+    row.signInName ?? (row.client ? connectionProgram(row.client) : name);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const client = useQueryClient();
+  const me = useMe();
+  const editable =
+    me.kind === "human" && (me.handle === row.owner || me.role === "owner");
+  const save = async () => {
+    if (saving || !draft?.trim()) return;
+    setSaving(true);
+    try {
+      await op("connection.update", { id: row.id, signInName: draft.trim() });
+      await client.invalidateQueries({ queryKey: opKey("connection.list") });
+      setDraft(null);
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  };
   const when = row.lastUsedAt
     ? timeAgo(row.lastUsedAt, undefined, language)
     : null;
@@ -403,37 +431,94 @@ function SignInSummary({ row }: { row: Connection }) {
     return short(minutes / 1440, "day");
   };
   return (
-    <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
-      <IconChevron
-        size={12}
-        aria-hidden="true"
-        className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
-      />
-      <span className="flex min-w-0 flex-1 text-text" title={name}>
-        <span className="truncate">{program}</span>
-        {program !== name && (
-          <span className="max-w-[60%] shrink-0 truncate whitespace-pre">
-            {name.slice(program.length)}
+    <>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap group-open:rounded-control max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+        <IconChevron
+          size={12}
+          aria-hidden="true"
+          className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+        />
+        {draft !== null ? (
+          <span className="flex-1">{t("webAgents.rename")}</span>
+        ) : (
+          <span
+            className="flex min-w-0 flex-1 text-text group-open:block group-open:[overflow-wrap:anywhere] group-open:[&>span]:whitespace-normal"
+            title={name}
+          >
+            <span className="truncate">{program}</span>
+            {program !== name && (
+              <span className="max-w-[60%] shrink-0 truncate whitespace-pre">
+                {name.slice(program.length)}
+              </span>
+            )}
           </span>
         )}
-      </span>
-      {row.lostAt ? (
-        <span className="font-medium text-glut-ink">{t("webAgents.lost")}</span>
-      ) : row.expiresAt ? (
-        <span className="text-bernstein">
-          {t("webAgents.expires", { date: format.dayMonth(row.expiresAt) })}
+        {row.lostAt ? (
+          <span className="font-medium text-glut-ink">
+            {t("webAgents.lost")}
+          </span>
+        ) : row.expiresAt ? (
+          <span className="text-bernstein">
+            {t("webAgents.expires", { date: format.dayMonth(row.expiresAt) })}
+          </span>
+        ) : null}
+        <span className="max-sm:hidden" suppressHydrationWarning>
+          {last}
         </span>
-      ) : null}
-      <span className="max-sm:hidden" suppressHydrationWarning>
-        {last}
-      </span>
-      <span className="sm:hidden" title={last} suppressHydrationWarning>
-        {compact()}
-      </span>
-      <span className="rounded-full bg-fill-1 px-2 py-0.5 text-text">
-        {row.access ? t(shortAccess[row.access]) : t("webAgents.noAccess")}
-      </span>
-    </summary>
+        <span className="sm:hidden" title={last} suppressHydrationWarning>
+          {compact()}
+        </span>
+        <span className="rounded-full bg-fill-1 px-2 py-0.5 text-text">
+          {row.access ? t(shortAccess[row.access]) : t("webAgents.noAccess")}
+        </span>
+      </summary>
+      {editable &&
+        (draft === null ? (
+          <Button size="sm" variant="ghost" onClick={() => setDraft(name)}>
+            {t("webAgents.rename")}
+          </Button>
+        ) : (
+          <form
+            className="flex flex-wrap items-center justify-end gap-2 py-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <Input
+              autoFocus
+              className="min-w-0 flex-1 basis-48"
+              aria-label={t("webAgents.name")}
+              value={draft}
+              maxLength={fieldLimits.displayName}
+              disabled={saving}
+              onChange={(event) => setDraft(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setDraft(null);
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => setDraft(null)}
+            >
+              {t("webAgents.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              type="submit"
+              disabled={saving || !draft.trim() || draft.trim() === name}
+            >
+              {t("webAgents.save")}
+            </Button>
+          </form>
+        ))}
+    </>
   );
 }
 

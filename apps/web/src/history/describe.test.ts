@@ -348,6 +348,21 @@ it("marks an automatic hostname release as unverified in history", () => {
       "en",
     ).detail,
   ).toContain("fern-box (agent-reported, unverified)");
+  const named = {
+    ...keys,
+    machine: "Codex on maple",
+    named: true,
+    action: "extend",
+    originId: "previous",
+    installation: true,
+  };
+  expect(
+    describeHistory(
+      makeEvent({ op: "key.extend", entity: "key_lease", keys: named }),
+      emptyLookup,
+      "de",
+    ).text,
+  ).toContain(named.machine);
 });
 
 suite("history rows a person can use", () => {
@@ -427,3 +442,18 @@ it("names a listener only for delegated background suggestions", () => {
   expect(historyCredit({ ...event, actorId: "ai" }, "en")).toBeUndefined();
   expect(historyCredit({ ...event, op: "doc.update" }, "en")).toBeUndefined();
 });
+
+it.each(["en", "de"] as const)(
+  "describes the personal sign-in name verbatim in %s",
+  (language) => {
+    const event = makeEvent({
+      entity: "agent_connection",
+      op: "connection.update",
+      before: { signInName: null },
+      after: { signInName: "Codex on maple" },
+    });
+    expect(describeHistory(event, emptyLookup, language).text).toContain(
+      "Codex on maple",
+    );
+  },
+);

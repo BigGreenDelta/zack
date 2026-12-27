@@ -314,7 +314,7 @@ function TeamRunsContent() {
               onClick={() => open(run.task)}
             >
               <span className="mr-2 font-mono text-[12px] font-normal text-text-3">
-                {taskId(run.task)}
+                {run.taskKey ?? taskId(run.task)}
               </span>
               {run.title}
             </button>

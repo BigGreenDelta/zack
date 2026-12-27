@@ -95,7 +95,12 @@ export async function creditInbox<T extends Row>(
         const credit = bySuggestion.get(line.actionId);
         if (!credit) continue;
         if ("author" in line.data) line.data.author = credit.author;
-        line.label = formatDigestLineData(line.data, language, credit.listener);
+        line.label = formatDigestLineData(
+          line.data,
+          language,
+          undefined,
+          credit.listener,
+        );
         changed = true;
       }
       if (!changed) continue;

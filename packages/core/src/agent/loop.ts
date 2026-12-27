@@ -31,6 +31,8 @@ import {
   normalizeOpError,
 } from "../ops/index.ts";
 import { taskIsRecord } from "../ops/records.ts";
+import { keyOf, projectKey, taskLabels, taskNum } from "../task-keys.ts";
+import { referencesIn } from "../task-text.ts";
 import {
   errorText,
   type GroupedTool,
@@ -42,7 +44,12 @@ import {
   type Authorizer,
   parseAuthorization,
 } from "./authorize.ts";
-import { actionLabel, describeChanges, describeOp } from "./labels.ts";
+import {
+  actionLabel,
+  describeChanges,
+  describeOp,
+  keyedInput,
+} from "./labels.ts";
 import type { AgentModel, AgentToolSpec } from "./model.ts";
 import {
   agentMayUse,
@@ -86,7 +93,7 @@ export type AgentProgress = {
   output?: string;
 };
 export type AgentCard =
-  | { kind: "draft"; num: number; title: string; action: string }
+  | { kind: "draft"; key?: string; num: number; title: string; action: string }
   | {
       kind: "action";
       mode: "confirm" | "propose" | "undo" | "suggestion";
@@ -321,8 +328,8 @@ export async function ensureDelegate(
 
 /** Weight and status of a task, read where the decision is taken. */
 async function taskFacts(db: Db, id: unknown) {
-  const num = Number(String(id ?? "").replace(/^z-/i, ""));
-  if (!Number.isInteger(num) || num <= 0) return undefined;
+  const num = await taskNum(db, String(id));
+  if (!num) return undefined;
   const [task] = await db
     .select({ num: s.task.num, weight: s.task.weight, status: s.task.status })
     .from(s.task)
@@ -374,7 +381,13 @@ export async function sourceCards(
         .select({ num: s.task.num, title: s.task.title })
         .from(s.task)
         .where(eq(s.task.num, Number(action.input.id)));
-      if (task) drafts.push({ kind: "draft", ...task, action: action.id });
+      if (task)
+        drafts.push({
+          kind: "draft",
+          ...task,
+          key: await keyOf(db, task),
+          action: action.id,
+        });
     } else
       timeline.push({
         kind: "action",
@@ -696,10 +709,14 @@ export async function runAgentTurn(options: {
         .catch(() => undefined),
     );
     const refs = await readFor(db, requester.id, refsFor);
+    const tasks = await readFor(db, requester.id, (db) =>
+      referencesIn(db, options.request),
+    );
     state.commands = state.authorization.writes.map((entry) =>
       verifyEntry(entry, {
         request: options.request,
         requester: facts.requester,
+        tasks,
         refs,
         appUrl: options.appUrl,
       }),
@@ -760,6 +777,26 @@ export async function runAgentTurn(options: {
       if (!cards.some((item) => item.action === card.action)) cards.push(card);
   };
 
+  async function displayInput(
+    tx: Db,
+    name: string,
+    input: Record<string, unknown>,
+  ) {
+    if (!/^(task\.|comment\.|todo\.plan)/.test(name)) return input;
+    const fields = ["id", "to"].flatMap((field) => {
+      const match = /^(?:z-)?(\d+)$/i.exec(String(input[field]));
+      return match ? [{ field, num: Number(match[1]) }] : [];
+    });
+    if (!fields.length) return input;
+    const key = await readFor(tx, requester.id, (db) =>
+      taskLabels(
+        db,
+        fields.map((f) => f.num),
+      ),
+    );
+    return keyedInput(name, input, key);
+  }
+
   /** Runs one write inside the commit transaction, after the final decision. */
   async function act(
     tx: Db,
@@ -771,7 +808,8 @@ export async function runAgentTurn(options: {
     // The card and progress line are the requester's; the stored label and
     // the tool result keep their one wording whoever asked (`actionLabel`
     // words a stored label for a card).
-    const label = describeOp(opName, input, language);
+    const shown = await displayInput(tx, opName, input);
+    const label = describeOp(opName, shown, language);
     const stored = describeOp(opName, input, "de");
     if (decision.mode === "direct") {
       const { data, events } = await invokeOpWithEvents(
@@ -791,7 +829,7 @@ export async function runAgentTurn(options: {
         });
         cards.push({ kind: "action", mode: "undo", action: undo.id, label });
       }
-      return `Ausgeführt für @${requester.handle}: ${resultText(data, stored, opName)}`;
+      return `Ausgeführt für @${requester.handle}: ${resultText(data, describeOp(opName, shown, "de"), opName)}`;
     }
     // Inferred work runs as the agent actor, before or after a click; it never
     // becomes a write of the human.
@@ -820,6 +858,12 @@ export async function runAgentTurn(options: {
         status?: string;
         suggestion?: { id: string } | null;
       };
+      const taskKey =
+        typeof item?.num === "number"
+          ? await readFor(tx, requester.id, (db) =>
+              keyOf(db, { num: Number(item.num) }),
+            )
+          : undefined;
       if (
         item?.status === "draft" &&
         typeof item.num === "number" &&
@@ -832,7 +876,7 @@ export async function runAgentTurn(options: {
           .from(s.task)
           .where(eq(s.task.id, item.id));
         if (task && (await taskIsRecord(tx, task)))
-          return `Notiert als Z-${item.num}. Wartet auf niemanden.`;
+          return `Notiert als ${taskKey ?? `Z-${item.num}`}. Wartet auf niemanden.`;
         const [card] = await tx
           .select({ id: s.inboxItem.id })
           .from(s.inboxItem)
@@ -845,13 +889,15 @@ export async function runAgentTurn(options: {
             ),
           );
         if (!card)
-          return `Entwurf Z-${item.num} angelegt. Er wartet auf die Person, für die er ist.`;
+          return `Entwurf ${taskKey ?? `Z-${item.num}`} angelegt. Er wartet auf die Person, für die er ist.`;
         await draftCard(item.num, item.title ?? "", tx);
-        return `Entwurf Z-${item.num} angelegt. Wartet auf Freigabe per Button.`;
+        return `Entwurf ${taskKey ?? `Z-${item.num}`} angelegt. Wartet auf Freigabe per Button.`;
       }
       if (item?.suggestion?.id) {
-        const num = { num: String(item.num) };
-        const text = t(language, "serverSlack.suggestionLabel", num);
+        const num = { num: `Z-${item.num}` };
+        const text = t(language, "serverSlack.suggestionLabel", {
+          num: taskKey ?? num.num,
+        });
         const action = await createAction(tx, {
           sessionId: session.id,
           kind: "suggestion",
@@ -867,11 +913,11 @@ export async function runAgentTurn(options: {
           mode: "suggestion",
           action: action.id,
           label: text,
-          ...describeChanges(opName, input, language),
+          ...describeChanges(opName, shown, language, input),
         });
-        return `Als Vorschlag an Z-${item.num} gespeichert. Wartet auf Klick.`;
+        return `Als Vorschlag an ${taskKey ?? `Z-${item.num}`} gespeichert. Wartet auf Klick.`;
       }
-      return `Als Zack-Agent gespeichert: ${resultText(data, stored, opName)}`;
+      return `Als Zack-Agent gespeichert: ${resultText(item?.num ? { ...item, key: taskKey } : data, describeOp(opName, shown, "de"), opName)}`;
     }
     const mode = decision.mode === "confirm" ? "confirm" : "propose";
     // A click runs on the task as it is now, or not at all.
@@ -901,9 +947,9 @@ export async function runAgentTurn(options: {
       mode,
       action: action.id,
       label,
-      ...describeChanges(opName, input, language),
+      ...describeChanges(opName, shown, language, input),
     });
-    return `Wartet auf Klick von @${requester.handle}: "${stored}". Nicht erneut aufrufen.`;
+    return `Wartet auf Klick von @${requester.handle}: "${describeOp(opName, shown, "de")}". Nicht erneut aufrufen.`;
   }
 
   async function draftCard(num: number, title: string, tx: Db) {
@@ -918,7 +964,8 @@ export async function runAgentTurn(options: {
       label: `Z-${num} ${title}`,
       meta: { expect: { num, status: "draft" } },
     });
-    cards.push({ kind: "draft", num, title, action: action.id });
+    const key = await readFor(tx, requester.id, (db) => keyOf(db, { num }));
+    if (key) cards.push({ kind: "draft", num, key, title, action: action.id });
   }
 
   async function extract(use: ToolUse): Promise<{ text: string; ok: boolean }> {
@@ -1012,10 +1059,12 @@ export async function runAgentTurn(options: {
     // The cards and the receipt commit together; a replay finds the same cards.
     return {
       text: await commit(use.id, async (tx) => {
-        const made = await sourceCards(
-          tx,
-          { sessionId: session.id, sourceId: source.id },
-          language,
+        const made = await readFor(tx, requester.id, (db) =>
+          sourceCards(
+            db,
+            { sessionId: session.id, sourceId: source.id },
+            language,
+          ),
         );
         addCards(made);
         const drafts = made.filter((card) => card.kind === "draft");
@@ -1025,7 +1074,7 @@ export async function runAgentTurn(options: {
           : "";
         return {
           text: drafts.length
-            ? `Entwürfe: ${drafts.map((draft) => (draft.kind === "draft" ? `Z-${draft.num} ${draft.title}` : "")).join("; ")}.${more}`
+            ? `Entwürfe: ${drafts.map((draft) => (draft.kind === "draft" ? `${draft.key ?? `Z-${draft.num}`} ${draft.title}` : "")).join("; ")}.${more}`
             : `Keine neuen Aufgaben gefunden.${more}`,
         };
       }),
@@ -1047,17 +1096,38 @@ export async function runAgentTurn(options: {
       .catch((error: unknown) => {
         throw new OpError("validation", errorText(error));
       });
+    if (
+      op.name.startsWith("task.") ||
+      op.name.startsWith("comment.") ||
+      op.name === "todo.plan"
+    ) {
+      for (const field of ["id", "to"]) {
+        const ref = input[field];
+        if (typeof ref !== "string" || !projectKey.test(ref)) continue;
+        const num = await readFor(db, requester.id, (db) => taskNum(db, ref));
+        if (!num) throw new OpError("not_found", "Task not found.");
+        input[field] = num;
+      }
+    }
     const early = decide(op, input, facts);
     if (early.mode === "refuse") return { text: early.reason, ok: false };
     if (early.mode === "read") {
-      const title = describeOp(op.name, input, language);
+      const title = describeOp(
+        op.name,
+        await displayInput(db, op.name, input),
+        language,
+      );
       titles.set(use.id, title);
       await progress({ id: use.id, title, status: "in_progress" });
       const data = await invokeOp(ctx(requester), op.name, input);
       return { text: serialize(data), ok: true };
     }
     await authorize();
-    const title = describeOp(op.name, input, language);
+    const title = describeOp(
+      op.name,
+      await displayInput(db, op.name, input),
+      language,
+    );
     titles.set(use.id, title);
     await progress({ id: use.id, title, status: "in_progress" });
     // The final decision is taken inside the write transaction, on facts read

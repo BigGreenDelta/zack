@@ -3,6 +3,7 @@ import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
 import { getActor } from "../ops/fields.ts";
+import { taskName } from "../task-keys.ts";
 import { dayAt, monday, timezone } from "./calendar.ts";
 
 export type Entry = typeof s.timeEntry.$inferSelect;
@@ -147,7 +148,7 @@ export async function frozenTime(
     const task = await ctx.db.query.task.findFirst({
       where: (t, { eq }) => eq(t.id, entry.invoiceClaim as string),
     });
-    const claim = task ? `Z-${task.num}` : entry.invoiceClaim;
+    const claim = task ? await taskName(ctx.db, task) : entry.invoiceClaim;
     reasons.push({
       message: `Time is held for the invoice handed off in ${claim}. Finish it with time.invoice or release it with time.uninvoice before editing.`,
       op: "time.uninvoice",

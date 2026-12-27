@@ -13,8 +13,10 @@ import {
 import { NoteText } from "../drafts/NoteText";
 import { useRights } from "../groups/rights";
 import { useLanguage, useT } from "../i18n";
+import { op } from "../lib/api";
 import { useActors } from "../shell/data";
-import { timeAgo } from "../tasks/model";
+import { useTaskKeyLookup } from "../tasks/key-index";
+import { taskId, timeAgo } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -131,12 +133,12 @@ export const crmCopy = {
     linkMeeting: "Mit Meeting verknüpfen",
     noMeeting: "Kein Meeting",
     logged: "Eingetragen.",
-    loggedTask: (num: number) => `Eingetragen, Aufgabe Z-${num} erstellt.`,
+    loggedTask: (num: string) => `Eingetragen, Aufgabe ${num} erstellt.`,
     activity: "Verlauf",
     noHistory:
       "Noch kein Gespräch eingetragen. Das erste Meeting setzt die Phase auf Meeting.",
     by: (name: string) => `von ${name}`,
-    openTask: (num: number) => `Aufgabe Z-${num} öffnen`,
+    openTask: (num: string) => `Aufgabe ${num} öffnen`,
     linkedMeeting: "Meeting",
     dossierLoadFailed: "Kontakt nicht geladen.",
     cli: (slug: string) => `zack crm add --project ${slug}`,
@@ -219,12 +221,12 @@ export const crmCopy = {
     linkMeeting: "Link a meeting",
     noMeeting: "No meeting",
     logged: "Logged.",
-    loggedTask: (num: number) => `Logged, task Z-${num} created.`,
+    loggedTask: (num: string) => `Logged, task ${num} created.`,
     activity: "Activity",
     noHistory:
       "Nothing logged yet. The first meeting moves the stage to Meeting.",
     by: (name: string) => `by ${name}`,
-    openTask: (num: number) => `Open task Z-${num}`,
+    openTask: (num: string) => `Open task ${num}`,
     linkedMeeting: "Meeting",
     dossierLoadFailed: "Contact didn't load.",
     cli: (slug: string) => `zack crm add --project ${slug}`,
@@ -417,10 +419,12 @@ export function useUpdateContact() {
         client.setQueryData(key, data);
       toast.error(copy.saveFailed);
     },
-    onSuccess: (contact, _input, { task }) => {
+    onSuccess: async (contact, _input, { task }) => {
       patchCached(client, contact.id, () => contact);
       if (contact.nextStepTask && contact.nextStepTask !== task)
-        toast(t("crm.taskCreated", { num: contact.nextStepTask }));
+        toast(
+          t("crm.taskCreated", { num: await createdKey(contact.nextStepTask) }),
+        );
     },
     onSettled: () => client.invalidateQueries({ queryKey: ["crm"] }),
   });
@@ -910,13 +914,17 @@ function LogComposer({
 
   const log = useMutation({
     mutationFn: sendLog,
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setTitle("");
       setSummary("");
       setMeetingId("");
       setStep("");
       setWhen("");
-      toast(result.task ? copy.loggedTask(result.task.num) : copy.logged);
+      toast(
+        result.task
+          ? copy.loggedTask(await createdKey(result.task.num))
+          : copy.logged,
+      );
       void client.invalidateQueries({ queryKey: ["crm"] });
       if (result.task) void client.invalidateQueries({ queryKey: ["op"] });
     },
@@ -1063,16 +1071,21 @@ function LogComposer({
 /* ------------------------------------------------------------- history -- */
 
 /** A task of this contact's; opening it leaves the contact. */
+async function createdKey(num: number) {
+  return taskId(await op("task.get", { id: num }).catch(() => num));
+}
+
 function OpenTask({ num }: { num: number }) {
+  const keyFor = useTaskKeyLookup();
   const copy = useCrmCopy();
   return (
     <Link
       to="."
       search={(previous) => ({ ...previous, kontakt: undefined, t: num })}
-      aria-label={copy.openTask(num)}
+      aria-label={copy.openTask(keyFor(num))}
       className={cx(asideLink, "font-mono")}
     >
-      Z-{num}
+      {keyFor(num)}
     </Link>
   );
 }

@@ -51,6 +51,7 @@ import {
 import { effectiveActionMode } from "./request-policy.ts";
 import { cardNext, requestLine, requestText } from "./request-text.ts";
 import { limitRequests, notifyOwner } from "./requests.ts";
+import { labelFor } from "./sign-in-name.ts";
 
 type Lease = typeof keyLease.$inferSelect;
 type Bundle = typeof keyBundle.$inferSelect;
@@ -184,7 +185,9 @@ async function card(
     minuten: first.minutes,
     beginn: t(language, "serverInbox.keyReviewStartsAfterApproval"),
   };
-  const machine = first.machine && connectionName(first.machine, language);
+  const signInName = await labelFor(ctx.db, first.connectionId ?? undefined);
+  const machine =
+    signInName ?? (first.machine && connectionName(first.machine, language));
   values.maschine = machine
     ? first.connectionId
       ? `${t(language, "keyExtensions.verifiedInstallation", { machine })} · ${first.connectionId}`
@@ -203,7 +206,7 @@ async function card(
           agent: part.prior.handle,
           collection: part.bundle,
           machine: part.prior.machine
-            ? connectionName(part.prior.machine, language)
+            ? connectionName(part.prior.machine, language, part.prior.named)
             : t(language, "keyExtensions.anyMachine"),
           until: part.prior.until,
         },
@@ -224,7 +227,8 @@ async function card(
     person: { id: person.id, handle: person.handle, name: person.name },
     reason: first.context.reason,
     minutes: first.minutes,
-    machine: first.machine,
+    machine: signInName ?? first.machine,
+    ...(signInName ? { named: true } : {}),
     installation: !!first.connectionId,
     task: task?.num ?? null,
     items: parts,

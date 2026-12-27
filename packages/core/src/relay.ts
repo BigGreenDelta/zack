@@ -15,8 +15,13 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { mayRead } from "./acl/recipients.ts";
-import { actorHandle, mentionFallbacks, mentionName } from "./agent-handles.ts";
+import { mayRead, readFor } from "./acl/recipients.ts";
+import {
+  actorHandle,
+  mentionFallbacks,
+  mentionName,
+  mentionPattern,
+} from "./agent-handles.ts";
 import { isAiAuthor } from "./agent-name.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
@@ -26,6 +31,8 @@ import { forbidden, found, OpError, validation } from "./errors.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
+import { keyOf, projectKey, taskLabels, taskNum } from "./task-keys.ts";
+import { commentReferences } from "./task-text.ts";
 
 /**
  * The relay: people and agents write to each other through the server.
@@ -73,13 +80,14 @@ export type RelayMessage = {
   recipient: RelayActor | null;
   /** The linked task's number (Z-12), if any. */
   task: number | null;
+  taskKey?: string;
+  taskRefs?: { ref: string; num: number; key: string }[];
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
 const taskRef = /^(?:z-|task:)\d{1,9}$/i;
-const mention = /(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi;
 // Credentials in chat are replaced, not refused: a pasted log stays sendable.
 const credential =
   /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|(?<=:\/\/)[^\s/:@]+:[^\s/@]+(?=@)/gi;
@@ -175,12 +183,12 @@ async function actorByHandle(ctx: RelayContext, handle: string) {
         isNull(s.actor.removedAt),
       ),
     );
-  return found(row, `@${handle.replace(/^@/, "")}`);
+  return row;
 }
 
 async function taskByNum(ctx: RelayContext, raw: string | number) {
-  const num = Number(String(raw).replace(/^(?:z-|task:|#)/i, ""));
-  if (!Number.isSafeInteger(num) || num < 1)
+  const num = await taskNum(ctx.db, String(raw).replace(/^(?:task:|#)/i, ""));
+  if (!num)
     validation(`Unknown task "${String(raw).slice(0, 40)}".`, "Use Z-12.");
   const [row] = await ctx.db
     .select({ id: s.task.id, num: s.task.num })
@@ -209,25 +217,42 @@ export async function resolveRelayTarget(
       : null;
   // A bare word is a handle (jp → @jp), unless it names a task: Z-12 is
   // the task's thread, never a DM to someone called z-12.
-  const raw = input.to
-    ? /^[a-z0-9]/i.test(input.to) &&
-      handlePattern.test(input.to) &&
-      !taskRef.test(input.to)
-      ? `@${input.to}`
-      : input.to
-    : input.channel;
+  const target = input.to || input.channel;
+  const raw = target?.trim() || target;
   if (!raw)
     return {
       channel: linked ? `task:${linked.num}` : defaultRelayChannel,
       recipient: null,
       taskId: linked?.id ?? null,
     };
-  const ref = parseChannel(raw);
+  const bare = input.to && handlePattern.test(raw) && !taskRef.test(raw);
+  if (!input.to && projectKey.test(raw)) {
+    const num = await taskNum(ctx.db, raw);
+    if (num) {
+      const row = await taskByNum(ctx, num);
+      return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
+    }
+    if (raw === raw.toUpperCase())
+      throw new OpError(
+        "not_found",
+        "Task not found.",
+        "For a room, use room:<name>.",
+      );
+  }
+  const ref = parseChannel(bare ? `@${raw}` : raw);
   switch (ref.kind) {
     case "dm": {
       let other: Actor;
-      if ("handle" in ref) other = await actorByHandle(ctx, ref.handle);
-      else {
+      if ("handle" in ref) {
+        const partner = await actorByHandle(ctx, ref.handle);
+        if (!partner && projectKey.test(ref.handle))
+          throw new OpError(
+            "not_found",
+            `@${ref.handle} not found.`,
+            "For a task, use channel with the project key or a number like Z-12.",
+          );
+        other = found(partner, `@${ref.handle}`);
+      } else {
         if (!ref.ids.includes(ctx.actor.id))
           forbidden("This conversation is private to its two participants.");
         const otherId = ref.ids[0] === ctx.actor.id ? ref.ids[1] : ref.ids[0];
@@ -314,7 +339,11 @@ async function loadMessages(
     .where(where)
     .orderBy(...(order === "asc" ? oldestFirst : newestFirst))
     .limit(limit);
-  return rows.map(
+  const key = await taskLabels(
+    ctx.db,
+    rows.map((row) => row.task),
+  );
+  const messages = rows.map(
     ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
       id: message.id,
       channel: message.channel,
@@ -325,8 +354,11 @@ async function loadMessages(
       sender,
       recipient,
       task: task ?? null,
+      ...(task &&
+        message.channel.startsWith("task:") && { taskKey: key(task) }),
     }),
   );
+  return commentReferences(ctx.db, messages);
 }
 
 /**
@@ -394,7 +426,9 @@ export async function sendRelayMessage(
   if (target.recipient) notified.set(target.recipient.id, target.recipient);
   if (!dm) {
     const handles = [
-      ...new Set(Array.from(body.matchAll(mention), (m) => m[1].toLowerCase())),
+      ...new Set(
+        Array.from(body.matchAll(mentionPattern), (m) => m[1].toLowerCase()),
+      ),
     ].slice(0, 10);
     const free = await mentionFallbacks(ctx.db, handles);
     if (handles.length)
@@ -476,7 +510,9 @@ export async function sendRelayMessage(
     return row;
   });
   const message = found(
-    await readRelayMessage(ctx, ctx.actor.id, stored.id),
+    await readFor(ctx.db, ctx.actor.id, (db) =>
+      readRelayMessage({ db }, ctx.actor.id, stored.id),
+    ),
     "Message",
   );
 
@@ -499,8 +535,15 @@ export async function sendRelayMessage(
     else {
       const push = ctx.push ?? configuredPush;
       if (!push) continue;
+      const label =
+        message.task && message.channel.startsWith("task:")
+          ? await readFor(ctx.db, actor.id, (db) =>
+              keyOf(db, { num: Number(message.task) }),
+            )
+          : where;
+      if (!label) continue;
       const job = sendPush(ctx.db, push, actor.id, {
-        title: dm ? `@${ctx.actor.handle}` : `@${ctx.actor.handle} · ${where}`,
+        title: dm ? `@${ctx.actor.handle}` : `@${ctx.actor.handle} · ${label}`,
         body: shortText(body, 180),
         path: relayPath(message.channel),
         tag: `zack-relay-${message.channel}`,
@@ -870,7 +913,9 @@ export async function relayBacklog(
   );
   // Only the server knows if another actor owns the spelling with the hyphen.
   const names = messages.map((message) =>
-    Array.from(message.body.matchAll(mention), (m) => m[1].toLowerCase()),
+    Array.from(message.body.matchAll(mentionPattern), (m) =>
+      m[1].toLowerCase(),
+    ),
   );
   const free = await mentionFallbacks(ctx.db, names.flat());
   messages.forEach((message, i) => {

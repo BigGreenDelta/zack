@@ -207,6 +207,44 @@ describe("agent tools", () => {
 });
 
 describe("explicit versus inferred", () => {
+  it("checks consent against the visible task, never the project suffix", async () => {
+    await callOp(asLea(), "project.create", {
+      slug: "harbour",
+      name: "Harbour",
+      prefix: "SHIP",
+    });
+    const other = await callOp(asLea(), "task.create", { title: "Other" });
+    const target = await callOp(asLea(), "task.create", {
+      title: "Board",
+      project: "harbour",
+    });
+    expect(target.num).not.toBe(1);
+    const run = (
+      id: string | number,
+      task: string | number,
+      request = "Finish SHIP-1",
+    ) =>
+      turn(
+        scripted(call("zack_task", { action: "status", id, status: "done" })),
+        request,
+        { authorized: [write("task.status", { task, status: "done" })] },
+      );
+    expect(modes((await run(other.num, "SHIP-1")).cards)).toEqual(["propose"]);
+    expect(modes((await run(target.num, 1)).cards)).toEqual(["propose"]);
+    expect(
+      modes(
+        (await run(target.num, "SHIP-1", "https://example.org/SHIP-1")).cards,
+      ),
+    ).toEqual(["propose"]);
+    const result = await run("ship-1", "SHIP-1");
+    expect(modes(result.cards)).toEqual(["undo"]);
+    expect(result.cards[0]).toMatchObject({
+      label: expect.stringContaining("SHIP-1"),
+    });
+    expect((await taskByTitle("Board")).status).toBe("done");
+    expect((await taskByTitle("Other")).status).toBe("todo");
+  });
+
   it("carries out an explicit instruction as the requester through Slack with an undo", async () => {
     const model = scripted(
       call("zack_task", {

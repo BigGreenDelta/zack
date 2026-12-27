@@ -11,6 +11,7 @@ import { readerZone } from "../i18n/zone";
 import { clockTime, toDate } from "../projects/time";
 import { useProjects } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { taskId } from "../tasks/model";
 import { localDate } from "../time/model";
 import { Bead } from "../ui/Bead";
 import { Chip } from "../ui/Chip";
@@ -174,7 +175,7 @@ export function TaskRow({
                       date: shortMeetingDate(task.dueOn, language),
                     })
                   : null,
-                `Z-${task.num}`,
+                taskId(task),
               ]
                 .filter(Boolean)
                 .join(" · ")}

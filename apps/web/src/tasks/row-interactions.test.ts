@@ -6,6 +6,9 @@ describe("row interactions", () => {
   it("shows platform undo keys and formats copied references", () => {
     expect(keyCaps("undo", false)).toContainEqual(["Ctrl+Z"]);
     expect(keyCaps("undo", true)).toContainEqual(["⌘Z"]);
+    expect(taskReference({ num: 77, key: "HOME-2", title: "Review" })).toBe(
+      "HOME-2 Review",
+    );
     expect(taskReference({ num: 12, title: "Review <draft>" })).toBe(
       "Z-12 Review <draft>",
     );
