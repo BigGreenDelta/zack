@@ -75,7 +75,8 @@ pub async fn announce_issue(
                AND i.archived_at IS NULL AND i.status NOT IN ('done','canceled')),
              assignment AS (
                SELECT e.actor_id AS who,i.assignee_id FROM issues i JOIN audit_events e ON e.workspace_id=i.workspace_id
-                 AND e.subjects @> ARRAY['issue:'||i.id::text]
+                 AND e.subjects[1]='issue:'||i.id::text
+                 AND e.safe_changes @> '[{\"field\":\"assignee\"}]'::jsonb
                WHERE i.workspace_id=$1 AND i.id=$2 AND i.assignee_id IS NOT NULL
                  AND e.safe_changes @> jsonb_build_array(jsonb_build_object('field','assignee','after',i.assignee_id))
                ORDER BY e.sync_seq DESC LIMIT 1)
