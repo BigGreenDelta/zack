@@ -1583,7 +1583,12 @@ export async function runLine(options: LineOptions) {
                     uploadUntil - connectedTime(),
                   );
             if (left > 0) {
-              await pause(Math.min(left, timings.slowDown));
+              // A fractional last wait can wake early and send an extra retry.
+              const retryAt =
+                connectedTime() + Math.min(left, timings.slowDown);
+              do {
+                await pause(Math.ceil(retryAt - connectedTime()));
+              } while (ready && !signal.aborted && connectedTime() < retryAt);
               continue;
             }
             reason = "files_unavailable";
