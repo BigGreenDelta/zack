@@ -1408,6 +1408,9 @@ pub fn doc_change_body(id: &str, change: &crate::api::DocChange, full: bool) -> 
             .child(block(m::web_inbox_doc_before(), change.before.as_deref().unwrap_or_default(), text_2()).key(format!("doc-change-before-{id}")))
             .child(block(m::web_inbox_doc_after(), change.after.as_deref().unwrap_or_default(), text_1()).key(format!("doc-change-after-{id}")));
     }
+    if change.created && let Some(start) = change.after.as_deref().filter(|text| !text.is_empty()) {
+        body = body.child(block(m::web_inbox_doc_after(), start, text_1()).key(format!("doc-change-after-{id}")));
+    }
     if let Some(quote) = change.quote.as_deref().filter(|q| !q.is_empty()) {
         body = body.child(
             row().w_full().pl(10.0).border_sides([0.0, 0.0, 0.0, 2.0], line())

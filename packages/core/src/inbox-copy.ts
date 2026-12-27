@@ -312,6 +312,14 @@ export function formatDocEdited(
   return t(language, "serverInbox.docEdited", { handle, title });
 }
 
+export function formatDocCreated(
+  handle: string,
+  title: string,
+  language: Language,
+) {
+  return t(language, "serverInbox.docCreated", { handle, title });
+}
+
 export function formatRequestWithdrawn(
   data: { question: string; by: string; reason: string },
   language: Language,
@@ -672,7 +680,11 @@ export function localizeInboxRow<
     return {
       ...row,
       meetingLate,
-      title: formatDocEdited(meta.agent, meta.docTitle, language),
+      title: (meta.created ? formatDocCreated : formatDocEdited)(
+        meta.agent,
+        meta.docTitle,
+        language,
+      ),
     };
   }
 

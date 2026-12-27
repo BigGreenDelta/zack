@@ -23,6 +23,8 @@ Keep `draft` in storage, operations and agent instructions. The task filter and 
 
 On the Agents page, the signed-in agent owner or workspace owner can limit open drafts without a source per recipient (1 to 1000, blank for no limit).
 
+New wiki pages by a person's agents are drafts too, unless that person chose "Published at once" on the Agents page. The rules and the undo are in `packages/core/src/ops/agent-pages.ts`; the choice is `newPages` in the person's `capability_profile`, so it needs no table of ours.
+
 ## Database changes
 
 Never add files to `packages/core/src/db/migrations`: that numbering is the author's.

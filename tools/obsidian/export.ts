@@ -15,6 +15,7 @@ import {
   restorePage,
   setField,
   stripBanner,
+  stripDetails,
 } from "./markdown.ts";
 import {
   allRows,
@@ -178,6 +179,8 @@ export async function exportVault(
   const live = (page: string) => rows.has(page) && !rows.get(page)?.archivedAt;
   for (const [entrySlug, { path }] of notes)
     if (!live(entrySlug)) report.leftOut.push(path);
+  for (const [entrySlug, { path, e }] of gone)
+    if (e.leftOut && !live(entrySlug)) report.leftOut.push(path);
   // Moved away in Zack, with everything below.
   const away = [...notes, ...folders, ...gone].filter(
     ([page]) => live(page) && !reached.has(page),
@@ -322,14 +325,11 @@ export async function exportVault(
         all.verlauf.length &&
           `## Log\n\n${all.verlauf.map((e) => `- ${e.at.slice(0, 10)} (${e.kind}, ${e.source}): ${e.text.replace(/\n/g, "\n  ")}`).join("\n")}`,
       ].filter(Boolean);
-      const body = [page.bodyMd.trimEnd(), ...extra].join("\n\n");
+      const own = stripDetails(page.bodyMd, kept);
+      const body = [own.trimEnd(), ...extra].join("\n\n");
       await fetchAdded(body);
       const links = { noteName: names.noteName, fileName };
-      let text = restorePage(
-        extra.length ? `${body}\n` : page.bodyMd,
-        kept,
-        links,
-      );
+      let text = restorePage(extra.length ? `${body}\n` : own, kept, links);
       if (folder) {
         // Only what someone wrote on it: the list of files is made anew.
         const rest = stripBanner(page.bodyMd)

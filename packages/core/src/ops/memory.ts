@@ -54,6 +54,7 @@ import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
 import { referencesIn } from "../task-text.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
+import { publishesNewPage, recordNewPage } from "./agent-pages.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { draftedPages, openDrafts } from "./draft-loss.ts";
@@ -163,7 +164,7 @@ async function versionDoc(ctx: RunContext, doc: Doc) {
   });
 }
 
-/** Creates a page; an agent's page is always a draft for its human. */
+/** Creates a page; an agent's is a draft unless its person publishes them. */
 export async function insertMemoryDoc(
   ctx: RunContext,
   values: Omit<
@@ -176,7 +177,9 @@ export async function insertMemoryDoc(
   const route = memoryWriteRoute(ctx, null);
   guardAgentPage(ctx.actor, values, "create");
   if (route === "draft") await checkAgentDailyLimit(ctx, "page", settings);
-  const draft = route === "draft" || !!options.draft;
+  const draft =
+    !!options.draft ||
+    (route === "draft" && !(await publishesNewPage(ctx, values)));
   const now = stamp(ctx);
   const created = await ctx.audit.insert("doc", {
     ...values,
@@ -187,8 +190,9 @@ export async function insertMemoryDoc(
     standUpdatedBy: values.standMd ? ctx.actor.id : null,
     agentNotesUpdatedAt: values.agentNotes ? now : null,
     agentNotesUpdatedBy: values.agentNotes ? ctx.actor.id : null,
-    verifiedAt: draft ? null : now,
-    verifiedBy: draft ? null : ctx.actor.id,
+    // Only a person confirms a page, also one that is published at once.
+    verifiedAt: draft || route === "draft" ? null : now,
+    verifiedBy: draft || route === "draft" ? null : ctx.actor.id,
     createdBy: ctx.actor.id,
     updatedBy: ctx.actor.id,
     updatedAt: now,
@@ -316,6 +320,7 @@ const docRemember = defineOp({
         "This page is archived. Ask a human to restore it, or remember into another page.",
       );
 
+    const isNew = !target;
     if (!target) {
       target = await insertMemoryDoc(
         ctx,
@@ -357,6 +362,7 @@ const docRemember = defineOp({
         saidBy: input.saidBy ?? null,
         actorId: ctx.actor.id,
       }));
+    if (isNew) await recordNewPage(ctx, target, input.source, input.quote);
 
     let outcome: "verlauf" | "verlauf+stand" | "verlauf+suggestion" | "draft" =
       target.draft && target.createdBy === ctx.actor.id && !existing

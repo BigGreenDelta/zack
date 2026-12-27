@@ -18,7 +18,7 @@ import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import type { Audit } from "../events.ts";
-import { formatDocEdited } from "../inbox-copy.ts";
+import { formatDocCreated, formatDocEdited } from "../inbox-copy.ts";
 import {
   languageOfActor,
   resolvedActorLanguage,
@@ -279,7 +279,7 @@ export function personApproves(doc: Pick<Doc, "fixed" | "slug" | "aliases">) {
 
 /**
  * Decides how a write lands: humans write directly; an agent's new page is a
- * draft; an agent may edit its own unpublished draft. An agent's change to a
+ * draft, unless its person publishes them (agent-pages.ts); an agent may edit its own unpublished draft. An agent's change to a
  * published page of its own person is applied at once and recorded for that
  * person, who can take it back in one step (`applied`; agentMayApply);
  * everywhere else, and on a fixed page, a playbook or the page for agents,
@@ -356,15 +356,17 @@ export async function sharedWorkspaceLanguage(db: Db) {
 
 export async function recordAppliedChange(
   ctx: RunContext,
-  before: Doc,
+  /** Null for a page that is new (agent-pages.ts). */
+  before: Doc | null,
   after: Doc,
   source: string,
   options: { quote?: string | null; summary?: string } = {},
 ) {
   const fields = patchFields.filter(
     (key) =>
+      before &&
       JSON.stringify(before[key] ?? null) !==
-      JSON.stringify(after[key] ?? null),
+        JSON.stringify(after[key] ?? null),
   );
   const event = await ctx.audit.flush(
     options.summary ?? `@${ctx.actor.handle} changed ${after.slug}.`,
@@ -381,7 +383,11 @@ export async function recordAppliedChange(
   await ctx.audit.insert("inbox_item", {
     actorId: recipientId,
     kind: "doc_change",
-    title: formatDocEdited(ctx.actor.handle, after.title, recipientLanguage),
+    title: (before ? formatDocEdited : formatDocCreated)(
+      ctx.actor.handle,
+      after.title,
+      recipientLanguage,
+    ),
     meta: {
       docId: after.id,
       doc: after.slug,
@@ -391,7 +397,10 @@ export async function recordAppliedChange(
       source,
       fields,
       eventId: event?.id ?? null,
-      ...(fields.includes("standMd")
+      ...(before
+        ? {}
+        : { created: true, after: clip(after.standMd || after.bodyMd, 400) }),
+      ...(before && fields.includes("standMd")
         ? { before: clip(before.standMd, 400), after: clip(after.standMd, 400) }
         : {}),
       ...(options.quote ? { quote: clip(options.quote, 500) } : {}),

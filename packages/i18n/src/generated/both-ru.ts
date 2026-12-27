@@ -65,6 +65,7 @@ export const english = (h: Helpers) => ({
   "serverInbox.digestStale": (p: { days: number; title: string | number }) => `${h.plural(p.days, { "one": `Is “${p.title}” still accurate? Last confirmed ${h.num(p.days)} day ago.`, "other": `Is “${p.title}” still accurate? Last confirmed ${h.num(p.days)} days ago.` })}`,
   "serverInbox.digestStand": (p: { author: string | number; title: string | number }) => `Apply new current state for “${p.title}” from ${p.author}?`,
   "serverInbox.digestTitle": (p: { count: number }) => `${h.plural(p.count, { "one": `Memory: ${h.num(p.count)} item for you`, "other": `Memory: ${h.num(p.count)} items for you` })}`,
+  "serverInbox.docCreated": (p: { handle: string | number; title: string | number }) => `@${p.handle} published the new page “${p.title}”`,
   "serverInbox.docEdited": (p: { handle: string | number; title: string | number }) => `@${p.handle} edited “${p.title}”`,
   "serverInbox.draftReminder": (p: { title: string | number }) => `Unpublished draft of ${p.title}`,
   "serverInbox.factChecksWaitingNoWorker": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} page is waiting for a source check.`, "other": `${h.num(p.count)} pages are waiting for a source check.` })}`,
