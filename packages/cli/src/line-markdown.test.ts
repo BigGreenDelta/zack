@@ -95,3 +95,19 @@ it.each(["1. ", "    ", "- 2) "])(
     ).toBe(code);
   },
 );
+
+it("splits long prose at a space", () => {
+  expect(splitMarkdown("first second third", 10)).toEqual([
+    "first",
+    "second",
+    "third",
+  ]);
+});
+
+it("skips blank lines that would form an empty code message", () => {
+  const code = "a".repeat(60);
+  const parts = splitMarkdown(["```", "", "  ", code, "```"].join("\n"), 28);
+  expect(parts).toEqual(
+    Array(3).fill(["```", "a".repeat(20), "```"].join("\n")),
+  );
+});

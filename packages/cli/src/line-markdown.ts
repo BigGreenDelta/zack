@@ -34,10 +34,11 @@ export function splitMarkdown(answer: string, limit = partLimit) {
     }
     // Even one line may be longer than a message.
     while (line.length > limit) {
-      const at = cut(line, limit);
+      const space = continuation ? -1 : line.lastIndexOf(" ", limit);
+      const at = space >= limit / 4 ? space : cut(line, limit);
       part = line.slice(0, at);
       flush();
-      line = line.slice(at);
+      line = line.slice(at + Number(at === space));
     }
     part = part ? `${part}\n${line}` : line;
   }
@@ -67,6 +68,10 @@ export function splitMarkdown(answer: string, limit = partLimit) {
       let open = line;
       while (rest.length > room) {
         const newline = rest.lastIndexOf("\n", room);
+        if (newline >= 0 && !rest.slice(0, newline).trim()) {
+          rest = rest.slice(newline + 1);
+          continue;
+        }
         let at = newline < 0 ? cut(rest, room) : newline;
         // A cut can turn literal ticks at either edge into a closing fence.
         if (newline < 0) {
