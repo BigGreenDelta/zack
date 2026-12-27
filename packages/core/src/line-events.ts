@@ -28,7 +28,7 @@ const instance = z.string();
 const word = z.string().min(1).max(24);
 const run = z.string();
 const text = z.string().max(120);
-const step = z.union([
+export const step = z.union([
   z.object({
     name: z.string().min(1).max(48),
     text,
@@ -131,6 +131,15 @@ const current = (feed: AgentFeed) =>
 const running = (feed: AgentFeed, run: string) =>
   feed.state?.runs.some(({ id }) => id === run);
 
+export function countEvent(feed: Pick<AgentFeed, "recent">) {
+  const now = Date.now();
+  feed.recent = feed.recent.filter((at) => now - at < 1000);
+  if (feed.recent.length >= 10)
+    throw new LineError("slow_down", "Too many events.");
+  feed.recent.push(now);
+  return now;
+}
+
 export async function agentEvent(
   ctx: LineContext,
   { agent, person }: Listener,
@@ -145,11 +154,7 @@ export async function agentEvent(
     feed.memberId !== person.id
   )
     return { sent: false };
-  const now = Date.now();
-  feed.recent = feed.recent.filter((at) => now - at < 1000);
-  if (feed.recent.length >= 10)
-    throw new LineError("slow_down", "Too many events.");
-  feed.recent.push(now);
+  const now = countEvent(feed);
 
   if (input.kind === "reply") {
     const pending = feed.asks?.get(input.ask);

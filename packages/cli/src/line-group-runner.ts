@@ -19,7 +19,11 @@ import {
   ownerAlive,
 } from "./line-state.ts";
 
+import { answerLimit, type Step } from "./line-steps.ts";
+
 type Options = {
+  changed?: () => void;
+  step?: (run: string, value: Step) => void;
   folder: string;
   home: string;
   projects?: string;
@@ -31,7 +35,7 @@ type Options = {
 };
 
 export type GroupResult =
-  | { text: string; restarted: boolean }
+  | { text: string; restarted: boolean; stopped?: true }
   | { failure: "timeout" | "program" };
 
 type Job = {
@@ -41,6 +45,14 @@ type Job = {
   prompt: string;
   instruction: string;
   reply: (result: GroupResult) => Promise<void>;
+};
+
+type Active = {
+  job: Job;
+  cancel: AbortController;
+  startedAt: string;
+  reset?: true;
+  answering?: boolean;
 };
 
 async function directory(path: string) {
@@ -90,14 +102,18 @@ export async function groupRunner(
       throw error;
     });
 
-  async function turn(job: Job, key: string): Promise<GroupResult> {
+  async function turn(current: Active, key: string): Promise<GroupResult> {
+    const { job, cancel } = current;
+    let said = "";
     const limit = AbortSignal.timeout(options.minutes * 60_000);
-    const stop = AbortSignal.any([signal, limit]);
+    const stop = AbortSignal.any([signal, limit, cancel.signal]);
     try {
       let session = data.groups[key] ?? newSession();
+      const fresh = session.reset;
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       stop.throwIfAborted();
+      if (fresh) session = newSession();
       await directory(config);
       await directory(root);
       const link = join(root, job.link);
@@ -113,15 +129,27 @@ export async function groupRunner(
             prompt: job.prompt,
             instruction: job.instruction,
             signal: stop,
-            session: { ...session },
+            session: { id: session.id, started: session.started },
+            onSaid(text) {
+              if (!stop.aborted && said.length < answerLimit)
+                said = (said ? `${said}\n\n${text}` : text).slice(
+                  0,
+                  answerLimit,
+                );
+            },
+            onStep(step) {
+              if (!stop.aborted) options.step?.(job.run, step);
+            },
             beforeInput: (pid) =>
               save(() => {
+                if (current.reset) session.reset = true;
                 data.groups[key] = session;
                 data.children[session.id] = childOwner(pid);
               }),
             onSession: () =>
               save(() => {
                 session.started = true;
+                if (current.reset) session.reset = true;
                 data.groups[key] = session;
               }),
           }),
@@ -149,6 +177,8 @@ export async function groupRunner(
           });
       }
     } catch {
+      if (cancel.signal.aborted)
+        return { text: said, stopped: true, restarted: false };
       if (!signal.aborted)
         log(limit.aborted ? "group turn timed out" : "group turn failed");
       return { failure: limit.aborted ? "timeout" : "program" };
@@ -158,31 +188,49 @@ export async function groupRunner(
   // Only the server queues work durably. A private listener, even an old
   // one, must never find a group message or answer in its queues.
   const waiting: Job[] = [];
-  const active = new Map<string, Promise<void>>();
+  const active = new Map<string, Active>();
+  const tasks = new Set<Promise<void>>();
   const seen = new Set<string>();
   const finished: string[] = [];
-  const topic = (job: Job) => `${job.link}:${job.thread ?? "main"}`;
+  const topic = (job: Pick<Job, "link" | "thread">) =>
+    `${job.link}:${job.thread ?? "main"}`;
+  function track(job: Job, task: Promise<void>) {
+    const done = task.catch(fail).finally(() => {
+      tasks.delete(done);
+      finished.push(job.run);
+      if (finished.length > 500) {
+        seen.delete(finished[0]);
+        finished.shift();
+      }
+      start();
+    });
+    tasks.add(done);
+  }
   function start() {
     while (!signal.aborted && active.size < 2) {
       const index = waiting.findIndex((job) => !active.has(topic(job)));
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
       const key = topic(job);
-      const task = turn(job, key)
-        .then((result) => {
-          if (!signal.aborted) return job.reply(result);
-        })
-        .catch(fail)
-        .finally(() => {
-          active.delete(key);
-          finished.push(job.run);
-          if (finished.length > 500) {
-            seen.delete(finished[0]);
-            finished.shift();
-          }
-          start();
-        });
-      active.set(key, task);
+      const current: Active = {
+        job,
+        cancel: new AbortController(),
+        startedAt: new Date().toISOString(),
+      };
+      active.set(key, current);
+      options.changed?.();
+      track(
+        job,
+        turn(current, key)
+          .then((result) => {
+            current.answering = true;
+            options.changed?.();
+            if (!signal.aborted) return job.reply(result);
+          })
+          .finally(() => {
+            active.delete(key);
+          }),
+      );
     }
   }
   return {
@@ -197,13 +245,41 @@ export async function groupRunner(
       waiting.push(job);
       start();
     },
+    runs() {
+      return [...active.values()]
+        .filter((entry) => !entry.answering)
+        .map(({ job, startedAt }) => ({ id: job.run, startedAt }));
+    },
+    stop(run: string) {
+      for (const current of active.values()) {
+        if (current.job.run === run && !current.answering)
+          current.cancel.abort();
+      }
+      const index = waiting.findIndex((job) => job.run === run);
+      if (index < 0) return;
+      const [job] = waiting.splice(index, 1);
+      track(job, job.reply({ text: "", stopped: true, restarted: false }));
+    },
+    fresh(link: string, thread: string | null) {
+      const key = topic({ link, thread });
+      const current = active.get(key);
+      if (current) current.reset = true;
+      // Retain the child's identity across a restart until it has exited.
+      return save(() => {
+        const session = data.groups[key];
+        if (!session) return;
+        if (current || ownerAlive(data.children[session.id]))
+          session.reset = true;
+        else delete data.groups[key];
+      });
+    },
     disconnect() {
       // The next stream replays only work that still has a live link.
       for (const job of waiting) seen.delete(job.run);
       waiting.length = 0;
     },
     async settled() {
-      while (active.size) await Promise.all(active.values());
+      while (tasks.size) await Promise.all(tasks);
     },
   };
 }

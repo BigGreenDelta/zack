@@ -58,6 +58,8 @@ const send = disconnect.extend({
   text: message(4096),
 });
 const done = z.strictObject({ run: z.guid() });
+const stop = done.extend({ chat });
+const fresh = send.pick({ chat: true, link: true, thread: true });
 
 function parse<T extends z.ZodType>(shape: T, value: unknown) {
   const result = shape.safeParse(value);
@@ -223,6 +225,27 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
   };
 }
 
+// Telegram membership is checked by the bot. Never trust a supplied agent.
+async function controlTarget(
+  db: Db,
+  input: z.output<typeof stop> | z.output<typeof fresh>,
+) {
+  await privateLink(db, input.chat);
+  if ("run" in input) {
+    const row = await currentWork(db, input.run);
+    if (
+      row &&
+      !row.done &&
+      !row.answer &&
+      (row.chat === input.chat.id || row.owner === input.chat.id)
+    )
+      return row.agentId;
+  } else {
+    const [target] = await groups(db, input.link);
+    return target?.agentId;
+  }
+}
+
 /** Capture the open stream under the same lock as replay. Wake it after commit. */
 export async function botWork(
   ctx: LineContext,
@@ -234,6 +257,33 @@ export async function botWork(
     if (!(await isLineCredential(db, credential))) throw noCredential();
     if (!workEnabled()) throw unknown();
     switch (route) {
+      case "POST work/stop":
+      case "POST work/new": {
+        const input =
+          route === "POST work/stop" ? parse(stop, body) : parse(fresh, body);
+        const target = await controlTarget(db, input);
+        const feed = target && (await workListener(db, target))?.events;
+        return {
+          data: { sent: false },
+          control:
+            feed &&
+            (() =>
+              feed.control(async (tx, emit) => {
+                if (
+                  !(await isLineCredential(tx, credential)) ||
+                  !workEnabled() ||
+                  (await controlTarget(tx, input)) !== target
+                )
+                  return false;
+                return "run" in input
+                  ? emit("workStop", { run: input.run.toLowerCase() })
+                  : emit("workNew", {
+                      link: input.link.toLowerCase(),
+                      thread: input.thread ?? null,
+                    });
+              })),
+        };
+      }
       case "POST work/link":
         return {
           data: await linkGroup(db, parse(setup, body)),
@@ -271,6 +321,8 @@ export async function botWork(
         throw unknown();
     }
   });
+  if ("control" in result && result.control)
+    return { sent: await result.control() };
   if ("notify" in result) result.notify?.();
   return result.data;
 }
@@ -309,7 +361,7 @@ export function workQueue(db: Db, agentId?: string) {
     .orderBy(work.createdAt, work.id);
 }
 
-async function currentWork(db: Db, run: string, agentId?: string) {
+export async function currentWork(db: Db, run: string, agentId?: string) {
   const target = groups(db).as("target");
   const [row] = await db
     .select({
@@ -321,6 +373,8 @@ async function currentWork(db: Db, run: string, agentId?: string) {
       answer: work.answer,
       done: work.doneAt,
       group: target.group,
+      owner: target.owner,
+      agentId: work.agentId,
       chat: link.chatId,
       from: actor.name,
     })

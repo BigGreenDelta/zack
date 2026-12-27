@@ -74,6 +74,12 @@ import {
   workListener,
   workQueue,
 } from "../../../../packages/core/src/line-work";
+import {
+  showWork,
+  type WorkFeed,
+  type WorkForward,
+  workProgress,
+} from "../../../../packages/core/src/line-work-events";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
 import {
@@ -375,6 +381,18 @@ async function listenerRoute(
   switch (route) {
     case "GET agent/stream":
       return agentStream(ctx, request, listener, current);
+    case "POST agent/work/event": {
+      const feed = lineOpen.agents.get(listener.agent.id)?.work?.events;
+      return ok(
+        await workProgress(
+          ctx,
+          listener,
+          verify,
+          feed,
+          await body(request, z.unknown(), 16 * 1024),
+        ),
+      );
+    }
     case "POST agent/work/answer":
       return ok(
         await answerWork(
@@ -641,6 +659,28 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       });
       return sent;
     };
+    const progress: WorkForward = async (feed, steps) => {
+      if (steps && stream.behind) return false;
+      const state = feed.state;
+      let sent = false;
+      await stream.next(() =>
+        writeTransaction(ctx.db, async (db) => {
+          if (state !== feed.state) return;
+          if (!(await stillValid(db))) return stream.close();
+          sent = await showWork(
+            db,
+            feed,
+            (name, data) => {
+              if (steps && stream.behind) return false;
+              stream.event(name, data);
+              return !stream.closed;
+            },
+            steps,
+          );
+        }),
+      );
+      return sent;
+    };
     // One bot per workspace: a new connection takes the place of a lost one.
     const mine: NonNullable<typeof lineOpen.bot> = {
       instance: "",
@@ -660,7 +700,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         heartbeatMs: lineHeartbeat.ms,
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
-        ...(work && { work: 1 }),
+        ...(work && { work: 1, workEvents: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       if (work)
@@ -674,6 +714,11 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
               }),
             );
         });
+      if (work) {
+        mine.progress = progress;
+        for (const { work } of lineOpen.agents.values())
+          if (work?.events?.state) void progress(work.events);
+      }
       if (mine.events) {
         mine.forward = forward;
         for (const { feed } of lineOpen.agents.values())
@@ -705,6 +750,7 @@ async function agentStream(
   const events = files && wantsEvents(request);
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
+  const workEvents = work && query.get("workEvents") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -741,6 +787,28 @@ async function agentStream(
           },
         }
       : undefined;
+    const progress: WorkFeed | undefined = workEvents
+      ? {
+          agentId: agent.id,
+          get agent() {
+            return { handle: shown.handle, name: shown.name };
+          },
+          seq: 0,
+          async control(send) {
+            let sent = false;
+            await stream.next(() =>
+              writeTransaction(ctx.db, async (db) => {
+                if (!(await stillValid(db))) return stream.close();
+                sent = await send(db, (name, data) => {
+                  stream.event(name, data);
+                  return !stream.closed;
+                });
+              }),
+            );
+            return sent;
+          },
+        }
+      : undefined;
     const ready = () =>
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
@@ -753,6 +821,7 @@ async function agentStream(
           sets: 1,
         }),
         ...(work && { work: 1 }),
+        ...(workEvents && { workEvents: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -855,6 +924,7 @@ async function agentStream(
           stillValid,
           (notify) => {
             mine.work = {
+              events: progress,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
@@ -866,6 +936,7 @@ async function agentStream(
     return () => {
       unsubscribe?.();
       if (lineOpen.agents.get(agent.id) !== mine) return;
+      clearTimeout(progress?.timer);
       feed?.asks?.clear();
       lineOpen.agents.delete(agent.id);
       lineOpen.fileClosed.set(agent.id, mine.files ? Date.now() : 0);

@@ -128,7 +128,7 @@ export type LineData = {
   session: Session;
   program?: string;
   sessions: Record<string, Session>;
-  groups: Record<string, Pick<Session, "id" | "started">>;
+  groups: Record<string, Pick<Session, "id" | "started"> & { reset?: true }>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
   queue: Queued[];

@@ -40,6 +40,11 @@ export async function startDoor() {
     requestedEvents: false,
     requestedThreads: false,
     requestedWork: false,
+    requestedWorkEvents: false,
+    workEvents: false,
+    control(name: string, body: object) {
+      if (open) send(open.response, name, body);
+    },
     work: false,
     jobs: new Map<string, object>(),
     replies: new Map<string, unknown>(),
@@ -95,6 +100,9 @@ export async function startDoor() {
             door.requestedEvents && {
               events: 1,
               ...(door.work && door.requestedWork && { work: 1 }),
+              ...(door.work &&
+                door.workEvents &&
+                door.requestedWorkEvents && { workEvents: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -232,6 +240,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkEvents = url.searchParams.get("workEvents") === "1";
       door.rename("desk");
       if (door.requestedWork && door.events && door.work)
         for (const job of door.jobs.values()) door.offer(job);
@@ -240,6 +249,8 @@ export async function startDoor() {
       return;
     }
     if (path === "event" && door.events && door.requestedEvents)
+      return done({ ok: true, data: { sent: true } });
+    if (path === "work/event" && door.workEvents && door.requestedWorkEvents)
       return done({ ok: true, data: { sent: true } });
     if (path === "work/answer") {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))

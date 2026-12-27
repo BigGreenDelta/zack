@@ -716,3 +716,176 @@ it("stops at the switch, after expiry and for a disabled agent", async () => {
   await refuse("work/send", turn(link, "43"), "unknown");
   expect(stream.of("workAnswer")).toEqual([]);
 });
+
+const liveAgent = (who = token) =>
+  agentStream(who, "&events=1&work=1&workEvents=1");
+const liveGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await liveAgent();
+  const stream = await botStream();
+  await stream.until(() => stream.of("groups").length > 0);
+  const link = await setupGroup();
+  const { run } = (await bot("work/send", turn(link))).data;
+  await agent.until(() => agent.of("work").length === 1);
+  return { agent, stream, link, run: run as string };
+};
+const progress = (body: object, who = token) =>
+  post(who, "agent/work/event", { instance: "group-test", ...body });
+const working = (run: string, seq = 1) => ({
+  kind: "state",
+  seq,
+  runs: [{ run, startedAt: new Date().toISOString() }],
+});
+const stopRun = (run: string, chat = peer) => bot("work/stop", { chat, run });
+
+it("routes progress only for current runs, scrubs steps, and replays only state", async () => {
+  const { agent, stream, link, run } = await liveGroup();
+  for (const side of [agent, stream]) {
+    expect(side.of("ready")[0].workEvents).toBe(1);
+    expect(side.of("ready")[0]).not.toHaveProperty("workFiles");
+    expect(side.of("ready")[0]).not.toHaveProperty("workQuestions");
+  }
+  const steps = {
+    kind: "steps",
+    run,
+    steps: [
+      { name: "Read", text: "/privateMarker/input" },
+      { name: "privateMarker", text: "bytes" },
+      { name: "", said: true, text: "checking Bearer abcdefghijkl" },
+      { name: "", said: true, text: "C:\\privateMarker\\words" },
+    ],
+  };
+  const snapshot = working(run);
+  const called = {
+    ...snapshot,
+    runs: [...snapshot.runs, { ...snapshot.runs[0], run: crypto.randomUUID() }],
+  };
+  expect((await progress(steps)).data).toEqual({ sent: false });
+  expect((await progress({ ...called, instance: "replaced" })).data).toEqual({
+    sent: false,
+  });
+  expect((await progress(called)).data).toEqual({ sent: true });
+  expect((await progress(called)).data).toEqual({ sent: false });
+  expect((await progress(steps)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("workSteps").length > 0);
+  const expected = {
+    agent: { handle: "desk", name: expect.any(String) },
+    runs: [{ ...snapshot.runs[0], link, group: "-11", thread: "5", ref: "42" }],
+  };
+  expect(stream.of("workState")).toEqual([expected]);
+  expect(stream.of("workSteps")).toEqual([
+    {
+      run,
+      link,
+      group: "-11",
+      thread: "5",
+      steps: [
+        { name: "Read", text: "" },
+        { name: "Tool", text: "" },
+        { name: "", text: "checking [redacted]", said: true },
+        { name: "", text: "", said: true },
+      ],
+    },
+  ]);
+  expect(stream.state.raw).not.toMatch(/privateMarker|bytes|abcdefghijkl/);
+  const next = await botStream();
+  await next.until(() => next.of("workState").length > 0);
+  expect(next.of("workState")).toEqual([expected]);
+  expect(next.of("workSteps")).toEqual([]);
+  await bot("work/unlink", { link });
+  expect((await progress(steps)).data).toEqual({ sent: false });
+  expect((await progress(working(run, 2))).data).toEqual({ sent: true });
+  await next.until(() => next.of("workState").length === 2);
+  expect(next.of("workState")[1].runs).toEqual([]);
+  expect(await database.db.select().from(schema.relayMessage)).toEqual([]);
+});
+
+it("stops only at the request of the asker or owner, including before start, never across groups", async () => {
+  const { agent, link, run } = await liveGroup();
+  const other = await setupGroup("-22");
+  const owned = (await bot("work/send", { ...turn(other), chat: home })).data
+    .run;
+  expect((await stopRun(owned)).data).toEqual({ sent: false });
+  await refuse("work/stop", { chat: peer, run: owned, link }, "input");
+  await refuse("work/new", { chat: chat("303"), link }, "not_linked");
+  for (const who of [peer, peer, home])
+    expect((await stopRun(run, who)).data).toEqual({ sent: true });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: true,
+  });
+  expect(
+    (await bot("work/new", { chat: peer, link, thread: "5" })).data,
+  ).toEqual({ sent: true });
+  await agent.until(() => agent.of("workNew").length === 2);
+  expect(agent.of("workNew")).toEqual([
+    { link, thread: null },
+    { link, thread: "5" },
+  ]);
+  expect(agent.of("workStop")).toEqual([{ run }, { run }, { run }]);
+  await answer(run);
+  expect((await stopRun(run)).data).toEqual({ sent: false });
+  await agent.close();
+  expect((await stopRun(owned, home)).data).toEqual({ sent: false });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: false,
+  });
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("workNew")).toEqual([]);
+  expect(next.of("workStop")).toEqual([]);
+  expect((await stopRun(owned, home)).data).toEqual({ sent: true });
+  await next.until(() => next.of("workStop").length === 1);
+  expect(next.of("workStop")).toEqual([{ run: owned }]);
+});
+
+it("enforces work event bounds and the shared event rate", async () => {
+  const { run } = await liveGroup();
+  const event = working(run);
+  for (const patch of [
+    { seq: 0 },
+    { kind: "unknown" },
+    { runs: Array(3).fill(event.runs[0]) },
+    { runs: [{ run, startedAt: "no" }] },
+    { kind: "steps", run, steps: [] },
+    { kind: "steps", run, steps: [{ name: "", text: "privateMarker" }] },
+    { kind: "steps", run, steps: [{ name: "Read", text: "a".repeat(121) }] },
+    { kind: "steps", run, steps: Array(9).fill({ name: "Read", text: "" }) },
+    { extra: "privateMarker".repeat(1500) },
+  ]) {
+    const result = await progress({ ...event, ...patch });
+    expect(result.error.reason).toBe("input");
+    expect(JSON.stringify(result.error)).not.toContain("privateMarker");
+  }
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    const flood = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => progress(working(run, i + 1))),
+    );
+    expect(flood.filter((x) => x.error?.reason === "slow_down")).toHaveLength(
+      2,
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("ignores controls and progress without negotiated support", async () => {
+  const { agent, link } = await start();
+  expect(agent.of("ready")[0]).not.toHaveProperty("workEvents");
+  const { run } = (await bot("work/send", turn(link))).data;
+  expect((await stopRun(run)).data).toEqual({ sent: false });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: false,
+  });
+  expect((await progress(working(run))).data).toEqual({ sent: false });
+  const old = await botStream("?events=1");
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length > 0);
+  expect((await progress(working(run))).data).toEqual({ sent: false });
+  expect(old.of("ready")[0]).not.toHaveProperty("workEvents");
+  expect(old.of("workState")).toEqual([]);
+  const updated = await botStream();
+  await updated.until(() => updated.of("workState").length > 0);
+  expect(updated.of("workState")[0].runs[0].run).toBe(run);
+});

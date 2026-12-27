@@ -165,3 +165,24 @@ it("keeps a separate batch for every active run and rotates through them", async
   expect(post).toHaveBeenCalledTimes(6);
   events.close();
 });
+
+it("renews group runs every 15 seconds without private fields", async () => {
+  const post = vi.fn(async (_body: object) => {});
+  const events = lineEvents({
+    instance: "current",
+    program: "group",
+    post,
+    backoff: () => 1000,
+    runs: () => [run],
+  });
+  events.now();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(post).toHaveBeenCalledTimes(3);
+  expect(post.mock.calls[2][0]).toEqual({
+    kind: "state",
+    instance: "current",
+    seq: 3,
+    runs: [{ run: run.id, startedAt: run.startedAt }],
+  });
+  events.close();
+});

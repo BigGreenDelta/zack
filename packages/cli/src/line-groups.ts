@@ -1,5 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { scrubSecrets } from "@zack/core/credential";
+import { groupStep } from "@zack/core/line-work-step";
 import { type Language, t } from "@zack/i18n";
+import { lineEvents } from "./line-events.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { type GroupResult, groupRunner } from "./line-group-runner.ts";
 import { sessionId } from "./line-history.ts";
@@ -65,27 +68,49 @@ export function groupParts(
     ];
   // Control characters can use six bytes each in JSON. Keep even 12 full
   // parts within the request limit, and never send a database NUL.
-  const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
+  const text = scrubSecrets(result.text).replace(
+    /(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu,
+    " ",
+  );
   const pieces = splitMarkdown(text);
-  if (!pieces.length) return [{ text: t(language, "listener.noWords") }];
+  if (!pieces.length && !result.stopped)
+    return [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
     ? [{ text: t(language, "listener.conversationGone") }]
     : [];
   for (const piece of pieces.slice(0, 13))
     parts.push({ text: piece, format: "md" });
-  if (parts.length > 12)
-    parts.splice(11, parts.length, { text: t(language, "listener.groupCut") });
+  const max = result.stopped ? 11 : 12;
+  if (parts.length > max)
+    parts.splice(max - 1, parts.length, {
+      text: t(language, "listener.groupCut"),
+    });
+  if (result.stopped) parts.push({ text: t(language, "listener.stopped") });
   return parts;
 }
 
 export async function lineGroups(
   options: Parameters<typeof groupRunner>[0] & {
     make: (config: string) => GroupProgram;
-    post: (path: string, body: unknown) => Promise<Response>;
+    post: (
+      path: string,
+      body: unknown,
+      signal?: AbortSignal,
+    ) => Promise<Response>;
     backoff: (failures: number) => number;
   },
 ) {
-  const runner = await groupRunner(options, options.make);
+  let events: ReturnType<typeof lineEvents> | undefined;
+  const runner = await groupRunner(
+    {
+      ...options,
+      changed: () => events?.changed(),
+      step(run, step) {
+        events?.step(run, groupStep(step));
+      },
+    },
+    options.make,
+  );
   if (!runner) return;
   const { signal, store, minutes, post, log, backoff } = options;
   let enabled = false;
@@ -114,9 +139,50 @@ export async function lineGroups(
     }
   }
   return {
-    ready(allowed: boolean) {
+    ready(allowed: boolean, progress = false) {
       enabled = allowed;
+      if (enabled && progress) {
+        events ??= lineEvents({
+          instance: store.data.instance,
+          program: "group",
+          runs: runner.runs,
+          backoff,
+          async post(body, stop) {
+            const result = await lineJson(await post("work/event", body, stop));
+            if (result?.ok !== true || typeof result.data?.sent !== "boolean")
+              throw new Error("Missing work receipt.");
+          },
+        });
+        events.now();
+      } else {
+        events?.close();
+        events = undefined;
+      }
       if (!enabled) runner.disconnect();
+    },
+    async control(name: string, frame: string) {
+      if (!events) return;
+      let row: Record<string, unknown>;
+      try {
+        row = JSON.parse(frame);
+      } catch {
+        return;
+      }
+      if (
+        name === "workStop" &&
+        typeof row?.run === "string" &&
+        sessionId.test(row.run)
+      )
+        runner.stop(row.run);
+      if (
+        name === "workNew" &&
+        typeof row?.link === "string" &&
+        sessionId.test(row.link) &&
+        (row.thread === null ||
+          (typeof row.thread === "string" &&
+            /^[1-9]\d{0,18}$/.test(row.thread)))
+      )
+        await runner.fresh(row.link, row.thread);
     },
     take(frame: string) {
       if (!enabled) return;

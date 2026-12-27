@@ -25,6 +25,7 @@ import {
   lineUsed,
 } from "./line-model.ts";
 import { type LineQuestion, lineQuestion } from "./line-question.ts";
+import type { WorkFeed, WorkForward } from "./line-work-events.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
   dmChannel,
@@ -196,6 +197,7 @@ type Open = {
 export const lineOpen: {
   bot?: Open & {
     forward?: Forward;
+    progress?: WorkForward;
     groups?: () => void;
     answer?: (run: string) => void;
   };
@@ -205,6 +207,7 @@ export const lineOpen: {
       feed?: AgentFeed;
       threads?: boolean;
       work?: {
+        events?: WorkFeed;
         valid: (db: Db) => Promise<boolean>;
         notify: (run: string) => void;
       };
