@@ -189,16 +189,14 @@ it("approves Collaborate only for the connection on the card", async () => {
   await toggle(member, true);
   const { db } = database;
   const clients = ["north", "south"];
-  await db
-    .insert(s.oauthClient)
-    .values(
-      clients.map((clientId) => ({
-        id: clientId,
-        clientId,
-        name: clientId,
-        redirectUris: [],
-      })),
-    );
+  await db.insert(s.oauthClient).values(
+    clients.map((clientId) => ({
+      id: clientId,
+      clientId,
+      name: clientId,
+      redirectUris: [],
+    })),
+  );
   const [north, south] = await db
     .insert(s.agentConnection)
     .values(

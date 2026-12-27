@@ -33,7 +33,11 @@ import {
   runMemoryJob,
 } from "../ai/memory.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
-import { cancelWaitingWiki, hasWikiPick, scheduleWiki } from "../chores/wiki.ts";
+import {
+  cancelWaitingWiki,
+  hasWikiPick,
+  scheduleWiki,
+} from "../chores/wiki.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
