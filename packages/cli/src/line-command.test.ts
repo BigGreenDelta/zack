@@ -838,6 +838,58 @@ it("drains a replay after the result and leaves an unacknowledged write for its 
   expect((await localState()).done.sort()).toEqual([a, b, late, next].sort());
 }, 60_000);
 
+it("keeps the finished answer when a late replay fails or has no result", async () => {
+  const failed = topic("1", "Hold here. Drain after result. Fail late");
+  const quiet = topic("2", "Hold here. Drain after result. Exit late");
+  const line = launchThreads();
+  await Promise.all([attempt(failed), attempt(quiet)]);
+  const a = topic("1", "Late");
+  const b = topic("2", "Late");
+  await Promise.all([additions(failed, 1), additions(quiet, 1)]);
+  await Promise.all([release(failed), release(quiet)]);
+  await until(() => answered(failed) && answered(quiet));
+  expect(answered(failed)?.text).toBe("Done");
+  expect(answered(quiet)?.text).toBe("Done");
+  await until(() => door.answers.length === 3);
+  expect(door.answers.find((x) => x.ref === `${failed}.2`)?.text).toContain(
+    "ended with an error",
+  );
+  expect((await localState()).done.sort()).toEqual(
+    [failed, quiet, a, b].sort(),
+  );
+  expect(line.output() + JSON.stringify(door.answers)).not.toContain("private");
+}, 60_000);
+
+it.each(["before", "holdReceipt"] as const)(
+  "sends the final taken list when a state request is interrupted (%s)",
+  async (how) => {
+    const first = topic("1");
+    launchThreads();
+    await attempt(first);
+    await until(() => snapshots().at(-1)?.runs[0]?.id === first);
+    door.broken.push({ path: "event", how });
+    const a = topic("1", "More");
+    await until(() => taken(first)?.includes(a));
+    const expected = [a];
+    const before = snapshots().length;
+    if (how === "holdReceipt") {
+      expected.push(topic("1", "Last"));
+      await additions(first, 2);
+    }
+    await release(first);
+    await until(() => answered(first));
+    if (how === "holdReceipt") door.receipts[0]();
+    await until(() => snapshots().at(-1)?.runs.length === 0);
+    expect(
+      snapshots()
+        .slice(before)
+        .map((s) => s.runs[0]?.taken),
+    ).toEqual([expected, undefined]);
+    expect(door.answers.map((x) => x.text)).toEqual(["Done"]);
+  },
+  60_000,
+);
+
 it("Stop and child failure finish just the replayed additions", async () => {
   const a = topic("1");
   const b = topic("2", "Hold here. Crash on release");
@@ -873,6 +925,16 @@ it("keeps standard input and separate answers with --no-follow-ups", async () =>
   await until(() => answered(second));
   expect(door.answers.map((x) => x.replyTo)).toEqual([first, second]);
   expect((await attempt(second)).resumed).toBe(true);
+}, 60_000);
+
+it("joins a slash word in a long question even with --no-follow-ups", async () => {
+  const long = "part ".repeat(500);
+  topic("1", long);
+  const last = topic("1", "/etc is a folder");
+  launchThreads("--no-follow-ups");
+  await until(() => answered(last));
+  expect(door.answers.map((x) => x.replyTo)).toEqual([last]);
+  expect((await attempt(last)).prompt).toContain(`${long}\n/etc is a folder`);
 }, 60_000);
 
 function sendFile(thread: string, photo: boolean, hold = false) {
@@ -953,12 +1015,66 @@ it("cancels a late download at EOF and retries the file as its own turn", async 
   expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(2);
 }, 60_000);
 
+it("gives additions their own turns after the third interruption", async () => {
+  const first = topic("1");
+  const added = [];
+  for (let i = 0; i < 3; i++) {
+    const line = launchThreads();
+    await attempt(first, i);
+    added.push(topic("1", "No replay"));
+    await additions(first, i + 1);
+    line.child.kill("SIGKILL");
+    await line.ended;
+  }
+  const last = topic("1", "Later");
+  launchThreads();
+  await until(() => answered(last));
+  expect(answered(first)?.text).toContain("cut off three times");
+  expect(door.answers.slice(1).map((x) => [x.replyTo, x.text])).toEqual(
+    [...added, last].map((id) => [id, "Done"]),
+  );
+}, 60_000);
+
+it.each(["unknown", "files_unavailable", "off"] as const)(
+  "answers the interrupted question even if its added file is gone (%s)",
+  async (how) => {
+    const first = topic("1");
+    const line = launchThreads();
+    await attempt(first);
+    const photo = sendFile("1", true);
+    await until(() => taken(first)?.includes(photo));
+    line.child.kill("SIGKILL");
+    await line.ended;
+    if (how !== "off") door.broken.push({ path: "files/get", how });
+    await release(first);
+    const last = topic("1", "Later");
+    launchThreads();
+    if (how === "off") door.files = "off";
+    await until(() => answered(last));
+    expect(answered(first)?.text).toBe("Done");
+    expect((await attempt(first, 1)).interrupted).toBe(true);
+    if (how === "unknown") expect(answered(photo)).toBeUndefined();
+    else if (how === "off")
+      expect(answered(photo)?.text).toContain("Files are off");
+    else
+      expect(answered(photo)?.text).toContain("File transfer is unavailable");
+    expect((await localState()).done.sort()).toEqual(
+      [first, photo, last].sort(),
+    );
+  },
+  60_000,
+);
+
 it("recovers offered groups across kills before replay, after replay and during answer saves", async () => {
   const expected: string[] = [];
   const answeredIds: string[] = [];
   let line = launchThreads();
   for (const phase of ["offered", "echoed", "saving", "saving"]) {
-    const first = topic("1");
+    if (phase === "echoed") expected.push(topic("1", "part ".repeat(500)));
+    const first = topic(
+      "1",
+      phase === "echoed" ? "/etc Hold here" : "Hold here",
+    );
     const original = await attempt(first);
     const text = phase === "offered" ? "No replay" : "More";
     const next = topic("1", text);
@@ -979,6 +1095,8 @@ it("recovers offered groups across kills before replay, after replay and during 
         interrupted: true,
       });
       expect(retried.prompt).toContain(text);
+      if (phase === "echoed")
+        expect(retried.prompt).toContain("part \n/etc Hold here");
       await until(() => taken(first)?.includes(next));
       await release(first);
     }
@@ -992,7 +1110,9 @@ it("recovers offered groups across kills before replay, after replay and during 
       },
       { timeout: 20_000 },
     );
-    expect(door.answers.map((x) => x.replyTo)).toEqual(answeredIds);
+    expect(door.answers.map((x) => [x.replyTo, x.text])).toEqual(
+      answeredIds.map((id) => [id, "Done"]),
+    );
   }
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);

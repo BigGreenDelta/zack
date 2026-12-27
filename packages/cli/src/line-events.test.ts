@@ -11,7 +11,7 @@ afterEach(() => {
 const run = { id: "one", startedAt: "2026-01-01T00:00:00.000Z" };
 const setup = () => {
   const post = vi.fn(async (_body: object, _signal: AbortSignal) => {});
-  const runs: (typeof run)[] = [];
+  const runs: (typeof run & { taken?: string[] })[] = [];
   const events = lineEvents({
     instance: "here",
     program: "codex",
@@ -71,6 +71,27 @@ it("keeps only the latest state behind a request or a retry", async () => {
   expect(post.mock.calls[2][0]).toMatchObject({ seq: 3, runs: [] });
   events.close();
   expect(post.mock.calls[0][1].aborted).toBe(true);
+});
+
+it("waits for a spare slot to report a finished run's additions", async () => {
+  const { events, runs, post } = setup();
+  const finished = { ...run, taken: ["more"] };
+  runs.push(finished);
+  post.mockRejectedValueOnce(new Error());
+  events.now();
+  await vi.advanceTimersByTimeAsync(0);
+  runs.pop();
+  for (let i = 0; i < 8; i++) runs.push({ ...run, id: String(i) });
+  events.changed();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][0]).toMatchObject({ runs });
+  runs.pop();
+  events.changed();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(post.mock.calls[2][0]).toMatchObject({ runs: [...runs, finished] });
+  expect(post.mock.calls[3][0]).toMatchObject({ runs });
+  events.close();
 });
 
 it("holds eight recent steps until announced and uses one separate slot", async () => {

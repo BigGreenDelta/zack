@@ -105,5 +105,10 @@ if (pending.length) {
     await new Promise((resolve) => process.stdin.once("end", resolve));
   say(init);
   for (const row of pending) say({ ...row, isReplay: true });
+  if (prompt.includes("Fail late")) {
+    say({ type: "result", is_error: true, result: "private usage limit" });
+    process.exit(1);
+  }
+  if (prompt.includes("Exit late")) process.exit(0);
   say({ type: "result", is_error: false, result: "Also done" });
 }
