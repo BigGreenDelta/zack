@@ -7,6 +7,7 @@ pub mod html;
 pub mod keys;
 pub mod mcp;
 pub mod oauth;
+pub mod pool;
 pub mod private;
 pub mod stream;
 pub mod sweep;
@@ -30,6 +31,13 @@ use std::{
 };
 use zack_core::{Core, Tx};
 use zack_proto::{ApiError, ApiReply, ErrorCode, Id};
+
+// The session, result and rate-limit maps are still usable after a failed
+// request. Keep their contents, including ownership and rate limits.
+fn lock<T>(map: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    map.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The release this server speaks for in health and MCP `serverInfo`.
 pub const VERSION: &str = "2.0.0";

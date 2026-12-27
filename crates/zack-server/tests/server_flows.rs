@@ -496,6 +496,21 @@ async fn health_tells_the_truth() {
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
+    // Shadow the migrated table on one connection without disturbing other tests.
+    let old = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
+        .execute(&old)
+        .await
+        .unwrap();
+    lab.restarted(Core::new(old, None), ServerConfig::default())
+        .get("/api/health", "")
+        .await
+        .is(503);
+
     let dead = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(300))
         .connect_lazy("postgres://nobody:x@127.0.0.1:1/none")
@@ -1708,6 +1723,26 @@ async fn proofs_are_fresh_exact_and_single_use() {
     let message = proof_message("GET", path, b"", token, &old[0].1, &old[1].1);
     old[2].1 = keys::b64(device.key.sign(message.as_bytes()).as_ref());
     send(path, old).await.is(401);
+}
+
+#[tokio::test]
+async fn fresh_and_cached_tokens_need_only_one_slot() {
+    let lab = Lab::new().await;
+    let (owner, _) = lab.owner().await;
+    let token = lab.v1_token(owner).await;
+    let pool = zack_server::pool::runtime()
+        .max_connections(1)
+        .connect_with((*lab.core.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut core = Core::new(pool, Some(root()));
+    core.dev_mode = true;
+    let one = lab.restarted(core, ServerConfig::default());
+    for _ in 0..2 {
+        one.bare_op(&token, "project.list", &json!({}))
+            .await
+            .is(200);
+    }
 }
 
 #[tokio::test]
