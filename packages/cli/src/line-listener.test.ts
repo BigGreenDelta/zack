@@ -1941,31 +1941,45 @@ it("asks one question at a time without a program, then joins taps and free text
   });
   expect(door.answers[1]).not.toHaveProperty("format");
   door.event(first);
+  // Cleanup can still own the one slot. A waiting notice is not the reply.
+  const answerTo = (id: string) =>
+    door.answers.find((a) => a.ref === `${id}.1`);
   const other = telegram("Other", { thread: "5" });
-  await until(() => door.answers.length === 3);
-  expect(door.answers[2].replyTo).toBe(other);
+  await until(() => answerTo(other));
+  expect(answerTo(other)).toMatchObject({ text: "Done", replyTo: other });
   const answer = pick(1, "/stop", "7");
-  await until(() => door.answers.length === 4);
-  expect(door.answers[3]).toMatchObject({
+  await until(() => answerTo(answer));
+  expect(answerTo(answer)).toMatchObject({
     question: choices[1],
     replyTo: answer,
   });
+  await until(
+    () =>
+      line.store.data.scope?.questions?.["7"].sent?.id === answerTo(answer)?.id,
+  );
   await line.stop();
   door.forget();
   const second = await start({ folder });
-  telegram("Voice transcript", { thread: "7" });
-  await until(() => door.answers.length === 5);
-  expect(door.answers[4]).toMatchObject({ question: choices[2] });
+  const voice = telegram("Voice transcript", { thread: "7" });
+  await until(() => answerTo(voice));
+  expect(answerTo(voice)).toMatchObject({ question: choices[2] });
   const third = telegram("My own answer", { thread: "7" });
-  await until(() => door.answers.length === 6);
-  expect(door.answers[5]).toMatchObject({
+  await until(() => answerTo(third));
+  expect(answerTo(third)).toMatchObject({
     question: choices[3],
     replyTo: third,
   });
   expect(runs).toHaveLength(2);
-  const last = pick(5, "/new", "7");
-  await until(() => door.answers.length === 7);
-  expect(door.answers[6]).toMatchObject({ replyTo: last, text: "Done" });
+  const last = pick(
+    door.answers.findIndex((a) => a.replyTo === third),
+    "/new",
+    "7",
+  );
+  await until(() => answerTo(last));
+  expect(answerTo(last)).toMatchObject({ replyTo: last, text: "Done" });
+  expect(door.answers.filter((a) => !a.ref.endsWith(".waiting"))).toHaveLength(
+    7,
+  );
   expect(runs).toHaveLength(3);
   expect(runs[2].session.id).toBe(runs[0].session.id);
   expect(runs[2].prompt).toMatch(

@@ -443,6 +443,21 @@ The bot asks for `events=1` on its stream. A listener with a workspace asks for 
 
 The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
 
+### Questions on the Telegram line
+
+A built-in listener gets `question: 1` in the agent stream's `ready` with events enabled. It gives the program a fresh path to `questions.json` inside the turn folder, even when file transfers are off. The file is optional. Write a JSON array in UTF-8 of at most 4,096 bytes. It can accompany `send.json`. An invalid list leaves the ordinary answer intact.
+
+```json
+[{"prompt":"Which day?","options":[{"label":"Today"},{"label":"Tomorrow"}]}]
+```
+
+- Ask 1 to 4 questions, each with a prompt up to 800 characters and 2 to 8 distinct labels up to 60 characters each.
+- Optional fields are `header` (64 characters), `description` per option (100) and `multiple: true` for several choices.
+- The listener sends one question after the answer and any attachment. Each reply in that thread advances the list. The last reply starts one turn with all the questions and answers. Files keep their usual expiry and the turn takes up to ten in total.
+- A tap is a reply with ref `pick.<number>`. Even `/new` and `/stop` on buttons are answers. Typed commands clear the thread's questions. A late tap on a previous question keeps the original quote and gets its own turn.
+- The line keeps question text and picks in reserved DM metadata. Only the line projects that content. Keep the updated server in place. Earlier servers can expose that metadata to generic relay readers. An older bot gets readable numbered text.
+- Questions have no timeout. The listener keeps the open list with the link in private state. Finish the list before using an older listener to answer messages. The previous version can start and stop with the list intact but cannot advance it.
+
 ### Photos and files on the Telegram line
 
 A member can send up to 10 photos or documents of 20 MiB each. An album reaches the program in one turn with each caption beside its file. An agent can return one file of up to 50 MiB and a separate text answer. A reply to the file goes to the agent that sent it.
