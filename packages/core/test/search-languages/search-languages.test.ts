@@ -95,15 +95,14 @@ it("counts the title and the summary for more than the text", async () => {
   expect((await pagesFor("boiler"))[0]).toBe("boiler");
 });
 
-it("keeps phrases, exclusions, beginnings and addresses as they were", async () => {
+it("keeps phrases, beginnings and addresses as they were", async () => {
   expect(await pagesFor('"emergency vet"')).toEqual(["nightpaw"]);
   expect(await pagesFor('"vet emergency"')).toEqual([]);
   // A phrase in a fact of the page counts.
   expect(await pagesFor('"replace the boiler"')).toEqual(["tobias-fenwick"]);
   expect(await pagesFor("vet")).toContain("dr-sorrel");
-  const others = await pagesFor("cats -cheese");
-  expect(others).toContain("cat-food");
-  expect(others).not.toContain("cheese-cats");
+  // A minus excludes nothing.
+  expect((await pagesFor("cats -cheese"))[0]).toBe("cheese-cats");
   expect(await pagesFor("sourd")).toEqual(["sourdough"]);
   expect((await pagesFor("casa-olmo"))[0]).toBe("casa-olmo");
   expect((await pagesFor("our car"))[0]).toBe("corvid-kestrel");
@@ -336,4 +335,35 @@ it("counts small words of German where the query is not German", async () => {
     expect((await wordsFound("small", query)).saved).toContain(
       `small-${index}`,
     );
+});
+
+it("finds a command with its flag and a number below zero", async () => {
+  await storeWords("minus", [
+    "Never run rm -rf on the archive.",
+    "docker compose up -d starts it again.",
+    "The first time: git push -u origin main.",
+    "Update everything with sudo pacman -Syu.",
+    "find . -name notes lists them.",
+    "Unpack it with tar -xzf file.tgz.",
+    "ss -tlnp says who listens.",
+    "psql -c runs one statement.",
+    "The freezer holds -18 degrees.",
+    "In january -7 was the lowest.",
+  ]);
+  for (const [index, query] of [
+    "rm -rf",
+    "docker compose up -d",
+    "git push -u origin main",
+    "pacman -Syu",
+    "find . -name",
+    "tar -xzf",
+    "ss -tlnp",
+    "psql -c",
+    "freezer -18",
+    "january -7",
+  ].entries())
+    expect([query, await wordsFound("minus", query)]).toEqual([
+      query,
+      everywhere(`minus-${index}`),
+    ]);
 });

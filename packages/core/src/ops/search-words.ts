@@ -35,8 +35,6 @@ export type Words = {
   phrases: string[];
   /** How many of the terms stood in quotes: whoever says it all has as many. */
   quoted: number;
-  /** Words with a minus before them: a page or task must not have them. */
-  without: string[];
 };
 
 /** Raised and lowered digits as plain ones, as `ours_digits` does it. */
@@ -59,7 +57,6 @@ const isWord = (word: string) => /[\p{L}0-9]/u.test(word);
  */
 export async function queryWords(db: Db, query: string): Promise<Words> {
   const phrases: string[] = [];
-  const without: string[] = [];
   const quoted = new Set<string>();
   const loose = query
     .toLowerCase()
@@ -70,15 +67,10 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
       return " ";
     })
     .split(/\s+/)
-    .flatMap((token) => {
-      const word = trimmed(token);
-      if (!isWord(word)) return [];
-      if (!/^-[\p{L}\p{N}]/u.test(token)) return [word];
-      without.push(word);
-      return [];
-    });
+    .map(trimmed)
+    .filter(isWord);
   const all = [...new Set([...quoted, ...loose])];
-  if (!all.length) return { terms: [], phrases, quoted: 0, without };
+  if (!all.length) return { terms: [], phrases, quoted: 0 };
   const rows = resultRows<{
     word: string;
     stems: string[];
@@ -116,7 +108,6 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
     terms,
     phrases,
     quoted: terms.filter(({ word }) => quoted.has(word)).length,
-    without,
   };
 }
 

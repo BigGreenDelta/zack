@@ -1332,7 +1332,7 @@ export async function searchMemory(
   const qLower = q.toLowerCase();
   const scope = input.project ? await getProject(ctx, input.project) : null;
   const settings = await getMemorySettings(ctx);
-  const { terms, phrases, quoted, without } = await queryWords(ctx.db, q);
+  const { terms, phrases, quoted } = await queryWords(ctx.db, q);
   const words = terms.map(({ word }) => word);
   const shown = words.join(" ") || q;
   const typo = qLower.length >= 4;
@@ -1429,9 +1429,6 @@ export async function searchMemory(
             phrases,
           ),
           quoted ? sql`found.hits >= ${quoted}` : undefined,
-          without.length
-            ? sql`${s.doc.id} not in (select id from ${hitsOf("page", without)})`
-            : undefined,
         ),
       )
       .orderBy(docTier, desc(docScore), desc(s.doc.updatedAt), s.doc.slug)
@@ -1468,9 +1465,6 @@ export async function searchMemory(
           sql`(found.id is not null or named.id is not null)`,
           saysAll([taskText], phrases),
           quoted ? sql`found.hits >= ${quoted}` : undefined,
-          without.length
-            ? sql`${s.task.id} not in (select id from ${hitsOf("task", without)})`
-            : undefined,
         ),
       )
       .orderBy(

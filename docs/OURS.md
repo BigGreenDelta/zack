@@ -336,7 +336,8 @@ The author's search reads a query as German, and a page has to have all of its w
 | Raised and lowered digits | They are plain digits: H₂O and H2O find each other, so do 25m² and 25m2. A fraction like ½ is a space |
 | What is shown | Records with the most telling words. A rare word counts for more than one that many records have. Less than half of the best, or less than two fifths of everything, is left out |
 | Order | A word in the title or another name of a page counts three times, one in the summary twice |
-| Quotes and minus | A page or task must say a `"phrase"` exactly, and must not have a `-word` |
+| Quotes | A page or task must say a `"phrase"` exactly |
+| A minus before a word | It excludes nothing, the word counts like the others: `rm -rf`, `docker compose up -d`, `freezer -18` |
 | Saved chats | Every word, or at least three fifths by the same count |
 
 - Words are not meanings: "our car" in Russian does not find an English page. Another name of the page (`aliases`) helps.
