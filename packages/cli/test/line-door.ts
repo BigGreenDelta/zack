@@ -30,6 +30,7 @@ export async function startDoor() {
     requestedFiles: false,
     events: false,
     question: false,
+    sessions: false,
     used: false,
     requestedEvents: false,
     requestedThreads: false,
@@ -78,9 +79,13 @@ export async function startDoor() {
             door.requestedEvents && {
               events: 1,
               ...(door.used && { used: 1 }),
+              ...(door.sessions && { sessions: 1 }),
               ...(door.question && { question: 1 }),
             }),
         });
+    },
+    ask(fields: object) {
+      if (open) send(open.response, "event", { kind: "ask", ...fields });
     },
     event(run: string, kind = "stop") {
       if (open) send(open.response, "event", { kind, run });

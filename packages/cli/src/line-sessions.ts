@@ -197,6 +197,12 @@ export function lineSessions(options: Options) {
     await store.change(() => {
       if (other !== undefined && other !== thread)
         assign(other, newSession(store.session(other).place));
+      if (
+        id &&
+        other === thread &&
+        folderOf(store.session(thread)) === (selected?.path ?? base)
+      )
+        return;
       const next = id
         ? { id, started: true, place: selected }
         : newSession(selected);
@@ -240,7 +246,7 @@ export function lineSessions(options: Options) {
       const waiting =
         data.queue.filter((m) => (m.thread ?? "") === thread).length - running;
       const item = session.started ? await lookup(path, session.id) : undefined;
-      if (session.started && !item) return gone;
+      if (session.started && !item && !running) return gone;
       const record = owns(session.id);
       return success({
         folder,
@@ -276,6 +282,12 @@ export function lineSessions(options: Options) {
     }
     const id = request.session ?? session.id;
     const selected = offered.has(id) ? offered.get(id) : session.place;
+    // A tap may target a brand new topic. Other operations stay local.
+    if (
+      (selected?.path ?? base) !== path &&
+      (request.what !== "open" || session.started || session.place)
+    )
+      return gone;
     if (!(await valid(selected))) return gone;
     const dir = selected?.path ?? base;
     const other = owner(id);

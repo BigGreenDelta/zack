@@ -1,0 +1,337 @@
+import {
+  appendFile,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  symlink,
+  truncate,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { listenerAsk, replyData } from "@zack/core/line-ask";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { transcript } from "./line-history.ts";
+import { lineSessions } from "./line-sessions.ts";
+import { LineStore } from "./line-state.ts";
+
+let root: string,
+  home: string,
+  config: string,
+  folder: string,
+  projects: string,
+  project: string;
+let store: LineStore;
+let menu: ReturnType<typeof lineSessions>;
+const query = (what: string, fields: object = {}) =>
+  listenerAsk.parse({ kind: "ask", ask: crypto.randomUUID(), what, ...fields });
+const ask = (what: string, fields?: object) => menu.ask(query(what, fields));
+async function data(what: keyof typeof replyData, fields?: object) {
+  const reply = await ask(what, fields);
+  if (!reply.ok) throw new Error(reply.reason);
+  return replyData[what].parse(reply.data);
+}
+const options = () => ({
+  home,
+  folder,
+  store,
+  projects,
+  busy: () => false,
+  running: () => 0,
+});
+const directory = (cwd: string) =>
+  join(config, "projects", cwd.replace(/[^a-z0-9]/gi, "-"));
+async function conversation(
+  cwd = folder,
+  text = "First prompt",
+  extra: unknown[] = [],
+) {
+  const id = crypto.randomUUID();
+  const dir = directory(cwd);
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `${id}.jsonl`);
+  const rows = [
+    { type: "user", cwd, sessionId: id, message: { content: text } },
+    ...extra,
+  ];
+  await writeFile(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+  return { id, file };
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "line-menu-"));
+  home = join(root, "state");
+  folder = join(root, "agent");
+  projects = join(root, "projects");
+  project = join(projects, "sample");
+  config = join(projects, ".claude");
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+  vi.stubEnv("CODEX_HOME", join(projects, ".codex"));
+  await mkdir(project, { recursive: true });
+  await mkdir(folder);
+  store = await LineStore.open(home);
+  await store.useProgram("Claude Code");
+  menu = lineSessions(options());
+});
+afterEach(() => vi.unstubAllEnvs());
+
+it("paginates by modification time, prefers titles, tolerates huge and malformed records", async () => {
+  for (let index = 0; index < 75; index++) {
+    const { file } = await conversation(folder, `Example ${index}`);
+    await utimes(file, index + 1, index + 1);
+  }
+  const { id, file } = await conversation(folder, "Heading", [
+    { type: "summary", summary: "Summary" },
+  ]);
+  await truncate(file, 256 * 1024 * 1024);
+  await appendFile(
+    file,
+    '\nnot json\n{"type":"custom-title","customTitle":"Named"}\n',
+  );
+  const first = await data("sessions", { page: 0 });
+  expect(first).toMatchObject({
+    page: 0,
+    pages: 13,
+    total: 76,
+    folder: "agent",
+  });
+  expect("items" in first && first.items).toHaveLength(6);
+  expect("items" in first && first.items[0]).toMatchObject({
+    id,
+    title: "Named",
+  });
+  expect(await data("sessions", { page: 500 })).toMatchObject({
+    page: 12,
+    items: [
+      { title: "Example 3" },
+      { title: "Example 2" },
+      { title: "Example 1" },
+      { title: "Example 0" },
+    ],
+  });
+  const second = await conversation(folder, "Initial", [
+    { type: "summary", summary: "Summary" },
+  ]);
+  expect(await transcript(folder, second.id)).toMatchObject({
+    title: "Summary",
+  });
+});
+
+it("reads only visible words and cuts the oldest text to fit an escaped reply", async () => {
+  const text = "💬\n".repeat(45000);
+  const { id } = await conversation(folder, "First", [
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "thinking", text: "hidden" },
+          { type: "tool_use", text: "hidden" },
+        ],
+      },
+    },
+    { type: "user", isMeta: true, message: { content: "hidden" } },
+    {
+      type: "user",
+      message: { content: [{ type: "tool_result", content: "hidden" }] },
+    },
+    { type: "user", message: { content: text } },
+    {
+      type: "assistant",
+      message: { content: [{ type: "text", text: "Last" }] },
+    },
+  ]);
+  const result = await data("history", { session: id, count: 30 });
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(65000);
+  expect(result).toMatchObject({
+    messages: [
+      { from: "person", text: expect.stringMatching(/^\n?(💬\n)+$/u) },
+      { from: "agent", text: "Last" },
+    ],
+  });
+  expect(await data("history", { session: id, count: 1 })).toEqual({
+    messages: [{ from: "agent", text: "Last" }],
+  });
+});
+
+it("rejects path collisions, other ids, broken files, links and a replaced directory", async () => {
+  const { file, id } = await conversation();
+  const inside = directory(folder);
+  const bad = () => join(inside, `${crypto.randomUUID()}.jsonl`);
+  await writeFile(join(inside, "wrong.jsonl"), await readFile(file));
+  await writeFile(bad(), "{");
+  await writeFile(
+    bad(),
+    JSON.stringify({ type: "user", cwd: root, message: { content: "wrong" } }),
+  );
+  await writeFile(bad(), await readFile(file));
+  await symlink(file, bad());
+  const hard = bad();
+  await link(file, hard);
+  expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+  await unlink(hard);
+  expect(await data("sessions", { page: 0 })).toMatchObject({ total: 1 });
+  await rename(inside, join(root, "moved"));
+  await symlink(join(root, "moved"), inside);
+  for (const what of ["open", "history", "rename"])
+    expect(await ask(what, { session: id, count: 1, title: "Edit" })).toEqual({
+      ok: false,
+      reason: "gone",
+    });
+  expect(await readFile(file, "utf8")).not.toContain("Edit");
+  for (const name of [".", "..", "../sample", "/", "a\\b", "x\ny"])
+    expect(() => query("folder", { name })).toThrow();
+});
+
+it("checks protected roots and folder replacement before another turn", async () => {
+  await mkdir(config);
+  await mkdir(join(projects, ".codex"));
+  await symlink(root, join(projects, "link"));
+  await mkdir(join(projects, "state"));
+  await writeFile(join(project, "CLAUDE.md"), "Unused instructions");
+  menu = lineSessions({ ...options(), home: join(projects, "state") });
+  expect(await data("folders", { page: 0 })).toEqual({
+    items: [{ name: "sample" }],
+    page: 0,
+    pages: 1,
+  });
+  expect(await ask("folder", { name: "link" })).toMatchObject({
+    reason: "gone",
+  });
+  await data("folder", { name: "sample" });
+  await store.freshSession();
+  await rename(project, join(root, "saved"));
+  await mkdir(project);
+  await expect(menu.check(store.session())).rejects.toThrow();
+  expect(await ask("status")).toMatchObject({ reason: "gone" });
+});
+
+it("keeps drafts and ownership across a restart and hides terminal sessions on request", async () => {
+  const { id, file } = await conversation(project);
+  await data("folder", { name: "sample", thread: "10" });
+  await data("sessions", { page: 0, thread: "10" });
+  expect(await data("open", { session: id, thread: "20" })).toMatchObject({
+    folder: "sample",
+    id,
+  });
+  expect(await data("sessions", { page: 0, thread: "10" })).toMatchObject({
+    items: [{ id, thread: "20" }],
+  });
+  await data("rename", { thread: "20", title: 'A quoted "name"' });
+  expect(
+    JSON.parse((await readFile(file, "utf8")).trim().split("\n").at(-1) ?? ""),
+  ).toEqual({
+    type: "custom-title",
+    customTitle: 'A quoted "name"',
+    sessionId: id,
+  });
+  await data("open", { session: id, thread: "10" });
+  expect(store.session("20").started).toBe(false);
+  await data("rename", { thread: "20", title: "Next one" });
+  store = await LineStore.open(home);
+  menu = lineSessions({ ...options(), ownSessions: false });
+  expect(await data("status", { thread: "20" })).toMatchObject({
+    title: "Next one",
+    folder: "sample",
+  });
+  expect(await data("sessions", { page: 0, thread: "10" })).toMatchObject({
+    total: 0,
+  });
+  await expect(menu.check(store.session("10"))).rejects.toThrow();
+  const own = await conversation(project);
+  const session = store.session("20");
+  session.started = true;
+  session.id = own.id;
+  menu.remember(session, own.id);
+  await menu.applyTitle(session);
+  expect(await data("sessions", { thread: "20", page: 0 })).toMatchObject({
+    items: [{ id: own.id, title: "Next one", current: true }],
+  });
+  await store.freshSession("20");
+  await data("folder", { name: "sample", thread: "30" });
+  expect(store.session("30").id).toBe(own.id);
+  await unlink(own.file);
+  expect(await ask("open", { session: own.id, thread: "30" })).toEqual({
+    ok: false,
+    reason: "gone",
+  });
+});
+
+it("protects queued files and cancels both threads' questions on a move", async () => {
+  const { id } = await conversation();
+  await data("open", { session: id, thread: "7" });
+  const question = { before: [], ref: "old.1", replies: [], list: [] };
+  store.data.scope = {
+    server: "test",
+    personId: "one",
+    agentId: "two",
+    linkId: "three",
+    questions: { "": question, "7": question, "8": question },
+  };
+  store.data.queue.push({
+    thread: "7",
+    id: "queued",
+    at: "now",
+    replyTo: null,
+    text: "",
+    files: [],
+    fileError: "unavailable",
+    confirmed: true,
+    runs: 0,
+  });
+  expect(await ask("open", { session: id })).toMatchObject({ reason: "busy" });
+  store.data.queue = [];
+  await data("open", { session: id });
+  expect(store.data.scope.questions).toEqual({ "8": question });
+  expect(store.session("7").started).toBe(false);
+  expect(store.session().id).toBe(id);
+  menu = lineSessions({ ...options(), projects: undefined });
+  expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+});
+
+it("only reads Codex rollouts for recorded threads and keeps their names locally", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  const date = new Date();
+  const dir = join(
+    root,
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  vi.stubEnv("CODEX_HOME", root);
+  await mkdir(dir, { recursive: true });
+  const { id } = store.session();
+  const file = join(dir, `rollout-example-${id}.jsonl`);
+  await writeFile(
+    file,
+    [
+      { type: "session_meta", payload: { id, cwd: folder } },
+      {
+        type: "event_msg",
+        payload: { type: "user_message", message: "Example" },
+      },
+      {
+        type: "event_msg",
+        payload: { type: "agent_message", message: "Done" },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  expect(await ask("open", { session: id })).toMatchObject({ reason: "gone" });
+  menu.remember(store.session(), id);
+  store.session().started = true;
+  await data("rename", { title: "Local" });
+  expect(await data("sessions", { page: 0 })).toMatchObject({
+    items: [{ id, title: "Local" }],
+  });
+  expect(await data("history", { session: id, count: 1 })).toEqual({
+    messages: [{ from: "agent", text: "Done" }],
+  });
+  expect(await readFile(file, "utf8")).not.toContain("Local");
+});

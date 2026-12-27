@@ -237,20 +237,21 @@ export async function runLine(options: LineOptions) {
     : undefined;
   if (!workspace) await clearLineSpool(options.home);
   const busy = new Map<string, Promise<void>>();
-  const sessions = options.folder
-    ? lineSessions({
-        ...options,
-        folder: options.folder,
-        defaults: agent.choices,
-        running: (key) => running.get(key)?.messages.length ?? 0,
-        busy: (key) => busy.has(key),
-      })
-    : undefined;
+  const sessions =
+    options.folder && ["Claude Code", "Codex"].includes(agent.name)
+      ? lineSessions({
+          ...options,
+          folder: options.folder,
+          defaults: agent.choices,
+          running: (key) => running.get(key)?.messages.length ?? 0,
+          busy: (key) => busy.has(key),
+        })
+      : undefined;
   sessions?.migrate();
   for (const [id, owner] of Object.entries(data.children))
     if (!ownerAlive(owner)) delete data.children[id];
   async function workFolder(thread?: string) {
-    if (!sessions) return;
+    if (!sessions) return workspace;
     const session = store.session(thread);
     if (!session.place) return workspace;
     await sessions.check(session);
@@ -1754,9 +1755,21 @@ export async function runLine(options: LineOptions) {
       connection,
       AbortSignal.timeout(10_000),
     ]);
-    void post("event", body, stop)
-      .then(lineJson)
-      .catch(() => undefined);
+    // State and replies share the server's ten events per second. Retry
+    // only an explicit rate refusal, without repeating the local action.
+    void sendReply(body, stop).catch(() => undefined);
+  }
+
+  async function sendReply(body: object, stop: AbortSignal) {
+    while (!stop.aborted) {
+      try {
+        await lineJson(await post("event", body, stop));
+        return;
+      } catch (error) {
+        if (!(error instanceof Refused) || error.reason !== "slow_down") return;
+        await sleep(1000, undefined, { signal: stop });
+      }
+    }
   }
 
   async function streamLoop() {

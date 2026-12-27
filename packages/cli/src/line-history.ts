@@ -164,6 +164,7 @@ export async function transcript(
         summary = "",
         first = "";
       let known = false;
+      let hasText = false;
       const messages: Message[] = [];
       for (const line of lines) {
         if (!line || line.length > 1024 * 1024) continue;
@@ -181,6 +182,7 @@ export async function transcript(
           cwd?: string;
           message?: { content?: unknown };
           isMeta?: boolean;
+          isApiErrorMessage?: boolean;
           isSidechain?: boolean;
           isCompactSummary?: boolean;
           toolUseResult?: unknown;
@@ -225,6 +227,7 @@ export async function transcript(
           }
           if (
             row.isMeta ||
+            row.isApiErrorMessage ||
             row.isSidechain ||
             row.isCompactSummary ||
             row.toolUseResult
@@ -234,6 +237,7 @@ export async function transcript(
           text = visible(row.message?.content);
         }
         if (!text.trim()) continue;
+        hasText = true;
         if (from === "person" && !first) first = text.trim();
         if (count)
           messages.push({
@@ -245,7 +249,7 @@ export async function transcript(
                 : undefined,
           });
       }
-      if (!known || (!first && !messages.length && !custom && !summary)) return;
+      if (!known || !hasText) return;
       if (rename) {
         const entry = JSON.stringify({
           type: "custom-title",

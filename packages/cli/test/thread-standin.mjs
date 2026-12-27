@@ -2,6 +2,7 @@
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -97,9 +98,32 @@ appendFileSync(
     resumed,
     turn,
     cwd: process.cwd(),
+    restricted:
+      args.includes("--restricted") &&
+      flag("--setting-sources") === "" &&
+      JSON.parse(flag("--settings")).disableAllHooks &&
+      args.includes("--strict-mcp-config") &&
+      process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1",
     interrupted: prompt.includes("was cut off"),
   })}\n`,
 );
+if (!codex && existsSync(join(process.env.HOME, "record"))) {
+  const cwd = process.cwd();
+  const root = join(
+    process.env.HOME,
+    ".claude",
+    "projects",
+    cwd.replace(/[^a-z0-9]/gi, "-"),
+  );
+  mkdirSync(root, { recursive: true });
+  const row = {
+    type: "user",
+    cwd,
+    sessionId: session,
+    message: { content: "Saved words" },
+  };
+  appendFileSync(join(root, `${session}.jsonl`), `${JSON.stringify(row)}\n`);
+}
 say(codex ? { type: "thread.started", thread_id: session } : init);
 const path = prompt.match(/turn-[\w-]+\/questions\.json/)?.[0];
 if (path && prompt.includes("Ask twice") && !prompt.includes("was cut off")) {
@@ -127,7 +151,14 @@ if (prompt.includes("Measure") && !codex) {
 }
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
-    if (parent !== process.ppid) process.exit(0);
+    if (parent !== process.ppid) {
+      if (!prompt.includes("Stay alive") || prompt.includes("was cut off"))
+        process.exit(0);
+      writeFileSync(`${message}.orphan`, "");
+      await sleep(1400);
+      writeFileSync(`${message}.finished`, "");
+      process.exit(0);
+    }
     await sleep(30);
   }
 }

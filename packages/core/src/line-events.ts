@@ -118,7 +118,7 @@ export type AgentFeed = {
   seq: number;
   state?: Pick<LineState, "linkId" | "program" | "caps" | "choices" | "runs">;
   valid: () => Promise<boolean>;
-  stop: (event: ListenerEvent) => boolean;
+  stop: (event: ListenerEvent, linkId?: string) => boolean;
 };
 export type Forward = (
   feed: AgentFeed,
@@ -232,7 +232,12 @@ export async function agentEvent(
 }
 
 /** Called inside the bot's ordered stream, including on a reconnect. */
-export async function forBot(ctx: LineContext, feed: AgentFeed, steps?: Steps) {
+export async function forBot(
+  ctx: LineContext,
+  feed: AgentFeed,
+  steps?: Steps,
+  replyLink?: string,
+) {
   const { state, memberId, agentId } = feed;
   if (!state || !current(feed)) return;
   const agent = (await ownAgents(ctx.db, memberId)).find(
@@ -243,7 +248,9 @@ export async function forBot(ctx: LineContext, feed: AgentFeed, steps?: Steps) {
   if (
     one?.link.id !== state.linkId ||
     !current(feed) ||
-    feed.state !== state ||
+    (replyLink
+      ? state.linkId !== replyLink || feed.state?.linkId !== replyLink
+      : feed.state !== state) ||
     (steps && !running(feed, steps.run))
   )
     return;
@@ -314,7 +321,8 @@ export async function botEvent(
     return { sent: prior.forward === forward && prior.linkId === input.linkId };
   if (open >= 32 || asks.size >= 512)
     throw new LineError("slow_down", "Too many requests.");
-  if (!feed.stop(listenerAsk.parse(input))) return { sent: false };
+  if (!feed.stop(listenerAsk.parse(input), input.linkId))
+    return { sent: false };
   const pending = {
     forward,
     linkId: input.linkId,

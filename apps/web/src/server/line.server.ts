@@ -552,7 +552,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       await stream.next(async () => {
         if (!reply && state !== feed.state) return;
         if (!(await stillValid())) return stream.close();
-        const event = await forBot(now(), feed, steps);
+        const event = await forBot(now(), feed, steps, reply?.pending.linkId);
         if (!event || (steps && stream.behind)) return;
         if (reply) {
           const { pending, body } = reply;
@@ -647,8 +647,9 @@ async function agentStream(
           recent: [],
           seq: 0,
           valid: () => stillValid().catch(() => false),
-          stop(event) {
-            if (linkId === undefined) return false;
+          stop(event, expected) {
+            if (linkId === undefined || (expected && linkId !== expected))
+              return false;
             stream.event("event", event);
             return !stream.closed;
           },
