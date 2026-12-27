@@ -3,9 +3,9 @@ import { textReference } from "@zack/core/markdown-text";
 
 export type TaskRefs = readonly { ref: string; key: string }[];
 
-export function taskLinks(refs: TaskRefs, pages: string[] = []) {
+export function taskLinks(refs: TaskRefs, pages?: string[]) {
   const keys = new Map(refs.map(({ ref, key }) => [ref.toUpperCase(), key]));
-  const slugs = new Set(pages.map((slug) => slug.toUpperCase()));
+  const slugs = pages && new Set(pages.map((slug) => slug.toUpperCase()));
   return function* links(text: string) {
     if (!keys.size) return;
     for (const match of text.matchAll(textReference)) {
@@ -13,7 +13,17 @@ export function taskLinks(refs: TaskRefs, pages: string[] = []) {
       const key = keys.get(ref);
       if (!key) continue;
       const from = match.index;
-      if (slugs.has(ref) && /\[\[\s*$/.test(text.slice(0, from))) continue;
+      if (slugs) {
+        // A project target or the label of another wiki link is not a task.
+        const before = /\[\[([^[\]\r\n]*)$/
+          .exec(text.slice(0, from))?.[1]
+          .trim();
+        if (
+          before !== undefined &&
+          (before ? !/^task:$/i.test(before) : slugs.has(ref))
+        )
+          continue;
+      }
       yield { from, to: from + ref.length, key, href: `/tasks/${key}` };
     }
   };

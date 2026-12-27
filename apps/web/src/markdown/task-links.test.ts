@@ -20,7 +20,7 @@ it("links only visible prose in a comment, leaving code and existing links alone
 
 it("keeps a wiki page with the same slug and supports explicit task links", () => {
   const text =
-    "[[home-12]] [[task:HOME-12]] (Home-12) https://example.test/HOME-12";
+    "[[home-12]] [[task:HOME-12]] (Home-12) [[project:home-12]] [[guide|HOME-12]] https://example.test/HOME-12";
   const links = [...taskLinks(refs, ["home-12"])(text)];
   expect(links.map(({ from, to }) => text.slice(from, to))).toEqual([
     "HOME-12",
