@@ -12,7 +12,7 @@ import type { Actor } from "../ops/define.ts";
 // what is about to be filed. The value goes nowhere else.
 
 export const secret = z.strictObject({
-  passage: z.string().min(6).max(5000),
+  passage: z.string().min(1).max(5000),
   kind: z.enum(["password", "token", "key", "other"]),
 });
 export type Secret = z.output<typeof secret>;
@@ -24,53 +24,73 @@ const kindKeys = {
   other: "serverInbox.secretOther",
 } as const;
 
-/** Only a key block is long. Anything else that long is text, not a secret. */
-export const secretProblem = (text: string, { passage }: Secret) =>
-  !text.includes(passage)
-    ? ".passage must be copied exactly from text."
-    : passage.length > 300 && !passage.startsWith("-----BEGIN")
-      ? ".passage must be only the secret itself."
-      : undefined;
-
 const mask = (kind: Secret["kind"]) =>
   `[${kind === "other" ? "secret" : kind} removed]`;
-/** How a value stands inside JSON, in JavaScript and in Postgres alike. */
-const inJson = (value: string) => JSON.stringify(value).slice(1, -1);
-/** One secret can hold another: the longer goes first. */
-const ordered = (secrets: Secret[]) =>
-  secrets.toSorted((a, b) => b.passage.length - a.passage.length);
+const word = /[\p{L}\p{N}_]/u;
+const joined = (a = "", b = "") => word.test(a) && word.test(b);
 
-export function hide(text: string, secrets: Secret[]) {
-  return ordered(secrets).reduce(
-    (rest, { passage, kind }) => rest.replaceAll(passage, () => mask(kind)),
-    text,
+/** One secret can hold another: the longer goes first. A short one, like a
+ * door code, goes only as a word of its own: the same characters inside a
+ * longer number or word are something else. */
+export const hide = (text: string, secrets: Secret[]) =>
+  secrets
+    .toSorted((a, b) => b.passage.length - a.passage.length)
+    .reduce(
+      (rest, { passage, kind }) =>
+        rest.replaceAll(passage, (found, at: number) =>
+          passage.length < 6 &&
+          (joined(rest[at - 1], passage[0]) ||
+            joined(passage.at(-1), rest[at + passage.length]))
+            ? found
+            : mask(kind),
+        ),
+      text,
+    );
+
+/** Only a key block is long. Anything else that long is text, not a secret. */
+export const secretProblem = (text: string, one: Secret) =>
+  !text.includes(one.passage)
+    ? ".passage must be copied exactly from text."
+    : one.passage.trim().length < 3
+      ? ".passage is too short for a secret. Leave it out."
+      : hide(text, [one]) === text
+        ? ".passage must be the whole value, with every character attached to it."
+        : one.passage.length > 300 && !one.passage.startsWith("-----BEGIN")
+          ? ".passage must be only the secret itself."
+          : undefined;
+
+/** Works on the values, so what JSON writes around them stays whole. Names of
+ * fields and numbers are the saver's own words only inside `meta`. */
+function hideIn<T>(value: T, secrets: Secret[], meta = false): T;
+function hideIn(value: unknown, secrets: Secret[], meta = false): unknown {
+  if (typeof value === "string") return hide(value, secrets);
+  if (typeof value === "number" && meta) {
+    const text = hide(String(value), secrets);
+    return text === String(value) ? value : text;
+  }
+  if (Array.isArray(value))
+    return value.map((item) => hideIn(item, secrets, meta));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      meta ? hide(key, secrets) : key,
+      hideIn(item, secrets, meta || key === "meta"),
+    ]),
   );
 }
-const hideIn = <T>(value: T, secrets: Secret[]): T =>
-  JSON.parse(
-    hide(
-      JSON.stringify(value),
-      secrets.map((one) => ({ ...one, passage: inJson(one.passage) })),
-    ),
-  );
 
 /** Every state of the source its history kept, without the values. */
 async function hideInHistory(db: Db, id: string, secrets: Secret[]) {
-  const without = (column: unknown, json: boolean) =>
-    ordered(secrets).reduce(
-      (rest, { passage, kind }) =>
-        sql`replace(${rest}, ${json ? inJson(passage) : passage}, ${mask(kind)})`,
-      json ? sql`${column}::text` : sql`${column}`,
-    );
   const e = s.event;
-  await db
-    .update(e)
-    .set({
-      before: sql`(${without(e.before, true)})::jsonb`,
-      after: sql`(${without(e.after, true)})::jsonb`,
-      changes: sql`(${without(e.changes, true)})::jsonb`,
-      summary: without(e.summary, false),
+  const rows = await db
+    .select({
+      id: e.id,
+      before: e.before,
+      after: e.after,
+      changes: e.changes,
+      summary: e.summary,
     })
+    .from(e)
     .where(
       or(
         and(eq(e.entity, "source"), eq(e.entityId, id)),
@@ -79,6 +99,20 @@ async function hideInHistory(db: Db, id: string, secrets: Secret[]) {
           and ${e.changes} @> ${JSON.stringify([{ entity: "source", id }])}::jsonb)`,
       ),
     );
+  for (const row of rows)
+    await db
+      .update(e)
+      .set({
+        before: hideIn(row.before, secrets),
+        after: hideIn(row.after, secrets),
+        changes: row.changes.map((change) => ({
+          ...change,
+          before: hideIn(change.before, secrets),
+          after: hideIn(change.after, secrets),
+        })),
+        summary: hide(row.summary, secrets),
+      })
+      .where(eq(e.id, row.id));
 }
 
 /** One card per source: more finds join it while it is unread. */
@@ -137,7 +171,7 @@ export async function maskSource(
     .set({
       title: hide(source.title, secrets),
       text: hide(source.text, secrets),
-      meta: hideIn(source.meta, secrets),
+      meta: hideIn(source.meta, secrets, true),
     })
     .where(eq(s.source.id, source.id))
     .returning();

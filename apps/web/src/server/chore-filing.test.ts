@@ -595,3 +595,49 @@ it("takes a leftover secret out of the source, its history and the facts", async
     .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.mask")));
   expect(history).toEqual([{ op: "source.mask", actor: bob.id }]);
 });
+
+it("takes out a short code as a word of its own, and a value that looks like an escape", async () => {
+  const text =
+    "Gate code 4711. Again: 4711! Batch 14711 is 4711a.\nimbus42 is a cloud.\nThe login is nimbus42.\nThe end.";
+  const { id } = await save("Gate 4711", text, {
+    meta: { pin: 4711, lines: 14711 },
+  });
+  const secrets = [
+    { passage: "4711", kind: "other" },
+    { passage: "nimbus42", kind: "password" },
+  ];
+  const lease = await next(bob);
+  const again = await answer(
+    bob,
+    lease,
+    [],
+    [],
+    [...secrets, { passage: "14", kind: "other" }],
+  );
+  expect(again.note).toContain("secrets.2.passage is too short");
+  expect(
+    await answer(bob, lease, [fact("Gate code 4711.")], [], secrets),
+  ).toEqual({ state: "done" });
+  const [stored] = await database.db
+    .select()
+    .from(s.source)
+    .where(eq(s.source.id, id));
+  expect(stored).toMatchObject({
+    title: "Gate [secret removed]",
+    text: "Gate code [secret removed]. Again: [secret removed]! Batch 14711 is 4711a.\nimbus42 is a cloud.\nThe login is [password removed].\nThe end.",
+    meta: { pin: "[secret removed]", lines: 14711 },
+  });
+  expect(await entries(id)).toMatchObject([
+    { text: "Gate code [secret removed]." },
+  ]);
+  const [saved] = await database.db
+    .select()
+    .from(s.event)
+    .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.ingest")));
+  expect(saved.after).toMatchObject({ text: stored.text, title: stored.title });
+  expect(saved.changes[0].after).toMatchObject({ text: stored.text });
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  expect(cards.find((card) => card.action === "source-secrets")?.title).toBe(
+    `Change these: other secret, password. Readable in “Gate [secret removed]” until now, removed there (source:${id}).`,
+  );
+});
