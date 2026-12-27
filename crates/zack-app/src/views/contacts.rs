@@ -72,21 +72,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     e
 }
 
-/// One line of typing adds a contact.
+/// One line of typing adds a contact, several pasted ones add one each.
 fn add_line(s: &State) -> El {
     let t = &s.t;
     let input = text_input(&s.contacts.add, BODY)
         .key("contact-add")
         .label("Add a contact")
-        .placeholder("Add a contact: name, email, company", t.ink3)
+        .placeholder("Add a contact: name, email, phone", t.ink3)
         .color(t.ink)
+        .wrap()
+        .max_h(160.0)
         .on_edit(|s: &mut State| &mut s.contacts.add)
         .on_submit(|s: &mut State, tx| {
             tx.instant();
             s.run(act(ContactAct::Add), tx);
         });
     let mut e = row()
-        .h(40.0)
+        .min_h(40.0)
+        .py(8.0)
         .px(16.0)
         .gap(10.0)
         .items_center()
@@ -95,6 +98,8 @@ fn add_line(s: &State) -> El {
         .child(input.grow(1.0).min_w(0.0));
     if !s.contacts.add.text.trim().is_empty() {
         e = e.children(caps(t, "ret"));
+    } else if !s.contacts.add.focused {
+        e = e.children(caps(t, "N"));
     }
     e
 }
@@ -388,7 +393,8 @@ fn contact(s: &State, c: &Contact) -> El {
     if !c.notes.is_empty() {
         let count = c.notes.len().to_string();
         let count = if c.notes.len() > 1 { &count } else { "" };
-        body = body.child(section(s, "Notes", count).children(c.notes.iter().map(|n| note(s, n))));
+        body =
+            body.child(section(s, "Notes", count).children(c.notes.iter().map(|n| note(s, c, n))));
     }
     drawer(
         s,
@@ -480,16 +486,40 @@ fn page_chip(s: &State, p: &Page) -> El {
     )
 }
 
-fn note(s: &State, n: &Note) -> El {
+fn note(s: &State, c: &Contact, n: &Note) -> El {
     let t = &s.t;
-    let mut words = col().child(
-        row()
-            .gap(8.0)
-            .child(txt(s.db.name(&n.who), MEDIUM, t.ink))
-            .children(n.meeting.then(|| txt("Meeting", BODY, t.ink3))),
-    );
+    let mut top = row()
+        .h(20.0)
+        .gap(8.0)
+        .items_center()
+        .child(txt(s.db.name(&n.who), MEDIUM, t.ink))
+        .children(n.meeting.then(|| txt("Meeting", BODY, t.ink3)));
+    let fixing = s.contacts.fix.as_ref() == Some(&n.id);
+    if !fixing && (s.db.is_mine(&n.who) || s.db.keeps(c)) {
+        let menu = act(ContactAct::NoteMenu(n.id.clone()));
+        let more = icon_button(t, &icons::MORE, "Edit or remove this note", menu)
+            .size(28.0, 20.0)
+            .group_opacity(0.0, 1.0)
+            .key(format!("note-more-{}", n.id));
+        top = top.child(gap()).child(more);
+    }
+    let mut words = col().child(top);
     if !n.with.is_empty() {
         words = words.child(para(format!("With {}", n.with.join(", ")), BODY, t.ink3));
+    }
+    if fixing {
+        let edit = &s.contacts.words;
+        let input = text_input(edit, BODY)
+            .key("contact-fix")
+            .label("Text of the note")
+            .color(t.ink)
+            .wrap()
+            .max_h(240.0)
+            .on_edit(|s: &mut State| &mut s.contacts.words)
+            .on_submit(leave);
+        let input = field(t, input, edit.focused).py(7.0);
+        words = words.child(input.mt(4.0).children(caps(t, "ret")));
+        return entry(s, n, words);
     }
     // A link reads as its name in the sentence and can be opened below it.
     let mut text = n.text.clone();
@@ -508,13 +538,17 @@ fn note(s: &State, n: &Note) -> El {
     if !chips.is_empty() {
         words = words.child(row().flex_wrap().gap(6.0).mt(6.0).children(chips));
     }
+    entry(s, n, words)
+}
+fn entry(s: &State, n: &Note, words: El) -> El {
     row()
         .py(6.0)
         .gap(10.0)
         .items_start()
+        .hover_group()
         .child(row().h(20.0).items_center().child(badge(s, &n.who)))
         .child(words.grow(1.0).w(0.0).min_w(0.0))
-        .child(txt(&n.at, num(META).lh(20.0), t.ink3))
+        .child(txt(&n.at, num(META).lh(20.0), s.t.ink3))
 }
 
 fn composer(s: &State) -> El {

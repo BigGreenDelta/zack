@@ -27,6 +27,10 @@ pub enum ContactAct {
     DayMenu,
     Day(u32),
     SaveNote,
+    /// What can be done with one note.
+    NoteMenu(String),
+    FixNote(String),
+    RemoveNote(String),
 }
 
 /// View state and typed text. Lives as long as the window.
@@ -44,12 +48,17 @@ pub struct Contacts {
     pub company: TextEdit,
     pub email: TextEdit,
     pub phone: TextEdit,
+    /// The four fields as they were before anybody typed in them.
+    was: [String; 4],
     pub step: TextEdit,
     pub note: TextEdit,
     pub meeting: bool,
     pub with: TextEdit,
     /// Days since the meeting.
     pub day: u32,
+    /// The note whose words are being corrected, and those words.
+    pub fix: Option<String>,
+    pub words: TextEdit,
     /// The field to put the caret in after the current action.
     pub focus: Option<&'static str>,
 }
@@ -67,11 +76,14 @@ impl Default for Contacts {
             company: TextEdit::default(),
             email: TextEdit::default(),
             phone: TextEdit::default(),
+            was: Default::default(),
             step: TextEdit::default(),
             note: TextEdit::default(),
             meeting: false,
             with: TextEdit::default(),
             day: 0,
+            fix: None,
+            words: TextEdit::default(),
             focus: None,
         }
     }
@@ -84,11 +96,34 @@ impl Contacts {
     fn typed(&self) -> [String; 4] {
         [&self.name, &self.company, &self.email, &self.phone].map(|e| e.text.trim().to_string())
     }
+    fn edits(&mut self) -> [&mut TextEdit; 4] {
+        [
+            &mut self.name,
+            &mut self.company,
+            &mut self.email,
+            &mut self.phone,
+        ]
+    }
     fn load(&mut self, c: &Contact) {
-        self.name = TextEdit::new(c.name.clone());
-        self.company = TextEdit::new(c.company.clone());
-        self.email = TextEdit::new(c.email.clone());
-        self.phone = TextEdit::new(c.phone.clone());
+        self.was = fields(c).map(String::from);
+        let new = self.was.clone().map(TextEdit::new);
+        [self.name, self.company, self.email, self.phone] = new;
+    }
+    /// Which fields somebody typed in.
+    fn touched(&self) -> [bool; 4] {
+        let typed = self.typed();
+        std::array::from_fn(|n| typed[n] != self.was[n].trim())
+    }
+    /// The contact changed underneath. What is being typed stays, every other field shows the news.
+    fn follow(&mut self, c: &Contact) {
+        let touched = self.touched();
+        for n in (0..4).filter(|n| !touched[*n]) {
+            let new = fields(c)[n];
+            if self.was[n] != new {
+                self.was[n] = new.into();
+                *self.edits()[n] = TextEdit::new(new);
+            }
+        }
     }
 }
 
@@ -98,6 +133,8 @@ fn fields(c: &Contact) -> [&str; 4] {
 const WIRE: [&str; 4] = ["name", "company", "email", "phone"];
 /// What the server takes, in characters.
 const MOST: [usize; 4] = [180, 160, 254, 60];
+const NOTE: usize = 20_000;
+const TOO_LONG: &str = "That is too long for one note. 20,000 characters fit.";
 
 /// What one typed or pasted line says about a contact.
 #[derive(Debug, Default, PartialEq)]
@@ -106,57 +143,118 @@ pub struct Line {
     pub company: String,
     pub email: String,
     pub phone: String,
-    /// What fits no field. Nothing that was typed gets lost.
+    /// What is not clearly one of the above. Nothing that was typed gets lost.
     pub rest: Vec<String>,
 }
 
 fn is_email(w: &str) -> bool {
-    w.split_once('@')
-        .is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.ends_with('.'))
+    w.split_once('@').is_some_and(|(a, b)| {
+        !a.is_empty() && !b.contains('@') && b.contains('.') && !b.starts_with('.')
+    })
 }
-fn is_phone(p: &str) -> bool {
-    p.chars().filter(char::is_ascii_digit).count() >= 6
-        && p.chars()
-            .all(|c| c.is_ascii_digit() || " +-/().".contains(c))
+/// "2026-12-27", "27.12.2026" or "12/27/26".
+fn is_date(p: &str) -> bool {
+    ['-', '.', '/'].iter().any(|sep| {
+        let l: Vec<&str> = p.trim_end_matches('.').split(*sep).map(str::trim).collect();
+        let digits = l.iter().all(|x| x.chars().all(|c| c.is_ascii_digit()));
+        let sizes: Vec<usize> = l.iter().map(|x| x.len()).collect();
+        digits && matches!(sizes[..], [4, 1..=2, 1..=2] | [1..=2, 1..=2, 2 | 4])
+    })
 }
-fn is_company(p: &str) -> bool {
-    const FORMS: [&str; 22] = [
-        "gmbh", "mbh", "ag", "kg", "ug", "ohg", "gbr", "ev", "eg", "kgaa", "se", "inc", "llc",
-        "ltd", "corp", "co", "plc", "sa", "srl", "bv", "oy", "ab",
+/// A phone number that cannot be read as anything else, without the word in front of it. A bare
+/// number could be an order or a postcode, so it takes a "+", a "0" or gaps.
+fn phone(p: &str) -> Option<&str> {
+    const LABELS: [&str; 9] = [
+        "tel", "phone", "telefon", "fon", "mobile", "mobil", "cell", "handy", "t",
     ];
-    p.split(|c: char| c.is_whitespace() || c == ',')
-        .skip(1)
-        .map(|w| w.to_lowercase().replace('.', ""))
-        .any(|w| FORMS.contains(&w.as_str()))
+    let at = p.find(|c: char| !c.is_alphabetic()).unwrap_or(p.len());
+    let (word, after) = p.split_at(at);
+    let sign = after.starts_with(['.', ':']);
+    let labelled = LABELS.contains(&word.to_lowercase().as_str()) && (sign || word.len() > 1);
+    let p = if labelled {
+        after.trim_start_matches(['.', ':', ' '])
+    } else {
+        p
+    };
+    // An extension is part of the number: "ext 9", "x42".
+    let low = p.to_ascii_lowercase();
+    let end = low.find(|c: char| c.is_ascii_alphabetic());
+    let (number, ext) = low.split_at(end.unwrap_or(low.len()));
+    let digits = ["ext", "x"].iter().find_map(|w| ext.strip_prefix(w));
+    let digits = digits.map(|d| d.trim_start_matches(['.', ':']).trim());
+    let whole = digits.map_or(ext.is_empty(), |d| {
+        !d.is_empty() && d.len() < 7 && d.chars().all(|c| c.is_ascii_digit())
+    });
+    let count = number.chars().filter(char::is_ascii_digit).count();
+    let shape = number
+        .chars()
+        .all(|c| c.is_ascii_digit() || " +-/().".contains(c));
+    let number = number.trim();
+    let clear = labelled
+        || number.starts_with(['+', '0', '('])
+        || (count >= 7 && number.contains([' ', '-', '/', '.']));
+    (whole && shape && clear && (6..=15).contains(&count) && !is_date(number)).then_some(p.trim())
+}
+/// Whether a legal form stands behind the first word. The short ones are ordinary letters in some
+/// language, so they count only as a company writes them: "Example AG", "Example e.V.".
+fn is_company(p: &str) -> bool {
+    const FORMS: [&str; 11] = [
+        "gmbh", "mbh", "ohg", "gbr", "kgaa", "inc", "llc", "ltd", "corp", "plc", "srl",
+    ];
+    const SHORT: [&str; 12] = [
+        "AG", "KG", "UG", "SE", "SA", "BV", "NV", "OY", "AB", "eG", "eV", "eK",
+    ];
+    let words: Vec<&str> = p
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect();
+    (1..words.len()).any(|n| {
+        let bare = words[n].replace('.', "");
+        FORMS.contains(&bare.to_lowercase().as_str())
+            || SHORT.contains(&bare.as_str())
+            || (n > 1 && words[n - 1] == "&" && bare.eq_ignore_ascii_case("co"))
+    })
+}
+fn letters(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
-/// Reads "Anna Berg, anna@example.com, Example GmbH" by rules alone.
+/// Reads "Anna Berg, anna@example.com, Example GmbH" by rules alone. What they do not settle is
+/// left for a note instead of being guessed into a field.
 pub fn read_line(text: &str) -> Line {
     let mut out = Line::default();
     let mut words: Vec<String> = vec![];
-    for part in text.split([',', ';', '|', '\t', '\n', '<', '>']) {
-        // An address may stand among other words.
+    for part in text.split([',', ';', '|', '\t', '<', '>', '\n']) {
+        // An address may stand among other words, a number behind them.
         let mut left = vec![];
         for w in part.split_whitespace() {
             let mail = w
                 .trim_start_matches("mailto:")
-                .trim_matches(['(', ')', '"']);
+                .trim_matches(['(', ')', '"', '.', ':']);
             if out.email.is_empty() && is_email(mail) {
                 out.email = mail.into();
             } else {
                 left.push(w);
             }
         }
-        let part = left.join(" ");
-        let bare = part
-            .trim_start_matches("Tel.")
-            .trim_start_matches("Tel:")
-            .trim_start_matches("Phone:")
-            .trim();
-        if out.phone.is_empty() && is_phone(bare) {
-            out.phone = bare.into();
-        } else if !part.is_empty() {
-            words.push(part);
+        if out.phone.is_empty() {
+            for n in 0..left.len() {
+                let tail = left[n..].join(" ");
+                // Behind other words only what could be nothing else: not "Order 1234-5678".
+                let odd = n > 0 && tail.starts_with(|c: char| ('1'..='9').contains(&c));
+                let fax = n > 0 && letters(left[n - 1]) == "fax";
+                if let Some(p) = phone(&tail).filter(|_| !odd && !fax) {
+                    out.phone = p.into();
+                    left.truncate(n);
+                    break;
+                }
+            }
+        }
+        if !left.is_empty() {
+            words.push(left.join(" "));
         }
     }
     // "Example, Inc." is one name.
@@ -166,19 +264,36 @@ pub fn read_line(text: &str) -> Line {
         let form = words.remove(n);
         words[n - 1] = format!("{}, {form}", words[n - 1]);
     }
-    let firm = words.iter().position(|w| is_company(w));
-    match firm {
-        // A company alone is the contact itself.
-        Some(n) if words.len() > 1 => out.company = words.remove(n),
-        _ if words.len() > 1 => out.company = words.remove(1),
-        _ => {}
+
+    let named = |w: &String| w.chars().any(char::is_alphabetic) && !w.contains('@');
+    // The address says which company it is, as long as somebody else is named beside it.
+    let (user, host) = out.email.split_once('@').unwrap_or_default();
+    let host = letters(host.rsplit('.').nth(1).unwrap_or_default());
+    let user = user.to_lowercase();
+    let theirs = |n: usize| {
+        !host.is_empty()
+            && letters(&words[n]) == host
+            && (n > 0
+                || words[1..].iter().any(|w| {
+                    let mut l = w.split_whitespace().map(letters);
+                    l.any(|x| x.chars().count() > 1 && user.contains(&x))
+                }))
+    };
+    let firm = words
+        .iter()
+        .position(|w| is_company(w))
+        .or_else(|| (0..words.len()).find(|n| theirs(*n)));
+    if let Some(n) = firm {
+        out.company = words.remove(n);
     }
-    if !words.is_empty() {
-        out.name = words.remove(0);
+    if let Some(n) = words.iter().position(named) {
+        out.name = words.remove(n);
     }
     out.rest = words;
     if out.name.is_empty() {
         out.name = match out.email.split_once('@') {
+            // A company alone is the contact itself.
+            _ if !out.company.is_empty() => std::mem::take(&mut out.company),
             Some((a, _)) => a
                 .split(['.', '_', '-', '+'])
                 .filter(|x| !x.is_empty())
@@ -190,10 +305,19 @@ pub fn read_line(text: &str) -> Line {
                 })
                 .collect::<Vec<_>>()
                 .join(" "),
-            None => std::mem::take(&mut out.phone),
+            None if !out.phone.is_empty() => std::mem::take(&mut out.phone),
+            None if !out.rest.is_empty() => out.rest.remove(0),
+            None => String::new(),
         };
     }
     out
+}
+/// Every line is a contact of its own.
+pub fn read_lines(text: &str) -> Vec<Line> {
+    text.lines()
+        .map(read_line)
+        .filter(|l| !l.name.is_empty())
+        .collect()
 }
 
 fn weekday(w: &str) -> Option<Weekday> {
@@ -400,59 +524,83 @@ impl State {
 
     // ── Typed text ─────────────────────────────────────────────────────────
 
-    /// Write the fields of the open contact back once the person leaves them.
+    /// Write back what was typed in the open contact once the person leaves the field. Only the
+    /// fields they touched: a colleague may have changed the others meanwhile.
     pub(super) fn commit_contact(&mut self) {
+        self.commit_note();
         let open = self.contacts.open.clone();
         let Some(c) = open.and_then(|id| self.db.contact(&id)).cloned() else {
             return;
         };
-        let mut typed = self.contacts.typed();
-        // A contact without a name cannot be found again.
-        if typed[0].is_empty() {
-            typed[0] = c.name.clone();
-        }
-        for (t, most) in typed.iter_mut().zip(MOST) {
-            *t = first(t, most);
-        }
+        let (touched, mut typed) = (self.contacts.touched(), self.contacts.typed());
         let mut patch = json!({});
-        for ((key, old), new) in WIRE.iter().zip(fields(&c)).zip(&typed) {
-            if old != new {
-                patch[*key] = if new.is_empty() {
+        for n in (0..4).filter(|n| touched[*n]) {
+            typed[n] = first(&typed[n], MOST[n]);
+            // A contact without a name cannot be found again.
+            if n == 0 && typed[0].is_empty() {
+                typed[0].clone_from(&c.name);
+            }
+            self.contacts.was[n].clone_from(&typed[n]);
+            if fields(&c)[n] != typed[n] {
+                patch[WIRE[n]] = if typed[n].is_empty() {
                     Value::Null
                 } else {
-                    json!(new)
+                    json!(typed[n])
                 };
             }
         }
         if patch.as_object().is_none_or(|p| p.is_empty()) {
             return;
         }
-        let [name, company, email, phone] = typed;
-        self.save_contact(&c, format!("{} edited", brief(&name)), patch, move |c| {
-            (c.name, c.company, c.email, c.phone) = (name, company, email, phone);
+        let name = if touched[0] { &typed[0] } else { &c.name };
+        self.save_contact(&c, format!("{} edited", brief(name)), patch, move |c| {
+            let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone];
+            for (n, (old, new)) in all.into_iter().zip(typed).enumerate() {
+                if touched[n] {
+                    *old = new;
+                }
+            }
         });
     }
-    /// The open contact and its fields, if somebody is in the middle of typing.
-    pub(super) fn typed_contact(&self) -> Option<(String, Contacts)> {
-        let c = self.db.contact(self.contacts.open.as_ref()?)?;
-        (self.contacts.typed() != fields(c).map(str::trim))
-            .then(|| (c.id.clone(), self.contacts.clone()))
-    }
-    pub(super) fn keep_contact(&mut self, typed: Option<(String, Contacts)>) {
-        if let Some((id, typed)) = typed
-            && self.contacts.open == Some(id)
-        {
-            self.contacts = typed;
+    fn commit_note(&mut self) {
+        let Some(id) = self.contacts.fix.take() else {
+            return;
+        };
+        let text = self.contacts.words.text.trim().to_string();
+        let Some((on, note)) = self.note(&id) else {
+            return;
+        };
+        if text.is_empty() || text == note.text.trim() {
+            return;
         }
+        if text.chars().count() > NOTE {
+            self.contacts.fix = Some(id);
+            return self.say(TOO_LONG, ToastAct::None);
+        }
+        let patch = json!({ "text": text });
+        self.change("Note edited", |db| {
+            let notes = db.contact_mut(&on).map(|c| &mut c.notes);
+            if let Some(n) = notes.and_then(|l| l.iter_mut().find(|n| n.id == id)) {
+                n.text = text;
+            }
+        });
+        self.patch_note(&note, patch);
+    }
+    /// A note of the open contact, with the ID of that contact.
+    fn note(&self, id: &str) -> Option<(String, Note)> {
+        let c = self.db.contact(self.contacts.open.as_ref()?)?;
+        let n = c.notes.iter().find(|n| n.id == id)?;
+        Some((c.id.clone(), n.clone()))
     }
     /// Drop references to contacts that no longer exist.
     pub(super) fn repair_contacts(&mut self) {
         match self.contacts.open.as_ref().map(|id| self.db.contact(id)) {
             Some(Some(c)) => {
-                let c = c.clone();
-                self.contacts.load(&c);
+                self.contacts.follow(c);
+                let fix = self.contacts.fix.take();
+                self.contacts.fix = fix.filter(|id| c.notes.iter().any(|n| n.id == *id));
             }
-            _ => self.contacts.open = None,
+            _ => (self.contacts.open, self.contacts.fix) = (None, None),
         }
         if self.on_contacts() && self.db.contact(&self.contacts.cur).is_none() {
             self.contacts.cur = self.contact_order().into_iter().next().unwrap_or_default();
@@ -484,8 +632,26 @@ impl State {
         });
         self.send("contact.save", Some(known), patch);
     }
+    fn patch_note(&mut self, n: &Note, patch: Value) {
+        let known = Remote {
+            id: n.id.clone(),
+            rev: n.rev.clone(),
+        };
+        self.send("note.save", Some(known), patch);
+    }
+    fn new_note(&self, at: String, text: String) -> Note {
+        Note {
+            id: uuid::Uuid::new_v4().to_string(),
+            rev: "0".into(),
+            meeting: false,
+            at,
+            text,
+            with: vec![],
+            who: self.db.me.clone(),
+        }
+    }
     fn send_note(&mut self, contact: &str, n: &Note, at: Option<String>) {
-        let mut input = json!({"id": uuid::Uuid::new_v4(), "expected": "0", "contact": contact, "text": n.text,
+        let mut input = json!({"id": n.id, "expected": "0", "contact": contact, "text": n.text,
             "kind": if n.meeting { "meeting" } else { "note" }, "attendees": n.with, "archived": false});
         if let Some(at) = at {
             input["at"] = json!(at);
@@ -493,75 +659,106 @@ impl State {
         self.send("note.save", None, input);
     }
 
-    fn add_contact(&mut self) {
+    /// Every typed or pasted line is one contact, all of them together are one step to undo.
+    fn add_contacts(&mut self) {
         let Some(project) = self.proj.clone() else {
             return;
         };
-        let line = read_line(&self.contacts.add.text);
-        if line.name.is_empty() {
+        let lines = read_lines(&self.contacts.add.text);
+        if lines.is_empty() {
             return;
         }
-        let parts = [&line.name, &line.company, &line.email, &line.phone];
-        if let Some((_, what)) = parts
-            .iter()
-            .zip(["name", "company", "address", "phone number"])
-            .zip(MOST)
-            .find(|((text, _), most)| text.chars().count() > *most)
-            .map(|(x, _)| x)
-        {
-            return self.say(format!("That {what} is too long"), ToastAct::None);
+        if lines.len() > 100 {
+            let all = lines.len();
+            return self.say(
+                format!("That would be {all} contacts. Paste at most 100 lines at a time."),
+                ToastAct::None,
+            );
+        }
+        for l in &lines {
+            let parts = [&l.name, &l.company, &l.email, &l.phone, &l.rest.join(", ")];
+            let names = ["name", "company", "address", "phone number", "line"];
+            let most = MOST.into_iter().chain([NOTE]);
+            let mut all = parts.iter().zip(names).zip(most);
+            if let Some(((_, what), _)) = all.find(|((t, _), most)| t.chars().count() > *most) {
+                return self.say(format!("That {what} is too long"), ToastAct::None);
+            }
         }
         self.contacts.add.clear();
         self.contacts.focus = Some("contact-add");
-        let mail = line.email.to_lowercase();
-        let known =
-            self.db.contacts.iter().find(|c| {
-                c.project == project && !mail.is_empty() && c.email.to_lowercase() == mail
-            });
-        if let Some((id, name)) = known.map(|c| (c.id.clone(), c.name.clone())) {
-            self.contact(ContactAct::Open(id));
-            self.contacts.focus = None;
-            return self.say(format!("{} is already here", brief(&name)), ToastAct::None);
+
+        let mail = |m: &str| m.to_lowercase();
+        let mut here: HashMap<String, (String, String)> = self
+            .db
+            .contacts
+            .iter()
+            .filter(|c| c.project == project && !c.email.is_empty())
+            .map(|c| (mail(&c.email), (c.id.clone(), c.name.clone())))
+            .collect();
+        let (mut new, mut known) = (vec![], vec![]);
+        for line in lines {
+            if let Some(old) = here.get(&mail(&line.email)) {
+                known.push(old.clone());
+                continue;
+            }
+            let mut c = Contact {
+                id: uuid::Uuid::new_v4().to_string(),
+                project: project.clone(),
+                name: line.name,
+                company: line.company,
+                email: line.email,
+                phone: line.phone,
+                stage: Stage::Lead,
+                owner: self.db.me.clone(),
+                creator: self.db.me.clone(),
+                next: String::new(),
+                private: false,
+                notes: vec![],
+                up: String::new(),
+                remote: None,
+            };
+            if !line.rest.is_empty() {
+                let today = self.day_label(self.today());
+                c.notes.push(self.new_note(today, line.rest.join(", ")));
+                c.up = "now".into();
+            }
+            if !c.email.is_empty() {
+                here.insert(mail(&c.email), (c.id.clone(), c.name.clone()));
+            }
+            new.push(c);
         }
-        let mut c = Contact {
-            id: uuid::Uuid::new_v4().to_string(),
-            project: project.clone(),
-            name: line.name,
-            company: line.company,
-            email: line.email,
-            phone: line.phone,
-            stage: Stage::Lead,
-            owner: self.db.me.clone(),
-            next: String::new(),
-            private: false,
-            notes: vec![],
-            up: String::new(),
-            remote: None,
+        let skipped = match &known[..] {
+            [] => String::new(),
+            [(_, name)] => format!("{} is already here", brief(name)),
+            more => format!("{} are already here", more.len()),
         };
-        let note = (!line.rest.is_empty()).then(|| Note {
-            meeting: false,
-            at: self.day_label(self.today()),
-            text: line.rest.join(", "),
-            with: vec![],
-            who: self.db.me.clone(),
-        });
-        if let Some(n) = &note {
-            c.notes.push(n.clone());
-            c.up = "now".into();
+        let Some(last) = new.last() else {
+            if let [(id, _)] = &known[..] {
+                self.contact(ContactAct::Open(id.clone()));
+                self.contacts.focus = None;
+            }
+            return self.say(skipped, ToastAct::None);
+        };
+        self.contacts.cur = last.id.clone();
+        let mut msg = match &new[..] {
+            [c] => format!("{} added", brief(&c.name)),
+            all => format!("{} contacts added", all.len()),
+        };
+        if !skipped.is_empty() {
+            msg = format!("{msg}, {skipped}");
         }
-        let mut input = json!({"project": self.project_id(&project), "stage": "lead", "scope": "workspace",
-            "archived": false, "owner": self.person_id(&c.owner)});
-        for (key, text) in WIRE.iter().zip(fields(&c)).filter(|x| !x.1.is_empty()) {
-            input[*key] = json!(text);
-        }
-        self.contacts.cur = c.id.clone();
-        let new = c.clone();
-        self.change(format!("{} added", brief(&c.name)), |db| {
-            db.contacts.push(new)
-        });
-        self.send_contact(&c, input);
-        if let Some(n) = &note {
-            self.send_note(&c.id, n, None);
+        let all = new.clone();
+        self.change(msg, |db| db.contacts.extend(all));
+        for c in &new {
+            let mut input = json!({"project": self.project_id(&project), "stage": "lead",
+                "scope": "workspace", "archived": false, "owner": self.person_id(&c.owner)});
+            for (key, text) in WIRE.iter().zip(fields(c)).filter(|x| !x.1.is_empty()) {
+                input[*key] = json!(text);
+            }
+            self.send_contact(c, input);
+            for n in &c.notes {
+                self.send_note(&c.id, n, None);
+            }
         }
     }
 
@@ -586,13 +783,15 @@ impl State {
         } else {
             c.owner.clone()
         };
+        // Only a product tells sales work from product work. Everywhere else the server wants no side.
+        let sales = self.db.project(&c.project).is_some_and(|p| p.product);
         self.seq += 1;
         let id = format!("Z-{}", self.seq);
         let issue = Issue {
             project: c.project.clone(),
             who: who.clone(),
             up: "now".into(),
-            side: Side::Sales,
+            side: if sales { Side::Sales } else { Side::Product },
             desc: body.clone().unwrap_or_default(),
             due: day.map(|d| Due {
                 label: self.day_label(d),
@@ -601,8 +800,11 @@ impl State {
             ..Issue::new(&id, &title, Stored::Triage)
         };
         let remote = uuid::Uuid::new_v4();
-        let mut input = json!({"title": title, "side": "sales", "project": self.project_id(&c.project),
+        let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
+        if sales {
+            input["side"] = json!("sales");
+        }
         if let Some(b) = body {
             input["body"] = json!(b);
         }
@@ -636,19 +838,14 @@ impl State {
         if text.is_empty() {
             return;
         }
-        if text.chars().count() > 20_000 {
-            return self.say(
-                "That is too long for one note. 20,000 characters fit.",
-                ToastAct::None,
-            );
+        if text.chars().count() > NOTE {
+            return self.say(TOO_LONG, ToastAct::None);
         }
         let meeting = self.contacts.meeting;
         let ago = if meeting { self.contacts.day } else { 0 };
         let day = self.today() - Days::new(ago.into());
         let note = Note {
             meeting,
-            at: self.day_label(day),
-            text,
             with: self
                 .contacts
                 .with
@@ -658,7 +855,7 @@ impl State {
                 .filter(|p| meeting && !p.is_empty())
                 .take(50)
                 .collect(),
-            who: self.db.me.clone(),
+            ..self.new_note(self.day_label(day), text)
         };
         let at = (ago > 0).then(|| {
             let noon = day.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default());
@@ -721,7 +918,7 @@ impl State {
                     self.contacts.fold.insert(s);
                 }
             }
-            Add => self.add_contact(),
+            Add => self.add_contacts(),
             Open(id) => {
                 let Some(c) = self.db.contact(&id).cloned() else {
                     return;
@@ -771,17 +968,19 @@ impl State {
                 );
             }
             OwnerMenu(id) => {
-                let Some(now) = self.db.contact(&id).map(|c| c.owner.clone()) else {
+                let Some(c) = self.db.contact(&id) else {
                     return;
                 };
+                let now = &c.owner;
+                // Nobody looks after a contact that is hidden from them.
                 let items = self
                     .db
                     .who
                     .iter()
-                    .filter(|w| w.human)
+                    .filter(|w| w.human && (!c.private || self.db.is_mine(&w.id)))
                     .map(|w| {
                         let act = ToOwner(id.clone(), w.id.clone());
-                        row(Glyph::Badge(w.id.clone()), &w.name, w.id == now, act)
+                        row(Glyph::Badge(w.id.clone()), &w.name, w.id == *now, act)
                     })
                     .collect();
                 self.menu("Owner", &self.contact_anchor(&id, "owner"), items);
@@ -795,28 +994,29 @@ impl State {
                 self.save_contact(&c, msg, patch, |c| c.owner = who);
             }
             MoreMenu(id) => {
-                let Some(private) = self.db.contact(&id).map(|c| c.private) else {
+                let Some(c) = self.db.contact(&id) else {
                     return;
                 };
+                let private = c.private;
                 let scope = if private {
                     "Share with everyone"
                 } else {
                     "Make private"
                 };
-                let items = vec![
-                    row(
-                        Glyph::Icon(&icons::LOCK),
-                        scope,
-                        false,
-                        Private(id.clone(), !private),
-                    ),
-                    row(
-                        Glyph::Icon(&icons::X),
-                        "Remove from project",
-                        false,
-                        Archive(id),
-                    ),
-                ];
+                // Private means whoever added it alone, so nobody else may look after it.
+                let mine = private || c.owner.is_empty() || self.db.is_mine(&c.owner);
+                let mine = mine && self.db.is_mine(&c.creator);
+                let lock = Glyph::Icon(&icons::LOCK);
+                let mut items = vec![];
+                if mine {
+                    items.push(row(lock, scope, false, Private(id.clone(), !private)));
+                }
+                items.push(row(
+                    Glyph::Icon(&icons::X),
+                    "Remove from project",
+                    false,
+                    Archive(id),
+                ));
                 self.menu("", "contact-more", items);
             }
             Private(id, on) => {
@@ -878,6 +1078,40 @@ impl State {
             }
             Day(n) => self.contacts.day = n,
             SaveNote => self.add_note(),
+            NoteMenu(id) => {
+                let Some((_, n)) = self.note(&id) else {
+                    return;
+                };
+                let mut items = vec![];
+                if self.db.is_mine(&n.who) {
+                    let act = FixNote(id.clone());
+                    items.push(row(Glyph::Icon(&icons::COMMENT), "Edit", false, act));
+                }
+                let act = RemoveNote(id.clone());
+                items.push(row(Glyph::Icon(&icons::X), "Remove", false, act));
+                self.menu("", &format!("note-more-{id}"), items);
+            }
+            FixNote(id) => {
+                self.commit_contact();
+                let Some((_, n)) = self.note(&id) else {
+                    return;
+                };
+                self.contacts.words = TextEdit::new(n.text);
+                self.contacts.fix = Some(id);
+                self.contacts.focus = Some("contact-fix");
+            }
+            RemoveNote(id) => {
+                let Some((on, n)) = self.note(&id) else {
+                    return;
+                };
+                self.contacts.fix = None;
+                self.change("Note removed", |db| {
+                    if let Some(c) = db.contact_mut(&on) {
+                        c.notes.retain(|n| n.id != id);
+                    }
+                });
+                self.patch_note(&n, json!({"archived": true}));
+            }
         }
     }
     /// Where a menu for a contact hangs: on its chip in the drawer, otherwise on its row.
@@ -914,7 +1148,30 @@ mod tests {
         }
         for (text, want) in [
             ("Anna", ["Anna", "", "", ""]),
-            ("Anna Berg, Example", ["Anna Berg", "Example", "", ""]),
+            (
+                "Anna Berg, Example, anna@example.com",
+                ["Anna Berg", "Example", "anna@example.com", ""],
+            ),
+            (
+                "Example, Anna Berg, anna@example.com",
+                ["Anna Berg", "Example", "anna@example.com", ""],
+            ),
+            (
+                "Anna Berg 030 123456, Example & Co",
+                ["Anna Berg", "Example & Co", "", "030 123456"],
+            ),
+            (
+                "Anna, +49 30 123456 ext 9",
+                ["Anna", "", "", "+49 30 123456 ext 9"],
+            ),
+            (
+                "Anna, Acme GmbH, Tel. 555-0100 x42",
+                ["Anna", "Acme GmbH", "", "555-0100 x42"],
+            ),
+            (
+                "Anna, +49 (0)30 123456-78",
+                ["Anna", "", "", "+49 (0)30 123456-78"],
+            ),
             ("Example GmbH", ["Example GmbH", "", "", ""]),
             ("Jo Ray, Example, Inc.", ["Jo Ray", "Example, Inc.", "", ""]),
             (
@@ -939,6 +1196,37 @@ mod tests {
             l.rest,
             ["Head of Sales", "met at the fair"],
             "nothing gets lost"
+        );
+    }
+
+    #[test]
+    fn what_is_not_clear_goes_into_the_note() {
+        for (text, rest) in [
+            ("Anna, Example", "Example"),
+            ("Anna, Head of Sales", "Head of Sales"),
+            ("Anna, one@example.com, two@example.org", "two@example.org"),
+            ("Anna, +49 30 123456, +49 170 1234567", "+49 170 1234567"),
+            ("Anna, 2026-12-27", "2026-12-27"),
+            ("Anna, 27.12.2026", "27.12.2026"),
+            ("Anna, 101150", "101150"),
+            ("Anna, Order 1234-5678", "Order 1234-5678"),
+            ("Anna, Fax +49 30 123456", "Fax +49 30 123456"),
+            ("Anna, name@localhost", "name@localhost"),
+            ("Anna, sat se down", "sat se down"),
+        ] {
+            let l = read_line(text);
+            assert_eq!((&*l.name, &*l.company), ("Anna", ""), "{text}");
+            assert_eq!(l.rest, [rest], "{text}");
+        }
+    }
+
+    #[test]
+    fn every_line_is_a_contact() {
+        let l = read_lines("Anna\ta@example.com\r\n\n  \nBen Ray\tb@example.com\n");
+        let all: Vec<_> = l.iter().map(|l| (&*l.name, &*l.email)).collect();
+        assert_eq!(
+            all,
+            [("Anna", "a@example.com"), ("Ben Ray", "b@example.com")]
         );
     }
 

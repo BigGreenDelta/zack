@@ -924,3 +924,6 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     let ended = ended.expect("the sweep must not hold the process").unwrap();
     assert!(ended.success(), "{}", stack.log.lock().unwrap());
 }
+
+#[path = "desktop/contacts.rs"]
+mod contacts;

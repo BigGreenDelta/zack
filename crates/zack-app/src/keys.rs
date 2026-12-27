@@ -126,9 +126,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         K::Char("[") => return go(s, Act::Mini),
-        K::Char("c" | "C") if s.on_contacts() => {
-            return go(s, Act::Contact(ContactAct::Start));
-        }
         K::Char("c" | "C") => return go(s, Act::New(String::new())),
         K::Char("z" | "Z") => return go(s, Act::Undo { sure: false }),
         K::Char("?") => return go(s, Act::Shortcuts),
@@ -317,8 +314,10 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         s.run(Act::Contact(a), tx);
         true
     };
-    if matches!(k, K::Char("v" | "V")) {
-        return go(s, ContactAct::Board(!s.contacts.board));
+    match k {
+        K::Char("v" | "V") => return go(s, ContactAct::Board(!s.contacts.board)),
+        K::Char("n" | "N") => return go(s, ContactAct::Start),
+        _ => {}
     }
     let cur = s.contacts.cur.clone();
     let to = if step(k) != 0 {

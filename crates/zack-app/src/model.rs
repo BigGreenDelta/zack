@@ -98,6 +98,8 @@ pub struct Who {
     pub id: String,
     pub name: String,
     pub human: bool,
+    /// The person an agent works for. Empty for people.
+    pub boss: String,
     pub short: String,
     pub remote: Option<Remote>,
 }
@@ -495,6 +497,8 @@ impl Stage {
 /// One entry in the timeline of a contact.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
+    pub id: String,
+    pub rev: String,
     pub meeting: bool,
     pub at: String,
     pub text: String,
@@ -513,6 +517,8 @@ pub struct Contact {
     pub phone: String,
     pub stage: Stage,
     pub owner: String,
+    /// Who added it.
+    pub creator: String,
     pub next: String,
     pub private: bool,
     /// Newest first.
@@ -609,6 +615,20 @@ impl Db {
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
+    }
+    /// Whether it is you or an agent of yours.
+    pub fn is_mine(&self, id: &str) -> bool {
+        let boss = self.person(id).filter(|w| !w.human).map(|w| &*w.boss);
+        !self.me.is_empty() && boss.unwrap_or(id) == self.me
+    }
+    /// Whether you look after a contact: its owner does, and without one whoever added it.
+    pub fn keeps(&self, c: &Contact) -> bool {
+        let who = if c.owner.is_empty() {
+            &c.creator
+        } else {
+            &c.owner
+        };
+        self.is_mine(who)
     }
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)

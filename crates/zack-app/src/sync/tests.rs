@@ -2705,3 +2705,39 @@ fn a_new_contact_belongs_to_whoever_is_signed_in() {
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
     assert_eq!(saved[0].owner.unwrap().to_string(), mara.to_string());
 }
+
+#[test]
+fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    fake.lock().unwrap().down = true;
+    ui.update(|s, tx| {
+        s.contacts.note = TextEdit::new("Wants a call");
+        s.run(Act::Contact(ContactAct::SaveNote), tx);
+    });
+    wait(&mut ui, "queued", |s| s.queued == 1);
+    let id = ui.state.db.contact(C1).unwrap().notes[0].id.clone();
+    ui.update(|s, tx| {
+        s.run(Act::Contact(ContactAct::FixNote(id.clone())), tx);
+        s.contacts.words = TextEdit::new("Wants a call in May");
+        s.commit_inspector();
+    });
+    wait(&mut ui, "both queued", |s| s.queued == 2);
+    wait(&mut ui, "the new words", |s| {
+        let notes = &s.db.contact(C1).unwrap().notes;
+        notes.len() == 1 && notes[0].text == "Wants a call in May" && notes[0].who == s.db.me
+    });
+
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "an empty queue", |s| s.queued == 0);
+    let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
+    let last = notes.last().unwrap();
+    assert_eq!(
+        (last.id.to_string(), &*last.text),
+        (id, "Wants a call in May")
+    );
+    assert_eq!(last.contact.to_string(), C1);
+    assert!(last.at.is_none(), "it keeps its time");
+    assert_ne!(last.expected.to_string(), "0");
+}

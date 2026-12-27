@@ -13,6 +13,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         id: s(id),
         name: s(name),
         human,
+        boss: String::new(),
         short: s(short),
         remote: None,
     }
@@ -287,6 +288,7 @@ fn contacts() -> Vec<Contact> {
         phone: String::new(),
         stage,
         owner: s(owner),
+        creator: s("leo"),
         next: s(next),
         private: false,
         notes: vec![],
@@ -294,6 +296,8 @@ fn contacts() -> Vec<Contact> {
         remote: None,
     };
     let note = |who: &str, at: &str, meeting, with: &[&str], text: &str| Note {
+        id: format!("{who} {at}"),
+        rev: String::new(),
         meeting,
         at: s(at),
         text: s(text),
@@ -386,7 +390,10 @@ fn people() -> Vec<Who> {
         who("hermes-fra", "hermes-fra", false, "he"),
         who("codex-mini", "codex-mini", false, "mi"),
         who("opencode-studio", "opencode-studio", false, "oc"),
-        who("claude-mara", "claude-mara", false, "ma"),
+        Who {
+            boss: s("mara"),
+            ..who("claude-mara", "claude-mara", false, "ma")
+        },
     ]
 }
 

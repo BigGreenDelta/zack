@@ -583,10 +583,11 @@ impl Worker {
                 db.me = w.id.clone();
             }
         }
-        // A note that still waits here has no author yet.
-        for n in db.contacts.iter_mut().flat_map(|c| &mut c.notes) {
-            if n.who.is_empty() {
-                n.who = db.me.clone();
+        // What still waits here has no author yet.
+        for c in &mut db.contacts {
+            let notes = c.notes.iter_mut().map(|n| &mut n.who);
+            for who in notes.chain([&mut c.creator]).filter(|w| w.is_empty()) {
+                who.clone_from(&db.me);
             }
         }
         self.tell(News::Db(Box::new(db)));
@@ -798,7 +799,7 @@ impl Worker {
         let queue = self.store.pending().map_err(sql)?;
         for (n, p) in queue.iter().enumerate() {
             let mut input = p.input.clone();
-            if p.op == "contact.save" {
+            if matches!(p.op.as_str(), "contact.save" | "note.save") {
                 let rows = self.store.rows().map_err(sql)?;
                 merge(&mut input, &overlay(rows, &queue[..n]));
             }
@@ -1268,21 +1269,27 @@ fn complete(p: &mut Pending, rows: &[Row]) {
     }
 }
 
-/// `contact.save` replaces the whole contact, but the queue only holds the fields that somebody
-/// touched. The rest is what is known when the write leaves, so a second try after a conflict keeps
+/// `contact.save` and `note.save` replace the whole object, but the queue only holds the fields that
+/// somebody touched. The rest is what is known when the write leaves, so a second try after a conflict keeps
 /// what a colleague changed meanwhile. An emptied field is null here and absent on the wire.
 fn merge(input: &mut Value, rows: &[Row]) {
-    let row = rows
-        .iter()
-        .find(|r| r.kind == "contact" && input["id"] == r.id.as_str());
+    let row = rows.iter().find(|r| {
+        matches!(r.kind.as_str(), "contact" | "contact_note") && input["id"] == r.id.as_str()
+    });
     let Some(fields) = input.as_object_mut() else {
         return;
     };
     if let Some(row) = row {
-        for f in [
-            "project", "name", "company", "email", "phone", "stage", "owner", "next", "scope",
-            "archived",
-        ] {
+        // A note without a time keeps the one it has.
+        let all: &[&str] = if row.kind == "contact_note" {
+            &["contact", "kind", "text", "attendees", "archived"]
+        } else {
+            &[
+                "project", "name", "company", "email", "phone", "stage", "owner", "next", "scope",
+                "archived",
+            ]
+        };
+        for &f in all {
             if !fields.contains_key(f) {
                 fields.insert(f.into(), row.data[f].clone());
             }
@@ -1376,7 +1383,7 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                     data,
                 });
             }
-            "project.save" | "page.save" | "contact.save" if at.is_some() => {
+            "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
                 for (k, v) in p
                     .input
                     .as_object()
@@ -1490,9 +1497,14 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             id,
             name,
             human,
+            boss: String::new(),
             short,
             remote: remote(r),
         });
+    }
+    for (n, r) in all("actor").enumerate() {
+        let boss = r.data["owner"].as_str().and_then(|i| who.get(i));
+        db.who[n].boss = boss.cloned().unwrap_or_default();
     }
     let person = |v: &Value| {
         v.as_str()
@@ -1730,6 +1742,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
                 .find(|x| d["stage"] == x.wire())
                 .unwrap_or(Stage::Lead),
             owner: person(&d["owner"]),
+            creator: person(&d["creator"]),
             next: number(&d["next"]),
             private: d["scope"] == "private",
             up: notes
@@ -1739,6 +1752,8 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             notes: notes
                 .into_iter()
                 .map(|n| Note {
+                    id: n.id.clone(),
+                    rev: n.rev.clone(),
                     meeting: n.data["kind"] == "meeting",
                     at: at(n).map_or_else(String::new, |t| {
                         let d = t.with_timezone(&Local).date_naive();

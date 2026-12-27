@@ -1011,7 +1011,6 @@ impl State {
             .and_then(|id| self.db.issue(id))
             .is_some_and(|i| self.title_edit.text != i.title || self.desc_edit.text != i.desc);
         let edits = (self.title_edit.clone(), self.desc_edit.clone());
-        let contact = self.typed_contact();
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1027,7 +1026,6 @@ impl State {
         if typing && self.open.is_some() {
             (self.title_edit, self.desc_edit) = edits;
         }
-        self.keep_contact(contact);
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -1237,6 +1235,7 @@ impl State {
                     id: ID.into(),
                     name: ID.into(),
                     human: false,
+                    boss: db.me.clone(),
                     short: "cs".into(),
                     remote: None,
                 });
@@ -2391,7 +2390,7 @@ impl State {
                 "Add contact",
                 &icons::USERS,
                 Act::Contact(ContactAct::Start),
-                "",
+                if self.on_contacts() { "N" } else { "" },
             ));
         }
         v.extend([
