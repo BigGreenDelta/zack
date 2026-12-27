@@ -352,7 +352,7 @@ it("names visible projects and confirms only an applied inbox decision", async (
 });
 
 const ended = {
-  job: "source.file",
+  job: "source.file" as const,
   failed: false,
   reason: null,
   tries: 1,

@@ -43,7 +43,7 @@ function makeEvent(overrides: Partial<HistoryEvent>): HistoryEvent {
 suite("history describe", () => {
   it("names a finished and a failed chore with its chat", () => {
     const chore = {
-      job: "source.file",
+      job: "source.file" as const,
       failed: false,
       reason: null,
       tries: 1,
