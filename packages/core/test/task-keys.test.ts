@@ -464,3 +464,25 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
       .where(eq(s.relayMessage.body, "Private words")),
   ).toHaveLength(0);
 });
+
+it("keeps keys after deletion only for readers of the moved task", async () => {
+  await project("old", "OLD");
+  await project("destination", "DEST");
+  const moved = await task("old", "Move notes");
+  await callOp(ctx(), "project.delete", {
+    slug: "old",
+    content: "move",
+    target: "destination",
+  });
+  const lookup = (actor: Actor) =>
+    callOp(ctx(actor), "task.get", { id: "OLD-1" });
+  await expect(lookup(owner)).resolves.toMatchObject({ id: moved.id });
+  await expect(lookup(member)).rejects.toMatchObject({ code: "not_found" });
+  await callOp(ctx(), "group.project", {
+    group: "Everyone",
+    project: "destination",
+    level: "edit",
+    openToEveryone: true,
+  });
+  await expect(lookup(member)).resolves.toMatchObject({ id: moved.id });
+});

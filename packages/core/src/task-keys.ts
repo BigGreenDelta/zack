@@ -17,7 +17,8 @@ export function taskMatch(ref: string | number) {
     ? eq(task.num, n)
     : sql`${task.id} in (select task_id from ours_task_number
         where number = ${n} and ours_claimed(${prefix}, project_id)
-          and exists (select from project p where p.id = ours_task_number.project_id))`;
+          and (ours_project_gone(project_id) or exists (
+            select from project p where p.id = ours_task_number.project_id)))`;
 }
 
 export async function findTask(db: Db, ref: string | number) {

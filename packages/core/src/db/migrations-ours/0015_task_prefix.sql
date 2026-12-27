@@ -103,6 +103,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
     WHERE prefix = candidate AND (owner_id IS NULL OR project_id = owner_id))
 $$;
 --> statement-breakpoint
+-- Row security hides both deleted projects and projects the reader cannot see.
+CREATE FUNCTION ours_project_gone(owner_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT NOT EXISTS (SELECT FROM project WHERE id = owner_id)
+$$;
+--> statement-breakpoint
 ALTER TABLE ours_task_number ENABLE ROW LEVEL SECURITY;
 --> statement-breakpoint
 CREATE POLICY visible_task_number ON ours_task_number FOR SELECT
