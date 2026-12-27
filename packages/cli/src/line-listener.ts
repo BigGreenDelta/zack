@@ -840,6 +840,7 @@ export async function runLine(options: LineOptions) {
     const started = Date.now();
     let turn: FileTurn | undefined;
     let snapshots: Snapshots | undefined;
+    let denied = false;
     let unsafe = false;
     let markdown = "";
     let questions: LineQuestion[] | undefined;
@@ -1031,6 +1032,9 @@ export async function runLine(options: LineOptions) {
           current.usage = usage;
         return agent.run({
           privateChat: personal,
+          onDenied: () => {
+            denied = true;
+          },
           cwd,
           project: session.place?.path,
           beforeInput: async (pid) => {
@@ -1140,6 +1144,10 @@ export async function runLine(options: LineOptions) {
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
+      if (denied) {
+        const notice = own("listener.permissionDenied");
+        return formatted ? notice : [result, notice].filter(Boolean).join("\n");
+      }
       if (!questions && !snapshots && !result.trim())
         return own("listener.noWords");
       return formatted ? "" : result;

@@ -858,6 +858,8 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.noWords": "I finished, but without an answer in words.",
   "listener.notStarted": "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.",
   "listener.nothingRuns": "Nothing is running.",
+  "listener.permissionDenied": "A tool was refused permission. I cannot take approvals in this chat.",
+  "listener.permissionMode": "I stopped because Claude Code did not use the requested permission mode.",
   "listener.programFailed": "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
   "listener.stopped": "Stopped. Parts may be done already.",
   "listener.stoppedAll": "Stopped, and what was waiting will not be done either. Parts may be done already.",

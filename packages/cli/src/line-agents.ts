@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
@@ -10,7 +10,6 @@ import {
   relative,
   sep,
 } from "node:path";
-import { createInterface } from "node:readline";
 import type { LineChoices, LinePick } from "@zack/core/line-model";
 import { defaultLanguage, type Language, type PlainKey, t } from "@zack/i18n";
 import { directory, getConfig, profile, readJson, saveJson } from "./client.ts";
@@ -54,6 +53,7 @@ export type RunInput = LinePick & {
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
   onReplay?: () => void;
+  onDenied?: () => void;
   /** Finished answers to keep if a later round fails. */
   onAnswered?: (text: string) => void;
   prompt: string;
@@ -206,6 +206,52 @@ export async function findProgram(name: string, env = process.env) {
   );
 }
 
+// Some MCP clients and shells put their children in new process groups.
+// Take the snapshot before signalling the parent and losing the ancestry.
+function killDescendants(pid: number, exited = false) {
+  if (exited && process.platform !== "linux") return;
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 2000,
+      });
+      return;
+    }
+    const fields =
+      process.platform === "linux" ? "pid=,ppid=,sid=" : "pid=,ppid=";
+    const rows = execFileSync("/bin/ps", ["-A", "-o", fields], {
+      env: { LC_ALL: "C" },
+      encoding: "utf8",
+      timeout: 1000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const children = new Map<number, number[]>();
+    const tree = new Set([pid]);
+    for (const row of rows.trim().split("\n")) {
+      const [id, parent, session] = row.trim().split(/\s+/).map(Number);
+      if (!(id > 1 && parent > 0)) continue;
+      if (session === pid) tree.add(id);
+      const list = children.get(parent) ?? [];
+      list.push(id);
+      children.set(parent, list);
+    }
+    for (const parent of tree)
+      for (const id of children.get(parent) ?? []) tree.add(id);
+    tree.delete(pid);
+    for (const id of Array.from(tree).reverse()) {
+      try {
+        process.kill(id, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  } catch {
+    // The process group is still signalled below.
+  }
+}
+
 function killAll(child: ChildProcess, signal: NodeJS.Signals) {
   try {
     // Its own group on Unix: also what the program started itself.
@@ -235,6 +281,7 @@ export async function runProgram(
     /** What it reports on standard error shows in our log. */
     showErrors?: boolean;
     killImmediately?: boolean;
+    ownSetup?: boolean;
   },
   onStart: (child: ChildProcess, stop: () => void) => void,
 ): Promise<Ended> {
@@ -250,6 +297,13 @@ export async function runProgram(
   let force: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
+    if (
+      options.ownSetup &&
+      child.pid &&
+      child.exitCode === null &&
+      child.signalCode === null
+    )
+      killDescendants(child.pid);
     if (options.killImmediately) return killAll(child, "SIGKILL");
     killAll(child, "SIGTERM");
     force ??= setTimeout(() => killAll(child, "SIGKILL"), 3_000);
@@ -290,13 +344,14 @@ export async function runProgram(
     clearTimeout(grace);
     // Nothing it left behind goes on working after its answer.
     killAll(child, "SIGKILL");
+    if (options.ownSetup && child.pid) killDescendants(child.pid, true);
     for (const pipe of child.stdio) pipe?.destroy();
   }
 }
 
 export function jsonLines(
   child: ChildProcess,
-  input: Pick<RunInput, "signal" | "onStep" | "onSaid">,
+  input: Pick<RunInput, "signal">,
   onRow: (row: Row) => true | undefined,
 ) {
   if (!child.stdout) return;
@@ -309,10 +364,6 @@ export function jsonLines(
     } catch {
       // Not one of its events.
     }
-  }
-  if (!input.onSaid && !input.onStep) {
-    createInterface({ input: child.stdout }).on("line", read);
-    return;
   }
   // A tool result can be huge. Discard it up to the next newline, while
   // leaving room for a full answer even if every character was escaped.
@@ -547,6 +598,8 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     }
     if (input.followUps)
       args.push("--input-format", "stream-json", "--replay-user-messages");
+    let denied = false;
+    let wrongMode = false;
     let compacted = false;
     let result: Row | undefined;
     let extra: string[] = [];
@@ -558,6 +611,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       {
         cwd: input.cwd ?? options.folder,
         beforeInput: input.beforeInput,
+        ownSetup,
         env: { ...claudeEnv(ownSetup), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
@@ -589,6 +643,14 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               closed.abort();
               pipe?.end();
             }
+            if (
+              ownSetup &&
+              Array.isArray(row.permission_denials) &&
+              row.permission_denials.length
+            ) {
+              denied = true;
+              input.onDenied?.();
+            }
             result = row;
             return;
           }
@@ -607,6 +669,15 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
           }
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
+            if (ownSetup && options.permissionMode) {
+              const mode = (name: unknown) =>
+                name === "manual" ? "default" : name;
+              if (mode(row.permissionMode) !== mode(options.permissionMode)) {
+                wrongMode = true;
+                stop();
+                return true;
+              }
+            }
             if (!ownSetup) extra = unexpectedTools(row, options.web);
             if (extra.length) {
               stop();
@@ -632,6 +703,9 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       await feeding;
     });
     await saved;
+    if (wrongMode) throw new AgentFailed("listener.permissionMode");
+    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied))
+      throw new AgentFailed("listener.permissionDenied");
     if (extra.length)
       throw new AgentFailed(
         "listener.moreTools",
@@ -817,6 +891,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       {
         cwd: input.cwd ?? options.folder,
         beforeInput: input.beforeInput,
+        ownSetup,
         env: {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,

@@ -10331,6 +10331,10 @@ pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn listener_not_started() -> &'static str { listener_not_started_in(lang()) }
 pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is running.", Lang::De => "Es läuft gerade nichts." } }
 pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
+pub fn listener_permission_denied_in(l: Lang) -> &'static str { match l { Lang::En => "A tool was refused permission. I cannot take approvals in this chat.", Lang::De => "Ein Werkzeug wurde abgelehnt. Ich kann in diesem Chat keine Freigaben annehmen." } }
+pub fn listener_permission_denied() -> &'static str { listener_permission_denied_in(lang()) }
+pub fn listener_permission_mode_in(l: Lang) -> &'static str { match l { Lang::En => "I stopped because Claude Code did not use the requested permission mode.", Lang::De => "Ich habe angehalten, weil Claude Code den angeforderten Berechtigungsmodus nicht verwendet hat." } }
+pub fn listener_permission_mode() -> &'static str { listener_permission_mode_in(lang()) }
 pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
 pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
 pub fn listener_stopped_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. Parts may be done already.", Lang::De => "Gestoppt. Teile können schon erledigt sein." } }

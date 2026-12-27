@@ -858,6 +858,8 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.noWords": "Ich bin fertig, aber ohne eine Antwort in Worten.",
   "listener.notStarted": "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line.",
   "listener.nothingRuns": "Es läuft gerade nichts.",
+  "listener.permissionDenied": "Ein Werkzeug wurde abgelehnt. Ich kann in diesem Chat keine Freigaben annehmen.",
+  "listener.permissionMode": "Ich habe angehalten, weil Claude Code den angeforderten Berechtigungsmodus nicht verwendet hat.",
   "listener.programFailed": "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line.",
   "listener.stopped": "Gestoppt. Teile können schon erledigt sein.",
   "listener.stoppedAll": "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein.",
