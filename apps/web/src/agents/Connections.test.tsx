@@ -18,6 +18,7 @@ it("points an agent without sign-ins to the connect prompt", () => {
     </LanguageProvider>,
   );
   expect(html).toContain("Noch keine Anmeldung");
+  expect(html).not.toContain("Einstellungen des Agenten");
   expect(html).toContain('href="#connect"');
 });
 
@@ -101,6 +102,9 @@ it.each([
     );
     expect(lost.split("</summary>")[0]).toContain(
       language === "en" ? "Lost" : "Getrennt",
+    );
+    expect(lost).toContain(
+      language === "en" ? "Agent settings" : "Einstellungen des Agenten",
     );
     expect(lost).toContain(since);
     expect(lost).toContain(step);

@@ -2052,6 +2052,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAgents.agentHistory": "Show history",
   "webAgents.agentOff": (p: { handle: string | number }) => `${p.handle} is off`,
   "webAgents.agentOnAgain": (p: { handle: string | number }) => `${p.handle} is back on`,
+  "webAgents.agentSettings": "Agent settings",
   "webAgents.allHistory": "See all in History",
   "webAgents.allowedCapabilities": "Capabilities your agents can request directly",
   "webAgents.appliesTo": "Applies to",
