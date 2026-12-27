@@ -199,3 +199,24 @@ it("reuses large autosaves during typing and still keeps paused and departing ed
   tab.close();
   expect(entries()[0].mine).toBe("leaving");
 });
+
+it("resumes after removing refused text but never after access is denied", () => {
+  let row = { ...words, mine: "refused by the server" };
+  const tab = open()("page:p", () => row);
+  tab.failed(new Error("Possible secret"));
+  tab.flush();
+  expect(entries()).toHaveLength(0);
+  row = { ...words, mine: "password=example-only" };
+  tab.flush();
+  expect(entries()).toHaveLength(0);
+  row = words;
+  tab.failed(new Error("Possible secret"), "older refused text");
+  expect(entries()[0]).toMatchObject(words);
+  tab.schedule();
+  vi.advanceTimersByTime(200);
+  expect(entries()[0]).toMatchObject(words);
+  tab.failed({ code: "forbidden" });
+  row = { ...words, mine: "another edit" };
+  tab.close();
+  expect(entries()).toHaveLength(0);
+});

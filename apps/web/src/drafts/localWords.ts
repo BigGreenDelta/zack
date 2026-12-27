@@ -92,7 +92,8 @@ export function browserWords(
       const start = `${root}${target}:`;
       const key = start + crypto.randomUUID();
       let closed = false;
-      let refused = false;
+      let denied = false;
+      let refused: string | undefined;
       let reported = false;
       let changed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -112,7 +113,8 @@ export function browserWords(
           const words = snapshot ?? current();
           if (
             !words ||
-            refused ||
+            denied ||
+            words.mine === refused ||
             credential.test(words.base) ||
             credential.test(words.mine)
           ) {
@@ -155,9 +157,9 @@ export function browserWords(
               .catch(() => {});
           }
         },
-        failed(error: unknown) {
-          if (refused) return;
-          const denied = lost(error);
+        failed(error: unknown, submitted?: string) {
+          if (denied) return;
+          denied = lost(error);
           if (
             !denied &&
             !(
@@ -165,8 +167,8 @@ export function browserWords(
             )
           )
             return;
-          refused = true;
           const words = current();
+          if (!denied) refused = submitted ?? words?.mine;
           if (denied && words && attempt(active)) {
             reported = true;
             copy(additions(words.base, words.mine));

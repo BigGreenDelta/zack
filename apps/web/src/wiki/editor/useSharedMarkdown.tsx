@@ -381,6 +381,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         if (body === null) return ask(old);
         setStatus("saving");
         const result = await write(old, body).catch((error) => {
+          copy.current?.failed(error, mine);
           if (!again.current) throw error;
           return "retry" as const;
         });
@@ -430,7 +431,6 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     inFlight.current = run()
       .catch((error) => {
         failure.current = error;
-        copy.current?.failed(error);
         setStatus("error");
       })
       .finally(() => {

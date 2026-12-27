@@ -237,7 +237,7 @@ export default function CommentEditor({
       sending.current.delete(item);
       copy.current?.flush();
     } catch (failure) {
-      copy.current?.failed(failure);
+      copy.current?.failed(failure, body);
       if (editor.isDestroyed) return;
       sending.current.delete(item);
       // A slow failure must not overwrite a second, half-written reply.
