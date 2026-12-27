@@ -14,6 +14,9 @@ export const maxVoiceSize = 10 * mb;
 /** The time one transfer may take, at about 1.5 Mbit/s for the largest file. */
 export const fileTransferMs = 5 * 60_000;
 
+/** How long to retry a file while the other end of the line reconnects. */
+export const lineFileWaitMs = 2 * 60_000;
+
 /** The web app translates this text (apps/web/src/lib/errors.ts). */
 export const tooLargeText = (max: number) =>
   `Files must be ${max / mb} MB or smaller.`;

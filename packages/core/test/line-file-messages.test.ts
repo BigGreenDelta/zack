@@ -11,6 +11,7 @@ import {
   forAgent,
   forMember,
   lineOpen,
+  lineTiming,
   placeOf,
   sendToAgent,
   sendToPerson,
@@ -28,6 +29,7 @@ import { dmChannel, sendRelayMessage } from "../src/relay.ts";
 
 let test: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
+  lineTiming.startedAt = 0;
   test = await createTestDb();
 });
 afterAll(() => test.close());

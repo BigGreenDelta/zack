@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileTransferMs } from "@zack/core/file-limit";
+import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
 import {
   type Credentials,
@@ -58,6 +58,7 @@ export const lineTimings = {
   /** A connection that lasted this long is made anew without a pause. */
   steady: 5_000,
   slowDown: 60_000,
+  fileWait: lineFileWaitMs,
   /** Time for further old messages, or the rest of a long text, to arrive. */
   gather: 1_000,
   /** The pieces of one text reach Zack at most this far apart. */
@@ -720,6 +721,7 @@ export async function runLine(options: LineOptions) {
 
   async function sendLoop() {
     let sending: Part | undefined;
+    let waitUntil: number | undefined;
     let failures = 0;
     while (!signal.aborted) {
       const [part] = data.outbox;
@@ -732,6 +734,7 @@ export async function runLine(options: LineOptions) {
       if (!ready || signal.aborted || data.outbox[0] !== part) continue;
       if (sending !== part) {
         sending = part;
+        waitUntil = undefined;
         failures = 0;
       }
       let notice: Part | undefined;
@@ -744,8 +747,15 @@ export async function runLine(options: LineOptions) {
         if (error instanceof Refused) {
           reason = error.reason;
           if (reason === "slow_down") {
-            await pause(timings.slowDown);
-            continue;
+            // A server restart can renew its window. Bound our own wait too.
+            if (part.file) waitUntil ??= Date.now() + timings.fileWait;
+            const left =
+              waitUntil === undefined ? Infinity : waitUntil - Date.now();
+            if (left > 0) {
+              await pause(Math.min(left, timings.slowDown));
+              continue;
+            }
+            reason = "files_unavailable";
           }
         } else {
           if (!ready) continue;

@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "./db/index.ts";
 import { actor, relayMessage as message } from "./db/schema.ts";
 import { lineFile } from "./db/schema-ours.ts";
+import { lineFileWaitMs } from "./file-limit.ts";
 import { languageOfActor } from "./language.ts";
 import {
   answering,
@@ -16,6 +17,7 @@ import {
   type Listener,
   lineOpen,
   lineReceipt,
+  lineTiming,
   messageById,
   ownAgents,
   reachable,
@@ -99,12 +101,18 @@ async function stagedAgent(db: Db, { linkId, ref }: Turn) {
   return row?.agentId;
 }
 
+function requireFilePeer(id: string, online = true) {
+  const peer = id === "bot" ? lineOpen.bot : lineOpen.agents.get(id);
+  if (peer && !peer.files) throw unavailable();
+  if (peer && online) return;
+  const since = lineOpen.fileClosed.get(id) ?? lineTiming.startedAt;
+  if (Date.now() - since < lineFileWaitMs)
+    throw new LineError("slow_down", "Waiting for the other end of the line.");
+  throw unavailable();
+}
+
 async function available(db: Db, memberId: string, agentId: string) {
-  if (
-    !(await isOnline(db, agentId, memberId)) ||
-    !lineOpen.agents.get(agentId)?.files
-  )
-    throw unavailable();
+  requireFilePeer(agentId, await isOnline(db, agentId, memberId));
 }
 
 export async function putLineFile(
@@ -357,7 +365,7 @@ async function answer(
         };
         let staged: { id: string } | undefined;
         if (file) {
-          if (!lineOpen.bot?.files) throw unavailable();
+          requireFilePeer("bot");
           const { name, mime, kind, data } = input;
           staged = await stageLineFile(ctx, {
             ...scope,

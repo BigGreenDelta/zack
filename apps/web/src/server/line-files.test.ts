@@ -13,7 +13,7 @@ import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { maxFileSize } from "../../../../packages/core/src/file-limit";
-import { lineOpen } from "../../../../packages/core/src/line";
+import { lineOpen, lineTiming } from "../../../../packages/core/src/line";
 import { maxIncomingFileSize } from "../../../../packages/core/src/line-files";
 import { dmChannel } from "../../../../packages/core/src/relay";
 import { chat, doorOf, quiet } from "./line-test";
@@ -113,6 +113,8 @@ beforeEach(async () => {
   vi.stubEnv("BETTER_AUTH_URL", "https://zack.example.test");
   vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-test-secret-test-secret-00");
   vi.stubEnv("ZACK_LINE_FILES", undefined);
+  lineTiming.startedAt = 0;
+  lineOpen.fileClosed.clear();
   database = await createTestDb();
   bus = new EventBus();
   const { db } = database;
@@ -652,6 +654,8 @@ it("keeps scoped text available with file storage off and discards it after reli
     "unknown",
   );
   vi.stubEnv("ZACK_LINE_FILES", undefined);
+  lineTiming.startedAt = 0;
+  lineOpen.fileClosed.clear();
   await refusal(await request(token, "agent/files/get", match), 404, "unknown");
   const next = await agent();
   const nextBot = await bot();
@@ -750,3 +754,75 @@ it.each(["agent/taken", "agent/answer"])(
     );
   },
 );
+
+it.each(["restart", "disconnect"])(
+  "retries both directions for two minutes after a %s",
+  async (cause) => {
+    const desk = await agent();
+    const stream = await bot();
+    const { messageId } = await sendAlbum();
+    const send = () =>
+      upload(token, "agent/files/answer", answer(messageId), "answer");
+    const next = { chat: to, linkId, ref: "24" };
+    const stage = await upload(
+      credential,
+      "files/put",
+      { ...next, agentId, part: "24", ...file },
+      "next",
+    );
+    const { id } = (await stage.json()).data;
+    const commit = () =>
+      post(credential, "files/send", {
+        ...next,
+        agentId,
+        items: [{ id, part: "24", caption: "", forwarded: false }],
+      });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    await desk.close();
+    await stream.close();
+    if (cause === "restart") {
+      lineOpen.returned.clear();
+      lineOpen.fileClosed.clear();
+      lineTiming.startedAt = start;
+    }
+    clock.mockReturnValue(start + 119_999);
+    expect(
+      (await post(credential, "files/prepare", { ...next, parts: ["24"] }))
+        .error.reason,
+    ).toBe("slow_down");
+    await refusal(await put("other", {}, "11"), 409, "slow_down");
+    expect((await commit()).error.reason).toBe("slow_down");
+    await refusal(await send(), 409, "slow_down");
+    clock.mockReturnValue(start + 120_000);
+    expect((await commit()).error.reason).toBe("files_unavailable");
+    await refusal(await send(), 409, "files_unavailable");
+    await agent();
+    await bot();
+    // A returning listener still has to confirm the first album.
+    expect((await post(token, "agent/taken", { id: messageId })).status).toBe(
+      200,
+    );
+    const receipt = await commit();
+    expect(receipt.status).toBe(200);
+    expect((await commit()).data.id).toBe(receipt.data.id);
+    const reply = await send();
+    expect(reply.status).toBe(200);
+    expect((await (await send()).json()).data).toEqual(
+      (await reply.json()).data,
+    );
+  },
+);
+
+it("waits while a returning listener confirms an older message", async () => {
+  const desk = await agent();
+  const { messageId } = await sendAlbum();
+  await desk.close();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_000);
+  await agent();
+  const next = { chat: to, linkId, ref: "25", parts: ["25"] };
+  const ask = () => post(credential, "files/prepare", next);
+  expect((await ask()).error.reason).toBe("slow_down");
+  await post(token, "agent/taken", { id: messageId });
+  expect((await ask()).data).toEqual({ agentId });
+});

@@ -519,7 +519,9 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     });
     return () => {
       unsubscribe?.();
-      if (lineOpen.bot === mine) lineOpen.bot = undefined;
+      if (lineOpen.bot !== mine) return;
+      lineOpen.bot = undefined;
+      lineOpen.fileClosed.set("bot", mine.files ? Date.now() : 0);
     };
   });
 }
@@ -651,6 +653,7 @@ async function agentStream(
       unsubscribe?.();
       if (lineOpen.agents.get(agent.id) !== mine) return;
       lineOpen.agents.delete(agent.id);
+      lineOpen.fileClosed.set(agent.id, mine.files ? Date.now() : 0);
       listeningChanged(ctx.bus, listener);
     };
   });

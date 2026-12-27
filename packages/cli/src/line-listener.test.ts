@@ -1180,3 +1180,31 @@ it("removes only abandoned state writes on startup", async () => {
   await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(other, "utf8")).toBe("keep");
 });
+
+it("does not count reconnect waits as failed uploads", async () => {
+  door.files = "on";
+  for (let i = 0; i < 9; i++)
+    door.broken.push({ path: "files/answer", how: "before" });
+  for (let i = 0; i < 3; i++)
+    door.broken.push({ path: "files/answer", how: "slow_down" });
+  telegram("Return");
+  reply = attach;
+  await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(door.uploads).toEqual([fileContents]);
+  expect(calls("files/answer")).toHaveLength(13);
+});
+
+it("bounds repeated reconnect waits so later text gets through", async () => {
+  door.files = "on";
+  for (let i = 0; i < 20; i++)
+    door.broken.push({ path: "files/answer", how: "slow_down" });
+  telegram("Return");
+  telegram("Next");
+  reply = (input) => (runs.length === 1 ? attach(input) : "Second");
+  await start({ folder, timings: { fileWait: 70 } });
+  await until(() => door.answers.length === 2);
+  expect(texts()).toEqual([expect.stringContaining("unavailable"), "Second"]);
+  expect(calls("files/answer").length).toBeLessThanOrEqual(4);
+  expect(await spool()).toEqual([]);
+});

@@ -185,7 +185,9 @@ export const lineOpen: {
   agents: Map<string, Open>;
   /** Agents that were connected since the start of this server. */
   returned: Set<string>;
-} = { agents: new Map(), returned: new Set() };
+  /** Last disconnect by agent id or "bot". Zero for a text-only peer. */
+  fileClosed: Map<string, number>;
+} = { agents: new Map(), returned: new Set(), fileClosed: new Map() };
 /** How much time an agent still has to come back after a start. */
 const returning = (agentId: string) =>
   lineOpen.returned.has(agentId)
