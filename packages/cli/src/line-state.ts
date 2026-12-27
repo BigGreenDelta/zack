@@ -59,6 +59,7 @@ export type LineMessage = LinePick & {
   from?: "telegram" | "zack";
   chat?: "private";
   live?: true;
+  excerpt?: string;
   pick?: true;
   thread?: string;
   linkId?: string;

@@ -325,6 +325,7 @@ export async function runLine(options: LineOptions) {
   let enabled = false;
   let sets = false;
   let live = false;
+  let promptsEnabled = false;
   let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
@@ -902,7 +903,7 @@ export async function runLine(options: LineOptions) {
         personal ||
         (privateSession && here) ||
         native ||
-        messages.some(hasFiles) ||
+        messages.some((m) => hasFiles(m) || m.excerpt) ||
         !!head.context ||
         !!head.pick,
       startedAt: new Date().toISOString(),
@@ -976,6 +977,7 @@ export async function runLine(options: LineOptions) {
           ? [next]
           : await withPieces(next, reading, (m) => !!m.pick || command(m));
         if (reading.aborted || count + pieces.length > maxTaken) return;
+        if (next.excerpt) current.scoped = true;
         const start = turn?.files.inputs.length ?? 0;
         if (hasFiles(next)) {
           if (
@@ -1396,6 +1398,7 @@ export async function runLine(options: LineOptions) {
         hasFiles(next) ||
         !sameConversation(head, next) ||
         isCommand(next) ||
+        next.excerpt ||
         (open && repliesTo(head, open) !== repliesTo(next, open)) ||
         next.from !== head.from ||
         gap > timings.apart ||
@@ -1837,6 +1840,7 @@ export async function runLine(options: LineOptions) {
     sets?: number;
     events?: number;
     live?: number;
+    prompts?: number;
     question?: number;
     used?: number;
     sessions?: number;
@@ -1904,6 +1908,7 @@ export async function runLine(options: LineOptions) {
       /^[1-9]\d{0,19}$/.test(chat)
         ? chat
         : undefined;
+    promptsEnabled = row.events === 1 && row.prompts === 1;
     live = row.events === 1 && row.live === 1;
     sets = !!workspace && row.events === 1 && row.sets === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
@@ -2130,6 +2135,7 @@ export async function runLine(options: LineOptions) {
           query.set("events", "1");
           query.set("threads", "1");
           query.set("live", "1");
+          query.set("prompts", "1");
           if (groups) {
             query.set("work", "1");
             query.set("workEvents", "1");
@@ -2239,7 +2245,17 @@ export async function runLine(options: LineOptions) {
                 : null,
           };
           // In order; a disk that cannot store ends the listener.
-          taking = taking.then(() => take(message));
+          taking = taking.then(() => {
+            if (
+              promptsEnabled &&
+              privateChat(message) &&
+              message.thread &&
+              typeof row.excerpt === "string" &&
+              row.excerpt.length <= 1024
+            )
+              message.excerpt = row.excerpt;
+            return take(message);
+          });
           taking.catch(fail);
         });
         const reader = response.body

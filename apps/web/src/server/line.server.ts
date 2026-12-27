@@ -722,6 +722,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       workQuestions,
       workJobs,
       events: wantsEvents(request),
+      prompts: wantsEvents(request) && query.get("prompts") === "1",
       live: wantsEvents(request) && query.get("live") === "1",
       files: files && enabled,
       close: () => stream.close(),
@@ -739,6 +740,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
         ...(mine.live && { live: 1 }),
+        ...(mine.prompts && { prompts: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
@@ -797,6 +799,7 @@ async function agentStream(
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const events = files && wantsEvents(request);
+  const prompts = events && query.get("prompts") === "1";
   const live = events && query.get("live") === "1";
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
@@ -887,6 +890,7 @@ async function agentStream(
         ...(events && {
           events: 1,
           ...(live && { live: 1 }),
+          ...(prompts && { prompts: 1 }),
           question: 1,
           used: 1,
           sessions: 1,
@@ -932,6 +936,7 @@ async function agentStream(
           {
             events,
             live: live && lineOpen.bot?.live,
+            prompts,
             threads,
             files,
             enabled,

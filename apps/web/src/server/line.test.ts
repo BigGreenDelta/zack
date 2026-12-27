@@ -2121,3 +2121,44 @@ it("negotiates live text at both ends, limits it by run and never replays it", a
   await emit(snapshot(1, run));
   expect((await sendLive(run)).data.sent).toBe(false);
 });
+
+it("only projects verified topic excerpts to a listener that asked", async () => {
+  await connect("mia", miasChat);
+  const flags = `instance=${instance}&take=1&files=1&events=1&threads=1&prompts=1`;
+  const desk = await agentStream("desk", flags);
+  const source = await ask("20");
+  const { data: answer } = await post(tokens.desk, "agent/answer", {
+    replyTo: source,
+    ref: "reply",
+    text: "Read a book today.",
+  });
+  const send = (ref: string, more: object) =>
+    bot("send", {
+      chat: chat(miasChat),
+      agent: "desk",
+      text: "Why?",
+      thread: "37",
+      excerpt: "a book",
+      ref,
+      ...more,
+    });
+  await send("21", { replyTo: answer.id });
+  const stream = await listen(credential, "stream?events=1&prompts=1");
+  expect(stream.of("ready")[0].prompts).toBe(1);
+  await send("22", { replyTo: answer.id });
+  await send("23", { replyTo: answer.id, thread: "38" });
+  await send("24", { excerptRef: "20", excerpt: "Question" });
+  await send("25", { excerptRef: "99" });
+  await desk.until(() => desk.of("message").length === 6);
+  expect(desk.of("message").map((m) => m.excerpt)).toEqual([
+    undefined,
+    undefined,
+    "a book",
+    undefined,
+    "Question",
+    undefined,
+  ]);
+  const old = await liveDesk();
+  await old.until(() => old.of("message").length === 6);
+  expect(old.of("message").every((m) => !("excerpt" in m))).toBe(true);
+});
