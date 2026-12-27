@@ -164,6 +164,20 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Add what an earlier import left behind to the workspace in DATABASE_URL.
+    ///
+    /// Without --apply it does the whole work, prints the report and takes everything back.
+    #[command(
+        after_help = "Environment:\n  DATABASE_URL  v2 database, signed in as the owner of its tables\n\nNothing written in v2 is overwritten, and a second run changes nothing. Stored keys are not touched."
+    )]
+    MigrateV1Rest {
+        /// Connection string of the v1 copy the workspace was imported from.
+        #[arg(long)]
+        from: String,
+        /// Keep the result.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Dispatch a named operation with JSON on stdin.
     Op {
         name: String,
@@ -466,6 +480,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 .at("MCP transport")?;
         }
         Command::MigrateV1 { from, apply, .. } => return migrate_v1(&from, apply).await,
+        Command::MigrateV1Rest { from, apply } => return migrate_v1_rest(&from, apply).await,
         Command::Op {
             name,
             idempotency_key,
@@ -566,7 +581,11 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 }
 
 #[cfg(feature = "migration")]
-use migrate::migrate_v1;
+use migrate::{migrate_v1, migrate_v1_rest};
+#[cfg(not(feature = "migration"))]
+async fn migrate_v1_rest(from: &str, apply: bool) -> Result<u8> {
+    migrate_v1(from, apply).await
+}
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1(_from: &str, _apply: bool) -> Result<u8> {
     Err(Error::invalid(
@@ -597,6 +616,8 @@ mod tests {
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1",
             "keys receive 320ef76a-f682-42ec-b075-1f391ba74d90 --expected 1 --env A -- cmd",
             "migrate-v1 --from local --dry-run",
+            "migrate-v1-rest --from local",
+            "migrate-v1-rest --from local --apply",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();
