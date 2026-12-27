@@ -1334,6 +1334,13 @@ export async function searchMemory(
   const settings = await getMemorySettings(ctx);
   const { terms, phrases, needed } = await queryWords(ctx.db, q);
   const words = terms.map(({ word }) => word);
+  // Its name makes up for missing small words, not for a phrase.
+  const enough = needed
+    ? or(
+        sql`found.hits >= ${needed}`,
+        phrases.length ? undefined : sql`named.id is not null`,
+      )
+    : undefined;
   const shown = words.join(" ") || q;
   const typo = qLower.length >= 4;
   const escaped = qLower.replace(/[\\%_]/g, "\\$&");
@@ -1428,7 +1435,7 @@ export async function searchMemory(
             ],
             phrases,
           ),
-          needed ? sql`found.hits >= ${needed}` : undefined,
+          enough,
         ),
       )
       .orderBy(docTier, desc(docScore), desc(s.doc.updatedAt), s.doc.slug)
@@ -1464,7 +1471,7 @@ export async function searchMemory(
           scope ? eq(s.task.projectId, scope.id) : undefined,
           sql`(found.id is not null or named.id is not null)`,
           saysAll([taskText], phrases),
-          needed ? sql`found.hits >= ${needed}` : undefined,
+          enough,
         ),
       )
       .orderBy(

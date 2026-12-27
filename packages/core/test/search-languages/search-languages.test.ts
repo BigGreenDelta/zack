@@ -488,6 +488,8 @@ it("finds small words when there are no others", async () => {
     const { passages } = await search(query);
     expect(passages[0].title).toMatch(/^only/);
   }
+  // A small word as a part of a name: "or" in "Dr Sorrel".
+  expect(await pagesFor("or")).toContain("dr-sorrel");
 });
 
 it("takes words joined by a sign as words of their own", async () => {
