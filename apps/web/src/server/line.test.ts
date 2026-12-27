@@ -106,6 +106,8 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
+  vi.stubEnv("ZACK_LINE_EVENTS", undefined);
+  vi.stubEnv("ZACK_LINE_FILES", undefined);
   database = await createTestDb();
   // As if this server had been running for long.
   lineTiming.startedAt = 0;
@@ -145,12 +147,15 @@ beforeEach(async () => {
   expect((await bot("bot", { username: "@example_zack_bot" })).data).toEqual({
     username: "example_zack_bot",
     files: 1,
+    events: 1,
     textLimit: 4000,
     heartbeatMs: 20_000,
     awayMs: 10_000,
   });
 }, 60_000);
 afterEach(async () => {
+  lineOpen.bot?.close();
+  for (const stream of lineOpen.agents.values()) stream.close();
   state.push = undefined;
   lineTiming.awayMs = 10_000;
   lineTiming.returnMs = 25_000;
@@ -476,7 +481,7 @@ it("lets only an agent with a person of its own listen", async () => {
   expect(await stream(tokens.laptop)).toMatchObject(
     refusedWith(403, "not_agent"),
   );
-  for (const path of ["agent/answer", "agent/taken"])
+  for (const path of ["agent/answer", "agent/taken", "agent/event"])
     expect(
       await post(tokens.mia, path, { text: "x", ref: "1", id: "x" }),
     ).toMatchObject(refusedWith(403, "not_agent"));
@@ -487,6 +492,7 @@ it("lets only an agent with a person of its own listen", async () => {
       "link",
       "unlink",
       "send",
+      "event",
       "delivered",
       "agents",
       "settings",
@@ -1100,4 +1106,448 @@ it("refreshes an open agent stream when its owner changes handle", async () => {
   } finally {
     await desk.close();
   }
+});
+
+const startedAt = "2026-01-01T09:30:00Z";
+const liveDesk = (id = instance) =>
+  agentStream("desk", `instance=${id}&take=1&files=1&events=1`);
+const liveBot = () => listen(credential, "stream?events=1");
+const emit = (data: unknown) => post(tokens.desk, "agent/event", data);
+const snapshot = (seq: number, ...ids: string[]) => ({
+  kind: "state",
+  instance,
+  seq,
+  program: "codex",
+  caps: [],
+  runs: ids.map((id) => ({ id, startedAt })),
+});
+const steps = (run: string) => ({
+  kind: "steps",
+  instance,
+  run,
+  steps: [
+    { name: "Read", text: "token=not-a-real-value", ignored: "hidden" },
+    { name: "", text: "working", said: true },
+  ],
+});
+const stop = (linkId: string, run: string) => ({
+  kind: "stop",
+  chat: miasChat,
+  agent: "desk",
+  linkId,
+  run,
+});
+const ask = async (ref = "42.2", thread: string | null = "37") =>
+  (
+    await bot("send", {
+      chat: chat(miasChat),
+      agent: "desk",
+      ref,
+      thread,
+      text: "Question",
+    })
+  ).data.id as string;
+
+it("refuses Stop while the listener is still waiting for ready", async () => {
+  await connect("mia", miasChat);
+  const response = await request(
+    tokens.desk,
+    `agent/stream?instance=${instance}&files=1&events=1`,
+  );
+  const feed = lineOpen.agents.get(actors.desk.id)?.feed;
+  const event = { kind: "stop", run: crypto.randomUUID() } as const;
+  expect(feed?.stop(event)).toBe(false);
+  const reader = response.body?.getReader();
+  await reader?.read(); // Retry interval.
+  const first = await reader?.read();
+  expect(new TextDecoder().decode(first?.value)).toMatch(/^event: ready\n/);
+  expect(feed?.stop(event)).toBe(true);
+  await reader?.cancel();
+});
+
+it("scrubs step names and keeps redacted previews within their limits", async () => {
+  await connect("mia", miasChat);
+  await liveDesk();
+  const stream = await liveBot();
+  const run = await ask();
+  await emit(snapshot(1, run));
+  const url = "https://a:b@x ";
+  const batch = {
+    ...steps(run),
+    steps: [
+      { name: "token=not-a-real-value", text: url.repeat(8) },
+      { name: url.repeat(3), text: "" },
+    ],
+  };
+  expect((await emit(batch)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("steps").length === 1);
+  const [first, second] = stream.of("steps")[0].steps;
+  expect.soft(first.name).toBe("[redacted]");
+  expect.soft(first.text).toBe("https://[redacted]@x ".repeat(8).slice(0, 120));
+  expect(second.name).toBe("https://[redacted]@x ".repeat(3).slice(0, 48));
+});
+
+it("keeps only current Telegram runs of this agent and replays state after ready", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  await connect("leo", leosChat);
+  const desk = await liveDesk();
+  const laptop = await agentStream("laptop");
+  const scout = await agentStream("scout");
+  const run = await ask();
+  const others = [
+    (await bot("send", { chat: chat(leosChat), ref: "1", text: "Other" })).data
+      .id,
+    (
+      await bot("send", {
+        chat: chat(miasChat),
+        agent: "laptop",
+        ref: "2",
+        text: "Other",
+      })
+    ).data.id,
+    crypto.randomUUID(),
+  ];
+  const { sendRelayMessage, dmChannel } = await import(
+    "../../../../packages/core/src/relay"
+  );
+  const ordinary = await sendRelayMessage(ctx("mia"), {
+    channel: dmChannel(actors.mia.id, actors.desk.id),
+    body: "From the app",
+    metadata: { link: linkId, ref: "55", thread: "71" },
+  });
+  others.push(ordinary.id);
+  const traffic: LiveEvent[] = [];
+  const unsubscribe = bus.subscribe((event) => traffic.push(event));
+  expect((await emit(snapshot(2, run, ...others, run))).data).toEqual({
+    sent: false,
+  });
+  expect((await emit(snapshot(1))).data).toEqual({ sent: false });
+  expect((await emit(steps(run))).data).toEqual({ sent: false });
+  const stream = await liveBot();
+  await stream.until(() => stream.of("state").length === 1);
+  expect(stream.frames.map((frame) => frame.event)).toEqual(["ready", "state"]);
+  const destination = {
+    chat: chat(miasChat),
+    linkId,
+    agent: { handle: "desk", name: actors.desk.name },
+  };
+  expect(stream.of("state")).toEqual([
+    {
+      ...destination,
+      program: "codex",
+      caps: [],
+      runs: [{ id: run, ref: "42.2", thread: "37", startedAt }],
+    },
+  ]);
+  expect((await emit(snapshot(2))).data).toEqual({ sent: false });
+  expect((await emit(steps(others[0]))).data).toEqual({ sent: false });
+  expect((await emit(steps(run))).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("steps").length === 1);
+  expect(stream.of("steps")).toEqual([
+    {
+      ...destination,
+      run,
+      steps: [
+        { name: "Read", text: "[redacted]" },
+        { name: "", text: "working", said: true },
+      ],
+    },
+  ]);
+  const command = stop(linkId, run);
+  const rejected = [
+    ...others.map((id) => ({ run: id })),
+    { chat: "700100499" },
+    { chat: leosChat },
+    { linkId: crypto.randomUUID() },
+    { agent: "scout" },
+    { agent: "laptop" },
+    { agent: "missing" },
+  ];
+  const unknown = await bot("event", { ...command, run: "guess" });
+  expect(unknown).toMatchObject(refusedWith(404, "unknown"));
+  for (const change of rejected)
+    expect(await bot("event", { ...command, ...change })).toEqual(unknown);
+  expect((await bot("event", { ...command, ignored: "hidden" })).data).toEqual({
+    sent: true,
+  });
+  await desk.until(() => desk.of("event").length === 1);
+  expect(desk.of("event")).toEqual([{ kind: "stop", run }]);
+  expect((await emit(snapshot(3))).data).toEqual({ sent: true });
+  expect((await emit(steps(run))).data).toEqual({ sent: false });
+  await stream.until(() => stream.of("state").length === 2);
+  expect(stream.of("state")[1].runs).toEqual([]);
+  expect(stream.of("steps")).toHaveLength(1);
+  expect(logged.join("\n")).not.toMatch(/not-a-real-value|working|hidden/);
+  expect(traffic).toEqual([]);
+  unsubscribe();
+  expect(await database.db.select().from(schema.relayMessage)).toHaveLength(4);
+  await Promise.all([
+    desk.close(),
+    laptop.close(),
+    scout.close(),
+    stream.close(),
+  ]);
+});
+
+it("drops a replaced listener's requests including one in flight on the same instance", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const desk = await liveDesk();
+  const run = await ask();
+  await emit(snapshot(3, run));
+  const body = new ReadableStream(
+    {
+      async pull(controller) {
+        await liveDesk();
+        controller.enqueue(Buffer.from(JSON.stringify(snapshot(4, run))));
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const delayed = await request(tokens.desk, "agent/event", "", {
+    body,
+    duplex: "half",
+  } as RequestInit);
+  expect((await delayed.json()).data).toEqual({ sent: false });
+  await desk.ended();
+  const stream = await liveBot();
+  const next = await liveDesk("replacement");
+  expect((await emit(snapshot(5, run))).data).toEqual({ sent: false });
+  expect(
+    (await emit({ ...snapshot(1, run), instance: "replacement" })).data,
+  ).toEqual({ sent: true });
+  await stream.until(() => stream.of("state").length === 1);
+  expect((await emit(steps(run))).data).toEqual({ sent: false });
+  expect(stream.of("steps")).toEqual([]);
+  await next.close();
+  await stream.close();
+  lineOpen.returned.clear();
+  lineTiming.startedAt = Date.now();
+  const back = await liveBot();
+  expect((await bot("event", stop(linkId, run))).data).toEqual({ sent: false });
+  const returned = await liveDesk();
+  expect((await emit(snapshot(1))).data).toEqual({ sent: true });
+  await back.until(() => back.of("state").length > 0);
+  expect(back.of("state").map((state) => state.runs)).toEqual([[]]);
+  expect(returned.of("event")).toEqual([]);
+  await Promise.all([returned.close(), back.close()]);
+});
+
+it("never replays an old snapshot or forwards old steps and Stop after relinking", async () => {
+  const old = (await connect("mia", miasChat)).settings.linkId;
+  const desk = await liveDesk();
+  const run = await ask();
+  await emit(snapshot(1, run));
+  const link = (await connect("mia", miasChat)).settings.linkId;
+  expect(link).not.toBe(old);
+  const stream = await liveBot();
+  expect((await emit(steps(run))).data).toEqual({ sent: false });
+  for (const linkId of [old, link])
+    expect(await bot("event", stop(linkId, run))).toMatchObject(
+      refusedWith(404, "unknown"),
+    );
+  expect((await emit(snapshot(2, run))).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("state").length > 0);
+  expect(stream.of("state")).toEqual([
+    expect.objectContaining({ linkId: link, runs: [] }),
+  ]);
+  expect(stream.of("steps")).toEqual([]);
+  expect(desk.of("event")).toEqual([]);
+  await Promise.all([stream.close(), desk.close()]);
+});
+
+it("takes the thread from the original DM even with storage off", async () => {
+  vi.stubEnv("ZACK_LINE_FILES", "off");
+  lineTiming.awayMs = 60;
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const plain = await agentStream("desk", `instance=${instance}&events=1`);
+  expect(plain.of("ready")[0]).not.toHaveProperty("linkId");
+  expect(plain.of("ready")[0]).not.toHaveProperty("events");
+  const desk = await liveDesk();
+  const stream = await liveBot();
+  for (const side of [desk, stream]) {
+    expect(side.of("ready")[0].events).toBe(1);
+    expect(side.of("ready")[0]).not.toHaveProperty("files");
+  }
+  for (const thread of ["0", "01", "12345678901234567890", -1])
+    expect(
+      await bot("send", { chat: chat(miasChat), ref: "5", text: "x", thread }),
+    ).toMatchObject(refusedWith(422, "input"));
+  const id = await ask();
+  expect(await ask("42.2", "501")).toBe(id);
+  await desk.until(() => desk.of("message").length === 1);
+  expect(desk.of("message")[0]).toMatchObject({ id, thread: "37", linkId });
+  await stream.until(() => stream.of("away").length === 1);
+  await post(tokens.desk, "agent/taken", { id });
+  await stream.until(() => stream.of("taken").length === 1);
+  for (const event of ["taken", "away"])
+    expect(stream.of(event)[0]).toMatchObject({ id, thread: "37" });
+  await post(tokens.desk, "agent/answer", {
+    ref: "1",
+    replyTo: id,
+    thread: "501",
+    text: "Interrupted",
+    resume: true,
+  });
+  await post(tokens.desk, "agent/answer", {
+    ref: "2",
+    thread: "501",
+    text: "Other",
+    resume: false,
+  });
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.of("message")[0]).toMatchObject({ thread: "37", resume: true });
+  expect(stream.of("message")[1].thread).toBeNull();
+  expect(stream.of("message")[1]).not.toHaveProperty("resume");
+  const rows = await database.db.select().from(schema.relayMessage);
+  expect(rows.find((r) => r.body === "Interrupted")?.metadata).toMatchObject({
+    resume: "1",
+  });
+  expect(rows.find((r) => r.body === "Question")?.metadata).toMatchObject({
+    thread: "37",
+  });
+});
+
+it.each(["old", "off"])(
+  "preserves the exact streams and answer receipt with events %s",
+  async (mode) => {
+    const off = mode === "off";
+    if (off) {
+      vi.stubEnv("ZACK_LINE_EVENTS", "off");
+      expect(
+        (await bot("bot", { username: "example_bot" })).data,
+      ).not.toHaveProperty("events");
+    }
+    const { linkId } = (await connect("mia", miasChat)).settings;
+    const desk = off ? await liveDesk() : await agentStream("desk");
+    const stream = off ? await liveBot() : await listen(credential, "stream");
+    const agent = { handle: "desk", name: actors.desk.name };
+    const target = chat(miasChat);
+    const id = await ask();
+    await desk.until(() => desk.texts().length === 1);
+    expect((await emit(snapshot(1, id))).data).toEqual({ sent: false });
+    expect((await bot("event", stop(linkId, id))).data).toEqual({
+      sent: false,
+    });
+    await post(tokens.desk, "agent/taken", { id });
+    const reply = await request(tokens.desk, "agent/answer", {
+      ref: "1",
+      replyTo: id,
+      text: "Answer",
+      resume: true,
+    });
+    await stream.until(() => stream.texts().length === 1);
+    const [answer] = stream.of("message");
+    expect(await reply.text()).toBe(
+      JSON.stringify({ ok: true, data: { id: answer.id, linked: true } }),
+    );
+    const frame = (event: string, data: unknown, id?: string) =>
+      `event: ${event}\n${id ? `id: ${id}\n` : ""}data: ${JSON.stringify(data)}\n\n`;
+    const retry = "retry: 3000\n\n";
+    expect(desk.state.raw).toBe(
+      retry +
+        frame("ready", {
+          heartbeatMs: 20000,
+          ...(off && { files: 1, linkId }),
+          agent: { ...agent, ...(off && { id: actors.desk.id }) },
+          person: {
+            ...(off && { id: actors.mia.id }),
+            handle: "mia",
+            name: actors.mia.name,
+            language: "en",
+          },
+          linked: true,
+        }) +
+        frame(
+          "message",
+          {
+            id,
+            text: "Question",
+            at: desk.of("message")[0].at,
+            from: "telegram",
+            ...(off && { linkId }),
+            replyTo: null,
+          },
+          id,
+        ),
+    );
+    expect(stream.state.raw).toBe(
+      retry +
+        frame("ready", { heartbeatMs: 20000, chats: [target] }) +
+        frame("taken", { chat: target, id, ref: "42.2", agent }) +
+        frame(
+          "message",
+          {
+            chat: target,
+            id: answer.id,
+            agent,
+            several: false,
+            text: "Answer",
+            at: answer.at,
+            replyTo: { id, ref: "42.2" },
+          },
+          answer.id,
+        ),
+    );
+  },
+);
+
+it("limits event bodies, steps and snapshots, and rejects the eleventh event per second", async () => {
+  await connect("mia", miasChat);
+  await liveDesk();
+  const base = snapshot(1, crypto.randomUUID());
+  const batch = steps(base.runs[0].id);
+  for (const bad of [
+    { ...base, kind: "private word" },
+    { ...base, seq: 0 },
+    { ...base, seq: 1.5 },
+    { ...base, program: "a".repeat(25) },
+    { ...base, caps: Array(17).fill("a") },
+    { ...base, caps: [""] },
+    { ...base, runs: Array(9).fill(base.runs[0]) },
+    { ...base, runs: [{ id: "x", startedAt: "never" }] },
+    { ...batch, steps: [] },
+    { ...batch, steps: Array(9).fill(batch.steps[0]) },
+    { ...batch, steps: [{ name: "", text: "private word" }] },
+    { ...batch, steps: [{ name: "a", text: "", said: true }] },
+    { ...batch, steps: [{ name: "a".repeat(49), text: "" }] },
+    { ...batch, steps: [{ name: "a", text: "a".repeat(121) }] },
+    { ...base, ignored: "x".repeat(16384) },
+  ]) {
+    const reply = await emit(bad);
+    expect(reply).toMatchObject(refusedWith(422, "input"));
+    expect(JSON.stringify(reply)).not.toContain("private word");
+  }
+  expect(await bot("event", { kind: "unknown" })).toMatchObject(
+    refusedWith(422, "input"),
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (let i = 1; i <= 10; i++)
+      expect((await emit(snapshot(i))).status).toBe(200);
+    expect(await emit(batch)).toMatchObject(refusedWith(409, "slow_down"));
+    vi.setSystemTime(Date.now() + 1000);
+    expect((await emit(batch)).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("drops steps for a stalled reader and offers only the latest snapshot on reconnect", async () => {
+  await connect("mia", miasChat);
+  await liveDesk();
+  const run = await ask("4", null);
+  const old = await listen(credential, "stream");
+  expect((await emit(snapshot(1, run))).data).toEqual({ sent: false });
+  const stalled = await request(credential, "stream?events=1");
+  await old.ended();
+  expect(old.of("state")).toEqual([]);
+  await vi.waitFor(() => expect(lineOpen.bot?.forward).toBeDefined());
+  expect((await emit(steps(run))).data).toEqual({ sent: false });
+  expect((await emit(snapshot(2))).data).toEqual({ sent: true });
+  await stalled.body?.cancel();
+  const back = await liveBot();
+  await back.until(() => back.of("state").length > 0);
+  expect(back.of("state").map((state) => state.runs)).toEqual([[]]);
+  expect(back.of("steps")).toEqual([]);
 });
