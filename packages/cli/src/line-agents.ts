@@ -440,7 +440,14 @@ export function claudeArgs(
           : []),
         "--allowedTools",
         ["mcp__zack", ...(web ? [`mcp__${web.name}`] : [])].join(","),
-        ...(web ? ["--disallowedTools", "WebFetch"] : []),
+        // These wait for something after the answer and hold the turn open.
+        "--disallowedTools",
+        [
+          "Monitor",
+          "ScheduleWakeup",
+          "CronCreate",
+          ...(web ? ["WebFetch"] : []),
+        ].join(","),
       ]
     : [
         "--restricted",
@@ -492,7 +499,8 @@ export const claudeEnv = (ownSetup = false) =>
       "ANTHROPIC_BASE_URL",
     ],
     ownSetup
-      ? {}
+      ? // Print mode does not end before its background shells do.
+        { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
       : {
           // Notes and rules it could write for itself are not read again.
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",

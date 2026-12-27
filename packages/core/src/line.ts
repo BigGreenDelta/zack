@@ -1119,8 +1119,12 @@ export async function forAgent(
             ...extra,
             ...(options?.events &&
               telegramThread(row) && { thread: row.metadata.thread }),
+            // The notice of a private answer says nothing about what it quotes.
             replyTo: parent
-              ? { id: parent.id, text: content(parent).text }
+              ? {
+                  id: parent.id,
+                  text: content(parent, extra.chat === "private").text,
+                }
               : null,
           },
         };

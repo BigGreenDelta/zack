@@ -1,4 +1,4 @@
-import { readdir, realpath } from "node:fs/promises";
+import { access, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "smol-toml";
@@ -56,13 +56,29 @@ export async function codexSettings(
     (await readLocal(join(codexHome(), "config.toml"))) ?? "",
   );
   const profile = config.default_permissions;
-  const sandbox = config.sandbox_mode ?? "workspace-write";
   const projects = config.projects as
     | Record<string, { trust_level?: string }>
     | undefined;
-  const trusted = projects?.[folder]?.trust_level === "trusted";
-  const approval =
-    config.approval_policy ?? (trusted ? "on-request" : "untrusted");
+  // Codex looks for trust at the folder, then at the root of its repository.
+  let trust = projects?.[folder]?.trust_level;
+  for (
+    let dir = resolve(folder);
+    projects && !trust && dir !== dirname(dir);
+    dir = dirname(dir)
+  ) {
+    try {
+      await access(join(dir, ".git"));
+      trust = projects[dir]?.trust_level;
+      break;
+    } catch {
+      // Keep looking for the repository.
+    }
+  }
+  // The same as for a new conversation without these settings.
+  const sandbox =
+    config.sandbox_mode ??
+    (trust === "trusted" ? "workspace-write" : "read-only");
+  const approval = config.approval_policy ?? "on-request";
   const args = [
     "-c",
     typeof profile === "string"

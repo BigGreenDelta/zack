@@ -1584,13 +1584,21 @@ export async function runLine(options: LineOptions) {
       : Infinity;
     let failures = 0;
     while (!signal.aborted && data.outbox.includes(part)) {
-      if (!ready) {
+      // An older server refuses the mark and publishes unmarked text in the DM.
+      // Wait for a compatible connection without holding up other threads.
+      if (!ready || (part.private && !sets)) {
         await bells.send.promise;
         continue;
       }
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
-      if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
+      if (
+        !ready ||
+        (part.private && !sets) ||
+        signal.aborted ||
+        !data.outbox.includes(part)
+      )
+        continue;
       let notice: Part | undefined;
       let sent: Awaited<ReturnType<typeof deliver>>;
       try {

@@ -22,6 +22,7 @@ import {
   requireClaudeLimits,
   requireSavedSignIn,
 } from "./line-agents.ts";
+import { codexSettings } from "./line-codex-settings.ts";
 import { parseLineArgs, runLineCommand } from "./line-command.ts";
 import { openLineFiles, type TurnFiles } from "./line-files.ts";
 import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
@@ -774,6 +775,11 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"Ready"}));`,
         /--(restricted|safe-mode|strict-mcp-config|disable-slash-commands|tools|permission-mode)|no shell/,
       );
       expect(env).not.toHaveProperty("CLAUDE_CODE_DISABLE_CLAUDE_MDS");
+      // Nothing that waits in the background may hold the turn open.
+      expect(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+      expect(args[args.indexOf("--disallowedTools") + 1]).toBe(
+        "Monitor,ScheduleWakeup,CronCreate",
+      );
     } else {
       expect(settings).toBeUndefined();
       expect(tools).not.toContain("Bash");
@@ -784,6 +790,35 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"Ready"}));`,
     }
   }
 });
+
+it.each([
+  ["", "read-only"],
+  ['[projects."FOLDER"]\ntrust_level="trusted"', "workspace-write"],
+  ['[projects."ROOT"]\ntrust_level="trusted"', "workspace-write"],
+  ['[projects."ROOT"]\ntrust_level="untrusted"', "read-only"],
+])(
+  "resumes Codex with the permissions of a new conversation (%s)",
+  async (config, sandbox) => {
+    const root = join(home, "repository");
+    const below = join(root, "below");
+    await mkdir(join(root, ".git"), { recursive: true });
+    await mkdir(below);
+    vi.stubEnv("CODEX_HOME", home);
+    await writeFile(
+      join(home, "config.toml"),
+      config.replace("FOLDER", below).replace("ROOT", root),
+    );
+    // Codex 0.180.0 refuses to start with "untrusted" as approval policy.
+    expect(
+      await codexSettings(below, true, true, AbortSignal.timeout(5000)),
+    ).toEqual([
+      "-c",
+      `sandbox_mode="${sandbox}"`,
+      "-c",
+      'approval_policy="on-request"',
+    ]);
+  },
+);
 
 it("keeps Codex skills out of closed turns and restores the configured permissions on resume", async () => {
   const config = join(home, "config");

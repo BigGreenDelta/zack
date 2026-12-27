@@ -738,6 +738,15 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
   expect(quoted.messages.at(-1)?.data.replyTo?.text).not.toContain(
     "private.pdf",
   );
+  // The person's own chat gets the words it quotes, not the notice.
+  const own = await forAgent(db, listener, place, {
+    ...options,
+    events: true,
+  });
+  expect(own.messages.at(-1)?.data).toMatchObject({
+    chat: "private",
+    replyTo: { id: missing.id, text: "Missing private.pdf" },
+  });
   // Simulate the byte budget already being spent, even after file expiry.
   const [row] = await db
     .select()

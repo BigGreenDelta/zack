@@ -516,7 +516,7 @@ zack line install --agent claude    # the same as a user service (systemd)
 
 ### Using your own setup
 
-**Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. Local hooks, plugins and servers can run code too.
+**Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. The listener takes the server's word that a message came from your chat, so whoever runs that Zack server or its bot could do the same. Local hooks, plugins and servers can run code too.
 
 ```sh
 zack line --agent claude --own-setup

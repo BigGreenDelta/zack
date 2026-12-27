@@ -2321,6 +2321,64 @@ it.each(["claude", "codex"])(
   90000,
 );
 
+it("takes only marked messages of the current link for private and loses no answer to an older server", async () => {
+  door.chat = "private";
+  door.sets = door.question = true;
+  const line = launchThreads("--own-setup");
+  const linkId = door.linkId ?? undefined;
+  const others = [
+    { from: undefined, chat: "private" },
+    { from: "zack", chat: "private" },
+    { from: "telegram", chat: "private" },
+    { from: "telegram", linkId, chat: "group" },
+  ].map((row, i) =>
+    door.say("Hello", { thread: `${20 + i}`, ...row } as Parameters<
+      typeof door.say
+    >[1]),
+  );
+  for (const id of others) {
+    await until(() => answered(id));
+    expect((await attempt(id)).own).toBe(false);
+  }
+  // One earlier answer from elsewhere keeps the whole question closed.
+  topic("2", "Ask twice");
+  const asked = (prompt: string) =>
+    door.answers.some((a) =>
+      JSON.stringify(a).includes(`"prompt":"${prompt}"`),
+    );
+  await until(() => asked("When?"));
+  door.chat = undefined;
+  topic("2", "Today");
+  await until(() => asked("Backup day?"));
+  door.chat = "private";
+  const last = topic("2", "Tomorrow");
+  await until(() => answered(last));
+  expect((await attempt(last)).own).toBe(false);
+  // The server goes back to an older version while the program works.
+  const held = topic("3");
+  expect((await attempt(held)).own).toBe(true);
+  const waiting = topic("4", "Hold here");
+  expect((await attempt(waiting)).own).toBe(true);
+  const { streams } = door;
+  door.sets = false;
+  door.drop();
+  await until(() => door.streams > streams);
+  await release(held);
+  const later = topic("5", "Later");
+  await release(waiting);
+  await until(() => answered(later));
+  expect((await attempt(later)).own).toBe(false);
+  expect(answered(held)).toBeUndefined();
+  expect(answered(waiting)).toBeUndefined();
+  door.sets = true;
+  door.drop();
+  await until(() => answered(held) && answered(waiting));
+  for (const id of [held, waiting])
+    expect(answered(id)).toMatchObject({ text: "Done", private: true });
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60000);
+
 it("keeps private steps generic, takes private additions and refuses an unconfirmed permission", async () => {
   door.chat = "private";
   door.sets = door.used = true;
