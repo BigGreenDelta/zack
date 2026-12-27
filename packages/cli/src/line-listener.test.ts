@@ -1699,3 +1699,70 @@ it("offers resume only to the thread that timed out", async () => {
     "resume",
   );
 });
+
+it("keeps order behind an upload while another thread sends its whole answer", async () => {
+  door.events = true;
+  door.files = "on";
+  door.broken.push({ path: "files/answer", how: "hang" });
+  const file = telegram("Attach", { thread: "1" });
+  const after = telegram("After", { thread: "1" });
+  const long = "y".repeat(5_000);
+  reply = (input) => {
+    switch (input.env.ZACK_LINE_MESSAGE) {
+      case file:
+        return attach(input);
+      case after:
+        return "After";
+      default:
+        return long;
+    }
+  };
+  await start({ folder, timings: { uploadLimit: 3_000 } });
+  await until(() => calls("files/answer").length === 1);
+  const other = telegram("Other", { thread: "2" });
+  await until(() => door.answers.length >= 2);
+  expect(door.aborted).toBe(0);
+  expect(texts().join("")).toBe(long);
+  await until(() => door.answers.length === 4);
+  expect(door.answers.map((a) => a.ref)).toEqual([
+    `${other}.1`,
+    `${other}.2`,
+    `${file}.1`,
+    `${after}.1`,
+  ]);
+  expect(texts()[2]).toContain("unavailable");
+  expect(await spool()).toEqual([]);
+});
+
+it("gives each simultaneous upload its own ten attempts", async () => {
+  door.files = "on";
+  door.events = true;
+  for (let i = 0; i < 21; i++)
+    door.broken.push({ path: "files/answer", how: "before" });
+  const ids = [
+    telegram("Attach", { thread: "1" }),
+    telegram("Attach", { thread: "2" }),
+  ];
+  reply = async (input) => {
+    const path = `${input.env.ZACK_LINE_MESSAGE}.pdf`;
+    await writeFile(join(folder, path), fileContents);
+    await writeFile(
+      join(folder, input.files?.manifest ?? ""),
+      JSON.stringify({ path }),
+    );
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  for (const id of ids) {
+    expect(
+      calls("files/answer").filter(
+        (call) => (call.body as { replyTo: string }).replyTo === id,
+      ),
+    ).toHaveLength(10);
+    expect(door.answers.find((a) => a.replyTo === id)?.text).toContain(
+      "unavailable",
+    );
+  }
+  expect(await spool()).toEqual([]);
+});

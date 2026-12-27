@@ -883,19 +883,40 @@ export async function runLine(options: LineOptions) {
   }
 
   async function sendLoop() {
+    const busy = new Map<string | undefined, Promise<void>>();
+    while (!signal.aborted) {
+      if (ready) {
+        for (const { thread } of data.outbox) {
+          if (busy.has(thread)) continue;
+          const task = sendThread(thread)
+            .catch(fail)
+            .finally(() => {
+              busy.delete(thread);
+              ring("send");
+            });
+          busy.set(thread, task);
+        }
+      }
+      await bells.send.promise;
+    }
+    await Promise.all(busy.values());
+  }
+
+  async function sendThread(thread?: string) {
     let sending: Part | undefined;
     let waitUntil: number | undefined;
     let uploadUntil = Infinity;
     let failures = 0;
     while (!signal.aborted) {
-      const [part] = data.outbox;
-      if (!ready || !part) {
+      const part = data.outbox.find((p) => p.thread === thread);
+      if (!part) return;
+      if (!ready) {
         await bells.send.promise;
         continue;
       }
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
-      if (!ready || signal.aborted || data.outbox[0] !== part) continue;
+      if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
       if (sending !== part) {
         sending = part;
         waitUntil = undefined;
@@ -909,7 +930,7 @@ export async function runLine(options: LineOptions) {
         await deliver(part, uploadUntil);
       } catch (error) {
         if (signal.aborted) return;
-        if (data.outbox[0] !== part) continue;
+        if (!data.outbox.includes(part)) continue;
         let reason: string;
         if (error instanceof Refused) {
           reason = error.reason;
@@ -950,7 +971,7 @@ export async function runLine(options: LineOptions) {
             linkId: part.linkId,
             replyTo: part.replyTo,
           };
-        } else if (!part.linkId && part.replyTo) {
+        } else if (!part.thread && !part.linkId && part.replyTo) {
           // An ordinary answer still counts if the parent is gone.
           await store.change(() => {
             part.replyTo = undefined;
@@ -959,10 +980,10 @@ export async function runLine(options: LineOptions) {
         } else if (!part.file)
           log(`Zack refused a part of an answer${reasonForLog(reason)}`);
       }
-      if (data.outbox[0] !== part) continue;
+      const index = data.outbox.indexOf(part);
+      if (index < 0) continue;
       await store.change((state) => {
-        state.outbox.shift();
-        if (notice) state.outbox.unshift(notice);
+        state.outbox.splice(index, 1, ...(notice ? [notice] : []));
       });
       if (part.file) await remove(part.file);
     }
