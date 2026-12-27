@@ -305,7 +305,7 @@ async function answer(
               isNull(actor.removedAt),
             ),
           )
-          .for("update");
+          .for("share");
         const sender = pair.find(
           (one) =>
             one.id === agent.id &&

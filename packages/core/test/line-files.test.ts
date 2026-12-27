@@ -36,7 +36,7 @@ import {
   maxIncomingFileSize,
   stageLineFile,
 } from "../src/line-files.ts";
-import { dmChannel } from "../src/relay.ts";
+import { dmChannel, sendRelayMessage } from "../src/relay.ts";
 
 const now = new Date("2026-01-01T12:30:00Z");
 const hour = 3_600_000;
@@ -528,6 +528,54 @@ it.skipIf(!admin)(
       });
       await end;
       expect(await present(db, id)).toBe(false);
+    }),
+  60000,
+);
+
+it.skipIf(!admin)(
+  "lets another agent write to the same member during an outgoing upload",
+  () =>
+    withPostgres(async (connection) => {
+      await connection.migrate();
+      const { db } = connection;
+      const { ctx, upload, agent, other, member } = await pair(db);
+      const staged = Promise.withResolvers<void>();
+      const locked = Promise.withResolvers<void>();
+      const send = (db: Db, actor: typeof agent) =>
+        sendRelayMessage(
+          { ...ctx, db, actor, via: "api" },
+          { channel: dmChannel(actor.id, member.id), body: "Notice." },
+        );
+      // Pause after staging. Another DM takes the relay lock before its
+      // foreign key check on the recipient. Both writes must finish.
+      const results = await Promise.allSettled([
+        db.transaction(async (tx) => {
+          await stageLineFile(
+            { ...ctx, db: tx },
+            {
+              ...upload,
+              direction: "out",
+              part: "1",
+              ref: "out",
+            },
+          );
+          staged.resolve();
+          await locked.promise;
+          return send(tx, agent);
+        }),
+        db.transaction(async (tx) => {
+          await staged.promise;
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext('zack.relay'), 0)`,
+          );
+          locked.resolve();
+          return send(tx, other);
+        }),
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+        expect(result.value.id).toBeTruthy();
+      }
     }),
   60000,
 );

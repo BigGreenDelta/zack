@@ -1052,7 +1052,7 @@ export async function whileLinked<T>(
           active,
         ),
       )
-      .for("update");
+      .for("update", { of: ours.telegramLink });
     if (!row) throw missing();
     return write({ ...ctx, db, bus }, row.link);
   });

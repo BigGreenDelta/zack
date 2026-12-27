@@ -91,7 +91,7 @@ async function lockPair(db: Db, pair: Pair) {
     .innerJoin(person, eq(person.id, link.actorId))
     .innerJoin(agent, eq(agent.ownerId, person.id))
     .where(current(pair))
-    .for("update");
+    .for("update", { of: link });
   if (!row) throw unknown();
 }
 
