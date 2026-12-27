@@ -194,6 +194,7 @@ it.runIf(process.platform === "linux")(
       home,
       "--no-own-sessions",
       "--no-follow-ups",
+      "--no-inbox",
       "--no-chores",
     );
     expect(await install.ended, install.output()).toBe(0);
@@ -206,6 +207,7 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain('"--no-own-sessions"');
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--no-follow-ups"');
+    expect(unit).toContain('"--no-inbox"');
     expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);

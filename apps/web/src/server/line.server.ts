@@ -640,6 +640,7 @@ async function agentStream(
     let place = start.place;
     let shown: Pick<Actor, "handle" | "name"> = agent;
     let linkId: string | null | undefined;
+    let telegram: string | undefined;
     const feed: AgentFeed | undefined = events
       ? {
           agentId: agent.id,
@@ -668,6 +669,7 @@ async function agentStream(
         },
         person: {
           ...(files && { id: person.id }),
+          ...(events && telegram && { telegram }),
           handle: person.handle,
           name: person.name,
           language: start.language,
@@ -675,9 +677,9 @@ async function agentStream(
         linked: !!linkId,
       });
     const refresh = async () => {
-      const next =
-        (await linkOfMember({ ...ctx, now: new Date() }, person.id))?.link.id ??
-        null;
+      const linked = await linkOfMember({ ...ctx, now: new Date() }, person.id);
+      const next = linked?.link.id ?? null;
+      telegram = linked?.link.chatId;
       if (linkId === next) return false;
       const initial = linkId === undefined;
       linkId = next;
@@ -733,7 +735,7 @@ async function agentStream(
             });
             if (current && current.handle !== shown.handle) {
               shown = current;
-              ready();
+              if (!(await refresh())) ready();
             }
           }
         });

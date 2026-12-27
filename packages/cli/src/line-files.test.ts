@@ -496,3 +496,83 @@ it("recovers only the original marked turn's question list", async () => {
   await expect(restarted.recover(name)).rejects.toThrow(refused);
   await expect(restarted.recover("../other")).rejects.toThrow(refused);
 });
+
+it("keeps both copies when two listeners publish the same name together", async () => {
+  const second = join(base, "other");
+  await mkdir(second);
+  const other = await (await openLineFiles(folder, second)).start();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2025-02-03T04:05:06Z"));
+  try {
+    const keep = { telegram: "42", save: async () => {} };
+    const file = { ...input, name: "a/notes,1.txt" };
+    await Promise.all([
+      turn.add(file, one, keep),
+      other.add(file, Buffer.from("y"), keep),
+    ]);
+    await Promise.all([turn.close(), other.close()]);
+    const root = join(folder, ".telegram-inbox", "42");
+    expect((await readdir(root)).sort()).toEqual([
+      "20250203-040506-notes_1-2.txt",
+      "20250203-040506-notes_1.txt",
+    ]);
+    expect(
+      await readFile(join(folder, turn.files.inputs[0].path), "utf8"),
+    ).toBe("x");
+    expect(
+      await readFile(join(folder, other.files.inputs[0].path), "utf8"),
+    ).toBe("y");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cuts long names on character boundaries and gives images a separate argument", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await turn.add(
+    { ...input, size: png.length, name: `${"я".repeat(105)}, cat.png` },
+    png,
+    { telegram: "42", save: async () => {} },
+  );
+  const path = turn.files.inputs[0].path;
+  const name = path.split("/").at(-1)?.slice(16) ?? "";
+  expect(name).toMatch(/^я+-[a-f0-9]{12}-я+_ cat.png$/);
+  expect(Buffer.byteLength(name)).toBeLessThanOrEqual(120);
+  expect(turn.files.images[0]).toMatch(/^turn-[\w-]+\/in\/01.png$/);
+  await turn.close();
+  expect(await readFile(join(folder, path))).toEqual(png);
+});
+
+it.each([false, true])(
+  "refuses links on the way to a kept file (inner %s)",
+  async (inner) => {
+    const root = join(folder, ".telegram-inbox");
+    if (inner) await mkdir(root);
+    await symlink(home, inner ? join(root, "42") : root, "junction");
+    await expect(
+      turn.add(input, one, { telegram: "42", save: async () => {} }),
+    ).rejects.toThrow(refused);
+    expect(await readdir(home)).toHaveLength(1);
+  },
+);
+
+it("does not publish a partial file on a full disk or a failed save", async () => {
+  const full = Object.assign(new Error("private name"), { code: "ENOSPC" });
+  const keep = {
+    telegram: "42",
+    save: async () => {
+      throw full;
+    },
+  };
+  await expect(turn.add(input, one, keep)).rejects.toThrow(refused);
+  vi.spyOn(homeFs, "link").mockRejectedValueOnce(full);
+  await expect(
+    turn.add(input, one, { ...keep, save: async () => {} }),
+  ).rejects.toThrow(refused);
+  expect(turn.files.inputs).toEqual([]);
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toEqual([]);
+  expect(await readdir(join(dirname(manifest), "in"))).toEqual([]);
+});

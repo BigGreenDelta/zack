@@ -1219,3 +1219,14 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
     ).status,
   ).toBe(422);
 });
+
+it("only identifies the current inbox to an events listener while linked", async () => {
+  const older = await agent();
+  expect(older.of("ready")[0].person).not.toHaveProperty("telegram");
+  const current = await listen(token, `${instance}&files=1&events=1`);
+  expect(current.of("ready")[0].person.telegram).toBe(to.id);
+  await post(credential, "unlink", { chat: to });
+  await current.until(() => current.of("ready").length === 2);
+  expect(current.of("ready")[1].person).not.toHaveProperty("telegram");
+  await current.close();
+});

@@ -72,6 +72,7 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
   --program <path> Where claude or codex is, if it is not found
+  --no-inbox       Remove received files after the turn instead of keeping them.
   --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
                    With --agent claude it runs even without Telegram.
@@ -109,6 +110,7 @@ export function parseLineArgs(args: string[]) {
         "no-chores",
         "no-own-sessions",
         "no-follow-ups",
+        "no-inbox",
         "allow-broader-permissions",
       ].includes(name) &&
       inline === undefined
@@ -219,6 +221,7 @@ function serviceFlags(
     }),
     ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
+    ...(switches.has("no-inbox") ? ["--no-inbox"] : []),
     ...(switches.has("no-follow-ups") ? ["--no-follow-ups"] : []),
     ...(switches.has("allow-broader-permissions")
       ? ["--allow-broader-permissions"]
@@ -321,6 +324,7 @@ export async function runLineCommand(
             ? claudeChores(program)
             : undefined,
         take: parsed.switches.has("take"),
+        inbox: !parsed.switches.has("no-inbox"),
         followUps: !parsed.switches.has("no-follow-ups"),
         credentials: () => getCredentials(),
         recheck: recheckSignIn,

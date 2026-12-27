@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type BigIntStats, constants } from "node:fs";
 import {
   type FileHandle,
@@ -12,7 +12,7 @@ import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { maxFileSize } from "@zack/core/file-limit";
 import { questionList } from "@zack/core/line-question";
 import { parseTree, visit } from "jsonc-parser";
-import { mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
+import { link, mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
 
 const mb = 1024 * 1024;
 const day = 24 * 60 * 60_000;
@@ -39,6 +39,17 @@ export type IncomingFile = {
   size: number;
   caption: string;
   forwarded: boolean;
+};
+export type KeptFile = {
+  name: string;
+  folder: string;
+  stamp: string;
+  hash: string;
+};
+type Keep = {
+  telegram: string;
+  saved?: KeptFile;
+  save: (file: KeptFile) => Promise<void>;
 };
 export type TurnFiles = {
   manifest: string;
@@ -128,6 +139,29 @@ function raster(bytes: Buffer) {
   }
 }
 
+const hash = (data: Uint8Array) =>
+  createHash("sha256").update(data).digest("hex");
+
+function inboxName(raw: string) {
+  const safe =
+    raw
+      .split(/[\\/]/)
+      .at(-1)
+      ?.replace(/[^\p{L}\p{N}_. -]/gu, "_")
+      .trim() || "file";
+  const bytes = Buffer.from(safe);
+  if (bytes.length <= 120) return safe;
+  const start = bytes
+    .subarray(0, 53)
+    .toString()
+    .replace(/\uFFFD$/, "");
+  const end = bytes
+    .subarray(-53)
+    .toString()
+    .replace(/^\uFFFD+/, "");
+  return `${start}-${hash(bytes).slice(0, 12)}-${end}`;
+}
+
 function components(path: string) {
   const parts = path.split(sep === "/" ? "/" : /[\\/]/);
   for (const name of parts) {
@@ -189,6 +223,25 @@ async function inDirectory<T>(
   } finally {
     await dir.close();
   }
+}
+
+async function childDirectory(parent: Root, name: string) {
+  return inDirectory(parent, async (base, dir) => {
+    const child = join(base, name);
+    await mkdir(child, { mode: 0o700 }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      },
+    );
+    const info = await inspect(child);
+    if (!info.isDirectory() || info.dev !== parent.info.dev) refused();
+    const root = { path: join(parent.path, name), info };
+    await inDirectory(root, async (_, handle) => {
+      if (dir && handle && (await mount(handle)) !== (await mount(dir)))
+        refused();
+    });
+    return root;
+  });
 }
 
 async function checked(
@@ -467,7 +520,93 @@ export async function openLineFiles(folder: string, home: string) {
         inputs: [],
         images: [],
       };
-      async function add(input: IncomingFile, data: Uint8Array) {
+      async function destination(keep: Keep) {
+        if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
+        return childDirectory(
+          await childDirectory(work, ".telegram-inbox"),
+          keep.telegram,
+        );
+      }
+
+      // Stage and sync in the marked turn. Record the inode before publishing
+      // it with an exclusive link. A restart sweeps the staging name first.
+      async function publish(
+        keep: Keep,
+        input: IncomingFile,
+        data: Uint8Array,
+      ) {
+        const root = await destination(keep);
+        const temp = randomUUID();
+        await writePrivate(inbox, temp, data);
+        const time = new Date()
+          .toISOString()
+          .slice(0, 19)
+          .replace(/[-:]/g, "")
+          .replace("T", "-");
+        const safe = inboxName(input.name);
+        const ext = extname(safe);
+        const stem = `${time}-${safe.slice(0, safe.length - ext.length)}`;
+        const digest = hash(data);
+        return inDirectory(inbox, async (base) => {
+          const source = join(base, temp);
+          const info = await inspect(source);
+          if (!info.isFile() || !info.ino || info.nlink !== 1n) refused();
+          try {
+            return await inDirectory(root, async (dir, handle) => {
+              for (let i = 1; ; i++) {
+                const name = stem + (i === 1 ? "" : `-${i}`) + ext;
+                const target = join(dir, name);
+                await keep.save({
+                  name,
+                  folder: savedId(root.info),
+                  stamp: savedId(info),
+                  hash: digest,
+                });
+                try {
+                  await link(source, target);
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code === "EEXIST")
+                    continue;
+                  throw error;
+                }
+                await handle?.sync();
+                await checkRoot(root);
+                if (identity(await inspect(target)) !== identity(info))
+                  refused();
+                return `.telegram-inbox/${keep.telegram}/${name}`;
+              }
+            });
+          } finally {
+            await unlink(source);
+          }
+        });
+      }
+
+      async function restore(input: IncomingFile, keep: Keep) {
+        const saved = keep.saved;
+        if (!saved) return false;
+        const root = await destination(keep);
+        if (!matches(saved.folder, root.info)) refused();
+        const bytes = await checked(root, saved.name, 20 * mb, true);
+        if (!bytes) return false;
+        const info = await inspect(join(root.path, saved.name));
+        if (!matches(saved.stamp, info) || hash(bytes) !== saved.hash)
+          refused();
+        await add(
+          input,
+          bytes,
+          undefined,
+          `.telegram-inbox/${keep.telegram}/${saved.name}`,
+        );
+        return true;
+      }
+
+      async function add(
+        input: IncomingFile,
+        data: Uint8Array,
+        keep?: Keep,
+        restored?: string,
+      ) {
         const { size, caption, forwarded } = input;
         if (
           files.inputs.length >= 10 ||
@@ -486,8 +625,10 @@ export async function openLineFiles(folder: string, home: string) {
         const leaf = `${String(files.inputs.length + 1).padStart(2, "0")}.${suffix}`;
         await checkRoot(work);
         await checkRoot(turn);
-        await writePrivate(inbox, leaf, data);
-        const path = `${name}/in/${leaf}`;
+        const kept = restored ?? (keep && (await publish(keep, input, data)));
+        const copy = `${name}/in/${leaf}`;
+        if (!kept || image) await writePrivate(inbox, leaf, data);
+        const path = kept ?? copy;
         files.inputs.push({
           path,
           name: display,
@@ -496,7 +637,7 @@ export async function openLineFiles(folder: string, home: string) {
           caption,
           forwarded,
         });
-        if (image) files.images.push(path);
+        if (image) files.images.push(copy);
       }
       async function snapshot(): Promise<SpoolFile | undefined> {
         await checkRoot(work);
@@ -525,8 +666,10 @@ export async function openLineFiles(folder: string, home: string) {
       }
       return {
         files,
-        add: (input: IncomingFile, data: Uint8Array) =>
-          add(input, data).catch(refused),
+        add: (input: IncomingFile, data: Uint8Array, keep?: Keep) =>
+          add(input, data, keep).catch(refused),
+        restore: (input: IncomingFile, keep: Keep) =>
+          restore(input, keep).catch(refused),
         questionPath: `${name}/questions.json`,
         questions: () => readQuestions(turn).catch(refused),
         snapshot: () => snapshot().catch(refused),

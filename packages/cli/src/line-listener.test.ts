@@ -56,6 +56,7 @@ async function start(
     take?: boolean;
     minutes?: number;
     parallel?: number;
+    inbox?: boolean;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -79,6 +80,7 @@ async function start(
     },
     minutes: options.minutes ?? 15,
     parallel: options.parallel,
+    inbox: options.inbox,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -2157,3 +2159,44 @@ it("drops an open list on a server without a link id instead of the replies", as
   await until(() => door.answers.length === 2);
   expect(door.answers[1]).toMatchObject({ replyTo: id, text: "Done" });
 });
+
+it("reuses the kept input without another download after interruption", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "123456";
+  const id = album();
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  const path = runs[0].files?.inputs[0].path ?? "";
+  expect(path).toMatch(/^\.telegram-inbox\/123456\/\d{8}-\d{6}-private-1.pdf$/);
+  expect(runs[0].prompt).toContain(path);
+  await first.stop();
+  door.inputs.clear();
+  reply = () => "ok";
+  door.again(id);
+  const second = await start({ folder });
+  await until(() => door.answers.length);
+  expect(runs[1].files?.inputs[0].path).toBe(path);
+  expect(calls("files/get")).toHaveLength(1);
+  expect(await readFile(join(folder, path), "utf8")).toBe("private bytes 1");
+  expect([...first.log, ...second.log].join()).not.toMatch(/123456|private/);
+});
+
+it.each([
+  [false, true, "42"],
+  [true, false, "42"],
+  [true, true, "../42"],
+] as const)(
+  "keeps transient inputs with inbox %s, events %s and id %s",
+  async (inbox, events, telegram) => {
+    door.events = events;
+    door.files = "on";
+    door.telegram = telegram;
+    album();
+    await start({ folder, inbox });
+    await until(() => door.answers.length);
+    expect(runs[0].files?.inputs[0].path).toMatch(/^turn-/);
+    expect(await readdir(folder)).toEqual([]);
+  },
+);

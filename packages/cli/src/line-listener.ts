@@ -20,6 +20,7 @@ import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
   type FileTurn,
+  type KeptFile,
   openLineFiles,
   type SpoolFile,
 } from "./line-files.ts";
@@ -103,6 +104,7 @@ export type LineOptions = {
   chores?: ChoreProgram;
   minutes: number;
   parallel?: number;
+  inbox?: boolean;
   followUps?: boolean;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
@@ -309,6 +311,7 @@ export async function runLine(options: LineOptions) {
   const connectedTime = () =>
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
+  let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
   let sessionsEnabled = false;
@@ -654,6 +657,27 @@ export async function runLine(options: LineOptions) {
     stop: AbortSignal,
   ) {
     for (const file of message.files ?? []) {
+      stop.throwIfAborted();
+      const keep =
+        telegram && message.linkId === linkId
+          ? {
+              telegram,
+              saved: file.kept,
+              save: async (saved: KeptFile) => {
+                stop.throwIfAborted();
+                await store
+                  .change(() => {
+                    file.kept = saved;
+                  })
+                  .catch((error) => {
+                    fail(error);
+                    throw error;
+                  });
+                stop.throwIfAborted();
+              },
+            }
+          : undefined;
+      if (keep?.saved && (await turn.restore(file, keep))) continue;
       let failures = 0;
       for (;;) {
         stop.throwIfAborted();
@@ -691,7 +715,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         stop.throwIfAborted();
-        await turn.add(file, bytes);
+        await turn.add(file, bytes, keep);
         break;
       }
     }
@@ -1556,7 +1580,7 @@ export async function runLine(options: LineOptions) {
   // A rename also sends ready. Only ids can change the binding.
   async function bind(row: {
     agent?: { id?: string };
-    person?: { id?: string; language?: string };
+    person?: { id?: string; language?: string; telegram?: string };
     files?: number;
     events?: number;
     question?: number;
@@ -1612,6 +1636,15 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    const chat = row.person?.telegram;
+    telegram =
+      next &&
+      row.events === 1 &&
+      options.inbox !== false &&
+      typeof chat === "string" &&
+      /^[1-9]\d{0,19}$/.test(chat)
+        ? chat
+        : undefined;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
@@ -1742,6 +1775,9 @@ export async function runLine(options: LineOptions) {
       ring("send");
     } else
       await store.change((state) => {
+        // Only the private queue can supply a saved inbox identity.
+        if (Array.isArray(message.files))
+          for (const file of message.files) if (file) delete file.kept;
         state.queue.push({ ...message, confirmed: false, runs: 0 });
       });
     toConfirm = message.id;

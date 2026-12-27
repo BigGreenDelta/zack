@@ -7,7 +7,7 @@ import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
-import type { IncomingFile, SpoolFile } from "./line-files.ts";
+import type { IncomingFile, KeptFile, SpoolFile } from "./line-files.ts";
 
 /** What `zack line` keeps on disk: 0600 files in a 0700 folder. */
 export const lineHome = () =>
@@ -36,6 +36,7 @@ export type OpenQuestions = {
   sent?: { id: string; at?: string };
 };
 export type LineAttachment = IncomingFile & {
+  kept?: KeptFile;
   id: string;
   part: string;
   kind: "photo" | "document";
