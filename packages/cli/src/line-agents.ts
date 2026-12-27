@@ -18,10 +18,11 @@ import {
   codexText,
   type Step,
 } from "./line-steps.ts";
-import { lineInstruction } from "./line-text.ts";
+import { lineInstruction, markdownInstruction } from "./line-text.ts";
 
 export type RunInput = {
   prompt: string;
+  markdown?: boolean;
   files?: TurnFiles;
   session: { id: string; started: boolean };
   /** The session exists now; another id if the program chose its own. */
@@ -42,6 +43,14 @@ export class AgentFailed extends Error {
     readonly detail = "",
   ) {
     super(t("en", sentence));
+  }
+
+  get logDetail() {
+    return /^(?:exit (?:\d+|null)(?:: (?:Not signed in|limit reached))?|not allowed: (?:Bash|\d+ unexpected)|more than \d+ characters|Codex does not know the conversation)$/.test(
+      this.detail,
+    )
+      ? `: ${this.detail}`
+      : "";
   }
 }
 
@@ -306,6 +315,7 @@ export function claudeArgs(
   options: AgentOptions,
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
+  markdown = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -343,7 +353,7 @@ export function claudeArgs(
       "mcp__zack",
     ].join(","),
     "--append-system-prompt",
-    lineInstruction,
+    markdown ? markdownInstruction : lineInstruction,
     ...(model ? ["--model", model] : []),
     session.started ? "--resume" : "--session-id",
     session.id,
@@ -390,12 +400,16 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
 
 const noSession = /no conversation found|already in use/i;
 
+export const limitReached =
+  /rate[_ -]?limit|usage limit|limit reached|hit your .*limit|out of .*usage|\b429\b/i;
+export const signedOut =
+  /authentication[_ -](failed|error)|not (signed|logged) in|signed out|invalid api key|\/login\b|\b401\b/i;
+
 // Other program output can quote the conversation.
 function failureDetail(code: number | null, output: string) {
-  const reason = output.trim();
-  return /^(?:not signed in|limit reached)$/i.test(reason)
-    ? `exit ${code}: ${reason}`
-    : `exit ${code}`;
+  if (limitReached.test(output)) return `exit ${code}: limit reached`;
+  if (signedOut.test(output)) return `exit ${code}: Not signed in`;
+  return `exit ${code}`;
 }
 
 // Program diagnostics can quote the attachment, its name or the prompt.
@@ -406,10 +420,8 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files) throw error;
-        throw new AgentFailed(
-          error instanceof AgentFailed ? error.sentence : "listener.notStarted",
-        );
+        if (!input.files || error instanceof AgentFailed) throw error;
+        throw new AgentFailed("listener.notStarted");
       }
     },
   };
@@ -424,7 +436,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
-      claudeArgs(options, bridge, input.session),
+      claudeArgs(options, bridge, input.session, input.markdown),
       {
         cwd: options.folder,
         env: { ...claudeEnv(), ...input.env },
@@ -526,6 +538,7 @@ export function codexArgs(
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
   images: readonly string[] = [],
+  markdown = false,
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -562,7 +575,10 @@ export function codexArgs(
     ...set("shell_environment_policy.inherit", "core"),
     ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
-    ...set("developer_instructions", lineInstruction),
+    ...set(
+      "developer_instructions",
+      markdown ? markdownInstruction : lineInstruction,
+    ),
     ...set("mcp_servers.zack.command", bridge.command),
     ...set("mcp_servers.zack.args", bridge.args),
     ...set("mcp_servers.zack.default_tools_approval_mode", "approve"),
@@ -590,7 +606,13 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
-      codexArgs(options, bridge, input.session, input.files?.images),
+      codexArgs(
+        options,
+        bridge,
+        input.session,
+        input.files?.images,
+        input.markdown,
+      ),
       {
         cwd: options.folder,
         env: {

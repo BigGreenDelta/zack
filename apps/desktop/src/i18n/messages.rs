@@ -10337,6 +10337,8 @@ pub fn listener_too_long_in(l: Lang, v_minutes: i64) -> String { match l { Lang:
 pub fn listener_too_long(v_minutes: i64) -> String { listener_too_long_in(lang(), v_minutes) }
 pub fn listener_too_much_text_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: the program wrote more text than a chat can take.", Lang::De => "Ich konnte nicht antworten: Das Programm schrieb mehr Text, als in einen Chat passt." } }
 pub fn listener_too_much_text() -> &'static str { listener_too_much_text_in(lang()) }
+pub fn listener_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "I am busy in other threads. I will start here as soon as a place is free.", Lang::De => "Ich bin in anderen Themen beschäftigt. Sobald ein Platz frei ist, fange ich hier an." } }
+pub fn listener_waiting() -> &'static str { listener_waiting_in(lang()) }
 pub fn login_busy_in(l: Lang) -> &'static str { match l { Lang::En => "One moment …", Lang::De => "Einen Moment …" } }
 pub fn login_busy() -> &'static str { login_busy_in(lang()) }
 pub fn login_code_label_in(l: Lang) -> &'static str { match l { Lang::En => "Sign-in code", Lang::De => "Anmeldecode" } }

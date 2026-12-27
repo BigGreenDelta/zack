@@ -30,7 +30,7 @@ it("sends one snapshot per change and renews only a running state", async () => 
     instance: "here",
     program: "codex",
     seq: 1,
-    caps: [],
+    caps: ["threads"],
     runs: [],
   });
   runs.push(run);
@@ -112,5 +112,35 @@ it("holds eight recent steps until announced and uses one separate slot", async 
   await vi.advanceTimersByTimeAsync(2000);
   expect(post).toHaveBeenCalledTimes(6);
   expect(post.mock.calls[5][0]).toMatchObject({ kind: "state", runs: [] });
+  events.close();
+});
+
+it("keeps a separate batch for every active run and rotates through them", async () => {
+  const { events, post, runs } = setup();
+  const step = { name: "Read", text: "first" };
+  runs.push(run, { ...run, id: "two" });
+  events.changed();
+  events.step("one", step);
+  events.step("two", { name: "Edit", text: "second" });
+  await vi.advanceTimersByTimeAsync(251);
+  expect(post.mock.calls[0][0]).toMatchObject({ caps: ["threads"], runs });
+  expect(post.mock.calls[1][0]).toMatchObject({ run: "one", steps: [step] });
+  events.step("one", step);
+  runs.push({ ...run, id: "three" });
+  events.changed();
+  events.step("three", { name: "Read", text: "third" });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(post.mock.calls[3][0]).toMatchObject({
+    run: "two",
+    steps: [{ name: "Edit", text: "second" }],
+  });
+  runs.shift();
+  events.changed();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(post.mock.calls[5][0]).toMatchObject({
+    run: "three",
+    steps: [{ name: "Read", text: "third" }],
+  });
+  expect(post).toHaveBeenCalledTimes(6);
   events.close();
 });

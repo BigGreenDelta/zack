@@ -1,4 +1,8 @@
 {
+  "listener.waiting": {
+    "en": "I am busy in other threads. I will start here as soon as a place is free.",
+    "de": "Ich bin in anderen Themen beschäftigt. Sobald ein Platz frei ist, fange ich hier an."
+  },
   "listener.stopped": {
     "en": "Stopped. Parts may be done already.",
     "de": "Gestoppt. Teile können schon erledigt sein."

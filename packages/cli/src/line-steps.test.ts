@@ -48,6 +48,25 @@ it("shows the command inside a shell wrapper", () => {
   expect(command("git status")).toBe("git status");
 });
 
+it.each([
+  "curl -sSu user:SAMPLE",
+  "curl -b 'sid=SAMPLE'",
+  "curl https://example.invalid/?key=SAMPLE",
+  "curl https://example.invalid/?sig=SAMPLE",
+  "mysqldump -pSAMPLE",
+  "mysqladmin -pSAMPLE",
+  "podman login -p SAMPLE",
+  "redis-cli -a SAMPLE",
+  "7z -pSAMPLE",
+  "openssl enc -k SAMPLE",
+  "ENCRYPTION_KEY=SAMPLE",
+  "KEY=SAMPLE",
+  "--session SAMPLE",
+  "echo SAMPLE | docker login --password-stdin",
+])("masks credentials in %s", (value) => {
+  expect(command(value)).not.toContain("SAMPLE");
+});
+
 it("hides credentials in commands before clipping", () => {
   for (const prefix of [
     "curl -u user:",
