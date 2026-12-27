@@ -79,6 +79,7 @@ const attachment = z
 const text = z
   .strictObject({
     ...answer,
+    question: answerInput.shape.question,
     format: answerInput.shape.format,
     resume: answerInput.shape.resume,
     text: z
