@@ -9,11 +9,16 @@ import { dirname, join, resolve } from "node:path";
 import { open } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import { mentionsInbox } from "./line-steps.ts";
+import { instruction, slashPrefix } from "./line-text.ts";
 
 export const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 type Message = { from: "person" | "agent"; at?: string; text: string };
 type Transcript = { title: string; at: string; messages: Message[] };
 const chunk = 64 * 1024;
+const personalPrompts = [true, false].map(
+  (markdown) => `${instruction(markdown, true)}\n\n`,
+);
+
 const plumbing =
   /^\s*(<(command-|bash-|local-command-|task-notification>|system-reminder>)|\[Request interrupted)/;
 
@@ -21,7 +26,8 @@ const plumbing =
 // paragraphs, including the old single-file instructions. File blocks
 // contain private captions and paths that must not go into session replies.
 function personText(text: string) {
-  const blocks = text.split("\n\n");
+  // A text can end with a line break of its own before the empty line.
+  const blocks = text.split(/\n\n(?!\n)/);
   const kept = blocks.filter(
     (block) =>
       !block.startsWith("[Note from zack line: ") &&
@@ -50,7 +56,7 @@ function personText(text: string) {
       );
     })
     .map((block) =>
-      wrapped && /^Sent [^\n]+:\n> /.test(block)
+      wrapped && /^Sent \d{4}-\d\d-[^\n]+:\n> /.test(block)
         ? block.slice(block.indexOf("\n") + 3).replaceAll("\n> ", "\n")
         : block,
     )
@@ -381,6 +387,10 @@ export async function transcript(
             from = "agent";
           else continue;
           text = visible(item ? item.content : part?.message);
+          if (from === "person") {
+            for (const prefix of personalPrompts)
+              if (text.startsWith(prefix)) text = text.slice(prefix.length);
+          }
         } else {
           if (row.sessionId !== undefined && row.sessionId !== id) continue;
           if (
@@ -407,6 +417,8 @@ export async function transcript(
             continue;
           from = row.type === "user" ? "person" : "agent";
           text = visible(row.message?.content);
+          if (from === "person" && text.startsWith(`${slashPrefix}/`))
+            text = text.slice(slashPrefix.length);
         }
         if (!text.trim()) continue;
         hasText = true;

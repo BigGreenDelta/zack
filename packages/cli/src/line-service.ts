@@ -44,7 +44,11 @@ const secretProxies = (env = process.env) =>
  * The service does not read the member's shell settings: it gets the folders
  * where programs are now, with those of `zack` and the agent's program first.
  */
-export function serviceEnv(programs: string[], env = process.env) {
+export function serviceEnv(
+  programs: string[],
+  env = process.env,
+  ownSetup = false,
+) {
   const path = [
     ...programs.filter(isAbsolute).map((program) => dirname(program)),
     ...(env.PATH ?? "").split(delimiter).filter(isAbsolute),
@@ -52,6 +56,7 @@ export function serviceEnv(programs: string[], env = process.env) {
   const kept = [
     "XDG_CONFIG_HOME",
     "XDG_STATE_HOME",
+    ...(ownSetup ? ["SHELL"] : []),
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "NODE_EXTRA_CA_CERTS",
@@ -118,7 +123,9 @@ export function printedSteps(program: string[], platform = process.platform) {
     '<plist version="1.0"><dict>',
     `<key>Label</key><string>com.zack.line.${profile()}</string>`,
     `<key>ProgramArguments</key><array>${program.map((word) => `<string>${xml(word)}</string>`).join("")}</array>`,
-    `<key>EnvironmentVariables</key><dict>${Object.entries(serviceEnv([]))
+    `<key>EnvironmentVariables</key><dict>${Object.entries(
+      serviceEnv([], process.env, program.includes("--own-setup")),
+    )
       .map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`)
       .join("")}</dict>`,
     "<key>RunAtLoad</key><true/>",
@@ -134,9 +141,16 @@ export async function installLine(program: string[], programs: string[]) {
     return { installed: false, text: printedSteps(program) };
   const path = unitPath();
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, unitText(program, serviceEnv(programs)), {
-    mode: 0o600,
-  });
+  await writeFile(
+    path,
+    unitText(
+      program,
+      serviceEnv(programs, process.env, program.includes("--own-setup")),
+    ),
+    {
+      mode: 0o600,
+    },
+  );
   try {
     await systemctl("daemon-reload");
     await systemctl("enable", lineUnit());

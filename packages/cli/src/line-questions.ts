@@ -29,6 +29,7 @@ export function enqueueQuestion(
   list: LineQuestion[],
   number: number,
   scoped: boolean,
+  personal: boolean,
   replies: LineMessage[][] = [],
 ) {
   if (!state.scope || !parent.linkId || state.scope.linkId !== parent.linkId)
@@ -45,6 +46,7 @@ export function enqueueQuestion(
     text: questionText(question),
   };
   if (scoped || hasFiles(parent)) {
+    if (personal) part.private = true;
     part.scopedText = part.text;
     part.text = "?";
   }
@@ -52,6 +54,7 @@ export function enqueueQuestion(
   state.scope.questions ??= {};
   state.scope.questions[thread ?? ""] = {
     list,
+    ...(part.private && { private: true }),
     replies,
     ref,
     before: state.queue.filter((m) => m.thread === thread).map((m) => m.id),

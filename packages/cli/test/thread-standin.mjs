@@ -45,12 +45,19 @@ const session = codex
   : flag(resumed ? "--resume" : "--session-id");
 
 const message = join(process.env.HOME, process.env.ZACK_LINE_MESSAGE);
+const own = codex
+  ? !args.includes("--ignore-user-config")
+  : flag("--setting-sources") === "user,project,local";
 const init = {
   type: "system",
   subtype: "init",
   model: "claude-sample",
-  tools: flag("--tools").split(","),
-  permissionMode: "dontAsk",
+  tools: own
+    ? ["Bash", "Skill", "mcp__hidden__sample"]
+    : flag("--tools").split(","),
+  permissionMode: args.includes("--permission-mode")
+    ? flag("--permission-mode")
+    : "plan",
 };
 const pending = [];
 const prompt = await readPrompt(args, (row) => {
@@ -89,6 +96,8 @@ appendFileSync(
   message,
   `${JSON.stringify({
     session,
+    own,
+    permissionMode: init.permissionMode,
     model: args.includes("--model") ? flag("--model") : undefined,
     effort: args.includes("--effort") ? flag("--effort") : undefined,
     safe: args.includes("--safe-mode"),
@@ -145,7 +154,41 @@ if (!codex && existsSync(join(process.env.HOME, "record"))) {
   };
   appendFileSync(join(root, `${session}.jsonl`), `${JSON.stringify(row)}\n`);
 }
+if (prompt.includes("Noisy hook")) {
+  console.error("hidden hook error".repeat(160000));
+  console.log(
+    JSON.stringify({
+      type: "system",
+      subtype: "hook_response",
+      output: "hidden".repeat(400000),
+    }),
+  );
+}
+if (prompt.includes("Broken hook")) {
+  console.error("hidden hook failure");
+  process.exit(1);
+}
+if (prompt.includes("Wrong mode")) init.permissionMode = "bypassPermissions";
 say(codex ? { type: "thread.started", thread_id: session } : init);
+if (prompt.includes("Show steps"))
+  say({
+    type: "assistant",
+    message: {
+      content: [
+        {
+          type: "tool_use",
+          name: "Bash",
+          input: { command: "cat hidden.file" },
+        },
+        {
+          type: "tool_use",
+          name: "mcp__hidden__sample",
+          input: { query: "hidden terms" },
+        },
+        { type: "text", text: "hidden words" },
+      ],
+    },
+  });
 const path = prompt.match(/turn-[\w-]+\/questions\.json/)?.[0];
 if (path && prompt.includes("Ask twice") && !prompt.includes("was cut off")) {
   const options = [{ label: "Today" }, { label: "Tomorrow" }];
@@ -214,12 +257,17 @@ if (codex) {
       output_tokens: 7 * n,
     },
   });
+  if (prompt.includes("Error after answer")) process.exit(1);
   process.exit(0);
 }
 const result = (text, failed = false) =>
   say({
     type: "result",
+    subtype: failed ? "error" : "success",
     is_error: failed,
+    ...(prompt.includes("Denied") && {
+      permission_denials: [{ tool_name: "Bash", tool_input: "hidden input" }],
+    }),
     result: text,
     duration_ms: 73,
     total_cost_usd: 200,
@@ -233,11 +281,26 @@ const result = (text, failed = false) =>
       },
     },
   });
-if (prompt.startsWith("/compact") && args.includes("--safe-mode")) {
+if (prompt.includes("Denied with answer")) {
+  say({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    permission_denials: [{ tool_name: "Bash", tool_input: "hidden input" }],
+    result: "I could still answer",
+  });
+  process.exit(1);
+}
+if (prompt.includes("Denied without answer")) {
+  result("hidden diagnostic", true);
+  process.exit(1);
+}
+if (prompt.startsWith("/compact") && (own || args.includes("--safe-mode"))) {
   say({ type: "system", subtype: "compact_boundary" });
   say({ type: "user", message: { content: "private summary" } });
   result("");
 } else result("Done");
+if (prompt.includes("Error after answer")) process.exit(1);
 if (pending.length) {
   if (!process.stdin.readableEnded)
     await new Promise((resolve) => process.stdin.once("end", resolve));

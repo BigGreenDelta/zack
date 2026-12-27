@@ -558,6 +558,18 @@ const telegram = (text: string, extra: Partial<LineMessage> = {}) =>
     linkId: door.linkId ?? undefined,
     ...extra,
   });
+
+it("keeps a long private message separate from an unmarked continuation on the same link", async () => {
+  door.files = "on";
+  door.events = door.sets = true;
+  telegram("word ".repeat(500), { chat: "private" });
+  telegram("Next");
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(runs[0].prompt).not.toContain("Next");
+  expect(runs[1].prompt).toContain("Next");
+});
+
 function input(part = "1", caption = "private caption"): LineAttachment {
   const id = `00000000-0000-4000-8000-${part.padStart(12, "0")}`;
   const data = Buffer.from(`private bytes ${part}`);

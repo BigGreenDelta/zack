@@ -57,6 +57,7 @@ import {
   type Part,
   type Queued,
 } from "./line-state.ts";
+import { privateStep } from "./line-steps.ts";
 import {
   cutOffNote,
   lineCommandIn,
@@ -571,6 +572,14 @@ export async function runLine(options: LineOptions) {
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
+  const privateChat = (message: LineMessage) =>
+    !!workspace &&
+    sets &&
+    !!linkId &&
+    message.linkId === linkId &&
+    message.from === "telegram" &&
+    message.chat === "private";
+
   function parts(
     parent: LineMessage,
     answer: string,
@@ -579,14 +588,19 @@ export async function runLine(options: LineOptions) {
   ): Part[] {
     const { id, linkId } = parent;
     const formatted = splitMarkdown(markdown);
+    const personal = scoped && agent.ownSetup && parent.chat === "private";
     return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
       ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
       thread: parent.thread,
       replyTo: id,
       linkId,
+      ...(personal && { private: true as const }),
       ...(scoped
-        ? { text: own("line.fileNotice"), scopedText: text }
+        ? {
+            text: own(personal ? "line.telegramReply" : "line.fileNotice"),
+            scopedText: text,
+          }
         : { text }),
     }));
   }
@@ -665,6 +679,7 @@ export async function runLine(options: LineOptions) {
           questions,
           outgoing.length + 1,
           !!unsafe || !!snapshots,
+          !!agent.ownSetup && parent.chat === "private",
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -769,6 +784,10 @@ export async function runLine(options: LineOptions) {
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
     const session = store.session(head.thread);
+    const personal =
+      agent.ownSetup === true &&
+      messages.every(privateChat) &&
+      (!head.context || head.context.replies.flat().every(privateChat));
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
@@ -787,6 +806,7 @@ export async function runLine(options: LineOptions) {
       parent,
       taken: [],
       scoped:
+        personal ||
         (privateSession && here) ||
         native ||
         messages.some(hasFiles) ||
@@ -825,6 +845,7 @@ export async function runLine(options: LineOptions) {
     const started = Date.now();
     let turn: FileTurn | undefined;
     let snapshots: Snapshots | undefined;
+    let denied = false;
     let unsafe = false;
     let markdown = "";
     let questions: LineQuestion[] | undefined;
@@ -851,6 +872,7 @@ export async function runLine(options: LineOptions) {
           !events ||
           next.from !== "telegram" ||
           !sameConversation(head, next) ||
+          (personal && !privateChat(next)) ||
           isOld(next) ||
           next.runs ||
           next.pick ||
@@ -1021,6 +1043,10 @@ export async function runLine(options: LineOptions) {
         if (usageEnabled && head.from === "telegram" && head.linkId)
           current.usage = usage;
         return agent.run({
+          privateChat: personal,
+          onDenied: () => {
+            denied = true;
+          },
           cwd,
           project: session.place?.path,
           beforeInput: async (pid) => {
@@ -1063,7 +1089,12 @@ export async function runLine(options: LineOptions) {
             // A summary can quote the name or caption of an attachment.
             if (!current.scoped) events.step(current.id, step);
             else if (!step.said)
-              events.step(current.id, { name: step.name, text: "" });
+              events.step(
+                current.id,
+                personal
+                  ? privateStep(step.name)
+                  : { name: step.name, text: "" },
+              );
           },
           onSession: async (id) => {
             if (!stop.aborted && store.session(head.thread) === session)
@@ -1127,6 +1158,10 @@ export async function runLine(options: LineOptions) {
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
+      if (denied) {
+        const notice = own("listener.permissionDenied");
+        return formatted ? notice : [result, notice].filter(Boolean).join("\n");
+      }
       if (!questions && !snapshots && !result.trim())
         return own("listener.noWords");
       return formatted ? "" : result;
@@ -1308,7 +1343,7 @@ export async function runLine(options: LineOptions) {
         await store.change((state) => {
           state.queue = state.queue.filter((m) => !pieces.includes(m));
           state.done.push(...pieces.map((m) => m.id));
-          enqueueQuestion(state, parent, open.list, 1, true, [
+          enqueueQuestion(state, parent, open.list, 1, true, !!open.private, [
             ...open.replies,
             pieces,
           ]);
@@ -1485,7 +1520,7 @@ export async function runLine(options: LineOptions) {
                     .join(", "),
                 })
               : scopedText,
-            ...(part.missing && sets && { private: true }),
+            ...((part.private || (part.missing && sets)) && { private: true }),
             ...metadata,
           },
           stop,
@@ -1523,12 +1558,25 @@ export async function runLine(options: LineOptions) {
   async function sendLoop() {
     const busy = new Map<string | undefined, Promise<void>>();
     let uploads = 0;
+    let told = false;
     while (!signal.aborted) {
       if (ready) {
+        if (sets) told = false;
         const seen = new Set(busy.keys());
+        const held = new Set<string | undefined>();
         for (const part of data.outbox) {
           const { thread, file } = part;
-          if (seen.has(thread)) continue;
+          // An older server refuses the mark and publishes unmarked text in
+          // the DM. Keep the whole reply and let later ones pass.
+          if (part.private && !sets) {
+            held.add(part.replyTo);
+            if (!told)
+              log(
+                "private answers wait: this Zack server cannot deliver them. Update it.",
+              );
+            told = true;
+          }
+          if (held.has(part.replyTo) || seen.has(thread)) continue;
           seen.add(thread);
           // Only the first part in a thread may send. Files load into memory.
           if (file && uploads >= 2) continue;
@@ -1559,9 +1607,16 @@ export async function runLine(options: LineOptions) {
         await bells.send.promise;
         continue;
       }
+      if (part.private && !sets) return;
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
-      if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
+      if (
+        !ready ||
+        (part.private && !sets) ||
+        signal.aborted ||
+        !data.outbox.includes(part)
+      )
+        continue;
       let notice: Part | undefined;
       let sent: Awaited<ReturnType<typeof deliver>>;
       try {
@@ -2013,6 +2068,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.chat === "private" && { chat: "private" }),
             ...(row.from === "telegram" && {
               model: modelName.safeParse(row.model).data,
               effort: effortName.safeParse(row.effort).data,

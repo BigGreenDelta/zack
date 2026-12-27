@@ -10311,6 +10311,8 @@ pub fn line_open_hint_in<T0: std::fmt::Display>(l: Lang, v_minutes: T0) -> Strin
 pub fn line_open_hint<T0: std::fmt::Display>(v_minutes: T0) -> String { line_open_hint_in(lang(), v_minutes) }
 pub fn line_privacy_in(l: Lang) -> &'static str { match l { Lang::En => "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.", Lang::De => "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht." } }
 pub fn line_privacy() -> &'static str { line_privacy_in(lang()) }
+pub fn line_telegram_reply_in(l: Lang) -> &'static str { match l { Lang::En => "Open Telegram to read this reply.", Lang::De => "Öffne Telegram, um diese Antwort zu lesen." } }
+pub fn line_telegram_reply() -> &'static str { line_telegram_reply_in(lang()) }
 pub fn line_title_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram", Lang::De => "Telegram" } }
 pub fn line_title() -> &'static str { line_title_in(lang()) }
 pub fn line_to_in(l: Lang) -> &'static str { match l { Lang::En => "until", Lang::De => "bis" } }
@@ -10341,6 +10343,10 @@ pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
 pub fn listener_own_folder_in(l: Lang) -> &'static str { match l { Lang::En => "Agent's own folder", Lang::De => "Eigener Ordner des Agenten" } }
 pub fn listener_own_folder() -> &'static str { listener_own_folder_in(lang()) }
+pub fn listener_permission_denied_in(l: Lang) -> &'static str { match l { Lang::En => "A tool was refused permission. I cannot take approvals in this chat.", Lang::De => "Ein Werkzeug wurde abgelehnt. Ich kann in diesem Chat keine Freigaben annehmen." } }
+pub fn listener_permission_denied() -> &'static str { listener_permission_denied_in(lang()) }
+pub fn listener_permission_mode_in(l: Lang) -> &'static str { match l { Lang::En => "I stopped because Claude Code did not use the requested permission mode.", Lang::De => "Ich habe angehalten, weil Claude Code den angeforderten Berechtigungsmodus nicht verwendet hat." } }
+pub fn listener_permission_mode() -> &'static str { listener_permission_mode_in(lang()) }
 pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
 pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
 pub fn listener_read_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not read the conversation. Please try again.", Lang::De => "Ich konnte das Gespräch nicht lesen. Bitte versuche es noch einmal." } }

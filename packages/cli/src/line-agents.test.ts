@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { manifest } from "@zack/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  AgentFailed,
   agentFolder,
   claudeAgent,
   claudeArgs,
@@ -22,6 +23,7 @@ import {
   requireClaudeLimits,
   requireSavedSignIn,
 } from "./line-agents.ts";
+import { codexSettings } from "./line-codex-settings.ts";
 import { parseLineArgs, runLineCommand } from "./line-command.ts";
 import { openLineFiles, type TurnFiles } from "./line-files.ts";
 import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
@@ -385,6 +387,7 @@ it("checks its flags", async () => {
 
 it("writes a service that needs no shell settings", () => {
   const env = serviceEnv(["/opt/ai/claude", "/opt/node/node"], {
+    SHELL: "/bin/bash",
     PATH: "/usr/bin:relative:/opt/ai",
     ANTHROPIC_API_KEY: "invented-key",
     HTTPS_PROXY: "http://proxy.example.com:8080",
@@ -667,6 +670,12 @@ it("recognizes sign-in and usage diagnostics without copying their text", async 
 });
 
 it("omits arbitrary program output from failure details", async () => {
+  expect(
+    new AgentFailed("listener.notStarted", "exit 1: private input").logDetail,
+  ).toBe("");
+  expect(new AgentFailed("listener.notStarted", "exit 1").logDetail).toBe(
+    ": exit 1",
+  );
   await expect(
     replay(claudeAgent, [
       init,
@@ -697,3 +706,236 @@ it("accepts a successful result without text", async () => {
     await replay(claudeAgent, [init, { type: "result", is_error: false }]),
   ).toBe("");
 });
+
+it("rejects invalid combinations before starting the command", async () => {
+  const run = (...args: string[]) =>
+    runLineCommand(args, false, async () => {});
+  await expect(run("--exec=cat", "--own-setup")).rejects.toThrow("--own-setup");
+  await expect(run("--agent=claude", "--permission-mode=plan")).rejects.toThrow(
+    "--own-setup",
+  );
+  await expect(
+    run("--agent=codex", "--own-setup", "--permission-mode=plan"),
+  ).rejects.toThrow("--agent claude");
+  await expect(
+    run("--agent=claude", "--own-setup", "--permission-mode=--tools"),
+  ).rejects.toThrow("Unknown Claude Code permission mode");
+});
+
+it("uses personal Claude settings only with both the switch and a private turn", async () => {
+  const config = join(home, "config");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+  vi.stubEnv("ZACK_TOKEN", "not-for-the-agent");
+  vi.stubEnv("CLAUDE_CODE_SAFE_MODE", "1");
+  vi.stubEnv("OTHER_VALUE", "not-for-the-agent");
+  vi.stubEnv("SHELL", "/bin/bash");
+  await mkdir(config);
+  await writeFile(
+    join(config, "settings.json"),
+    '{"permissions":{"defaultMode":"plan"}}',
+  );
+  const shim = join(home, "agent.mjs");
+  await writeFile(
+    shim,
+    `#!/usr/bin/env node
+import {readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+const args=process.argv.slice(2);
+const value=(name)=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
+const env=process.env;
+const settings=value("--setting-sources")?.includes("user")?JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR, "settings.json"))):undefined;
+const permissionMode=value("--permission-mode")??settings?.permissions.defaultMode;
+const tools=value("--tools")?.split(",")??["Bash","Skill","mcp__sample__test"];
+writeFileSync(join(env.HOME,"last-run.json"),JSON.stringify({args, env, settings, permissionMode, tools}));
+console.log(JSON.stringify({type:"system",subtype:"init",tools,permissionMode}));
+console.log(JSON.stringify({type:"result",is_error:false,result:"Ready"}));`,
+    { mode: 0o755 },
+  );
+  for (const [ownSetup, privateChat] of [
+    [false, true],
+    [true, false],
+    [true, true],
+  ]) {
+    const agent = await claudeAgent({ folder, program: shim, ownSetup });
+    expect(
+      await agent.run({
+        privateChat,
+        prompt: "hello",
+        env: {},
+        session: { id: crypto.randomUUID(), started: false },
+        signal: AbortSignal.timeout(10000),
+        onSession: async () => {},
+      }),
+    ).toBe("Ready");
+    const { args, env, settings, permissionMode, tools } = await lastRun();
+    expect(env.SHELL).toBe("/bin/bash");
+    expect(env.CLAUDE_CONFIG_DIR).toBe(config);
+    expect(JSON.stringify(env)).not.toMatch(
+      /not-for-the-agent|CLAUDE_CODE_SAFE_MODE/,
+    );
+    expect(args[args.indexOf("--permission-prompts") + 1]).toBe("none");
+    if (ownSetup && privateChat) {
+      expect(settings.permissions.defaultMode).toBe("plan");
+      expect(permissionMode).toBe("plan");
+      expect(tools).toContain("Bash");
+      expect(args).toContain("user,project,local");
+      expect(args.join(" ")).not.toMatch(
+        /--(restricted|safe-mode|strict-mcp-config|disable-slash-commands|tools|permission-mode)|no shell/,
+      );
+      expect(env).not.toHaveProperty("CLAUDE_CODE_DISABLE_CLAUDE_MDS");
+      // Nothing that waits in the background may hold the turn open.
+      expect(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+      expect(args[args.indexOf("--disallowedTools") + 1]).toBe(
+        "Monitor,ScheduleWakeup,CronCreate",
+      );
+    } else {
+      expect(settings).toBeUndefined();
+      expect(tools).not.toContain("Bash");
+      expect(permissionMode).toBe("dontAsk");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--disable-slash-commands");
+      expect(env.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBe("1");
+      if (ownSetup)
+        expect(args[args.indexOf("--disallowedTools") + 1]).toBe(
+          "Edit(./**/CLAUDE.md),Edit(./**/CLAUDE.local.md),Edit(./**/AGENTS.md),Edit(./**/AGENTS.override.md)",
+        );
+      else expect(args).not.toContain("--disallowedTools");
+    }
+  }
+});
+
+it.each([
+  ["", "read-only"],
+  ['[projects."FOLDER"]\ntrust_level="trusted"', "workspace-write"],
+  ['[projects."ROOT"]\ntrust_level="trusted"', "workspace-write"],
+  ['[projects."ROOT"]\ntrust_level="untrusted"', "read-only"],
+])(
+  "resumes Codex with the permissions of a new conversation (%s)",
+  async (config, sandbox) => {
+    const root = join(home, "repository");
+    const below = join(root, "below");
+    await mkdir(join(root, ".git"), { recursive: true });
+    await mkdir(below);
+    vi.stubEnv("CODEX_HOME", home);
+    await writeFile(
+      join(home, "config.toml"),
+      config.replace("FOLDER", below).replace("ROOT", root),
+    );
+    // Codex 0.180.0 refuses to start with "untrusted" as approval policy.
+    expect(
+      await codexSettings(below, true, true, AbortSignal.timeout(5000)),
+    ).toEqual([
+      "-c",
+      `sandbox_mode="${sandbox}"`,
+      "-c",
+      'approval_policy="on-request"',
+    ]);
+  },
+);
+
+it("keeps Codex skills out of closed turns and restores the configured permissions on resume", async () => {
+  const config = join(home, "config");
+  vi.stubEnv("CODEX_HOME", config);
+  const skill = join(config, "skills", "sample", "SKILL.md");
+  await mkdir(join(config, "skills", "sample"), { recursive: true });
+  await writeFile(skill, "hidden skill contents");
+  await writeFile(
+    join(config, "config.toml"),
+    'sandbox_mode="read-only"\napproval_policy="on-request"\ndeveloper_instructions="hidden instructions"',
+  );
+  const shim = join(home, "codex.mjs");
+  await writeFile(
+    shim,
+    `#!/usr/bin/env node
+import {writeFileSync} from "node:fs";
+import {join} from "node:path";
+const args=process.argv.slice(2);
+writeFileSync(join(process.env.HOME,"last-run.json"),JSON.stringify({args}));
+console.log(JSON.stringify({type:"thread.started",thread_id:"test"}));
+console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"Done"}}));`,
+    { mode: 0o755 },
+  );
+  const agent = await codexAgent({ folder, program: shim, ownSetup: true });
+  const project = join(home, "selected");
+  for (const privateChat of [false, true]) {
+    await agent.run({
+      privateChat,
+      project,
+      prompt: "test",
+      env: {},
+      session: { id: crypto.randomUUID(), started: true },
+      signal: AbortSignal.timeout(10000),
+      onSession: async () => {},
+    });
+    const { args } = await lastRun();
+    const all = args.join(" ");
+    expect(all).not.toContain("hidden");
+    expect(all).toContain("mcp_servers.zack.command");
+    if (privateChat) {
+      expect(all).not.toMatch(
+        /--ignore-|--disable|permissions.line|developer_instructions|skills.config/,
+      );
+      expect(args).toContain('sandbox_mode="read-only"');
+      expect(args).toContain('approval_policy="on-request"');
+    } else {
+      expect(all).toContain(
+        `skills.config=[{path=${JSON.stringify(skill)},enabled=false}]`,
+      );
+      expect(args).toContain("--ignore-user-config");
+      expect(args).toContain("--ignore-rules");
+      for (const name of [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+      ])
+        expect(all).toContain(`${JSON.stringify(join(project, name))}="read"`);
+    }
+  }
+});
+
+it.runIf(process.platform === "linux")(
+  "stops an MCP server in a separate session during startup and cleans up background shells",
+  async () => {
+    const shim = join(home, "child.mjs");
+    await writeFile(
+      shim,
+      `#!/usr/bin/env node
+import {execFileSync,spawn} from "node:child_process";
+import {readFileSync} from "node:fs";
+const wait=readFileSync(0,"utf8")==="startup";
+const worker=spawn("/bin/sh",["-c",wait?"touch started; trap '' TERM; sleep 1; touch late":"sleep 2; touch background"],{detached:wait,stdio:wait?"ignore":"inherit"});
+worker.unref();
+if(wait)setTimeout(()=>{},30000);
+else{
+// Job control gives this child another process group in the same session.
+execFileSync("/bin/bash",["-c","set -m; (sleep 2; touch other-group) >/dev/null 2>&1 &"],{stdio:"ignore"});
+console.log(JSON.stringify({type:"system",subtype:"init",tools:["Bash"]}));
+console.log(JSON.stringify({type:"result",is_error:false,result:"Done"}));
+}`,
+      { mode: 0o755 },
+    );
+    const agent = await claudeAgent({ program: shim, folder, ownSetup: true });
+    const run = (prompt: string, signal: AbortSignal) =>
+      agent.run({
+        privateChat: true,
+        prompt,
+        env: {},
+        session: { id: crypto.randomUUID(), started: false },
+        signal,
+        onSession: async () => {},
+      });
+    const stop = new AbortController();
+    const pending = run("startup", stop.signal);
+    await vi.waitFor(() => readFile(join(folder, "started")), {
+      timeout: 10000,
+    });
+    stop.abort();
+    await expect(pending).rejects.toThrow();
+    expect(await run("background", AbortSignal.timeout(8000))).toBe("Done");
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    for (const path of ["late", "background", "other-group"])
+      await expect(readFile(join(folder, path))).rejects.toThrow("ENOENT");
+  },
+  20000,
+);

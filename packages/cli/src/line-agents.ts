@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
@@ -10,7 +10,6 @@ import {
   relative,
   sep,
 } from "node:path";
-import { createInterface } from "node:readline";
 import type { LineChoices, LinePick } from "@zack/core/line-model";
 import { defaultLanguage, type Language, type PlainKey, t } from "@zack/i18n";
 import { directory, getConfig, profile, readJson, saveJson } from "./client.ts";
@@ -18,6 +17,7 @@ import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import { codexSettings } from "./line-codex-settings.ts";
 import type { TurnFiles } from "./line-files.ts";
 import {
   claudeChoices,
@@ -34,7 +34,7 @@ import {
   codexText,
   type Step,
 } from "./line-steps.ts";
-import { lineInstruction, markdownInstruction } from "./line-text.ts";
+import { instruction, slashPrefix } from "./line-text.ts";
 import type { turnUsage } from "./line-usage.ts";
 
 export type FollowUps = (
@@ -43,6 +43,8 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
+  /** True only for a message from the current private link. */
+  privateChat?: boolean;
   cwd?: string;
   project?: string;
   beforeInput?: (pid: number) => Promise<void>;
@@ -51,6 +53,7 @@ export type RunInput = LinePick & {
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
   onReplay?: () => void;
+  onDenied?: () => void;
   /** Finished answers to keep if a later round fails. */
   onAnswered?: (text: string) => void;
   prompt: string;
@@ -65,6 +68,7 @@ export type RunInput = LinePick & {
   env: Record<string, string>;
 };
 export type LineAgent = {
+  ownSetup?: boolean;
   choices?: LineChoices;
   commands?: string[];
   followUps?: boolean;
@@ -94,6 +98,8 @@ export type AgentOptions = LinePick & {
   folder: string;
   program: string;
   commands?: boolean;
+  ownSetup?: boolean;
+  permissionMode?: string;
   web?: WebServer;
 };
 
@@ -200,6 +206,52 @@ export async function findProgram(name: string, env = process.env) {
   );
 }
 
+// Some MCP clients and shells put their children in new process groups.
+// Take the snapshot before signalling the parent and losing the ancestry.
+function killDescendants(pid: number, exited = false) {
+  if (exited && process.platform !== "linux") return;
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 2000,
+      });
+      return;
+    }
+    const fields =
+      process.platform === "linux" ? "pid=,ppid=,sid=" : "pid=,ppid=";
+    const rows = execFileSync("/bin/ps", ["-A", "-o", fields], {
+      env: { LC_ALL: "C" },
+      encoding: "utf8",
+      timeout: 1000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const children = new Map<number, number[]>();
+    const tree = new Set([pid]);
+    for (const row of rows.trim().split("\n")) {
+      const [id, parent, session] = row.trim().split(/\s+/).map(Number);
+      if (!(id > 1 && parent > 0)) continue;
+      if (session === pid) tree.add(id);
+      const list = children.get(parent) ?? [];
+      list.push(id);
+      children.set(parent, list);
+    }
+    for (const parent of tree)
+      for (const id of children.get(parent) ?? []) tree.add(id);
+    tree.delete(pid);
+    for (const id of Array.from(tree).reverse()) {
+      try {
+        process.kill(id, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  } catch {
+    // The process group is still signalled below.
+  }
+}
+
 function killAll(child: ChildProcess, signal: NodeJS.Signals) {
   try {
     // Its own group on Unix: also what the program started itself.
@@ -229,6 +281,7 @@ export async function runProgram(
     /** What it reports on standard error shows in our log. */
     showErrors?: boolean;
     killImmediately?: boolean;
+    ownSetup?: boolean;
   },
   onStart: (child: ChildProcess, stop: () => void) => void,
 ): Promise<Ended> {
@@ -244,6 +297,13 @@ export async function runProgram(
   let force: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
+    if (
+      options.ownSetup &&
+      child.pid &&
+      child.exitCode === null &&
+      child.signalCode === null
+    )
+      killDescendants(child.pid);
     if (options.killImmediately) return killAll(child, "SIGKILL");
     killAll(child, "SIGTERM");
     force ??= setTimeout(() => killAll(child, "SIGKILL"), 3_000);
@@ -284,13 +344,14 @@ export async function runProgram(
     clearTimeout(grace);
     // Nothing it left behind goes on working after its answer.
     killAll(child, "SIGKILL");
+    if (options.ownSetup && child.pid) killDescendants(child.pid, true);
     for (const pipe of child.stdio) pipe?.destroy();
   }
 }
 
 export function jsonLines(
   child: ChildProcess,
-  input: Pick<RunInput, "signal" | "onStep" | "onSaid">,
+  input: Pick<RunInput, "signal">,
   onRow: (row: Row) => true | undefined,
 ) {
   if (!child.stdout) return;
@@ -303,10 +364,6 @@ export function jsonLines(
     } catch {
       // Not one of its events.
     }
-  }
-  if (!input.onSaid && !input.onStep) {
-    createInterface({ input: child.stdout }).on("line", read);
-    return;
   }
   // A tool result can be huge. Discard it up to the next newline, while
   // leaving room for a full answer even if every character was escaped.
@@ -347,6 +404,13 @@ function show(input: RunInput, steps: Step[]) {
 type Row = Record<string, any>;
 
 const claudeFiles = ["Read", "Glob", "Grep", "Edit", "Write"];
+// A closed turn must not leave instructions for a later personal turn.
+const instructionFiles = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "AGENTS.md",
+  "AGENTS.override.md",
+];
 export function claudeTools(web?: WebServer) {
   // A server for reading pages takes the place of WebFetch; search stays.
   return [...claudeFiles, "WebSearch", ...(web ? [] : ["WebFetch"])];
@@ -367,6 +431,7 @@ export function claudeArgs(
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
   markdown = false,
+  protectInstructions = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -374,44 +439,71 @@ export function claudeArgs(
     zack: { type: "stdio", ...bridge, alwaysLoad: true },
     ...(web && { [web.name]: { type: "http", url: web.url } }),
   };
+  const limits = options.ownSetup
+    ? [
+        "--setting-sources",
+        "user,project,local",
+        ...(options.permissionMode
+          ? ["--permission-mode", options.permissionMode]
+          : []),
+        "--allowedTools",
+        ["mcp__zack", ...(web ? [`mcp__${web.name}`] : [])].join(","),
+        // These wait for something after the answer and hold the turn open.
+        "--disallowedTools",
+        [
+          "Monitor",
+          "ScheduleWakeup",
+          "CronCreate",
+          ...(web ? ["WebFetch"] : []),
+        ].join(","),
+      ]
+    : [
+        "--restricted",
+        "--setting-sources",
+        "",
+        "--settings",
+        JSON.stringify({ disableAllHooks: true }),
+        "--strict-mcp-config",
+        options.commands ? "--safe-mode" : "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        claudeTools(web).join(","),
+        ...(protectInstructions
+          ? [
+              "--disallowedTools",
+              instructionFiles.map((name) => `Edit(./**/${name})`).join(","),
+            ]
+          : []),
+        "--allowedTools",
+        [
+          "Read(./**)",
+          "Edit(./**)",
+          "WebSearch",
+          ...(web ? [`mcp__${web.name}`] : ["WebFetch"]),
+          "mcp__zack",
+        ].join(","),
+      ];
   return [
     "-p",
     "--output-format",
     "stream-json",
     "--verbose",
-    "--restricted",
-    "--setting-sources",
-    "",
-    "--settings",
-    JSON.stringify({ disableAllHooks: true }),
-    "--strict-mcp-config",
-    "--mcp-config",
-    JSON.stringify({ mcpServers }),
-    options.commands ? "--safe-mode" : "--disable-slash-commands",
-    "--no-chrome",
-    "--permission-mode",
-    "dontAsk",
+    ...limits,
     "--permission-prompts",
     "none",
-    "--tools",
-    claudeTools(web).join(","),
-    "--allowedTools",
-    [
-      "Read(./**)",
-      "Edit(./**)",
-      "WebSearch",
-      ...(web ? [`mcp__${web.name}`] : ["WebFetch"]),
-      "mcp__zack",
-    ].join(","),
+    "--mcp-config",
+    JSON.stringify({ mcpServers }),
+    "--no-chrome",
     "--append-system-prompt",
-    markdown ? markdownInstruction : lineInstruction,
+    instruction(markdown, options.ownSetup),
     ...(model ? ["--model", model] : []),
     ...(options.effort ? ["--effort", options.effort] : []),
     session.started ? "--resume" : "--session-id",
     session.id,
   ];
 }
-export const claudeEnv = () =>
+export const claudeEnv = (ownSetup = false) =>
   agentEnv(
     [
       "CLAUDE_CONFIG_DIR",
@@ -420,16 +512,19 @@ export const claudeEnv = () =>
       "ANTHROPIC_AUTH_TOKEN",
       "ANTHROPIC_BASE_URL",
     ],
-    {
-      // Notes and rules it could write for itself are not read again.
-      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
-      // `@/some/file` in a message stays text and brings no file along.
-      CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-      CLAUDE_CODE_DISABLE_ARTIFACT: "1",
-      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-      ENABLE_TOOL_SEARCH: "false",
-    },
+    ownSetup
+      ? // Print mode does not end before its background shells do.
+        { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }
+      : {
+          // Notes and rules it could write for itself are not read again.
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+          CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+          // `@/some/file` in a message stays text and brings no file along.
+          CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+          CLAUDE_CODE_DISABLE_ARTIFACT: "1",
+          ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+          ENABLE_TOOL_SEARCH: "false",
+        },
   );
 
 /** What Claude Code says it offers, against what we allowed. */
@@ -472,7 +567,11 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files || error instanceof AgentFailed) throw error;
+        if (
+          error instanceof AgentFailed ||
+          (!input.files && !input.privateChat)
+        )
+          throw error;
         throw new AgentFailed("listener.notStarted");
       }
     },
@@ -483,6 +582,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
   const choices = claudeChoices(options.model);
   const once = async (input: RunInput) => {
+    const ownSetup = options.ownSetup === true && input.privateChat === true;
     const command =
       options.commands &&
       input.command &&
@@ -493,12 +593,19 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       {
         ...options,
         commands: command,
+        ownSetup,
         ...picked(choices, options, input, true),
       },
       bridge,
       input.session,
       input.markdown,
+      options.ownSetup,
     );
+    // Disabling slash commands would also remove personal skills.
+    const literal = (text: string) =>
+      ownSetup && !command && text.trimStart().startsWith("/")
+        ? `${slashPrefix}${text}`
+        : text;
     const closed = new AbortController();
     const pending = new Map<string, () => void>();
     const answers: string[] = [];
@@ -509,11 +616,13 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       return `${JSON.stringify({
         type: "user",
         uuid,
-        message: { role: "user", content },
+        message: { role: "user", content: literal(content) },
       })}\n`;
     }
     if (input.followUps)
       args.push("--input-format", "stream-json", "--replay-user-messages");
+    let denied = false;
+    let wrongMode = false;
     let compacted = false;
     let result: Row | undefined;
     let extra: string[] = [];
@@ -525,10 +634,11 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       {
         cwd: input.cwd ?? options.folder,
         beforeInput: input.beforeInput,
-        env: { ...claudeEnv(), ...input.env },
+        ownSetup,
+        env: { ...claudeEnv(ownSetup), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
-          : input.prompt,
+          : literal(input.prompt),
         keepOpen: !!input.followUps,
         signal: input.signal,
       },
@@ -556,6 +666,14 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               closed.abort();
               pipe?.end();
             }
+            if (
+              ownSetup &&
+              Array.isArray(row.permission_denials) &&
+              row.permission_denials.length
+            ) {
+              denied = true;
+              input.onDenied?.();
+            }
             result = row;
             return;
           }
@@ -574,7 +692,16 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
           }
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
-            extra = unexpectedTools(row, options.web);
+            if (ownSetup && options.permissionMode) {
+              const mode = (name: unknown) =>
+                name === "manual" ? "default" : name;
+              if (mode(row.permissionMode) !== mode(options.permissionMode)) {
+                wrongMode = true;
+                stop();
+                return true;
+              }
+            }
+            if (!ownSetup) extra = unexpectedTools(row, options.web);
             if (extra.length) {
               stop();
               return true;
@@ -599,12 +726,34 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       await feeding;
     });
     await saved;
+    if (wrongMode) throw new AgentFailed("listener.permissionMode");
     if (extra.length)
       throw new AgentFailed(
         "listener.moreTools",
         extra.length === 1 && extra[0] === "Bash"
           ? "not allowed: Bash"
           : `not allowed: ${extra.length} unexpected`,
+      );
+    // Auto and plan can return a successful answer with is_error and exit 1
+    // after a denial. Other error results can contain program diagnostics.
+    if (denied && (ended.code !== 0 || result?.is_error || !input.onDenied)) {
+      if (
+        began &&
+        input.onDenied &&
+        (result?.subtype === "success" || result?.is_error === false) &&
+        typeof result.result === "string"
+      )
+        return [...answers, result.result].filter(Boolean).join("\n\n");
+      throw new AgentFailed("listener.permissionDenied");
+    }
+    if (
+      began &&
+      ended.code !== 0 &&
+      result?.is_error === false &&
+      result.result
+    )
+      input.onAnswered?.(
+        [...answers, result.result].filter(Boolean).join("\n\n"),
       );
     // A replay after the result need not have a result of its own.
     if (
@@ -643,6 +792,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   });
   return {
     ...agent,
+    ownSetup: options.ownSetup,
     choices,
     commands: options.commands ? claudeCommands : undefined,
     followUps: true,
@@ -691,6 +841,8 @@ export function codexArgs(
   session: { id: string; started: boolean },
   images: readonly string[] = [],
   markdown = false,
+  settings: string[] = [],
+  protectInstructions = false,
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -700,10 +852,16 @@ export function codexArgs(
     "apps browser_use browser_use_external computer_use in_app_browser hooks " +
     "image_generation multi_agent plugins remote_plugin memories view_image"
   ).split(" ");
+  // Codex accepts read-only exceptions for exact paths, including absent files.
+  // Its shell could also leave hooks or servers for Claude Code in this folder.
+  const protectedPaths = protectInstructions
+    ? [...instructionFiles, ".claude", ".mcp.json"]
+        .map((name) => `,${JSON.stringify(join(options.folder, name))}="read"`)
+        .join("")
+    : "";
   return [
     "exec",
-    "--web-search",
-    "live",
+    ...(options.ownSetup ? [] : ["--web-search", "live"]),
     ...(session.started ? ["resume"] : []),
     // Fresh exec accepts a list, resume takes one file per flag. End the
     // list with another option before the session id and the stdin marker.
@@ -714,25 +872,27 @@ export function codexArgs(
     }),
     "--json",
     "--skip-git-repo-check",
-    "--ignore-user-config",
-    "--ignore-rules",
-    ...off.flatMap((name) => ["--disable", name]),
-    ...set("approval_policy", "never"),
-    ...set("default_permissions", "line"),
-    ...set("permissions.line.extends", ":workspace"),
-    "-c",
-    'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
-    ...set("permissions.line.network.enabled", false),
-    // Its shell gets no API key: by itself Codex would pass them on.
-    ...set("shell_environment_policy.inherit", "core"),
-    ...set("shell_environment_policy.ignore_default_excludes", false),
-    ...set("project_doc_max_bytes", 0),
-    "-c",
-    `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
-    ...set(
-      "developer_instructions",
-      markdown ? markdownInstruction : lineInstruction,
-    ),
+    ...settings,
+    ...(options.ownSetup
+      ? []
+      : [
+          "--ignore-user-config",
+          "--ignore-rules",
+          ...off.flatMap((name) => ["--disable", name]),
+          ...set("approval_policy", "never"),
+          ...set("default_permissions", "line"),
+          ...set("permissions.line.extends", ":workspace"),
+          "-c",
+          `permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"${protectedPaths}}`,
+          ...set("permissions.line.network.enabled", false),
+          // Its shell gets no API key: by itself Codex would pass them on.
+          ...set("shell_environment_policy.inherit", "core"),
+          ...set("shell_environment_policy.ignore_default_excludes", false),
+          ...set("project_doc_max_bytes", 0),
+          "-c",
+          `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
+          ...set("developer_instructions", instruction(markdown)),
+        ]),
     ...set("mcp_servers.zack.command", bridge.command),
     ...set("mcp_servers.zack.args", bridge.args),
     ...set("mcp_servers.zack.default_tools_approval_mode", "approve"),
@@ -761,29 +921,44 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     options.model,
   );
   const agent = builtin("Codex", async (input) => {
+    const ownSetup = options.ownSetup === true && input.privateChat === true;
     const pick = picked(choices, options, input);
+    const folder = input.project ?? options.folder;
+    const settings = await codexSettings(
+      folder,
+      ownSetup,
+      input.session.started,
+      input.signal,
+    );
     let answer = "";
     let failed = "";
+    let completed = false;
     let began = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, folder: input.project ?? options.folder, ...pick },
+        { ...options, folder, ownSetup, ...pick },
         bridge,
         input.session,
         input.files?.images,
         input.markdown,
+        settings,
+        options.ownSetup,
       ),
       {
         cwd: input.cwd ?? options.folder,
         beforeInput: input.beforeInput,
+        ownSetup,
         env: {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,
         },
-        input: input.prompt,
+        // Keep the person's developer_instructions intact.
+        input: ownSetup
+          ? `${instruction(!!input.markdown, true)}\n\n${input.prompt}`
+          : input.prompt,
         signal: input.signal,
       },
       (child) =>
@@ -807,7 +982,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           ) {
             failed = row.error.message || "failed";
             return true;
-          } else if (row.type === "turn.completed") return true;
+          } else if (row.type === "turn.completed") {
+            completed = true;
+            return true;
+          }
           if (!input.onStep) return;
           // Some tools first give their arguments on completion. Show each once.
           const id = row.item?.id;
@@ -826,6 +1004,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     await saved;
     if (ended.code === 0 && !failed) return answer;
+    if (completed && answer) input.onAnswered?.(answer);
     if (!began && /no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
         "listener.codexLost",
@@ -836,7 +1015,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(ended.code, `${ended.stderr}\n${failed}`),
     );
   });
-  return { ...agent, choices };
+  return { ...agent, ownSetup: options.ownSetup, choices };
 }
 
 /** Any program: text on standard input, answer on standard output. */

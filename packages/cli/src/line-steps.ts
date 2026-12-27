@@ -1,5 +1,27 @@
 export type Step = { name: string; text: string; said?: true };
 
+// A personal MCP or plugin name can itself reveal private information.
+const publicTools = new Set([
+  "Read",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookRead",
+  "NotebookEdit",
+  "LS",
+  "Bash",
+  "Glob",
+  "Grep",
+  "WebFetch",
+  "WebSearch",
+  "Task",
+  "Agent",
+  "Skill",
+]);
+export function privateStep(name: string): Step {
+  return { name: publicTools.has(name) ? name : "Tool", text: "" };
+}
+
 /** More text than a person reads in a chat: the program ran wild. */
 export const answerLimit = 200_000;
 

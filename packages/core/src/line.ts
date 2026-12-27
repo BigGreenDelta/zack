@@ -814,6 +814,7 @@ export async function forMember(
 }
 
 type Extra = {
+  chat?: "private";
   linkId?: string;
   files?: LineFileDescriptor[];
   expiresAt?: string;
@@ -875,6 +876,8 @@ async function project(
     if (scoped && linkId && options?.files) {
       if (options.linkId !== undefined && options.linkId !== linkId) continue;
       extra.linkId = linkId;
+      // The member, their private link and their own agent all matched above.
+      if (incoming && options.events) extra.chat = "private";
       if (row.metadata.files === "1") {
         if (!options.enabled) {
           extra.files = [];
@@ -1116,8 +1119,12 @@ export async function forAgent(
             ...extra,
             ...(options?.events &&
               telegramThread(row) && { thread: row.metadata.thread }),
+            // The notice of a private answer says nothing about what it quotes.
             replyTo: parent
-              ? { id: parent.id, text: content(parent).text }
+              ? {
+                  id: parent.id,
+                  text: content(parent, extra.chat === "private").text,
+                }
               : null,
           },
         };
