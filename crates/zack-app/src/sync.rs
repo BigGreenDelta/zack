@@ -674,10 +674,14 @@ impl Worker {
         if matches!(pulled, Err(Fail::Reset)) {
             // Start at zero. The old rows stay on screen until the new ones are complete. Rows this
             // login was never confirmed for are not on screen, and stay as they are until then.
-            if self.confirmed().unwrap_or(false) {
-                if let Err(e) = self.store.reset() {
-                    return self.failed(sql(e));
+            match self.confirmed() {
+                Ok(true) => {
+                    if let Err(e) = self.store.reset() {
+                        return self.failed(sql(e));
+                    }
                 }
+                Ok(false) => {}
+                Err(e) => return self.failed(e),
             }
             pulled = self.pull().await;
         }

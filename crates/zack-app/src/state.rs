@@ -999,11 +999,11 @@ impl State {
         let Some((db, item, keys)) = self.undo.pop() else {
             return;
         };
-        if let Some(live) = &mut self.live {
-            if !keys.is_empty() {
-                live.undo(keys);
-                return self.say("Undo requested", ToastAct::None);
-            }
+        if let Some(live) = &mut self.live
+            && !keys.is_empty()
+        {
+            live.undo(keys);
+            return self.say("Undo requested", ToastAct::None);
         }
         self.db = db;
         self.item = item;
