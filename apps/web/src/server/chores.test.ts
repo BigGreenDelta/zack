@@ -505,3 +505,74 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   expect(suggestions.every((r) => r.authorId === first.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });
+
+it("waits for a busy pick even when its last poll was over two minutes ago", async () => {
+  const { db } = database;
+  const provider = new FakeAiProvider(testModels, async (p) =>
+    textReply(JSON.stringify(supported), p.model),
+  );
+  registerAiProvider(() => provider);
+  await pick(first, 0);
+  await next(first);
+  await callOp(ctx(owner), "doc.create", {
+    slug: "garden",
+    title: "Garden",
+    standMd: "Open Monday.",
+  });
+  await callOp(ctx(owner), "doc.remember", {
+    doc: "garden",
+    source: "Hours",
+    text: "Open Tuesday.",
+  });
+  await night();
+  const lease = await next(first);
+  expect((await next(first)).status).toBe(204);
+  await db.execute(
+    sql`update ours_chore_agent set seen_at=now()-interval '3 minutes'`,
+  );
+  await resumeSources({ db });
+  expect(provider.calls).toHaveLength(0);
+  expect((await answer(first, lease.data.id, supported)).data.state).toBe(
+    "done",
+  );
+  // The next pass can run before the listener polls again.
+  await resumeSources({ db });
+  expect(provider.calls).toHaveLength(0);
+  expect((await next(first)).status).toBe(200);
+});
+
+it("queues another transcript while the person's listener is working", async () => {
+  const { db } = database;
+  await next(other);
+  const ingest = (text: string) =>
+    callOp(ctx(person), "source.ingest", {
+      kind: "transcript",
+      title: text,
+      text,
+    });
+  await ingest("Buy paper.");
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  await db.execute(
+    sql`update ours_chore_agent set seen_at=now()-interval '3 minutes'`,
+  );
+  await ingest("Buy pencils.");
+  await expect
+    .poll(
+      async () =>
+        (await db.select().from(chore)).map((row) => row.state).sort(),
+      { timeout: 5000 },
+    )
+    .toEqual(["leased", "waiting"]);
+  const empty = { tasks: [], timeline: [] };
+  expect((await answer(other, lease.data.id, empty)).data.state).toBe("done");
+  const secondLease = await next(other);
+  expect(secondLease.data.prompt).toContain("Buy pencils.");
+  expect((await answer(other, secondLease.data.id, empty)).data.state).toBe(
+    "done",
+  );
+  await settle();
+  expect((await db.select().from(s.source)).map((row) => row.status)).toEqual([
+    "ready",
+    "ready",
+  ]);
+});

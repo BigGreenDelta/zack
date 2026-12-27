@@ -69,7 +69,7 @@ export async function nextChore(
     if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") > +now)
       continue;
     if (!row.request || row.attempts >= 3) continue;
-    if ((await choose(db, row, now)) !== actor.id) continue;
+    if ((await choose(db, row, now, { free: true })) !== actor.id) continue;
     if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
       await finishWiki(db, row, now, null);
       continue;
@@ -192,7 +192,11 @@ export async function answerChore(
       ),
     );
   if (!row || Date.parse(row.leaseEnd ?? "") <= +now) return null;
-  if (!(await choose(db, row, now, actor.id))) {
+  await db
+    .update(choreAgent)
+    .set({ seenAt: now.toISOString() })
+    .where(eq(choreAgent.agentId, actor.id));
+  if (!(await choose(db, row, now, { holder: actor.id }))) {
     await retry(db, row, now);
     return null;
   }
