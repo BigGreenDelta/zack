@@ -363,14 +363,20 @@ const request = defineOp({
           })
         )?.handle
       : undefined;
-    // A matching client label alone is a claim, not proof of continuity.
-    const known = replacement ?? existing?.connection;
+    // Anyone can start a device request with a public client ID.
+    const known =
+      replacement ?? (input.code ? undefined : existing?.connection);
     const { replacement: _replacement, ...publicInfo } = info;
     return {
       ...publicInfo,
       replacementAgent,
       signInName:
-        known && !known.revokedAt ? await knownName(ctx, known, info) : null,
+        known &&
+        !known.revokedAt &&
+        !known.hooks.lostAt &&
+        (!known.expiresAt || known.expiresAt > stamp(ctx))
+          ? await knownName(ctx, known, info)
+          : null,
       harness,
       suggestedName: harness,
       suggestedHandle: await ownedHandle(

@@ -1821,7 +1821,7 @@ it("keeps a sign-in name separate, human-only and reversible across access chang
   });
   const preview = async () =>
     (await callOp(person, "connection.request", { code })).signInName;
-  expect(await preview()).toBe("Night shift");
+  expect(await preview()).toBeNull();
   info.clientId = "renew";
   expect(await preview()).toBeNull();
   info.replacement = { connectionId: id };
@@ -1833,4 +1833,45 @@ it("keeps a sign-in name separate, human-only and reversible across access chang
   expect(await callOp(person, "connection.list", {})).toContainEqual(
     expect.objectContaining({ id: renewed, signInName: "Night shift" }),
   );
+});
+
+it("does not vouch for a device request made with a public client ID", async () => {
+  const clientId = "https://editor.example.test/client.json";
+  const info = { ...pending, clientId, clientName: "Editor" };
+  await database.db.insert(schema.oauthClient).values({
+    id: "editor",
+    clientId,
+    name: info.clientName,
+    redirectUris: ["https://editor.example.test/callback"],
+  });
+  const person = context(jonas, {
+    grants: {
+      ...grants,
+      deviceRequest: async () => info,
+      authorizationRequest: async () => info,
+    },
+  });
+  const { connection } = await callOp(person, "connection.decide", {
+    code: "EDIT-ABCD",
+    decision: "approve",
+  });
+  await issued();
+  const id = connection?.id ?? "";
+  await callOp(person, "connection.update", { id, signInName: "Upstairs" });
+  expect(
+    await callOp(person, "connection.request", { code: "EDIT-WXYZ" }),
+  ).toMatchObject({ signInName: null, clientName: "Editor" });
+  const browser = () =>
+    callOp(person, "connection.request", { authorization: "signed-query" });
+  expect((await browser()).signInName).toBe("Upstairs");
+  await database.db
+    .update(schema.agentConnection)
+    .set({ hooks: { lostAt: new Date().toISOString() } })
+    .where(eq(schema.agentConnection.id, id));
+  expect((await browser()).signInName).toBeNull();
+  await database.db
+    .update(schema.agentConnection)
+    .set({ hooks: {}, expiresAt: new Date(0).toISOString() })
+    .where(eq(schema.agentConnection.id, id));
+  expect((await browser()).signInName).toBeNull();
 });
