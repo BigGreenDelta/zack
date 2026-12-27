@@ -15,6 +15,8 @@ export type Subject =
       job: MemoryJob;
       day: string;
       notified?: boolean;
+      /** Tries of the failed check this one repeats. */
+      lost?: number;
       pages: { id: string; updatedAt: string }[];
     }
   | {

@@ -317,7 +317,7 @@ it("lets only the owner retry a failed check once from the current pages", async
   expect(lease.prompt).not.toContain("Installed in 2021.");
   expect(await post(a, `${lease.id}/answer`, valid)).toEqual({ state: "done" });
   expect(await told()).toMatchObject([
-    { failed: false, reason: null, tries: 1, retryId: null },
+    { failed: false, reason: null, tries: 4, retryId: null },
     { failed: true, tries: 3, retryId: null },
   ]);
 });

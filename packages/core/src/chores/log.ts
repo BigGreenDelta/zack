@@ -20,8 +20,11 @@ export type ChoreRecord = {
 };
 
 /** Tries of this chore so far, with those of earlier parts and retries. */
-export const triesOf = ({ attempts, subject }: Chore) =>
-  Math.max(attempts, 1) + ((subject.kind === "file" && subject.lost) || 0);
+export const triesOf = ({
+  attempts,
+  subject,
+}: Pick<Chore, "attempts" | "subject">) =>
+  Math.max(attempts, 1) + ((subject.kind !== "personal" && subject.lost) || 0);
 
 export async function logChore(
   db: Db,

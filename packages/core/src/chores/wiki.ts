@@ -62,7 +62,7 @@ export async function scheduleWiki(
   ctx: RunContext,
   work: Work,
   day: string,
-  retryOf?: string,
+  retryOf?: { id: string; lost: number },
 ) {
   return asServer(ctx.db, async () => {
     const { db } = ctx;
@@ -73,6 +73,7 @@ export async function scheduleWiki(
       pages: [work.doc, ...(work.duplicate ? [work.duplicate] : [])].map(
         ({ id, updatedAt }) => ({ id, updatedAt }),
       ),
+      ...(retryOf && { lost: retryOf.lost }),
     };
     const { job, request } = wikiRequest(work.job, work.input);
     const projects = await wikiProjects(db, subject, request.data);
@@ -90,7 +91,7 @@ export async function scheduleWiki(
     if (existing) return false;
     const [row] = await db
       .insert(chore)
-      .values({ job, subject, request, projects, retryOf })
+      .values({ job, subject, request, projects, retryOf: retryOf?.id })
       .returning();
     ctx.afterCommit.push((db) => runWiki(db, row.id));
     return true;
