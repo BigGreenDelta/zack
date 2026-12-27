@@ -118,6 +118,15 @@ it("keeps unresolved words in time descriptions and skips them to find a visible
     });
   }
   const other = await task("training", "Practice");
+  for (const [text, description] of [
+    ["2h TRAIN-1/TRAIN-2", "TRAIN-2"],
+    ["2h (TRAIN-1)", ""],
+  ]) {
+    expect(await callOp(ctx(), "time.phrase", { text })).toMatchObject({
+      description,
+      task: { num: lesson.num },
+    });
+  }
   expect(
     await callOp(ctx(), "time.phrase", { text: `2h z-${other.num} TRAIN-1` }),
   ).toMatchObject({
@@ -452,6 +461,14 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
   await check("max-2");
   await check(" MAX-2 ");
   await check("@max-2");
+  await expect(
+    sendRelayMessage(c, { channel: "MAX-99", body: "Private words" }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  await expect(
+    readAs(ctx(member), (db) =>
+      resolveRelayTarget({ ...ctx(member), db }, { channel: "MAX-2" }),
+    ),
+  ).rejects.toMatchObject({ code: "not_found" });
   for (const [channel, expected] of [
     ["release-12", "room:release-12"],
     ["room:max-2", "room:max-2"],

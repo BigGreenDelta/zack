@@ -225,6 +225,12 @@ export async function resolveRelayTarget(
       const row = await taskByNum(ctx, num);
       return { channel: `task:${row.num}`, recipient: null, taskId: row.id };
     }
+    if (raw === raw.toUpperCase())
+      throw new OpError(
+        "not_found",
+        "Task not found.",
+        "For a room, use room:<name>.",
+      );
   }
   const ref = parseChannel(bare ? `@${raw}` : raw);
   switch (ref.kind) {
