@@ -110,6 +110,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         Overlay::AddKey { col } => add_key(s, size, col),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
     })
 }
@@ -635,6 +636,55 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
+fn evidence(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let source = text_input(&s.source_ref, SECTION)
+        .key("proof-source")
+        .label("Source")
+        .placeholder("Source, e.g. Z-1 or wiki:notes", t.ink3)
+        .color(t.ink)
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.source_ref);
+    let note = text_input(&s.evidence, BODY)
+        .key("proof-note")
+        .label("Evidence")
+        .placeholder("What supports this change?", t.ink3)
+        .color(t.ink)
+        .wrap()
+        .on_edit(|s: &mut State| &mut s.evidence)
+        .on_submit(on(Act::SubmitEvidence));
+    let body = col()
+        .px(20.)
+        .pt(18.)
+        .pb(14.)
+        .gap(14.)
+        .child(source)
+        .child(note)
+        .child(para(
+            "This profile is an agent. Changes may need human review.",
+            BODY,
+            t.ink3,
+        ));
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
+        ))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Send",
+            "ret",
+            Act::SubmitEvidence,
+        ));
+    dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
+}
+
 fn question(s: &State, size: (f32, f32), issue: &str) -> El {
     let t = &s.t;
     let id = issue.to_string();

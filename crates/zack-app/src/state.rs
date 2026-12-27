@@ -79,6 +79,7 @@ pub enum Overlay {
     },
     Menu(Menu),
     Theme,
+    Evidence,
     NewIssue,
     NewProject,
     AddKey {
@@ -160,6 +161,7 @@ pub enum Act {
     Palette,
     PaletteRun(usize),
     MenuRun(usize),
+    SubmitEvidence,
     CloseOverlay,
     ThemePicker,
     Theme(Theme),
@@ -308,6 +310,9 @@ pub struct State {
     pub desc_edit: TextEdit,
     pub block_edit: TextEdit,
     pub question: TextEdit,
+    pub source_ref: TextEdit,
+    pub evidence: TextEdit,
+    awaiting_proof: Vec<(String, String, Value)>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
     pub key_name: TextEdit,
@@ -406,6 +411,9 @@ impl State {
             desc_edit: TextEdit::default(),
             block_edit: TextEdit::default(),
             question: TextEdit::default(),
+            source_ref: TextEdit::default(),
+            evidence: TextEdit::default(),
+            awaiting_proof: vec![],
             draft: draft(),
             refused_drafts: vec![],
             key_name: TextEdit::default(),
@@ -587,6 +595,24 @@ impl State {
             input["id"] = json!(r.id);
             input["expected"] = json!(r.rev);
             base = r.rev;
+        }
+        if (matches!(op, "issue.create" | "issue.update" | "page.save")
+            || (op == "issue.transition" && input["status"] == "done"))
+            && self.db.person(&self.db.me).is_some_and(|p| !p.human)
+        {
+            if self.awaiting_proof.is_empty() {
+                // A proposal cannot change the underlying object before review.
+                self.undo(true);
+                self.source_ref.clear();
+                self.evidence.clear();
+            }
+            if op == "issue.create" {
+                input["mode"] = json!(zack_proto::Mode::Draft);
+            }
+            self.awaiting_proof.push((op.into(), base, input));
+            self.ov = Some(Overlay::Evidence);
+            self.toast = None;
+            return;
         }
         let key = live.send(op, base, input);
         if !self.guard
@@ -1099,6 +1125,7 @@ impl State {
     fn field(&self) -> Option<&'static str> {
         match &self.ov {
             Some(Overlay::Palette { .. }) => Some("palette-input"),
+            Some(Overlay::Evidence) => Some("proof-source"),
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::AddKey { .. }) if self.bound => Some("key-name"),
@@ -1153,7 +1180,20 @@ impl State {
                         step.2.retain(|k| k != &write.key);
                         !step.2.is_empty()
                     });
-                    if write.op == "issue.create" {
+                    if write.input.get("evidence").is_some() && self.ov.is_none() {
+                        self.source_ref = TextEdit::new(
+                            write.input["evidence"]["source_ref"]
+                                .as_str()
+                                .unwrap_or_default(),
+                        );
+                        self.evidence = TextEdit::new(
+                            write.input["evidence"]["note"].as_str().unwrap_or_default(),
+                        );
+                        self.awaiting_proof
+                            .push((write.op, write.base_rev, write.input));
+                        self.ov = Some(Overlay::Evidence);
+                        self.say(text, ToastAct::None);
+                    } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
                         let mut d = draft();
                         d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
@@ -2034,10 +2074,34 @@ impl State {
                     self.ov = m.back.map(|b| *b);
                 }
             }
+            Act::SubmitEvidence => {
+                let proof = json!({"note": self.evidence.text.trim(), "source_ref": self.source_ref.text.trim()});
+                if self.evidence.text.trim().is_empty()
+                    || serde_json::from_value::<zack_proto::Proof>(proof.clone()).is_err()
+                {
+                    return self.say("Enter a source like Z-1 and a short note.", ToastAct::None);
+                }
+                if let Some(live) = &mut self.live {
+                    for (op, base, mut input) in self.awaiting_proof.drain(..) {
+                        input["evidence"] = proof.clone();
+                        live.send(&op, base, input);
+                    }
+                }
+                self.ov = None;
+                self.toast = None;
+            }
             Act::CloseOverlay => {
                 self.close_key_sheet();
                 self.question.clear();
                 self.ov = match self.ov.take() {
+                    Some(Overlay::Evidence) => {
+                        let create = self
+                            .awaiting_proof
+                            .iter()
+                            .any(|(op, _, _)| op == "issue.create");
+                        self.awaiting_proof.clear();
+                        create.then_some(Overlay::NewIssue)
+                    }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
                     _ => None,
                 };
@@ -2167,6 +2231,9 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+        }
+        if !self.awaiting_proof.is_empty() {
+            self.ov = Some(Overlay::Evidence);
         }
     }
 

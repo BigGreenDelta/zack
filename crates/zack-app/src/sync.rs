@@ -842,6 +842,13 @@ impl Worker {
                             "No undo available. Check the original change.".into(),
                         ));
                     }
+                    if matches!(p.op.as_str(), "issue.create" | "issue.update" | "page.save")
+                        && (v["data"]["type"] == "proposal" || v["data"].get("recipient").is_some())
+                    {
+                        self.tell(News::Say("Sent for review".into()));
+                    } else if p.input.get("evidence").is_some() {
+                        self.tell(News::Say("Saved".into()));
+                    }
                     if p.op == "event.undo" {
                         self.tell(News::Say("Undone".into()));
                     }
@@ -1440,6 +1447,10 @@ pub fn view_input(name: &str, f: &Filter, board: bool, db: &Db) -> Value {
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
 pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
     for p in pending {
+        // Until acknowledged, this could be a suggestion awaiting review.
+        if p.input.get("evidence").is_some() {
+            continue;
+        }
         let id = p.input["id"].as_str().unwrap_or_default();
         let at = rows.iter().position(|r| r.id == id);
         let set = |rows: &mut Vec<Row>, k: &str, v: Value| {

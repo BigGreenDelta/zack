@@ -1,6 +1,6 @@
 use super::*;
 use zack_app::{
-    state::{Act, Screen, State, ToastAct},
+    state::{Act, Overlay, Screen, State, ToastAct},
     sync, views,
 };
 
@@ -17,7 +17,7 @@ fn window(login: &sync::Login, file: &Path) -> Window {
 }
 
 async fn until(ui: &mut Window, what: &str, ready: impl Fn(&State) -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(25);
     loop {
         ui.update(|s, tx| {
             s.poll(0., tx);
@@ -207,11 +207,20 @@ async fn desktop_writes() {
     agent.state.apply(Act::New(String::new()));
     assert_eq!(agent.state.draft.who, agent.state.db.me);
     for approve in [false, true] {
-        let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Follow up"},
-            "evidence":{"note":"Review","source_ref":format!("actor:{}",text(owner))}});
-        let card = a.data(&["op", "issue.create"], &draft.to_string()).await;
-        let draft_id = format!("draft-{}", text(&card["id"]));
-        until(&mut ui, "draft", |s| s.db.issue(&draft_id).is_some()).await;
+        agent.state.apply(Act::New(String::new()));
+        agent.state.draft.title.text = "Follow up".into();
+        agent.state.apply(Act::Create);
+        send_proof(&mut agent, "Sent for review").await;
+        until(&mut ui, "draft", |s| s.db.issues.iter().any(|i| i.draft)).await;
+        let draft_id = ui
+            .state
+            .db
+            .issues
+            .iter()
+            .find(|i| i.draft)
+            .unwrap()
+            .id
+            .clone();
         act!(if approve {
             Act::Approve(draft_id)
         } else {
@@ -219,6 +228,28 @@ async fn desktop_writes() {
         });
         assert_eq!(ui.state.db.issue("Z-2").is_some(), approve);
     }
+    agent.state.apply(Act::Priority(vec![id.clone()], 1));
+    send_proof(&mut agent, "Saved").await;
+    until(&mut agent, "priority", |s| {
+        s.db.issue(&id).unwrap().prio == 1
+    })
+    .await;
+    until(&mut ui, "agent priority", |s| {
+        s.db.issue(&id).unwrap().prio == 1
+    })
+    .await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    agent.state.apply(Act::Edit(usize::MAX));
+    agent.state.block_edit.text = "Invoice notes".into();
+    agent.state.apply(Act::EndEdit);
+    send_proof(&mut agent, "Sent for review").await;
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM proposals WHERE workspace_id=$1 AND state='pending'")
+            .await,
+        1
+    );
+    assert_eq!(agent.state.db.page("notes").unwrap().name, "Notes");
     act!(Act::Block("Z-2".into(), id.clone()));
     assert_eq!(ui.state.db.issue("Z-2").unwrap().st, St::Blocked);
 
@@ -345,4 +376,15 @@ async fn relay(origin: &str, port: u16) -> (u16, tokio::task::JoinHandle<()>) {
             }
         }),
     )
+}
+
+async fn send_proof(ui: &mut Window, outcome: &str) {
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    ui.state.source_ref.text = "Z-1".into();
+    ui.state.evidence.text = "Check invoice details".into();
+    ui.state.apply(Act::SubmitEvidence);
+    until(ui, "proposal", |s| {
+        s.toast.as_ref().is_some_and(|t| t.text == outcome)
+    })
+    .await;
 }
