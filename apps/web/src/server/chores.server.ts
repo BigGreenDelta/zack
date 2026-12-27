@@ -67,6 +67,11 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
       )
         return Response.json(idle, { headers });
       let signal = request.signal;
+      // A 204 would make two listeners immediately displace each other again.
+      const superseded = () =>
+        poll?.wait
+          ? Response.json({ idle: true, again: poll.wait }, { headers })
+          : empty(204);
       if (poll) {
         const id = identity.actor.id;
         const current = new AbortController();
@@ -106,16 +111,17 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
         });
       for (;;) {
         const candidate = poll ? await findChore(db, identity.actor) : null;
-        if (poll && signal.aborted) return empty(204);
+        if (poll && signal.aborted) return superseded();
         const result = route || candidate ? await claim(candidate) : null;
         if (result) return Response.json(result, { headers });
         if (route) return empty(409);
         const remaining = end - Date.now();
-        if (remaining <= 0 || signal.aborted) return empty(204);
+        if (signal.aborted) return superseded();
+        if (remaining <= 0) return empty(204);
         await sleep(Math.min(1000, remaining), undefined, { signal }).catch(
           () => undefined,
         );
-        if (signal.aborted) return empty(204);
+        if (signal.aborted) return superseded();
       }
     } catch (error) {
       if (error instanceof SyntaxError || error instanceof z.ZodError)

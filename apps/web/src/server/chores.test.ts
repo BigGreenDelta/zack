@@ -825,5 +825,5 @@ it("ends the earlier long poll when the same agent polls again", async () => {
     .poll(async () => (await database.db.select().from(choreAgent)).length)
     .toBe(1);
   expect((await next(first)).status).toBe(204);
-  expect((await earlier).status).toBe(204);
+  expect((await earlier).data).toEqual({ idle: true, again: 10 });
 }, 5000);
