@@ -217,8 +217,8 @@ A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-re
 | `Zack-linux-x64.AppImage` | The app in one file |
 | `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |
 | `zack-<target>` | The bare command that `/install.sh` downloads |
-| `zack-v2-<version>-<target>.tar.gz` or `.zip` | The older archives with the bare binaries |
-| `SHA256SUMS`, `SHA256SUMS.sig` | Checksums, and their Ed25519 signature when the key is set |
+| `SHA256SUMS` | Checksums of all of them |
+| `SHA256SUMS.sig`, `SHA256SUMS.sshsig` | Their Ed25519 signature when the key is set, raw and in OpenSSH's format, which a stock Mac can check |
 
 The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both.
 
@@ -231,6 +231,7 @@ Settings › Secrets and variables › Actions. Each one is optional. What is mi
 | `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` |
 | `ZACK_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json` |
 | `ZACK_UPDATE_PUBLIC_KEY` | **variable** | Its public half, base64. Built into the app. Without it the app never looks for updates |
+| `ZACK_DEFAULT_ORIGIN` | **variable** | Address of the server a fresh app offers |
 | `APPLE_CERTIFICATE_P12` | secret | "Developer ID Application" certificate with its private key, exported as `.p12`, then base64 |
 | `APPLE_CERTIFICATE_PASSWORD` | secret | The password of that `.p12` |
 | `APPLE_SIGN_IDENTITY` | secret | `Developer ID Application: <name> (<team id>)` |
