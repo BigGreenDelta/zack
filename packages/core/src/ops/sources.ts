@@ -76,6 +76,7 @@ import {
 } from "./tasks.ts";
 import {
   processVoice,
+  speakerLanguage,
   transcriberFor,
   transcriptionUnavailable,
 } from "./voice.ts";
@@ -1188,10 +1189,14 @@ const transcribe = defineOp({
       .select({ data })
       .from(s.file)
       .where(eq(s.file.id, fileId));
+    const speaker = await speakerLanguage(ctx, ctx.actor.id);
     let text: string;
     try {
       text = (
-        await provider.transcribe({ ...audio, ...found(bytes, "File") })
+        await provider.transcribe(
+          { ...audio, ...found(bytes, "File") },
+          speaker,
+        )
       ).trim();
     } catch {
       throw new OpError("internal", "Transcription failed. Try again.");

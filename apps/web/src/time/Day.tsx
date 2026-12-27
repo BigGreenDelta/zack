@@ -1,3 +1,4 @@
+import { rangeDash } from "@zack/i18n";
 import { useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
@@ -116,7 +117,8 @@ export function EntryLine({
                 </button>
               )}
               <span className="font-mono text-[12px]">
-                {clockTime(displayStart, zone)}–
+                {clockTime(displayStart, zone)}
+                {rangeDash(language)}
                 {displayEnd ? clockTime(displayEnd, zone) : t("webTime.laeuft")}
               </span>
               {entry.billable && (

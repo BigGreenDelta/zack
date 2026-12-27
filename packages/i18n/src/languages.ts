@@ -1,5 +1,8 @@
 /** The languages Zack speaks. English is the default and the fallback. */
-export const languages = ["en", "de"] as const;
+export const languages = ["en", "de", "ru"] as const;
+/** The two that every message has; the desktop app knows only these. */
+export const catalogueLanguages = ["en", "de"] as const;
+export type CatalogueLanguage = (typeof catalogueLanguages)[number];
 export type Language = (typeof languages)[number];
 export const defaultLanguage: Language = "en";
 
@@ -14,6 +17,7 @@ export function isLanguage(value: unknown): value is Language {
 export const languageNames: Record<Language, string> = {
   en: "English",
   de: "Deutsch",
+  ru: "Русский",
 };
 
 /**

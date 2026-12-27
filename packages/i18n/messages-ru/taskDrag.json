@@ -1,0 +1,14 @@
+{
+  "taskDrag.approveFirst": "Сначала одобри предложение",
+  "taskDrag.assignTo": "Назначить: {name}",
+  "taskDrag.bigNeedsPerson": "Крупные свободные задачи берут только люди",
+  "taskDrag.confirmTo": "Подтвердить и переместить: {name}",
+  "taskDrag.hardNeedsPerson": "Сложной задаче нужен человек",
+  "taskDrag.heldBy": "Исполнитель - @{handle}: сначала назначь задачу себе",
+  "taskDrag.moveTo": "Переместить: {name}",
+  "taskDrag.movedToProject": "Перемещено: {name}",
+  "taskDrag.planToday": "Запланировать на сегодня",
+  "taskDrag.reopenFirst": "Готово: сначала открой снова",
+  "taskDrag.reopenTo": "Открыть снова и переместить: {name}",
+  "taskDrag.reviewFirst": "Ждёт одобрения: сначала одобри или верни"
+}

@@ -1,4 +1,4 @@
-import { formatDate, type Language, t } from "@zack/i18n";
+import { formatDate, type Language, rangeDash, t } from "@zack/i18n";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as s from "../db/schema.ts";
@@ -148,7 +148,7 @@ async function invoiceSet(ctx: RunContext, config: Settings, scope: Scope) {
 }
 
 const range = (from: string, to: string, language: Language) =>
-  `${shortDate(from, language)} – ${shortDate(to, language)}`;
+  `${shortDate(from, language)} ${rangeDash(language)} ${shortDate(to, language)}`;
 
 /**
  * The invoice task's title, written by the server for whoever hands off. It

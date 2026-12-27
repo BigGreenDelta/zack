@@ -34,9 +34,9 @@ const set = defineOp({
   positional: ["language"],
   input: z.strictObject({
     language: z
-      .enum(["en", "de", "auto"])
+      .enum([...languages, "auto"])
       .nullable()
-      .describe("en, de or auto (workspace only)."),
+      .describe("en, de, ru or auto (workspace only)."),
     workspace: z
       .boolean()
       .optional()

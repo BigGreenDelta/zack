@@ -35,11 +35,15 @@ export function meetingReason(
     aliases.some((key) => languages.some((lang) => t(lang, key) === reason)),
   );
   if (match) return t(language, match[0]);
-  const googleStatus =
-    /^(?:Google antwortet mit Fehler|Google responded with error) (\d+)\./.exec(
-      reason,
-    )?.[1];
-  if (googleStatus)
+  const googleStatus = /\d+/.exec(reason)?.[0];
+  if (
+    googleStatus &&
+    languages.some(
+      (lang) =>
+        t(lang, "serverErrors.googleStatus", { status: googleStatus }) ===
+        reason,
+    )
+  )
     return t(language, "webMeetings.googleError", { status: googleStatus });
   if (language === "de") return reason;
   return t(language, fallback);

@@ -155,11 +155,9 @@ export function TeamTime({
                         )
                         .join(", ")}
                     >
-                      {person.daysWithoutTime.length}{" "}
-                      {person.daysWithoutTime.length === 1
-                        ? t("webTime.tag")
-                        : t("webTime.tage")}{" "}
-                      {t("webTime.ohneZeit")}
+                      {t("desktopTime.teamDaysEmpty", {
+                        count: person.daysWithoutTime.length,
+                      })}
                     </span>
                     {person.lastActivity && (
                       <span>

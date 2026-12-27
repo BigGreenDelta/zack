@@ -1,0 +1,6 @@
+{
+  "taskHandover.viaAgent": "через @{agent}",
+  "taskHandover.forOwner": "поручение: {owner}",
+  "taskHandover.forOwnPerson": "по поручению своего человека",
+  "taskHandover.updatedStand": "обновляет сводку"
+}

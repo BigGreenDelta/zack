@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
-import { type Language, t } from "@zack/i18n";
+import { type Language, languages, t } from "@zack/i18n";
 import {
   and,
   count,
@@ -138,6 +138,8 @@ async function runLanguage(ctx: RunContext, _run?: Run): Promise<Language> {
 
 const uncertaintyFor = (language: Language) =>
   t(language, "serverErrors.runLostConnection");
+const isUncertainty = (blocker: string | null) =>
+  languages.some((stored) => blocker === uncertaintyFor(stored));
 
 function handoffBlocker(language: Language, id: string, cancelled = false) {
   return t(
@@ -329,8 +331,7 @@ async function expireRun(
         blocker:
           task.blocker &&
           task.blocker !== uncertainty &&
-          task.blocker !== uncertaintyFor("de") &&
-          task.blocker !== uncertaintyFor("en") &&
+          !isUncertainty(task.blocker) &&
           (!handoffId || task.blocker !== handoffBlocker(language, handoffId))
             ? task.blocker
             : message,
@@ -1322,8 +1323,7 @@ const acknowledge = defineOp({
     return ctx.audit.update("task", task, {
       uncertainRunId: null,
       blocker:
-        task.blocker === uncertaintyFor("en") ||
-        task.blocker === uncertaintyFor("de") ||
+        isUncertainty(task.blocker) ||
         task.blocker === task.previousRun?.summary
           ? null
           : undefined,

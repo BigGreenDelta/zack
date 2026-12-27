@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { relative } from "node:path";
+import { reportMissing } from "./russian.ts";
 import {
   check,
   convertFiles,
@@ -24,6 +25,10 @@ const usage = `bun run i18n <command>
                                     and print, for each literal, the function to call; Rust is
                                     never rewritten. Without --write: a dry run.
   rename <old.key> <new.key>        Rename a key in the catalogue and in every file that uses it.
+  missing ru [<file>] [--since <git ref>]
+                                    What has no Russian yet: a count per file, or one file's texts
+                                    in English and German. --since: Russian texts whose English or
+                                    German changed after that commit.
   report [--json]                   Count the remaining literals per area (web and desktop).
 `;
 
@@ -87,6 +92,8 @@ if (command === "generate") {
   const [from, to] = positional;
   if (!from || !to) throw new Error(usage);
   console.log(`${renameKey(from, to)} file(s) updated.`);
+} else if (command === "missing") {
+  reportMissing(rest);
 } else if (command === "report") {
   const convertedPaths = new Set(
     Object.values(loadConverted().areas).flatMap((a) => [

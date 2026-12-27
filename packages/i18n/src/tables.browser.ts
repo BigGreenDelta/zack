@@ -1,4 +1,5 @@
 import * as both from "./generated/both.ts";
+import { ru as bothRu } from "./generated/both-ru.ts";
 import type { Language } from "./languages.ts";
 import { helpers } from "./runtime.ts";
 import type { Table } from "./tables.ts";
@@ -11,11 +12,13 @@ import type { Table } from "./tables.ts";
 export const tables = {
   en: both.en(helpers("en")),
   de: both.de(helpers("de")),
+  ru: bothRu(helpers("ru")),
 } as Record<Language, Table>;
 
 const sources = {
   en: () => import("./generated/en.ts").then((m) => m.en),
   de: () => import("./generated/de.ts").then((m) => m.de),
+  ru: () => import("./generated/ru.ts").then((m) => m.ru),
 };
 const loading: Partial<Record<Language, Promise<void>>> = {};
 
