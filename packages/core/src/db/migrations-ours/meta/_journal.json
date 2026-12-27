@@ -120,6 +120,13 @@
       "when": 1798335499822,
       "tag": "0016_line_files",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798336925056,
+      "tag": "0017_chore_scope",
+      "breakpoints": true
     }
   ]
 }

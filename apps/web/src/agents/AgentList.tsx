@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { agentFormHandle, agentFront } from "@zack/core/agent-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
@@ -13,7 +14,6 @@ import { AgentProjects } from "../groups/AgentProjects";
 import { useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { errorText, op, opKey, opQuery } from "../lib/api";
-import { slugify } from "../projects/data";
 import { handlePattern, handleRule } from "../settings/Settings";
 import { useActors, useMe } from "../shell/data";
 import type { Actor } from "../tasks/model";
@@ -147,10 +147,14 @@ export function AgentList({ requested }: { requested: boolean }) {
                 label={t("webAgents.moreFor", { handle: agent.handle })}
                 trigger={<Button variant="ghost" square icon={<IconMore />} />}
                 items={[
-                  {
-                    label: t("webAgents.rename"),
-                    onSelect: () => setEditing(agent),
-                  },
+                  ...(agent.ownerId
+                    ? [
+                        {
+                          label: t("webAgents.rename"),
+                          onSelect: () => setEditing(agent),
+                        },
+                      ]
+                    : []),
                   {
                     label: t("webAgents.agentHistory"),
                     onSelect: () =>
@@ -232,10 +236,8 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
   const actors = useActors();
   const client = useQueryClient();
   const [name, setName] = useState(agent?.name ?? "");
-  /** Typed by the user; until then the handle follows the name. */
-  const [typedHandle, setTypedHandle] = useState<string | null>(
-    agent?.handle ?? null,
-  );
+  // Undefined preserves a custom handle on open. Clearing it resumes tracking.
+  const [typedHandle, setTypedHandle] = useState<string>();
   const all = useQuery(opQuery("actor.list", { disabled: true }));
   const taken = new Set(
     (all.data ?? actors.list)
@@ -243,12 +245,21 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
       .map((a) => a.handle),
   );
   const ownerId = agent ? agent.ownerId : me.id;
+  const person =
+    ownerId === me.id
+      ? me.handle
+      : (all.data ?? actors.list).find((a) => a.id === ownerId)?.handle;
+  const generatedTaken = new Set(taken);
   for (const alias of actors.aliases ?? []) {
+    if (alias.agentId !== agent?.id) generatedTaken.add(alias.handle);
     if (alias.agentId !== agent?.id && (!ownerId || alias.ownerId !== ownerId))
       taken.add(alias.handle);
   }
-  const handle =
-    typedHandle ?? slugify(name.trim() || `claude-${me.handle}`, taken);
+  const suffix = person ? `-${person}` : "";
+  const handle = person
+    ? agentFormHandle(agent, name, typedHandle, person, generatedTaken)
+    : "";
+  const front = handle && person ? agentFront(handle, person) : "";
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const valid = handlePattern.test(handle);
@@ -322,24 +333,27 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
           >
             {t("webAgents.handle")}
           </label>
-          <Input
-            id={handleId}
-            value={handle}
-            maxLength={fieldLimits.slug}
-            aria-invalid={!valid || unavailable}
-            aria-describedby={hintId}
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            onChange={(event) => {
-              setError(null);
-              setTypedHandle(
-                event.target.value.toLowerCase().replace(/\s/g, "-"),
-              );
-            }}
-            onKeyDown={cancelOnEscape}
-            className="font-mono text-[14px]"
-          />
+          <div className="flex min-w-0 items-center gap-1 font-mono text-[14px]">
+            <Input
+              id={handleId}
+              value={front}
+              maxLength={Math.max(0, fieldLimits.slug - suffix.length)}
+              aria-invalid={!valid || unavailable}
+              aria-describedby={hintId}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setError(null);
+                setTypedHandle(
+                  event.target.value.toLowerCase().replace(/\s/g, "-"),
+                );
+              }}
+              onKeyDown={cancelOnEscape}
+              className="min-w-0 flex-1 font-mono text-[14px]"
+            />
+            <span className="max-w-[55%] break-all text-text-2">{suffix}</span>
+          </div>
         </div>
       </div>
       <p
@@ -350,7 +364,11 @@ function AgentForm({ agent, onDone }: { agent?: Actor; onDone: () => void }) {
           !valid || unavailable ? "text-glut-ink" : "text-text-2",
         )}
       >
-        {unavailable ? t("webAgents.handleTaken") : t(handleRule)}
+        {!handle && person
+          ? t("serverErrors.longOwner")
+          : unavailable
+            ? t("webAgents.handleTaken")
+            : t(handleRule)}
       </p>
       <FieldMessage>{error}</FieldMessage>
       <div className="flex justify-end gap-2">

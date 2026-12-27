@@ -14,6 +14,7 @@ import {
   withLimits,
 } from "../acl/tokens.ts";
 import { actorHandle, handleTaken } from "../agent-handles.ts";
+import { agentFront, handleBase } from "../agent-name.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
@@ -24,6 +25,7 @@ import { tokenLimit } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
 import { resolvedActorLanguage, workspaceLanguage } from "../language.ts";
+import { moveAgents, ownedHandle } from "../owned-handles.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { capacity, cents } from "../time/master.ts";
@@ -121,20 +123,7 @@ export async function actorForUser(db: Db, userId: string) {
   return actor;
 }
 
-export function handleBase(value: string) {
-  return value
-    .toLowerCase()
-    .normalize("NFC")
-    .replaceAll("ä", "ae")
-    .replaceAll("ö", "oe")
-    .replaceAll("ü", "ue")
-    .replaceAll("ß", "ss")
-    .normalize("NFD")
-    .replace(/\p{Mark}/gu, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 68);
-}
+export { handleBase };
 
 export async function availableHandle(
   value: string,
@@ -527,12 +516,32 @@ const update = defineOp({
     if (disabled && actor.role === "owner")
       conflict("The workspace owner cannot be disabled.");
     if (disabled !== undefined && actor.kind === "human") owner(ctx);
+    if (
+      actor.kind === "agent" &&
+      actor.ownerId &&
+      (newHandle || (values.name && values.name !== actor.name))
+    ) {
+      const person = found(
+        await ctx.db.query.actor.findFirst({
+          where: eq(s.actor.id, actor.ownerId),
+        }),
+        "Owner",
+      );
+      newHandle = await ownedHandle(
+        ctx,
+        agentFront(newHandle ?? actor.handle, person.handle),
+        person,
+        actor,
+      );
+    }
     const updated = await ctx.audit.update("actor", actor, {
       ...values,
       handle: newHandle,
       disabledAt:
         disabled === undefined ? undefined : disabled ? stamp(ctx) : null,
     });
+    if (actor.kind === "human" && updated.handle !== actor.handle)
+      await moveAgents(ctx, actor, updated);
     if (disabled) {
       if (actor.kind === "agent")
         await rerouteUnavailableHandoffs(ctx, actor.id);
@@ -562,6 +571,13 @@ const agent = defineOp({
     return publicActor(
       await ctx.audit.insert("actor", {
         ...values,
+        handle: ctx.externalAgentCreation
+          ? await ownedHandle(
+              ctx,
+              agentFront(values.handle, person.handle),
+              person,
+            )
+          : values.handle,
         name: values.name ?? values.handle,
         ownerId: person.id,
         kind: "agent",

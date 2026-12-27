@@ -8,7 +8,12 @@ export type Choice = OpInput<"ai.chore_picks">["picks"][number];
 export type Ask = OpInput<"ai.chore_request">;
 
 export const choresQuery = opQuery("ai.chores", {});
-export const liveChores = { ...choresQuery, refetchInterval: 30_000 };
+// Inbox events are private to the recipient. Refresh the owner's list while waiting.
+export const liveChores = {
+  ...choresQuery,
+  refetchInterval: ({ state }: { state: { data?: Dashboard } }) =>
+    state.data?.requests.some((r) => r.state === "requested") ? 2_000 : 30_000,
+};
 
 export function groupPicks<T extends Choice>(picks: T[]) {
   return Array.from(
