@@ -55,6 +55,7 @@ async function start(
     folder?: string;
     take?: boolean;
     minutes?: number;
+    parallel?: number;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -77,6 +78,7 @@ async function start(
       },
     },
     minutes: options.minutes ?? 15,
+    parallel: options.parallel,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -1358,21 +1360,25 @@ it("keeps pieces and old messages in their own threads", async () => {
   door.confirmOnly = fifth;
   await start({ folder });
   await until(() => door.answers.length >= 5);
-  expect(door.answers.map((part) => part.replyTo)).toEqual([
+  const parents = door.answers.map((part) => part.replyTo);
+  expect(parents.filter((id) => id === first || id === third)).toEqual([
     first,
-    second,
     third,
+  ]);
+  expect(parents.filter((id) => id === second || id === fourth)).toEqual([
+    second,
     fourth,
-    fifth,
   ]);
-  expect(runs[0].prompt).toContain("Old first");
-  expect(runs[0].prompt).not.toContain("Old second");
-  expect(runs[1].prompt).toMatch(/Old second[\s\S]*More second/);
-  expect(runs.slice(2).map((input) => input.prompt)).toEqual([
-    `${long}\nEnd`,
-    "Separate",
-    "Outside",
-  ]);
+  expect(parents).toContain(fifth);
+  const prompts = new Map(
+    runs.map((run) => [run.env.ZACK_LINE_MESSAGE, run.prompt]),
+  );
+  expect(prompts.get(first)).toContain("Old first");
+  expect(prompts.get(first)).not.toContain("Old second");
+  expect(prompts.get(second)).toMatch(/Old second[\s\S]*More second/);
+  expect(prompts.get(third)).toEqual(`${long}\nEnd`);
+  expect(prompts.get(fourth)).toBe("Separate");
+  expect(prompts.get(fifth)).toBe("Outside");
 });
 
 it.each([true, false])(
@@ -1549,7 +1555,7 @@ it("restarts the state sequence with an empty snapshot if work ended offline", a
     seq: 1,
     instance: line.store.data.instance,
     program: "claude",
-    caps: [],
+    caps: ["threads"],
     runs: [],
   });
   expect(states()[1]).toMatchObject({
@@ -1643,4 +1649,163 @@ it("ends on a final sign-in refusal from the event route", async () => {
   door.event("unknown");
   expect((await ended)?.message).toContain("no longer accepts");
   expect(states().length).toBe(2);
+});
+
+it("fills free places in arrival order and announces each wait once across restart", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  reply = (input) =>
+    input.prompt.endsWith("Second")
+      ? Promise.race([forever(input), release.promise])
+      : forever(input);
+  const first = telegram("First", { thread: "1" });
+  const second = telegram("Second", { thread: "2" });
+  const third = telegram("Third", { thread: "3" });
+  const fourth = telegram("Fourth", { thread: "4" });
+  telegram("Follow up", { thread: "3" });
+  const line = await start({ folder, parallel: 2 });
+  await until(() => runs.length === 2 && door.answers.length === 2);
+  expect((await turns()).length).toBe(2);
+  const refs = () => door.answers.map((part) => part.ref);
+  expect(refs().sort()).toEqual([`${third}.waiting`, `${fourth}.waiting`]);
+  await line.stop();
+  await start({ folder, parallel: 2 });
+  await until(() => runs.length === 4);
+  const ids = () => runs.map((input) => input.env.ZACK_LINE_MESSAGE);
+  expect(ids().slice(2).sort()).toEqual([first, second]);
+  release.resolve("Done");
+  await until(() => runs.length === 5);
+  expect(ids()[4]).toBe(third);
+  door.event(first);
+  await until(() => runs.length === 6);
+  expect(ids()[5]).toBe(fourth);
+  expect(refs().filter((ref) => ref.endsWith(".waiting"))).toHaveLength(2);
+});
+
+it("limits typed /stop and a waiting /new to their own thread", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  const main = telegram("Main");
+  const topic = telegram("Topic", { thread: "1" });
+  const follow = telegram("Follow up");
+  telegram("Drop", { thread: "1" });
+  telegram("/new", { thread: "1" });
+  reply = async (input) => {
+    const id = input.env.ZACK_LINE_MESSAGE;
+    await input.onSession(input.session.id);
+    if (id === main) return Promise.race([release.promise, forever(input)]);
+    if (id === topic) return forever(input);
+    return "Ready";
+  };
+  await start({ folder });
+  await until(() => runs.length === 2);
+  const stop = telegram("/stop", { thread: "1" });
+  const next = telegram("Next", { thread: "1" });
+  await until(() => door.answers.length === 3);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: stop,
+    text: expect.stringContaining("what was waiting"),
+  });
+  const run = (id: string) => runs.find((r) => r.env.ZACK_LINE_MESSAGE === id);
+  expect(run(main)?.signal.aborted).toBe(false);
+  expect(run(topic)?.signal.aborted).toBe(true);
+  expect(run(next)?.session.id).not.toBe(run(topic)?.session.id);
+  expect(run(next)?.session.id).not.toBe(run(main)?.session.id);
+  release.resolve("Done");
+  await until(() => door.answers.length === 5);
+  expect(run(follow)?.session).toEqual({
+    id: run(main)?.session.id,
+    started: true,
+  });
+  expect(runs).toHaveLength(4);
+});
+
+it("offers resume only to the thread that timed out", async () => {
+  door.events = true;
+  door.files = "off";
+  const slow = telegram("Slow", { thread: "1" });
+  const quick = telegram("Quick", { thread: "2" });
+  reply = (input) =>
+    input.env.ZACK_LINE_MESSAGE === slow ? forever(input) : "Ready";
+  await start({ folder, minutes: 0.02 });
+  await until(() => door.answers.length === 2);
+  expect(door.answers.find((a) => a.replyTo === slow)).toHaveProperty(
+    "resume",
+    true,
+  );
+  expect(door.answers.find((a) => a.replyTo === quick)).toMatchObject({
+    text: "Ready",
+  });
+  expect(door.answers.find((a) => a.replyTo === quick)).not.toHaveProperty(
+    "resume",
+  );
+});
+
+it("keeps order behind an upload while another thread sends its whole answer", async () => {
+  door.events = true;
+  door.files = "on";
+  door.broken.push({ path: "files/answer", how: "hang" });
+  const file = telegram("Attach", { thread: "1" });
+  const after = telegram("After", { thread: "1" });
+  const long = "y".repeat(5_000);
+  reply = (input) => {
+    switch (input.env.ZACK_LINE_MESSAGE) {
+      case file:
+        return attach(input);
+      case after:
+        return "After";
+      default:
+        return long;
+    }
+  };
+  await start({ folder, timings: { uploadLimit: 3_000 } });
+  await until(() => calls("files/answer").length === 1);
+  const other = telegram("Other", { thread: "2" });
+  await until(() => door.answers.length >= 2);
+  expect(door.aborted).toBe(0);
+  expect(texts().join("")).toBe(long);
+  await until(() => door.answers.length === 4);
+  expect(door.answers.map((a) => a.ref)).toEqual([
+    `${other}.1`,
+    `${other}.2`,
+    `${file}.1`,
+    `${after}.1`,
+  ]);
+  expect(texts()[2]).toContain("unavailable");
+  expect(await spool()).toEqual([]);
+});
+
+it("gives each simultaneous upload its own ten attempts", async () => {
+  door.files = "on";
+  door.events = true;
+  for (let i = 0; i < 21; i++)
+    door.broken.push({ path: "files/answer", how: "before" });
+  const ids = [
+    telegram("Attach", { thread: "1" }),
+    telegram("Attach", { thread: "2" }),
+  ];
+  reply = async (input) => {
+    const path = `${input.env.ZACK_LINE_MESSAGE}.pdf`;
+    await writeFile(join(folder, path), fileContents);
+    await writeFile(
+      join(folder, input.files?.manifest ?? ""),
+      JSON.stringify({ path }),
+    );
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  for (const id of ids) {
+    expect(
+      calls("files/answer").filter(
+        (call) => (call.body as { replyTo: string }).replyTo === id,
+      ),
+    ).toHaveLength(10);
+    expect(door.answers.find((a) => a.replyTo === id)?.text).toContain(
+      "unavailable",
+    );
+  }
+  expect(await spool()).toEqual([]);
 });

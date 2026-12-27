@@ -30,6 +30,7 @@ export async function startDoor() {
     requestedFiles: false,
     events: false,
     requestedEvents: false,
+    requestedThreads: false,
     linkId: "00000000-0000-4000-8000-000000000100" as string | null,
     personId: "00000000-0000-4000-8000-000000000101",
     agentId: "00000000-0000-4000-8000-000000000102",
@@ -193,6 +194,7 @@ export async function startDoor() {
       if (door.silent) return response.write(": nothing\n\n");
       door.requestedFiles = url.searchParams.get("files") === "1";
       door.requestedEvents = url.searchParams.get("events") === "1";
+      door.requestedThreads = url.searchParams.get("threads") === "1";
       door.rename("desk");
       for (const message of messages.slice(place + 1))
         send(response, "message", message);

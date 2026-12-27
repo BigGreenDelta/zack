@@ -345,6 +345,10 @@ it("checks its flags", async () => {
   await expect(run("--exec", "cat", "--minutes", "0")).rejects.toThrow(
     "--minutes",
   );
+  for (const value of ["0", "1.5", "9"])
+    await expect(run("--agent=claude", `--parallel=${value}`)).rejects.toThrow(
+      "--parallel",
+    );
   await expect(run("--what")).rejects.toThrow("Unknown flag");
   expect(parseLineArgs(["install", "--exec=a b=c"])).toMatchObject({
     words: ["install"],

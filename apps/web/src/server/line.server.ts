@@ -666,6 +666,7 @@ async function agentStream(
           place,
           {
             events,
+            threads: events && query.get("threads") === "1",
             files,
             enabled,
             linkId,

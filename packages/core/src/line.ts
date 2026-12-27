@@ -296,6 +296,7 @@ export const listAgents = async (
 export type Place = { at: string; id: string };
 export type LineProjection = {
   events?: boolean;
+  threads?: boolean;
   files: boolean;
   enabled: boolean;
   linkId?: string | null;
@@ -721,6 +722,9 @@ export async function forMember(
           ...extra,
           ...(options?.events && {
             thread: telegramThread(parent),
+            ...(parent &&
+              row.metadata.via === fromListener &&
+              row.metadata.ref === `${parent.id}.waiting` && { waiting: true }),
             ...(row.metadata.via === fromListener &&
               row.metadata.format === "md" && { format: "md" }),
             ...(row.metadata.via === fromListener &&
@@ -776,6 +780,8 @@ async function project(
   const agents = await ownAgents(db, memberId);
   const now = options?.now ?? new Date();
   for (const row of rows) {
+    // Unconfirmed topics can be replayed after a listener downgrade.
+    if (incoming && !options?.threads && telegramThread(row)) continue;
     const agentId = incoming ? row.recipientId : row.senderId;
     if (
       !agentId ||
