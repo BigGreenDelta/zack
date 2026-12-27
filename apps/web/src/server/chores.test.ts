@@ -267,7 +267,7 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(
     (
       await answer(other, lease.data.id, {
-        tasks: [{ title: "Other", evidence: "invented" }],
+        tasks: [{ title: "Missing evidence" }],
         timeline: [],
       })
     ).data.state,
@@ -275,14 +275,17 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(
     (
       await answer(other, lease.data.id, {
-        tasks: [{ title: "Order paper", evidence: "red paper" }],
+        tasks: [
+          { title: "Order paper", evidence: "red paper", project: "unknown" },
+          { title: "Other", evidence: "invented" },
+        ],
         timeline: [],
       })
     ).data.state,
   ).toBe("done");
   await settle();
   expect(await database.db.select().from(s.task)).toMatchObject([
-    { title: "Order paper", status: "draft" },
+    { title: "Order paper", status: "draft", projectId: null },
   ]);
   expect(await database.db.select().from(chore)).toMatchObject([
     { state: "done", agentId: other.id, request: null, answer: null },

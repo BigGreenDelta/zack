@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { hasEvidence, normalizeEvidence } from "../ai/batches.ts";
 import { extractionResultSchema } from "../ai/index.ts";
 import { aiJobs } from "../ai/jobs.ts";
 import { type MemoryJobInput, output } from "../ai/memory.ts";
-import type { assemblePrompt } from "../ai/prompt.ts";
 import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
 import { chore, choreAgent } from "../db/schema-ours.ts";
@@ -104,8 +102,8 @@ function validate(row: Chore, text: string) {
   try {
     const raw = JSON.parse(text);
     if (JSON.stringify(raw).includes("\\u0000")) return null;
-    const data = JSON.parse(row.request.data);
     if (row.subject.kind === "wiki") {
+      const data = JSON.parse(row.request.data);
       const value = output[row.subject.job].parse(raw);
       if (
         "standMd" in value &&
@@ -141,33 +139,8 @@ function validate(row: Chore, text: string) {
       }
       return { kind: "wiki" as const, value };
     }
-    const input: ReturnType<typeof assemblePrompt>["data"] = data;
+    // The source writers check evidence and destinations per item.
     const value = extractionResultSchema.parse(raw);
-    const parts = [
-      ...value.tasks,
-      ...value.timeline,
-      ...(value.ideas ?? []),
-      ...(value.wins ?? []),
-      ...(value.projectStatuses ?? []),
-      ...(value.meeting?.decisions ?? []),
-    ];
-    const source = normalizeEvidence(input.sourceText);
-    if (parts.some((p) => !hasEvidence(source, p.evidence))) return null;
-    const destinations = [
-      ...value.tasks,
-      ...value.timeline,
-      ...(value.wins ?? []),
-      ...(value.projectStatuses ?? []),
-      value.meeting,
-    ];
-    if (
-      destinations.some(
-        (p) =>
-          p?.project &&
-          !input.projects.some((project) => project.slug === p.project),
-      )
-    )
-      return null;
     return { kind: "personal" as const, value };
   } catch {
     return null;
