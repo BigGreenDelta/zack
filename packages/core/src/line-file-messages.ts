@@ -402,6 +402,8 @@ async function answer(
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            // A scoped answer can quote an attachment or show account usage.
+            privateText: !file,
             question: file ? undefined : input.question,
             format: file ? undefined : input.format,
             resume: file ? undefined : input.resume,

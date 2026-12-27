@@ -28,6 +28,7 @@ import {
   promptFor,
 } from "./line-follow-ups.ts";
 import { splitMarkdown } from "./line-markdown.ts";
+import { claudeCommand } from "./line-model.ts";
 import {
   askInstruction,
   enqueueQuestion,
@@ -257,6 +258,7 @@ export async function runLine(options: LineOptions) {
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let questionsEnabled = false;
+  let usageEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -467,6 +469,7 @@ export async function runLine(options: LineOptions) {
       instance: data.instance,
       followUps,
       choices: agent.choices,
+      commands: usageEnabled ? agent.commands : undefined,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -489,6 +492,15 @@ export async function runLine(options: LineOptions) {
     events?.changed();
   }
   const own = (key: PlainKey) => t(data.language, key);
+  const sessionCommand = (message: Queued) =>
+    usageEnabled &&
+    !!agent.commands?.length &&
+    message.from === "telegram" &&
+    !!message.linkId &&
+    !message.pick &&
+    !message.context &&
+    !hasFiles(message) &&
+    claudeCommand(message.text);
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
@@ -635,6 +647,8 @@ export async function runLine(options: LineOptions) {
   ) {
     const [head] = first;
     const parent = first[first.length - 1];
+    const native =
+      sessionCommand(head) && !summary && first.length === 1 && !retry.length;
     const groups = [first, ...retry];
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
@@ -651,7 +665,8 @@ export async function runLine(options: LineOptions) {
       id: parent.id,
       parent,
       taken: [],
-      scoped: messages.some(hasFiles) || !!head.context || !!head.pick,
+      scoped:
+        native || messages.some(hasFiles) || !!head.context || !!head.pick,
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -779,7 +794,7 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (workspace) turn = await workspace.start();
+      if (workspace && !native) turn = await workspace.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
       const context = head.context;
@@ -837,8 +852,9 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const formatted = !!events;
+      const formatted = !!events && !native;
       const result = await agent.run({
+        command: native,
         model: head.model,
         effort: head.effort,
         markdown: formatted,
@@ -850,14 +866,18 @@ export async function runLine(options: LineOptions) {
         onAnswered: (text) => {
           if (formatted) markdown = text;
         },
-        prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
+        prompt: native
+          ? head.text
+          : interrupted && !summary
+            ? `${cutOffNote}\n\n${prompt}`
+            : prompt,
         files,
         session: { ...session },
         onSaid: (text) => {
           if (!stop.aborted && workspace) current.said.push(text);
         },
         onStep: (step) => {
-          if (stop.aborted || !events) return;
+          if (native || stop.aborted || !events) return;
           // A summary can quote the name or caption of an attachment.
           if (!current.scoped) events.step(current.id, step);
           else if (!step.said)
@@ -980,7 +1000,9 @@ export async function runLine(options: LineOptions) {
     head: Queued,
     reading = signal,
     isCommand = (message: Queued) =>
-      !!message.pick || !!lineCommandIn(message.text),
+      !!message.pick ||
+      !!lineCommandIn(message.text) ||
+      sessionCommand(message),
   ) {
     const pieces = [head];
     const open = openQuestion(data, head.thread);
@@ -1022,6 +1044,11 @@ export async function runLine(options: LineOptions) {
 
   async function work(head: Queued) {
     const open = openQuestion(data, head.thread);
+    if (sessionCommand(head)) {
+      if (head.runs >= 3) await cutOff([head]);
+      else await answer([head]);
+      return;
+    }
     if (open && repliesTo(head, open)) {
       if (hasFiles(head)) {
         const count = open.replies
@@ -1086,6 +1113,7 @@ export async function runLine(options: LineOptions) {
           !m.confirmed ||
           hasFiles(m) ||
           !sameConversation(head, m) ||
+          sessionCommand(m) ||
           (open && repliesTo(m, open)) ||
           !isOld(m),
       );
@@ -1138,6 +1166,7 @@ export async function runLine(options: LineOptions) {
               continue;
             const collecting =
               open &&
+              !sessionCommand(head) &&
               repliesTo(head, open) &&
               open.replies.length + 1 < open.list.length;
             const needsSlot = !fresh && !collecting;
@@ -1361,6 +1390,7 @@ export async function runLine(options: LineOptions) {
     files?: number;
     events?: number;
     question?: number;
+    used?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1411,6 +1441,7 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
     const language = row.person?.language;

@@ -11,7 +11,13 @@ import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import type { TurnFiles } from "./line-files.ts";
-import { claudeChoices, codexChoices, picked } from "./line-model.ts";
+import {
+  claudeChoices,
+  claudeCommand,
+  claudeCommands,
+  codexChoices,
+  picked,
+} from "./line-model.ts";
 import {
   answerLimit,
   claudeSteps,
@@ -28,6 +34,7 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
+  command?: boolean;
   followUps?: FollowUps;
   onReplay?: () => void;
   /** Finished answers to keep if a later round fails. */
@@ -45,6 +52,7 @@ export type RunInput = LinePick & {
 };
 export type LineAgent = {
   choices?: LineChoices;
+  commands?: string[];
   followUps?: boolean;
   name: string;
   run: (input: RunInput) => Promise<string>;
@@ -71,6 +79,7 @@ export type WebServer = { name: string; url: string };
 export type AgentOptions = LinePick & {
   folder: string;
   program: string;
+  commands?: boolean;
   web?: WebServer;
 };
 
@@ -350,7 +359,7 @@ export function claudeArgs(
     "--strict-mcp-config",
     "--mcp-config",
     JSON.stringify({ mcpServers }),
-    "--disable-slash-commands",
+    options.commands ? "--safe-mode" : "--disable-slash-commands",
     "--no-chrome",
     "--permission-mode",
     "dontAsk",
@@ -446,8 +455,18 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
   const choices = claudeChoices(options.model);
   const once = async (input: RunInput) => {
+    const command =
+      options.commands &&
+      input.command &&
+      !input.followUps &&
+      !input.files &&
+      claudeCommand(input.prompt);
     const args = claudeArgs(
-      { ...options, ...picked(choices, options, input, true) },
+      {
+        ...options,
+        commands: command,
+        ...picked(choices, options, input, true),
+      },
       bridge,
       input.session,
       input.markdown,
@@ -467,6 +486,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     }
     if (input.followUps)
       args.push("--input-format", "stream-json", "--replay-user-messages");
+    let compacted = false;
     let result: Row | undefined;
     let extra: string[] = [];
     let began = false;
@@ -494,6 +514,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         pipe?.once("error", () => closed.abort());
         child.once("exit", () => closed.abort());
         jsonLines(child, input, (row) => {
+          if (
+            command &&
+            row.type === "system" &&
+            row.subtype === "compact_boundary"
+          )
+            compacted = true;
           if (row.type === "result") {
             // EOF drains messages that arrived just before the result.
             if (input.followUps && !closed.signal.aborted) {
@@ -556,7 +582,10 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       ended.code === 0 &&
       (result ? result.is_error === false : answers.length > 0)
     )
-      return [...answers, String(result?.result ?? "")]
+      return [
+        ...answers,
+        String(result?.result || (compacted ? "Compacted" : "")),
+      ]
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
@@ -575,7 +604,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(answer.code, answer.detail),
     );
   });
-  return { ...agent, choices, followUps: true };
+  return {
+    ...agent,
+    choices,
+    commands: options.commands ? claudeCommands : undefined,
+    followUps: true,
+  };
 }
 
 /** The flags these limits need; an older Claude Code lacks some. */
@@ -606,6 +640,7 @@ export async function requireClaudeLimits(program: string) {
     throw new Usage(
       `${program} does not offer ${missing.join(", ")}, which zack line needs to limit the agent. Update Claude Code (2.1.259 or later).`,
     );
+  return help.includes("--safe-mode");
 }
 
 /**

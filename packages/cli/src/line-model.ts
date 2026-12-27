@@ -98,3 +98,9 @@ export function picked(
       effort && choices.efforts.includes(effort) ? effort : defaults.effort,
   };
 }
+
+// Only one plain command. Never parse another line as part of the command.
+export const claudeCommands = ["compact", "context", "usage"];
+export function claudeCommand(text: string) {
+  return /^\/(context|usage|compact(?: [^\p{Cc}]{1,512})?)$/u.test(text);
+}

@@ -449,6 +449,7 @@ export async function store(
     parts?: string;
     thread?: string | null;
     question?: LineQuestion;
+    privateText?: boolean;
     resume?: boolean;
     format?: "md";
   },
@@ -456,6 +457,7 @@ export async function store(
   try {
     const text = scrubSecrets(input.text).slice(0, relayBodyLimit);
     const privateText =
+      input.privateText ||
       input.question ||
       (via === fromTelegram && input.replyTo && /^pick\.\d+$/.test(input.ref));
     const payload = privateText
