@@ -98,6 +98,9 @@ export function turnUsage(session?: Session) {
         results.push(counts);
     },
     codex(row: Row, selected?: string) {
+      // Known to be zero, even if this first turn is stopped before its report.
+      if (row.type === "thread.started" && session && before)
+        session.total ??= before;
       if (row.type !== "turn.completed" && row.type !== "turn.failed") return;
       model = modelName.safeParse(row.model ?? selected).data;
       const usage = row.usage;
