@@ -164,7 +164,7 @@ export async function answerChore(
   const stopped = "reason" in input && input.reason === "stopped";
   await db
     .update(choreAgent)
-    .set({ seenAt: stopped ? null : now.toISOString() })
+    .set({ seenAt: now.toISOString() })
     .where(eq(choreAgent.agentId, actor.id));
   if (stopped) {
     await release(db, { ...row, attempts: row.attempts - 1 }, now);
