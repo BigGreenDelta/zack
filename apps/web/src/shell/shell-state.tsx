@@ -14,6 +14,7 @@ type PickerRequest = { kind: PickerKind; task: TaskCard };
 type ComposerSeed = {
   project?: string;
   side?: TaskCard["side"];
+  customFields?: Record<string, string | null>;
   pinnwand?: boolean;
   audio?: File;
   /** Opened via keyboard shortcut: no opening animation. */

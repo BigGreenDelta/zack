@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
 import { WinCapture } from "../asse/Wins";
 import { MessageLink } from "../chat/MessageLink";
@@ -31,6 +31,7 @@ import { useTaskActions } from "../tasks/actions";
 import { Composer } from "../tasks/ComposerDialog";
 import { QuickPicker } from "../tasks/pickers";
 import { TaskPanel } from "../tasks/TaskPanelSheet";
+import { taskPageNumber } from "../tasks/task-link";
 import { Desks } from "../team/Desks";
 import { TimeProvider } from "../time/Timer";
 import { cx } from "../ui/cx";
@@ -67,7 +68,9 @@ function GlobalShortcuts() {
     return bindTaskCopy(selected, () => toast(t("webWiki.kopiert")));
   }, [scope, selected, t]);
   const visible = usePlaceVisible();
-  const both = { scope: "app" } as const;
+  const page = useLocation({ select: (loc) => taskPageNumber(loc.pathname) });
+  const { t: panel } = useSearch({ strict: false });
+  const both = { scope: page && !panel ? "panel" : "app" } as const;
   useShortcut("palette", () => shell.setPaletteOpen(!shell.paletteOpen), {
     scope: "*",
   });
@@ -75,7 +78,7 @@ function GlobalShortcuts() {
   useShortcut("newTask", () => newTask({ instant: true }), both);
   useShortcut("help", () => shell.setHelpOpen(true), both);
   const { slim } = useView();
-  useShortcut("rail", () => changeView({ slim: !slim }), both);
+  useShortcut("rail", () => changeView({ slim: !slim }), { scope: "app" });
   useShortcut("view", toggleViewPanel, { scope: ["app", "panel"] });
   useShortcut(
     "undo",

@@ -65,8 +65,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await database?.close();
 });
-// One agent keeps at most 10 drafts waiting for one person (draftLimit);
-// the tests here share a workspace, so each starts with Lea having looked
+// The tests here share a workspace, so each starts with Lea having looked
 // at the drafts earlier tests left.
 beforeEach(async () => {
   await database.db

@@ -13,6 +13,7 @@ import {
   tokenOnly,
   withLimits,
 } from "../acl/tokens.ts";
+import { actorHandle, handleTaken } from "../agent-handles.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
@@ -198,12 +199,8 @@ export async function provisionActor(
           .values({ defaultLanguage: spoken })
           .onConflictDoNothing();
     }
-    const handle = await availableHandle(
-      user.email.split("@")[0],
-      async (handle) =>
-        !!(await tx.query.actor.findFirst({
-          where: eq(s.actor.handle, handle),
-        })),
+    const handle = await availableHandle(user.email.split("@")[0], (handle) =>
+      handleTaken(tx, handle),
     );
     const now = new Date().toISOString();
     // The person is in now; their invitation link has done its job, however
@@ -442,6 +439,7 @@ const list = defineOp({
           disabled ? undefined : isNull(s.actor.disabledAt),
           query
             ? or(
+                actorHandle(query.replace(/^@/, "")),
                 searchLike(s.actor.handle, query.replace(/^@/, "")),
                 searchLike(s.actor.name, query),
                 has?.size ? inArray(s.actor.id, [...has.keys()]) : undefined,

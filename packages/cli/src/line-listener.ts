@@ -6,6 +6,7 @@ import {
   fetchApi,
   NetworkError,
   RemoteError,
+  rememberHandle,
   saveJson,
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
@@ -199,6 +200,7 @@ export async function runLine(options: LineOptions) {
     throw signal.reason;
   }
 
+  let streamProfile: Pick<Credentials, "url" | "cacheKey"> | undefined;
   /** One request. What cannot get better by trying again ends the listener. */
   async function call(path: string, init: RequestInit, timeout?: number) {
     let token = "";
@@ -209,6 +211,11 @@ export async function runLine(options: LineOptions) {
       const credentials = await reading;
       if (!credentials) throw finals.sign_in();
       token = credentials.token;
+      if (path.startsWith("stream?"))
+        streamProfile = {
+          url: credentials.url,
+          cacheKey: credentials.cacheKey,
+        };
       const response = await fetchApi(
         credentials.url,
         `/api/v1/line/agent/${path}`,
@@ -547,8 +554,10 @@ export async function runLine(options: LineOptions) {
           if (frame.event !== "ready" && frame.event !== "message") return;
           const row = JSON.parse(frame.data);
           if (frame.event === "ready") {
+            if (streamProfile)
+              void rememberHandle(streamProfile, row.agent?.handle);
             log(
-              `${first ? "listening" : "connected again"} as @${row.agent?.handle} for @${row.person?.handle}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
+              `${since ? "renamed" : first ? "listening" : "connected again"} as @${row.agent?.handle} for @${row.person?.handle}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
             );
             first = false;
             const language = row.person?.language;
@@ -561,10 +570,10 @@ export async function runLine(options: LineOptions) {
               taking.catch(fail);
             }
             failures = 0;
-            since = Date.now();
+            since ??= Date.now();
             void status({
               connected: true,
-              since: new Date().toISOString(),
+              since: new Date(since).toISOString(),
               agent: row.agent?.handle,
               person: row.person?.handle,
               linked: row.linked,

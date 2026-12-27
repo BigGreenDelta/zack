@@ -499,6 +499,18 @@ async function agentStream(
         if (!full || stream.closed) return;
       }
     };
+    let shown = agent.handle;
+    const ready = (current: Pick<Actor, "handle" | "name">) =>
+      stream.event("ready", {
+        heartbeatMs: lineHeartbeat.ms,
+        agent: { handle: current.handle, name: current.name },
+        person: {
+          handle: person.handle,
+          name: person.name,
+          language: start.language,
+        },
+        linked: start.linked,
+      });
     const unsubscribe = ctx.bus?.subscribe((event) => {
       if (event.op === "relay.message") {
         if (event.actorId === person.id && event.audience?.includes(agent.id))
@@ -508,7 +520,17 @@ async function agentStream(
         (event.entity === "actor" && [agent.id, person.id].includes(event.id))
       )
         stream.next(async () => {
-          if (!(await stillValid().catch(() => false))) stream.close();
+          if (!(await stillValid().catch(() => false))) return stream.close();
+          if (event.entity === "actor" && event.id === agent.id) {
+            const current = await ctx.db.query.actor.findFirst({
+              columns: { handle: true, name: true },
+              where: (a, { eq }) => eq(a.id, agent.id),
+            });
+            if (current && current.handle !== shown) {
+              shown = current.handle;
+              ready(current);
+            }
+          }
         });
     });
     const mine = {
@@ -520,16 +542,7 @@ async function agentStream(
     };
     lineOpen.agents.set(agent.id, mine);
     listeningChanged(ctx.bus, listener);
-    stream.event("ready", {
-      heartbeatMs: lineHeartbeat.ms,
-      agent: { handle: agent.handle, name: agent.name },
-      person: {
-        handle: person.handle,
-        name: person.name,
-        language: start.language,
-      },
-      linked: start.linked,
-    });
+    ready(agent);
     stream.next(send);
     return () => {
       unsubscribe?.();

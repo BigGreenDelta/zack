@@ -9,11 +9,19 @@ This is a fork of [Zack](https://github.com/duozokker/zack). The author releases
 - Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
 - The fork is public. Use invented names and data in code, tests and commits.
 
+## Task pages
+
+Click the task key in the panel or choose `Open full page` in its menu. Use `Shift+F` to switch between the page and the panel. Browser Back returns to the original view. The key is a link, so the browser can also open it in another tab or copy its address.
+
+Both `/tasks/Z-12` and `/t/z-12` open a page. The prefix is required. `/tasks` opens the list and `/?t=12` still opens the panel. Extend `taskNumber` in `apps/web/src/tasks/task-link.ts` for new project prefixes. The page renders the same `PanelBody` as the drawer. `TaskSections` places the fields, handover and history on the right when there is room.
+
 ## Proposed tasks, ideas and wiki pages
 
 People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for that state and `webTasks.draftBy` for its author. Unpublished text and unstarted experiments still use `Draft`.
 
 Keep `draft` in storage, operations and agent instructions. The task filter and CLI status flags accept both names and send `draft`. The web and desktop command palettes also match both names.
+
+On the Agents page, the signed-in agent owner or workspace owner can limit open drafts without a source per recipient (1 to 1000, blank for no limit).
 
 ## Database changes
 
@@ -51,7 +59,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 | Read tasks and pages, suggest changes | yes | yes | yes |
 | Create and change tasks and pages, set values of fields, set the project's status | no | yes | yes |
 | Rename the project, change its settings and its place | no | no | yes |
-| Add, change and archive custom fields | no | no | yes |
+| Add, change and archive custom fields or group by a choice field | no | no | yes |
 | Archive, restore and delete the project, create subprojects | no | no | yes |
 | Choose which groups have it, with which level | no | no | yes |
 
@@ -149,6 +157,17 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - The author's own tests expect that everybody may do everything: `db/testing.ts` replaces `acl.standard()` for them in one place. Tests of the rules take that back with `hideProjects`. The demo data shares its projects in `scripts/share-demo.ts`.
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
+
+## Project sections
+
+An Admin can open **Edit** in a project's menu and choose **Group the project by**. Pick a choice field or choose **New field** to start with Epic and a comma-separated list of names. The menu of each choice field under **Custom fields** also turns grouping on or off. **Nothing** returns to the ordinary list. Products with Sales tasks keep their two columns when ungrouped, including when a filter hides those tasks. Grouping never overwrites a task's side.
+
+- Sections follow the order in the field editor. Select the heading to fold it for your account in this browser. **Add task** opens the composer with that section selected.
+- Filters and sort order apply to the rows. Progress always counts all visible tasks in the section, including completed work and excluding trash (cancelled or rejected tasks).
+- Subprojects participate through a choice field of the same name. Missing or incompatible fields go under **No Epic** (or the name of the field). Values outside the parent's list keep their sections after the current choices while work remains. Unassigned tasks come last.
+- With Edit, drag one task or a selection to another section. Shift + Left and Shift + Right move between compatible sections. **Move to another section** is in the actions menu, also on phones. Undo with Z or the toast. A task stays in its own project.
+- The signed-in app sets the field with `field.group` (Admin, `ours_project_grouping`, migration `0014`). The field ID survives a rename. Archiving the field suspends grouping until the field is restored or another is chosen. Agents still use `task.update` with `customFields`.
+- `ops/project-layouts.ts` supplies the signed-in app's layout and totals with `project.list`. `projects/GroupedTasks.tsx` uses the shared task list and drag layer. The native client does not manage custom fields yet.
 
 ## Who is editing a wiki page or task description
 
@@ -310,6 +329,16 @@ Both save and publish can return `status: "clash"` with the current publication 
 - Deleting a page, task or project deletes its drafts. The preview and the result name them under `irreversible`: the history never holds a draft's text, so undo restores the published text only. Undoing the creation of a task with an open draft is refused, and an agent cannot delete such a task.
 - Publishing a page that an agent proposed (`doc.draft`) is its review, as `doc.verify` is. The helpers for all this are in `ops/draft-loss.ts`.
 - When merging a release, check the call to `refreshDrafts` in `ops/index.ts`, the agent reads in `ops/draft-read.ts`, the tool catalog limit, `test/text-drafts.test.ts`, `test/draft-files.test.ts` and the route in `apps/web/src/server/draft-files.test.ts`.
+
+## Renaming an agent
+
+In Agents, open the menu on an agent's card and choose Rename. Change the display name, the handle or both. People can rename their own agents. The workspace owner can rename any agent.
+
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+
+The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+
+Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 
 ## Our rules for agents
 

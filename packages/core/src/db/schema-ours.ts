@@ -73,6 +73,18 @@ export const taskField = pgTable(
   ],
 );
 
+/** The choice field used for this project's sections. */
+export const projectGrouping = pgTable("ours_project_grouping", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  projectId: uuid("project_id")
+    .notNull()
+    .unique()
+    .references(() => project.id, { onDelete: "cascade" }),
+  fieldId: uuid("field_id")
+    .notNull()
+    .references(() => taskField.id, { onDelete: "cascade" }),
+});
+
 /** One task's value in one field. A field without a value has no row. */
 export const taskFieldValue = pgTable(
   "ours_task_field_value",
@@ -101,6 +113,7 @@ export const ourEntities = [
   "task_field",
   "task_field_value",
   "project_prefix",
+  "project_grouping",
 ] as const;
 export type OurEntity = (typeof ourEntities)[number];
 /** Ours can be part of a history entry, never the record it is filed under. */
@@ -425,3 +438,10 @@ export const taskNumber = pgTable(
     uniqueIndex("ours_number_once").on(t.projectId, t.number),
   ],
 );
+
+/** Keep the reservation even if an unused agent is hard-deleted. */
+export const agentAlias = pgTable("ours_agent_alias", {
+  handle: text("handle").primaryKey(),
+  agentId: uuid("agent_id").notNull(),
+  ownerId: uuid("owner_id"),
+});

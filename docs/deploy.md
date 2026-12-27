@@ -33,7 +33,7 @@ building from a Git worktree or a source export.
 | `ZACK_DOWNLOADS_URL`                                     | Public desktop release directory (optional)                                                    |
 | `CLOCKIFY_API_KEY`, `CLOCKIFY_API_URL`                   | CLI fetch for a one-time migration. The regional API URL is optional.                          |
 | `ZACK_DEFAULT_AREAS`                                     | Comma-separated areas enabled at first owner provisioning (optional, defaults to Wiki and agent execution) |
-| `ZACK_TZ`                                                | Day boundaries for tasks and time reports, default `Europe/Berlin`                             |
+| `ZACK_TZ`                                                | Routines, task days and time reports, default `Europe/Berlin`                                  |
 | `ZACK_GOOGLE_API_BASE`                                   | Local runs only: send Google API calls to a fake (`bun scripts/fake-google.ts`)                |
 | `ZACK_MEETING_REHEARSAL`                                 | Local runs only: `1` uses a scripted stand-in for the meeting model when no key is set         |
 

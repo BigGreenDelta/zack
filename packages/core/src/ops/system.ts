@@ -23,6 +23,7 @@ import { aboutRights } from "../acl/identity.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { throughToken, tokenEnds } from "../acl/tokens.ts";
 import { releaseUnseen } from "../acl/unseen.ts";
+import { actorHandle } from "../agent-handles.ts";
 import { readAgentPage } from "../agent-page.ts";
 import { renderAgentRules } from "../agent-rules.ts";
 import {
@@ -881,6 +882,7 @@ async function agentManual(
   const requests = live.requests.filter(({ id }) => !elsewhere.has(id));
   return renderManual({
     maintenance,
+    draftLimit: ctx.actor.capabilityProfile?.draftLimit,
     handle: ctx.actor.handle,
     name: ctx.actor.name,
     person: person
@@ -1062,6 +1064,7 @@ const search = defineOp({
               and(
                 isNull(s.actor.disabledAt),
                 or(
+                  actorHandle(query.replace(/^@/, "")),
                   searchLike(s.actor.handle, query.replace(/^@/, "")),
                   searchLike(s.actor.name, query),
                 ),
@@ -1900,6 +1903,13 @@ const revert = defineOp({
           (change.after?.autonomyPreset ?? null)
       )
         conflict("Change autonomy through agent.autonomy.");
+      if (change.entity === "actor") {
+        const limit = (row: s.Snapshot | null | undefined) =>
+          (row?.capabilityProfile as OpContext["actor"]["capabilityProfile"])
+            ?.draftLimit;
+        if (limit(change.before) !== limit(change.after))
+          conflict("Change the draft limit on the Agents page.");
+      }
       if (
         change.entity === "actor" &&
         ["actionPolicy", "capabilityProfile"].some(

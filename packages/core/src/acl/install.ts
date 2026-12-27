@@ -109,7 +109,11 @@ const rights = [
 /** Stands for "some project, nobody knows which" in the history. */
 export const unknown = "00000000-0000-0000-0000-000000000000";
 /** What a project looks like, not what is in it: only its Admin changes these. */
-const settings = new Set(["ours_task_field", "ours_project_prefix"]);
+const settings = new Set([
+  "ours_task_field",
+  "ours_project_grouping",
+  "ours_project_prefix",
+]);
 /** Columns of a project that daily work moves; all others need Admin. */
 const lively =
   "'{status_text,health,status_at,status_by,last_activity_at}'::text[]";

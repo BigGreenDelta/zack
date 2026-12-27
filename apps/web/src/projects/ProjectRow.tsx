@@ -6,6 +6,7 @@ import { useFocusBack } from "../lib/draft";
 import { useProjects } from "../shell/data";
 import { sideKey } from "../tasks/labels";
 import type { Project } from "../tasks/model";
+import { showsSides } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -53,7 +54,7 @@ export const ProjectRow = memo(function ProjectRow({
   const t = useT();
   const drag = useProjectDrag(project);
   const count = project.open;
-  const product = project.tier === "produkt";
+  const product = showsSides(project);
   const pending = project.id.startsWith("temp-");
   const { hue } = useProjects();
   const { mayEdit, mayAdmin } = useRights();

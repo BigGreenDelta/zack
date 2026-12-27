@@ -92,7 +92,7 @@
     }
   },
   "Keyboard help shortcuts": {
-    "limit": 15,
+    "limit": 16,
     "target": 15,
     "why": "Let colleagues learn the first shortcuts without scrolling.",
     "baseline": {
@@ -105,6 +105,7 @@
       "list.down": 1,
       "list.up": 1,
       "list.open": 1,
+      "task.fullPage": 1,
       "task.done": 1,
       "task.start": 1,
       "task.backlog": 1,
@@ -135,7 +136,7 @@
   "Operations": {
     "limit": 193,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree and a code-only task prefix preview.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -174,6 +175,7 @@
       "project.get": 1,
       "project.create": 1,
       "project.update": 1,
+      "field.group": 1,
       "project.status": 1,
       "project.archive": 1,
       "project.restore": 1,
@@ -448,12 +450,13 @@
   "Operations / project": {
     "limit": 17,
     "target": 11,
-    "why": "One project tool includes the existing eight project and three timeline operations. A code-only preview suggests a free prefix and counts affected tasks without changing them.",
+    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping. The code-only prefix preview counts affected tasks.",
     "baseline": {
       "project.list": 1,
       "project.get": 1,
       "project.create": 1,
       "project.update": 1,
+      "field.group": 1,
       "project.status": 1,
       "project.archive": 1,
       "project.restore": 1,

@@ -19,6 +19,7 @@ import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
 import {
   isOurEntity,
+  projectGrouping,
   projectPrefix,
   taskField,
   taskFieldValue,
@@ -138,6 +139,7 @@ const tables = {
   ssh_registration: s.sshRegistration,
   invitation: s.invitation,
   project_prefix: projectPrefix,
+  project_grouping: projectGrouping,
   task_field: taskField,
   task_field_value: taskFieldValue,
 };
@@ -703,7 +705,7 @@ export class Audit {
           .returning();
         this.remember(entity, actual, row);
       } else if (entity === "routine_run" && actual?.scheduledOn) {
-        // Keep the Berlin slot consumed while undoing the task and its assignment.
+        // Keep the scheduled slot consumed while undoing the task and its assignment.
         await this.update("routine_run", current as Row<"routine_run">, {
           taskId: null,
           skipped: "reverted",
@@ -823,7 +825,10 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
             : entity === "playbook"
               ? [["experiments", s.experiment, s.experiment.playbookId]]
               : entity === "task_field"
-                ? [["values", taskFieldValue, taskFieldValue.fieldId]]
+                ? [
+                    ["values", taskFieldValue, taskFieldValue.fieldId],
+                    ["grouping", projectGrouping, projectGrouping.fieldId],
+                  ]
                 : entity === "project"
                   ? [
                       ["fields", taskField, taskField.projectId],

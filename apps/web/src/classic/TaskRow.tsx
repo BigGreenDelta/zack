@@ -1,7 +1,7 @@
 import { FieldMeta, hasFieldValues } from "../fields/FieldMeta";
 import { TaskRunStatus } from "../tasks/AgentRuns";
 import { decisionLabel, sideKey } from "../tasks/labels";
-import { dueWord, expiryPhrase } from "../tasks/model";
+import { dueWord, expiryPhrase, showsSides } from "../tasks/model";
 import {
   RowFrame,
   RowMenu,
@@ -105,7 +105,7 @@ export function ClassicRow(props: TaskRowProps) {
                 <span className="truncate">{project.name}</span>
               </span>
             )}
-            {project && task.side && (
+            {showsSides(project) && task.side && (
               <span className="shrink-0 text-[11.5px] font-semibold text-text-2">
                 {t(sideKey[task.side])}
               </span>

@@ -45,6 +45,7 @@ export type DragTask = Pick<
   | "plannedOn"
   | "side"
   | "weight"
+  | "customFields"
 >;
 
 type BoardStatus = "backlog" | "todo" | "doing" | "review" | "done";
@@ -56,6 +57,7 @@ export type TaskDrop =
   | { kind: "project"; slug: string; name: string }
   | { kind: "person"; handle: string; name: string; agent: boolean }
   | { kind: "status"; status: BoardStatus; label: string }
+  | { kind: "choice"; field: string; value: string | null; label: string }
   | { kind: "side"; side: Side; newestFirst?: boolean };
 
 export type DropOp =
@@ -70,6 +72,7 @@ export type DropOp =
       status: Exclude<BoardStatus, "done">;
       label: string;
     }
+  | { op: "choice"; field: string; value: string | null; label: string }
   | { op: "side"; side: Side };
 
 type Reason =
@@ -161,6 +164,21 @@ export function dropVerdict(
       return {
         op: { op: "status", status: target.status, label: target.label },
       };
+    case "choice": {
+      const { field, value, label } = target;
+      const name =
+        Object.keys(task.customFields ?? {}).find(
+          (key) => key.toLowerCase() === field.toLowerCase(),
+        ) ?? field;
+      const current = task.customFields?.[name] ?? null;
+      if (
+        current === value ||
+        (typeof current === "string" &&
+          current.toLowerCase() === value?.toLowerCase())
+      )
+        return null;
+      return { op: { op: "choice", field: name, value, label } };
+    }
     case "side":
       if ((task.side ?? "produkt") === target.side) return null;
       return { op: { op: "side", side: target.side } };
@@ -192,6 +210,7 @@ type DropActions = Pick<
   | "toBacklog"
   | "release"
   | "assign"
+  | "run"
   | "update"
   | "complete"
   | "setStatus"
@@ -227,6 +246,14 @@ export function runDrop(
           }),
         },
       );
+    case "choice":
+      return actions.run({
+        task,
+        name: "task.update",
+        input: { id: task.num, customFields: { [op.field]: op.value } },
+        patch: { customFields: { ...task.customFields, [op.field]: op.value } },
+        undoLabel: t("fields.movedGroup", { name: op.label }),
+      });
     case "complete":
       return actions.complete(task);
     case "status":
@@ -288,9 +315,13 @@ function land(
     if (group.some((member) => !liftable(member.num))) return;
     const resolve = (num: number) => {
       const row = current(num);
-      return row && row.status !== "trash" && accepts?.(row) !== false
-        ? row
-        : undefined;
+      if (!row || row.status === "trash") return;
+      if (accepts?.(row) !== false) return row;
+      if (target.kind === "choice")
+        throw new BatchRefusal(
+          t("fields.groupUnavailable", { field: target.field }),
+        );
+      return undefined;
     };
     const newestFirst =
       target?.kind === "side"
@@ -321,6 +352,11 @@ function land(
               return { name: "todo.plan", input: { id, on: op.on } };
             case "project":
               return { name: "task.update", input: { id, project: op.slug } };
+            case "choice":
+              return {
+                name: "task.update",
+                input: { id, customFields: { [op.field]: op.value } },
+              };
             case "side":
               return { name: "task.update", input: { id, side: op.side } };
             case "backlog":
@@ -716,6 +752,8 @@ export function hintText(
       return t("webTasks.backToPinboard");
     case "person":
       return t("taskDrag.assignTo", { name: target.name });
+    case "choice":
+      return t("taskDrag.moveTo", { name: target.label });
     case "project":
       return t("taskDrag.moveTo", { name: target.name });
     case "status":
@@ -732,6 +770,7 @@ type TargetState = {
   run: RunDrop;
   batch?: ReturnType<typeof useTaskActions>["batch"];
   accepts?: (task: DragTask) => boolean;
+  onLand?: () => void;
   t: Translate;
 };
 
@@ -788,7 +827,8 @@ export function taskTarget(
       const task = taskOf(source.data);
       // Only the innermost target lands the drop. A refusal says why again
       // and writes nothing; a target that would change nothing stays quiet.
-      if (task && location.current.dropTargets[0]?.element === self.element)
+      if (task && location.current.dropTargets[0]?.element === self.element) {
+        if (self.data[LANDS]) read().onLand?.();
         land(
           task,
           verdictFor(task),
@@ -796,6 +836,7 @@ export function taskTarget(
           membersOf(source.data),
           source.data.current as CurrentRow | undefined,
         );
+      }
     },
   } satisfies Omit<Parameters<typeof dropTargetForElements>[0], "element">;
 }
@@ -810,7 +851,8 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
   {
     run,
     accepts,
-  }: { run?: RunDrop; accepts?: (task: DragTask) => boolean } = {},
+    onLand,
+  }: Partial<Pick<TargetState, "run" | "accepts" | "onLand">> = {},
 ) {
   const t = useT();
   const who = useWho();
@@ -825,6 +867,7 @@ export function useTaskDrop<E extends HTMLElement = HTMLElement>(
     run: run ?? runDefault,
     batch,
     accepts,
+    onLand,
     t,
   });
   const latest = useRef(state());

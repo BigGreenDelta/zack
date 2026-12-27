@@ -23,7 +23,7 @@ import { toast } from "../ui/Toast";
 import { type ChainStep, useTaskActions } from "./actions";
 import { BatchRefusal, currentJob } from "./batch";
 import type { Side, TaskCard } from "./model";
-import { agentRefusal, offersStatus } from "./model";
+import { agentRefusal, offersStatus, showsSides } from "./model";
 import { ownsSpace } from "./peek";
 import { PickerCommand } from "./pickers";
 import { emptySelection, selectTask } from "./selection";
@@ -43,6 +43,7 @@ export function useTaskSelection(
   focus: (id: number) => void,
   keyboard = true,
   listKey = "list",
+  sectionMenu?: (tasks: TaskCard[]) => SelectionCommand | undefined,
 ) {
   const t = useT();
   const openTask = useOpenTask();
@@ -218,7 +219,7 @@ export function useTaskSelection(
     }));
   const field = (field: Field) => setPicker({ field, ids: selectedIds });
   const product = (task: TaskCard) =>
-    task.project && projects.bySlug.get(task.project)?.tier === "produkt";
+    task.project && showsSides(projects.bySlug.get(task.project));
   const item = (
     label: PlainKey,
     shortcut: SelectionCommand["shortcut"],
@@ -289,6 +290,8 @@ export function useTaskSelection(
                 : undefined,
             },
           ];
+  const section = sectionMenu?.(selected);
+  if (section) entries.unshift(section);
   const menuEntries = entries.filter((entry) => !entry.disabled);
   const bind = (id: Exclude<MenuEntry, "separator">["shortcut"]) => {
     const entry = entries.find(
@@ -347,6 +350,7 @@ export function useTaskSelection(
             key={contextTask.num}
             task={contextTask}
             onOpen={(task) => openTask(task.num)}
+            extra={sectionMenu?.([contextTask])}
             contextAt={rowMenu}
             onClose={() => setRowMenu(null)}
             groupItems={

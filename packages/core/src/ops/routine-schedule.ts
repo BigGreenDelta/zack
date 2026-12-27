@@ -1,20 +1,10 @@
-const dayMs = 86_400_000;
-const berlin = new Intl.DateTimeFormat("sv-SE", {
-  timeZone: "Europe/Berlin",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
+import { dayAt, localDateTime } from "../time/calendar.ts";
 
-const local = (instant: number | Date) =>
-  berlin.format(instant).replace(" ", "T");
-export const berlinDay = (instant: Date) => local(instant).slice(0, 10);
+const dayMs = 86_400_000;
 const isoDay = (day: number) => new Date(day).toISOString().slice(0, 10);
 
-function civilInstant(day: string, time: string) {
+function civilInstant(day: string, time: string, zone: string) {
+  const local = (at: number) => localDateTime(at, zone).slice(0, 16);
   const civil = Date.parse(`${day}T${time}Z`);
   const offset = (around: number) => Date.parse(`${local(around)}Z`) - around;
   const before = civil - offset(civil - dayMs);
@@ -34,10 +24,11 @@ export function latestSlot(
     scheduledAfter: string;
   },
   now: Date,
+  zone: string,
 ) {
   const anchor = Date.parse(schedule.anchor);
   const monday = anchor - ((new Date(anchor).getUTCDay() + 6) % 7) * dayMs;
-  const today = Date.parse(berlinDay(now));
+  const today = Date.parse(dayAt(now, zone));
   const since = Date.parse(schedule.scheduledAfter);
   for (
     let day = today;
@@ -48,7 +39,7 @@ export function latestSlot(
     const week = Math.floor((day - monday) / (7 * dayMs));
     if (week % schedule.everyWeeks || !schedule.weekdays.includes(weekday))
       continue;
-    const slot = civilInstant(isoDay(day), schedule.time);
+    const slot = civilInstant(isoDay(day), schedule.time, zone);
     if (slot < since) return null;
     if (slot <= now.getTime()) return isoDay(day);
   }

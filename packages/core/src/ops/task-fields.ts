@@ -10,11 +10,12 @@ import { refuseHiddenValues } from "../acl/fields.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import {
+  projectGrouping,
   taskField,
   taskFieldKinds,
   taskFieldValue,
 } from "../db/schema-ours.ts";
-import { conflict, OpError, validation } from "../errors.ts";
+import { conflict, forbidden, OpError, validation } from "../errors.ts";
 import { taskFieldLimits } from "../task-field-limits.ts";
 import {
   defineOp,
@@ -23,7 +24,7 @@ import {
   type RunContext,
 } from "./define.ts";
 import type { Deletion } from "./deletion.ts";
-import { getProject, projectRef, stamp, type Task } from "./fields.ts";
+import { getProject, human, projectRef, stamp, type Task } from "./fields.ts";
 import { rejectCredential } from "./request-text.ts";
 
 export { taskFieldLimits };
@@ -425,6 +426,13 @@ export async function planTaskFieldRemoval(
       ),
     );
   plan.remove("task_field_value", values);
+  plan.remove(
+    "project_grouping",
+    await ctx.db
+      .select()
+      .from(projectGrouping)
+      .where(inArray(projectGrouping.projectId, projectIds)),
+  );
   plan.remove("task_field", fields, ({ name }) => name);
 }
 
@@ -716,4 +724,72 @@ async function setArchived(
   return view(changed, project.slug);
 }
 
-export const taskFieldOps = [fieldList, add, update, archive, restore] as const;
+/** Only the signed-in app changes the layout. Values still use task.update. */
+const group = defineOp({
+  name: "field.group",
+  kind: "write",
+  mcp: "code-only",
+  summary: "Group a project by a choice field, or clear the grouping.",
+  input: z.strictObject({
+    project: projectRef,
+    field: z.union([
+      z.uuid(),
+      z.strictObject({ name: fieldName, choices }),
+      z.null(),
+    ]),
+  }),
+  async handler(ctx, input) {
+    human(ctx);
+    if (ctx.via !== "ui" && !ctx.app) forbidden("Sign in to group a project.");
+    const project = await getProject(ctx, input.project);
+    const [current] = await ctx.db
+      .select()
+      .from(projectGrouping)
+      .where(eq(projectGrouping.projectId, project.id));
+    const fields = await fieldsOf(ctx.db, project.id);
+    const previous = fields.find((item) => item.id === current?.fieldId);
+    const field =
+      input.field === null
+        ? null
+        : typeof input.field === "string"
+          ? fields.find((item) => item.id === input.field)
+          : await add.run(ctx, {
+              project: project.slug,
+              kind: "choice",
+              ...input.field,
+            });
+    if (field !== null && (field?.kind !== "choice" || field.archivedAt))
+      validation("Choose an active choice field of this project.");
+    if (field?.id === current?.fieldId) return { field: field?.id ?? null };
+    if (!input.field || typeof input.field === "string")
+      await touchProject(ctx, project);
+    if (current && !field) await ctx.audit.remove("project_grouping", current);
+    if (field) {
+      if (current)
+        await ctx.audit.update("project_grouping", current, {
+          fieldId: field.id,
+        });
+      else
+        await ctx.audit.insert("project_grouping", {
+          projectId: project.id,
+          fieldId: field.id,
+        });
+    }
+    annotate(
+      ctx,
+      project,
+      { name: previous?.name ?? null },
+      { name: field?.name ?? null },
+    );
+    return { field: field?.id ?? null };
+  },
+});
+
+export const taskFieldOps = [
+  fieldList,
+  add,
+  update,
+  archive,
+  restore,
+  group,
+] as const;

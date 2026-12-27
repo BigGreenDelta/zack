@@ -638,6 +638,7 @@ export function describe(
       return { text: t("webHistory.pushUnsubscribe") };
     case "inbox.clear":
       return viaTask(row.taskId, (r) => t("webHistory.inboxClear", { ref: r }));
+    case "field.group":
     case "field.add":
     case "field.update":
     case "field.archive":
