@@ -18,7 +18,7 @@ import { listenerAsk, replyData } from "@zack/core/line-ask";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TurnFiles } from "./line-files.ts";
 import { transcript } from "./line-history.ts";
-import { askInstruction } from "./line-questions.ts";
+import { askInstruction, questionPrompts } from "./line-questions.ts";
 import { lineSessions } from "./line-sessions.ts";
 import { childOwner, type LineMessage, LineStore } from "./line-state.ts";
 import { cutOffNote, plainPrompt } from "./line-text.ts";
@@ -865,4 +865,33 @@ it("offers the way home when the project root cannot be read", async () => {
   } finally {
     await chmod(projects, 0o700);
   }
+});
+
+it("shows the answer without quoted choices even when files are disabled", async () => {
+  const question = {
+    prompt: "When?",
+    options: [{ label: "Now" }, { label: "Later" }],
+  };
+  const prior = { id: "one", text: "", at: "now", replyTo: null, files: [] };
+  const prompts = await questionPrompts(
+    {
+      ref: "one.1",
+      before: [],
+      list: [question, question],
+      replies: [[prior]],
+    },
+    undefined,
+    async () => "Files unavailable.",
+  );
+  const { id } = await conversation(
+    folder,
+    [prompts.at(-1), "Later"].join("\n\n"),
+    [{ type: "user", message: { content: [...prompts, "Now"].join("\n\n") } }],
+  );
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [
+      { from: "person", text: "Later" },
+      { from: "person", text: "Now" },
+    ],
+  });
 });

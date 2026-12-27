@@ -38,11 +38,19 @@ function personText(text: string) {
         "Only if a choice blocks the work, write 1 to 4 questions as JSON to ",
       ),
   );
-  if (kept.length === blocks.length) return text;
+  // A question can be quoted even when file instructions are disabled.
+  const wrapped = kept.length !== blocks.length;
   return kept
-    .filter((block) => !/^> [^\n]*(?:\n> [^\n]*)*$/.test(block))
+    .filter((block) => {
+      if (!block.startsWith("> ")) return true;
+      const question = block.includes("\n> 1. ") && block.includes("\n> 2. ");
+      return (
+        !(wrapped || question) ||
+        !block.split("\n").every((line) => line.startsWith("> "))
+      );
+    })
     .map((block) =>
-      /^Sent [^\n]+:\n> /.test(block)
+      wrapped && /^Sent [^\n]+:\n> /.test(block)
         ? block.slice(block.indexOf("\n") + 3).replaceAll("\n> ", "\n")
         : block,
     )
@@ -237,6 +245,7 @@ async function start(file: FileHandle, size: number, tail: number) {
 }
 
 function parseRow(line: string) {
+  if (!line) return;
   let row: {
     type?: string;
     payload?: {
