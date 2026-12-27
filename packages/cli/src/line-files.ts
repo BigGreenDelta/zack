@@ -14,6 +14,8 @@ import { questionList } from "@zack/core/line-question";
 import { parseTree, visit } from "jsonc-parser";
 import { link, mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
 
+import { type Converter, convertFile, convertible } from "./line-convert.ts";
+
 const mb = 1024 * 1024;
 const day = 24 * 60 * 60_000;
 const uuid =
@@ -45,15 +47,17 @@ export type KeptFile = {
   folder: string;
   stamp: string;
   hash: string;
+  markdown?: { stamp: string; hash: string };
 };
 type Keep = {
   telegram: string;
   saved?: KeptFile;
+  convert?: Converter;
   save: (file: KeptFile) => Promise<void>;
 };
 export type TurnFiles = {
   manifest: string;
-  inputs: (IncomingFile & { path: string })[];
+  inputs: (IncomingFile & { path: string; markdown?: string })[];
   images: string[];
 };
 export type MissingFile = { n: number; name?: string };
@@ -542,8 +546,10 @@ export async function openLineFiles(folder: string, home: string) {
         keep: Keep,
         input: IncomingFile,
         data: Uint8Array,
+        original?: KeptFile,
       ) {
         const root = await destination(keep);
+        if (original && !matches(original.folder, root.info)) refused();
         const temp = randomUUID();
         await writePrivate(inbox, temp, data);
         const time = new Date()
@@ -562,18 +568,32 @@ export async function openLineFiles(folder: string, home: string) {
           try {
             return await inDirectory(root, async (dir, handle) => {
               for (let i = 1; ; i++) {
-                const name = stem + (i === 1 ? "" : `-${i}`) + ext;
+                const name = original
+                  ? `${original.name}.md`
+                  : stem + (i === 1 ? "" : `-${i}`) + ext;
                 const target = join(dir, name);
-                await keep.save({
+                const file = {
                   name,
                   folder: savedId(root.info),
                   stamp: savedId(info),
                   hash: digest,
-                });
+                };
+                await keep.save(
+                  original
+                    ? {
+                        ...original,
+                        markdown: { stamp: file.stamp, hash: digest },
+                      }
+                    : file,
+                );
+                await checkRoot(root);
                 try {
                   await link(source, target);
                 } catch (error) {
-                  if ((error as NodeJS.ErrnoException).code === "EEXIST")
+                  if (
+                    !original &&
+                    (error as NodeJS.ErrnoException).code === "EEXIST"
+                  )
                     continue;
                   throw error;
                 }
@@ -581,7 +601,7 @@ export async function openLineFiles(folder: string, home: string) {
                 await checkRoot(root);
                 if (identity(await inspect(target)) !== identity(info))
                   refused();
-                return `.telegram-inbox/${keep.telegram}/${name}`;
+                return file;
               }
             });
           } finally {
@@ -600,20 +620,53 @@ export async function openLineFiles(folder: string, home: string) {
         const info = await inspect(join(root.path, saved.name));
         if (!matches(saved.stamp, info) || hash(bytes) !== saved.hash)
           refused();
-        await add(
-          input,
-          bytes,
-          undefined,
-          `.telegram-inbox/${keep.telegram}/${saved.name}`,
-        );
+        await add(input, bytes, keep, saved);
         return true;
+      }
+
+      async function convert(
+        keep: Keep,
+        converter: Converter,
+        input: IncomingFile,
+        original: KeptFile,
+      ) {
+        const root = await destination(keep);
+        if (!matches(original.folder, root.info)) refused();
+        const name = `${original.name}.md`;
+        const previous = await checked(root, name, maxFileSize, true);
+        if (previous) {
+          const saved = original.markdown;
+          if (
+            !saved ||
+            !matches(saved.stamp, await inspect(join(root.path, name))) ||
+            hash(previous) !== saved.hash
+          )
+            refused();
+          return;
+        }
+        const path = join(root.path, original.name);
+        const verify = async () => {
+          await checkRoot(root);
+          const info = await inspect(path);
+          if (
+            !info.isFile() ||
+            info.nlink !== 1n ||
+            !matches(original.stamp, info)
+          )
+            refused();
+        };
+        await verify();
+        const data = await convertFile(converter, path);
+        if (!data) refused();
+        await verify();
+        await publish(keep, input, data, original);
       }
 
       async function add(
         input: IncomingFile,
         data: Uint8Array,
         keep?: Keep,
-        restored?: string,
+        restored?: KeptFile,
       ) {
         const { size, caption, forwarded } = input;
         if (
@@ -636,9 +689,21 @@ export async function openLineFiles(folder: string, home: string) {
         const kept = restored ?? (keep && (await publish(keep, input, data)));
         const copy = `${name}/in/${leaf}`;
         if (!kept || image) await writePrivate(inbox, leaf, data);
-        const path = kept ?? copy;
+        const path =
+          kept && keep ? `.telegram-inbox/${keep.telegram}/${kept.name}` : copy;
+        let markdown: string | undefined;
+        if (keep?.convert && kept && convertible(kept.name)) {
+          try {
+            await convert(keep, keep.convert, input, kept);
+            markdown = `${path}.md`;
+          } catch {
+            keep.convert.stop.throwIfAborted();
+            keep.convert.log("could not convert a document");
+          }
+        }
         files.inputs.push({
           path,
+          ...(markdown && { markdown }),
           name: display,
           mime,
           size,

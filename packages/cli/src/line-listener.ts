@@ -110,6 +110,7 @@ export type LineOptions = {
   minutes: number;
   parallel?: number;
   inbox?: boolean;
+  convert?: string;
   followUps?: boolean;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
@@ -685,6 +686,9 @@ export async function runLine(options: LineOptions) {
           ? {
               telegram,
               saved: file.kept,
+              convert: options.convert
+                ? { command: options.convert, stop, log }
+                : undefined,
               save: async (saved: KeptFile) => {
                 stop.throwIfAborted();
                 await store

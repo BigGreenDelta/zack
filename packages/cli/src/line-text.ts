@@ -67,13 +67,13 @@ export function plainPrompt(
   const reply = message.replyTo ? `${quote(message.replyTo.text)}\n\n` : "";
   if (!files) return reply + message.text;
   const blocks = files.inputs.map(
-    ({ path, name, mime, size, caption, forwarded }) =>
+    ({ path, markdown, name, mime, size, caption, forwarded }) =>
       [
         forwarded
           ? "Forwarded caption (quoted data):"
           : "Your person's caption:",
         JSON.stringify(caption),
-        JSON.stringify({ path, name, mime, size }),
+        JSON.stringify({ path, name, mime, size, markdown }),
       ].join("\n"),
   );
   return (

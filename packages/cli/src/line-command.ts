@@ -72,6 +72,7 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
   --program <path> Where claude or codex is, if it is not found
+  --convert <command>  Convert kept documents to Markdown without a shell.
   --no-inbox       Remove received files after the turn instead of keeping them.
   --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
@@ -83,6 +84,7 @@ const valued = [
   "exec",
   "folder",
   "projects",
+  "convert",
   "minutes",
   "parallel",
   "model",
@@ -324,6 +326,7 @@ export async function runLineCommand(
             ? claudeChores(program)
             : undefined,
         take: parsed.switches.has("take"),
+        convert: parsed.flags.convert,
         inbox: !parsed.switches.has("no-inbox"),
         followUps: !parsed.switches.has("no-follow-ups"),
         credentials: () => getCredentials(),

@@ -57,6 +57,7 @@ async function start(
     minutes?: number;
     parallel?: number;
     inbox?: boolean;
+    convert?: string;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -81,6 +82,7 @@ async function start(
     minutes: options.minutes ?? 15,
     parallel: options.parallel,
     inbox: options.inbox,
+    convert: options.convert,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -2298,4 +2300,88 @@ it("falls back to one file and private-safe positions on an older server", async
     used: { ms: expect.any(Number) },
   });
   expect(door.answers[1]).not.toHaveProperty("private");
+});
+
+it("converts only the supported documents, once, passing the whole kept path last", async () => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  const program = join(folder, "test converter.mjs");
+  await writeFile(
+    program,
+    `
+    import {readFileSync} from "node:fs";
+    if (process.argv.length !== 4 || process.argv[2] !== "$HOME; *") process.exit(1);
+    console.error("private diagnostic");
+    console.log("# " + readFileSync(process.argv[3], "utf8"));
+  `,
+  );
+  const names = [
+    "PDF",
+    "docx",
+    "pptx",
+    "xlsx",
+    "html",
+    "epub",
+    "eml",
+    "txt",
+    "zip",
+    "md",
+  ];
+  album(
+    names.map((ext, i) => ({
+      ...input(String(i + 1)),
+      name: `private book.${ext}`,
+    })),
+  );
+  const convert = `node "${program}" '$HOME; *'`;
+  reply = forever;
+  const line = await start({ folder, convert });
+  await until(() => runs.length);
+  await line.stop();
+  const inputs = runs[0].files?.inputs ?? [];
+  expect(inputs).toHaveLength(names.length);
+  for (const [index, file] of inputs.entries()) {
+    if (index >= 7) {
+      expect(file.markdown).toBeUndefined();
+      continue;
+    }
+    const md = `${file.path}.md`;
+    expect(file.markdown).toBe(md);
+    expect(runs[0].prompt).toContain(md);
+    expect(await readFile(join(folder, md), "utf8")).toBe(
+      `# private bytes ${index + 1}\n`,
+    );
+  }
+  await writeFile(program, "process.exit(1)");
+  reply = () => "ok";
+  const retry = await start({ folder, convert });
+  await until(() => door.answers.length);
+  expect(runs[1].files?.inputs).toEqual(inputs);
+  expect([...line.log, ...retry.log].join()).not.toMatch(
+    /private|convert a document/,
+  );
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(17);
+});
+
+it.each([
+  "process.exit(1)",
+  "console.log('  ')",
+  "process.stdout.write(Buffer.from([255]))",
+])("keeps only the original when conversion fails with %s", async (script) => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  album();
+  const line = await start({
+    folder,
+    convert: `node -e "console.error('private');${script}"`,
+  });
+  await until(() => door.answers.length);
+  expect(runs[0].files?.inputs[0].markdown).toBeUndefined();
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(1);
+  expect(line.log.filter((s) => s.includes("convert"))).toEqual([
+    "could not convert a document",
+  ]);
+  expect(line.log.join()).not.toContain("private");
 });

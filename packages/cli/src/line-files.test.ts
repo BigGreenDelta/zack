@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { maxFileSize } from "@zack/core/file-limit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as homeFs from "./home-fs.ts";
+import { convertFile } from "./line-convert.ts";
 import { type FileTurn, type LineFiles, openLineFiles } from "./line-files.ts";
 
 let base: string;
@@ -575,4 +576,40 @@ it("does not publish a partial file on a full disk or a failed save", async () =
   expect(turn.files.inputs).toEqual([]);
   expect(await readdir(join(folder, ".telegram-inbox", "42"))).toEqual([]);
   expect(await readdir(join(dirname(manifest), "in"))).toEqual([]);
+});
+
+it("never overwrites a Markdown file or follows a link beside a kept document", async () => {
+  const files = join(folder, ".telegram-inbox", "42");
+  const log = vi.fn();
+  const target = join(home, "untouched");
+  await writeFile(target, one);
+  await turn.add({ ...input, name: "book.pdf" }, one, {
+    telegram: "42",
+    save: async ({ name }) => {
+      await symlink(target, join(files, `${name}.md`));
+    },
+    convert: {
+      command: "node -e 'console.log(2)'",
+      stop: new AbortController().signal,
+      log,
+    },
+  });
+  expect(await readFile(target)).toEqual(one);
+  expect(log).toHaveBeenCalledExactlyOnceWith("could not convert a document");
+  expect(turn.files.inputs[0].markdown).toBeUndefined();
+});
+
+it("ends a hung converter and discards its partial output", async () => {
+  await expect(
+    convertFile(
+      {
+        command:
+          "node -e \"console.log('incomplete');setInterval(()=>{},1000)\"",
+        stop: new AbortController().signal,
+        log: vi.fn(),
+      },
+      "input.pdf",
+      200,
+    ),
+  ).rejects.toMatchObject({ name: "TimeoutError" });
 });
