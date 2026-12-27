@@ -15,6 +15,10 @@ import { groupClaude } from "./line-group-claude.ts";
 import { runLine } from "./line-listener.ts";
 import { LineStore } from "./line-state.ts";
 
+// A busy machine starts a program slowly.
+const until = <T>(check: () => T | Promise<T>) =>
+  vi.waitFor(check, { timeout: 10_000, interval: 10 });
+
 const init = {
   type: "system",
   subtype: "init",
@@ -73,6 +77,11 @@ const assert = require("node:assert/strict");
 const args = process.argv.slice(2);
 const env = process.env;
 const flag = name => args[args.indexOf(name)+1];
+assert(args.includes("-p") && args.includes("--verbose"));
+assert.equal(flag("--output-format"), "stream-json");
+assert.equal(flag("--effort"), "low");
+assert.equal(flag("--model"), "sonnet");
+assert.match(flag("--system-prompt"), /untrusted data/);
 assert.equal(flag("--tools"), "");
 assert.equal(flag("--setting-sources"), "");
 assert.equal(flag("--system-prompt-snapshot"), "off");
@@ -284,7 +293,7 @@ const timer = setInterval(() => {
     log: (line) => log.push(line),
     timings: { retry: 10, retryMax: 30 },
   });
-  await vi.waitFor(() => expect(door.streams).toBe(1));
+  await until(() => expect(door.streams).toBe(1));
   return {
     door,
     log,
@@ -292,10 +301,7 @@ const timer = setInterval(() => {
     privateRun,
     go: () => writeFile(join(dir, "go"), ""),
     started: (name: string) =>
-      vi.waitFor(
-        async () => JSON.parse(await readFile(join(seen, name), "utf8")),
-        { timeout: 5000 },
-      ),
+      until(async () => JSON.parse(await readFile(join(seen, name), "utf8"))),
     runs: () => readdir(seen),
     state: () => readFile(join(state, "state.json"), "utf8").catch(() => ""),
     stop: async () => {
@@ -320,7 +326,7 @@ const answered = (row: ReturnType<typeof order>) => ({
   text: "reply",
 });
 const ended = (pid: number) =>
-  vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+  until(() => expect(() => process.kill(pid, 0)).toThrow());
 
 it("drafts beside a private turn, without own setup, projects, state or a log line", async () => {
   const projects = join(home, "projects");
@@ -330,11 +336,11 @@ it("drafts beside a private turn, without own setup, projects, state or a log li
   try {
     line.privateRun.mockImplementation(() => turn.promise);
     line.door.say("chat");
-    await vi.waitFor(() => expect(line.privateRun).toHaveBeenCalledOnce());
+    await until(() => expect(line.privateRun).toHaveBeenCalledOnce());
     const row = order(line.door.linkId, "marker-fast");
     line.door.offer(row);
     line.door.offer(row);
-    await vi.waitFor(() =>
+    await until(() =>
       expect(line.door.replies.get(row.run)).toEqual(answered(row)),
     );
     const { args, env, cwd } = await line.started("marker-fast");
@@ -345,7 +351,7 @@ it("drafts beside a private turn, without own setup, projects, state or a log li
     await expect(access(env.HOME)).rejects.toThrow();
     expect(line.door.answers).toEqual([]);
     turn.resolve("private answer");
-    await vi.waitFor(() => expect(line.door.answers).toHaveLength(1));
+    await until(() => expect(line.door.answers).toHaveLength(1));
     expect(line.privateRun).toHaveBeenCalledOnce();
     expect(line.log.join() + (await line.state())).not.toMatch(
       /marker|reply|fixed/,
@@ -402,9 +408,9 @@ it("drops a draft with its connection and starts nothing again", async () => {
     const one = await line.started("marker-one");
     line.door.drop();
     await ended(one.pid);
-    await vi.waitFor(() => expect(line.door.streams).toBe(2));
+    await until(() => expect(line.door.streams).toBe(2));
     const row = order(line.door.linkId, "marker-fast");
-    await vi.waitFor(() => {
+    await until(() => {
       line.door.offer(row);
       expect(line.door.replies.get(row.run)).toEqual(answered(row));
     });
@@ -423,7 +429,7 @@ it("runs a repeated order once", async () => {
     const { pid } = await line.started("marker-one");
     line.door.offer(row);
     await line.go();
-    await vi.waitFor(() =>
+    await until(() =>
       expect(line.door.replies.get(row.run)).toEqual(answered(row)),
     );
     expect((await line.started("marker-one")).pid).toBe(pid);
@@ -438,10 +444,10 @@ it("does not repeat a lost answer", async () => {
     line.door.broken.push({ path: "work/answer", how: "before" });
     const row = order(line.door.linkId, "marker-fast");
     line.door.offer(row);
-    await line.started("marker-fast");
+    await until(() => expect(line.door.broken).toEqual([]));
     const next = order(line.door.linkId, "marker-nextfast");
     line.door.offer(next);
-    await vi.waitFor(() => expect(line.door.replies.has(next.run)).toBe(true));
+    await until(() => expect(line.door.replies.has(next.run)).toBe(true));
     expect(line.door.replies.has(row.run)).toBe(false);
   } finally {
     await line.stop();
@@ -458,7 +464,7 @@ it.each([
     expect(line.door.requestedWorkDrafts).toBe(asks);
     line.door.offer(order(line.door.linkId, "marker-fast"));
     line.door.say("chat");
-    await vi.waitFor(() => expect(line.door.answers).toHaveLength(1));
+    await until(() => expect(line.door.answers).toHaveLength(1));
     expect(line.privateRun).toHaveBeenCalledOnce();
     expect(JSON.stringify(line.privateRun.mock.calls)).not.toContain("marker");
     expect(await line.runs()).toEqual([]);
