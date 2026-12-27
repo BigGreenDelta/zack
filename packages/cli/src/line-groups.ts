@@ -348,6 +348,7 @@ export async function lineGroups(
         reply: (result) => reply(row.run, result),
       });
     },
+    start: runner.start,
     settled: runner.settled,
   };
 }

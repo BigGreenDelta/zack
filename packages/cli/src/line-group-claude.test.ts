@@ -137,25 +137,32 @@ it("masks before shortening visible updates and keeps final words out of progres
   ]);
 });
 
-it("disables all tools and persistence for jobs and refuses unexpected tools", async () => {
-  const input = {
-    ...turn("group steps"),
-    job: true as const,
-    onStep: vi.fn(),
-    onSaid: vi.fn(),
-  };
-  const run = groupClaude(program, join(home, "config"));
-  expect(await run(input)).toBe("Message 1");
-  const { args } = JSON.parse(
-    await readFile(join(home, "last-run.json"), "utf8"),
-  );
-  expect(args).toContain("--no-session-persistence");
-  expect(args).toContain("--restricted");
-  expect(args[args.indexOf("--tools") + 1]).toBe("");
-  expect(args).not.toContain("--allowedTools");
-  expect(input.onStep).not.toHaveBeenCalled();
-  expect(input.onSaid).not.toHaveBeenCalled();
-  await expect(run({ ...turn("offer more"), job: true })).rejects.toMatchObject(
-    { sentence: "listener.moreTools" },
-  );
-});
+it.each(["webhook", "group"] as const)(
+  "limits %s jobs to their tools without persistence",
+  async (job) => {
+    const input = {
+      ...turn("group steps"),
+      job,
+      onStep: vi.fn(),
+      onSaid: vi.fn(),
+    };
+    const run = groupClaude(program, join(home, "config"));
+    expect(await run(input)).toBe("Message 1");
+    const { args } = JSON.parse(
+      await readFile(join(home, "last-run.json"), "utf8"),
+    );
+    expect(args).toContain("--no-session-persistence");
+    expect(args).toContain("--restricted");
+    expect(args[args.indexOf("--tools") + 1]).toBe(
+      job === "webhook" ? "WebSearch" : "Read,Glob,Grep,Edit,Write,WebSearch",
+    );
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe(
+      job === "webhook" ? "WebSearch" : "Read(./**),Edit(./**),WebSearch",
+    );
+    expect(input.onStep).not.toHaveBeenCalled();
+    expect(input.onSaid).not.toHaveBeenCalled();
+    await expect(run({ ...turn("offer more"), job })).rejects.toMatchObject({
+      sentence: "listener.moreTools",
+    });
+  },
+);

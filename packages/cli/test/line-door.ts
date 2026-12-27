@@ -272,6 +272,19 @@ export async function startDoor() {
       return done({ ok: true, data: { sent: true } });
     if (path === "work/event" && door.workEvents && door.requestedWorkEvents)
       return done({ ok: true, data: { sent: true } });
+    if (path === "work/schedule") {
+      const row = door.jobs.get(body.run) as
+        | Record<string, unknown>
+        | undefined;
+      if (
+        row?.target !== "private" ||
+        row.link !== body.link ||
+        door.linkId !== body.link ||
+        "text" in row
+      )
+        return no(404, "unknown");
+      return done({ ok: true, data: { prompt: row.prompt } });
+    }
     if (path === "work/answer") {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))
         return no(404, "unknown");

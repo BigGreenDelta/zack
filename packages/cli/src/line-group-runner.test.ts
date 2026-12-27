@@ -406,7 +406,11 @@ it("recovers only marked job folders after a kill and waits for the old child", 
   const again = await open();
   const next = {
     ...job(),
-    notification: { private: false, expires: Date.now() + 60000 },
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 60000,
+    },
   };
   again?.enqueue(next);
   await new Promise((resolve) => setTimeout(resolve, 230));
@@ -437,11 +441,19 @@ it("drops queued and running jobs on expiry without leaking a partial result", a
   };
   const one = {
     ...job(),
-    notification: { private: false, expires: Date.now() + 500 },
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 500,
+    },
   };
   const two = {
     ...job(),
-    notification: { private: false, expires: Date.now() + 500 },
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 500,
+    },
   };
   runner?.enqueue(one);
   await running.promise;

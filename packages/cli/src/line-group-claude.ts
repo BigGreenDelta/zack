@@ -23,7 +23,7 @@ type Turn = Pick<
   | "onSaid"
   | "onSession"
   | "prompt"
-> & { cwd: string; instruction: string; job?: true };
+> & { cwd: string; instruction: string; job?: "group" | "webhook" };
 
 export type GroupProgram = (turn: Turn) => Promise<string>;
 
@@ -93,6 +93,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
     onStep,
     onSaid,
   }) => {
+    const allowed = job === "webhook" ? ["WebSearch"] : tools;
     const args = [
       "-p",
       "--output-format",
@@ -113,10 +114,10 @@ export function groupClaude(program: string, config: string): GroupProgram {
       "--permission-prompts",
       "none",
       "--tools",
-      job ? "" : tools.join(","),
-      ...(job
-        ? ["--no-session-persistence"]
-        : ["--allowedTools", "Read(./**),Edit(./**),WebSearch"]),
+      allowed.join(","),
+      "--allowedTools",
+      job === "webhook" ? "WebSearch" : "Read(./**),Edit(./**),WebSearch",
+      ...(job ? ["--no-session-persistence"] : []),
       "--system-prompt",
       instruction,
       !job && session.started ? "--resume" : "--session-id",
@@ -146,9 +147,7 @@ export function groupClaude(program: string, config: string): GroupProgram {
             if (
               row.permissionMode !== "dontAsk" ||
               !Array.isArray(row.tools) ||
-              (job
-                ? row.tools.length !== 0
-                : !row.tools.every((name) => tools.includes(name))) ||
+              !row.tools.every((name) => allowed.includes(name)) ||
               !Array.isArray(row.mcp_servers) ||
               row.mcp_servers.length
             ) {

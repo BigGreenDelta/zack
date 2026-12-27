@@ -43,8 +43,9 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
-  /** True only for a message from the current private link. */
+  /** Only the current private link, including its owner schedules. */
   privateChat?: boolean;
+  schedule?: true;
   cwd?: string;
   project?: string;
   beforeInput?: (pid: number) => Promise<void>;
@@ -436,6 +437,7 @@ export function claudeArgs(
   session: { id: string; started: boolean },
   markdown = false,
   protectInstructions = false,
+  schedule = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -458,6 +460,7 @@ export function claudeArgs(
           "Monitor",
           "ScheduleWakeup",
           "CronCreate",
+          ...(schedule ? ["AskUserQuestion"] : []),
           ...(web ? ["WebFetch"] : []),
         ].join(","),
       ]
@@ -500,7 +503,8 @@ export function claudeArgs(
     JSON.stringify({ mcpServers }),
     "--no-chrome",
     "--append-system-prompt",
-    instruction(markdown, options.ownSetup),
+    instruction(markdown, options.ownSetup, schedule),
+    ...(schedule ? ["--no-session-persistence"] : []),
     ...(model ? ["--model", model] : []),
     ...(options.effort ? ["--effort", options.effort] : []),
     session.started ? "--resume" : "--session-id",
@@ -604,6 +608,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       input.session,
       input.markdown,
       options.ownSetup,
+      input.schedule,
     );
     // Disabling slash commands would also remove personal skills.
     const literal = (text: string) =>

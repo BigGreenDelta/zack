@@ -15,7 +15,11 @@ import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import type { FileResult, groupFiles } from "./line-group-files.ts";
 import { sessionId } from "./line-history.ts";
-import { jobTurns } from "./line-jobs.ts";
+import {
+  jobTurns,
+  type Notification,
+  type PrivateSchedule,
+} from "./line-jobs.ts";
 import { askInstruction } from "./line-questions.ts";
 import {
   childOwner,
@@ -30,6 +34,8 @@ import { fileNotice, Refused } from "./line-transfer.ts";
 
 type Options = {
   changed?: () => void;
+  schedule?: PrivateSchedule;
+  canSchedule?: () => boolean;
   step?: (run: string, value: Step) => void;
   folder: string;
   home: string;
@@ -54,7 +60,7 @@ type Job = {
   run: string;
   link: string;
   thread: string | null;
-  notification?: { private: boolean; expires: number };
+  notification?: Notification;
   questions?: boolean;
   replyTo?: string;
   transfer?: ReturnType<typeof groupFiles>;
@@ -113,11 +119,17 @@ export async function groupRunner(
     return;
   }
   const program = make(config);
-  const jobs = await jobTurns(root, home, store, program, signal, log).catch(
-    () => {
-      log("groups off: the groups folder is unavailable");
-    },
-  );
+  const jobs = await jobTurns(
+    root,
+    home,
+    store,
+    program,
+    signal,
+    log,
+    options.schedule,
+  ).catch(() => {
+    log("groups off: the groups folder is unavailable");
+  });
   if (!jobs) return;
   const { run: runJob } = jobs;
   const save = (edit: () => void) =>
@@ -143,7 +155,11 @@ export async function groupRunner(
       if (job.notification) {
         await directory(config);
         await directory(root);
-        const text = await runJob(job.prompt, job.instruction, stop);
+        const text = await runJob(job, job.notification.profile, stop);
+        if (text === undefined) {
+          cancel.abort();
+          return { failure: "program" };
+        }
         stop.throwIfAborted();
         return { text, restarted: false };
       }
@@ -390,16 +406,27 @@ export async function groupRunner(
     cleaning.set(link, task);
   }
   function start() {
-    while (!signal.aborted && active.size < 2) {
-      // Leave one of the two slots available for interactive groups.
-      let index = waiting.findIndex(
-        (job) =>
-          !job.notification &&
-          !active.has(topic(job)) &&
-          !cleaning.has(job.link),
-      );
+    while (!signal.aborted) {
+      // Private schedules use a private slot. Closed jobs leave a group slot free.
+      const privateJob =
+        active.get("job")?.job.notification?.profile === "private";
+      const room = active.size < (privateJob ? 3 : 2);
+      let index = room
+        ? waiting.findIndex(
+            (job) =>
+              !job.notification &&
+              !active.has(topic(job)) &&
+              !cleaning.has(job.link),
+          )
+        : -1;
       if (index < 0 && !active.has("job"))
-        index = waiting.findIndex((item) => item.notification);
+        index = waiting.findIndex(
+          (item) =>
+            item.notification &&
+            (item.notification.profile === "private"
+              ? options.canSchedule?.()
+              : room),
+        );
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
       if (expired(job) || !live(job)) {
@@ -457,6 +484,7 @@ export async function groupRunner(
     }
   }
   return {
+    start,
     enqueue(job: Job) {
       if (signal.aborted || seen.has(job.run) || !live(job) || expired(job))
         return;
