@@ -11,10 +11,12 @@ import {
   useState,
 } from "react";
 import type { LocalCopy } from "../drafts/localWords";
+import { replyWords, unsent } from "../drafts/pendingComments";
 import { LocalWords, Restored } from "../drafts/UnsavedText";
 import { useLanguage, useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
-import { ApiError, errorText } from "../lib/api";
+import { ApiError, errorText, op } from "../lib/api";
+import { useMe } from "../shell/data";
 import { DictateButton, dictateInto } from "../tasks/Dictate";
 import { Button, Orb } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
@@ -58,7 +60,10 @@ export default function CommentEditor({
   const [saving, setSaving] = useState(false);
   const store = useContext(LocalWords);
   const copy = useRef<LocalCopy | undefined>(undefined);
-  const sending = useRef(new Set<{ body: string }>());
+  const { handle } = useMe();
+  const sending = useRef(
+    new Set<{ body: string; at: number; request: Promise<unknown> }>(),
+  );
   const [restored, setRestored] = useState(false);
   useScope("modal", saving);
   const [initial] = useState(() =>
@@ -159,19 +164,36 @@ export default function CommentEditor({
 
   useEffect(() => {
     if (!editor || !replyTo || !store || edit) return;
-    const local = store(replyTo, () => {
-      const parts = Array.from(sending.current, (item) => item.body);
-      if (!editor.isEmpty) parts.push(commentBody(editor.getJSON()));
-      const mine = parts.filter(Boolean).join("\n\n");
-      return mine ? { base: "", mine } : undefined;
-    });
+    const sends = sending.current;
+    const local = store(replyTo, () =>
+      replyWords(sends, editor.isEmpty ? "" : commentBody(editor.getJSON())),
+    );
     copy.current = local;
-    local.restore(({ mine }) => {
-      editor.commands.setContent(commentEditDocument(mine));
-      setRestored(true);
-    });
-    return () => local.close();
-  }, [editor, replyTo, store, edit]);
+    local.restore(
+      ({ mine }) => {
+        editor.commands.setContent(commentEditDocument(mine));
+        setRestored(true);
+      },
+      async (mine, pending) => {
+        const [kind, id] = replyTo.split(":");
+        const comments =
+          kind === "task-comment"
+            ? await op("comment.list", {
+                id: Number(id),
+                author: handle,
+                limit: 500,
+              })
+            : (await op("idea.get", { id })).comments;
+        return unsent(mine, pending, handle, comments);
+      },
+    );
+    return () =>
+      local.close(
+        sends.size
+          ? Promise.allSettled(Array.from(sends, (item) => item.request))
+          : undefined,
+      );
+  }, [editor, replyTo, store, edit, handle]);
 
   function unchanged() {
     return initial && editor?.state.doc.eq(editor.schema.nodeFromJSON(initial));
@@ -229,11 +251,15 @@ export default function CommentEditor({
     // Clearing removes Send. Move focus first so the panel does not try
     // to restore it to a different control after a quick failure.
     focusIfIdle(editor.view);
-    const item = { body };
+    const item = {
+      body,
+      at: Date.now(),
+      request: Promise.resolve().then(() => send(body)),
+    };
     sending.current.add(item);
     editor.commands.clearContent();
     try {
-      await send(body);
+      await item.request;
       sending.current.delete(item);
       copy.current?.flush();
     } catch (failure) {

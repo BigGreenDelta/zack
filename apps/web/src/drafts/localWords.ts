@@ -1,10 +1,11 @@
 import type { OpInput } from "@zack/core";
 import { credential } from "@zack/core/credential";
+import type { Sending } from "./pendingComments";
 import { additions } from "./recovery";
 
 export type CommentKey = `${"task" | "idea"}-comment:${number}`;
 export type WordKey = CommentKey | `${OpInput<"draft.get">["kind"]}:${string}`;
-type Words = { base: string; mine: string };
+type Words = { base: string; mine: string; sending?: Sending };
 type Entry = Words & { at: number };
 const prefix = "zack:words:";
 const owner = `${prefix}owner`;
@@ -88,6 +89,7 @@ export function browserWords(
     }
 
     if (!navigator.locks) return;
+    const closing = new Set<string>();
     return (target: WordKey, current: () => Words | undefined) => {
       const start = `${root}${target}:`;
       const key = start + crypto.randomUUID();
@@ -153,30 +155,45 @@ export function browserWords(
           } else timer ??= setTimeout(flush, 200);
         },
         flush,
-        restore(apply: (entry: Words, retrying?: boolean) => void) {
+        restore(
+          apply: (entry: Words, retrying?: boolean) => void,
+          verify?: (mine: string, sending: Sending) => Promise<string>,
+        ) {
           for (const other of attempt(() => keys(start)) ?? []) {
             if (other === key) continue;
             void navigator.locks
-              .request(other, { ifAvailable: true }, (lock) => {
-                if (!lock || closed || restored || denied || !active()) return;
-                const entry = read(other);
-                if (!entry) return;
-                if (current()) {
-                  // A key can beat draft.get. Wait for acknowledgement
-                  // before merging against the new server baseline.
-                  if (!target.includes("-comment:"))
-                    retry = () => this.restore((entry) => apply(entry, true));
-                  return;
-                }
-                restored = true;
-                retry = undefined;
-                apply(entry);
-                // At quota there may only be room for the original. Hold
-                // its lock until we can replace it or the editor closes.
-                taken = other;
-                flush();
-                if (taken) return done;
-              })
+              .request(
+                other,
+                { ifAvailable: !closing.has(other) },
+                async (lock) => {
+                  if (!lock || closed || restored || denied || !active())
+                    return;
+                  const entry = read(other);
+                  if (!entry) return;
+                  if (entry.sending?.length && verify) {
+                    const mine = await verify(entry.mine, entry.sending);
+                    if (!active() || read(other)?.at !== entry.at) return;
+                    if (!mine) return localStorage.removeItem(other);
+                    if (closed || restored || denied) return;
+                    entry.mine = mine;
+                  }
+                  if (current()) {
+                    // A key can beat draft.get. Wait for acknowledgement
+                    // before merging against the new server baseline.
+                    if (!verify)
+                      retry = () => this.restore((entry) => apply(entry, true));
+                    return;
+                  }
+                  restored = true;
+                  retry = undefined;
+                  apply(entry);
+                  // At quota there may only be room for the original. Hold
+                  // its lock until we can replace it or the editor closes.
+                  taken = other;
+                  flush();
+                  if (taken) return done;
+                },
+              )
               .catch(() => {});
           }
         },
@@ -198,12 +215,20 @@ export function browserWords(
           }
           flush();
         },
-        close() {
+        close(sends?: Promise<unknown>) {
           window.removeEventListener("pagehide", onHide);
           document.removeEventListener("visibilitychange", onHide);
           flush();
           closed = true;
-          release();
+          if (!sends) return release();
+          // A reopened composer in this tab can wait for these requests.
+          // Never wait for a different live tab to give up its own draft.
+          const held = taken ?? key;
+          closing.add(held);
+          void sends.finally(() => {
+            closing.delete(held);
+            release();
+          });
         },
       };
     };

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { browserWords, clearWords } from "./localWords";
+import { replyWords, unsent } from "./pendingComments";
 
 class Memory {
   getItem(key: string) {
@@ -30,15 +31,30 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", new Memory());
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("document", new EventTarget());
-  const held = new Set<string>();
+  const held = new Map<string, Promise<void>>();
   vi.stubGlobal("navigator", {
     locks: {
-      async request(key: string, ...args: ((lock: unknown) => unknown)[]) {
-        const use = args[args.length - 1];
-        if (held.has(key)) return use(null);
-        held.add(key);
-        await use({});
-        held.delete(key);
+      async request(
+        key: string,
+        options: { ifAvailable: boolean } | ((lock: unknown) => unknown),
+        callback?: (lock: unknown) => unknown,
+      ) {
+        const use = typeof options === "function" ? options : callback;
+        if (
+          typeof options !== "function" &&
+          options.ifAvailable &&
+          held.has(key)
+        )
+          return use?.(null);
+        while (held.has(key)) await held.get(key);
+        const lock = Promise.withResolvers<void>();
+        held.set(key, lock.promise);
+        try {
+          await use?.({});
+        } finally {
+          held.delete(key);
+          lock.resolve();
+        }
       },
     },
   });
@@ -271,4 +287,72 @@ it("retries recovery once early typing is fully acknowledged", async () => {
   tab.flush();
   await vi.runAllTimersAsync();
   expect(entries()).toHaveLength(0);
+});
+
+it.each([true, false])(
+  "waits for a closing panel's send and only recovers a failure (sent: %s)",
+  async (sent) => {
+    const store = open();
+    const request = Promise.withResolvers<void>();
+    let pending = replyWords([{ at: Date.now(), body: "ok" }], "");
+    const first = store("task-comment:2", () => pending);
+    first.close(request.promise);
+    const verify = vi.fn(async (text: string) => text);
+    const apply = vi.fn();
+    store("task-comment:2", () => undefined).restore(apply, verify);
+    await vi.runAllTimersAsync();
+    expect(apply).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    if (sent) {
+      pending = undefined;
+      first.flush();
+    }
+    request.resolve();
+    await vi.runAllTimersAsync();
+    expect(apply).toHaveBeenCalledTimes(sent ? 0 : 1);
+    expect(verify).toHaveBeenCalledTimes(sent ? 0 : 1);
+    expect(entries()).toHaveLength(0);
+  },
+);
+
+it("checks sends after tab close without dropping later typing", async () => {
+  const at = Date.now();
+  const sent = { body: "ok", at };
+  const first = open()("idea-comment:2", () => replyWords([sent], "next"));
+  vi.advanceTimersByTime(500);
+  first.close();
+  await Promise.resolve();
+  let reply = "";
+  const next = open()("idea-comment:2", () => replyWords([], reply));
+  next.restore(
+    ({ mine }) => {
+      reply = mine;
+    },
+    async (mine, sending) =>
+      unsent(mine, sending, "one", [
+        {
+          body: "ok",
+          author: "one",
+          createdAt: new Date(at + 20).toISOString(),
+        },
+      ]),
+  );
+  await vi.runAllTimersAsync();
+  expect(reply).toBe("next");
+  expect(entries()).toMatchObject([{ mine: reply, sending: [] }]);
+});
+
+it("counts only one newer comment by the sender for each attempted reply", () => {
+  const send = { body: "ok", at: 100 };
+  const sent = (at: number, author = "one") => ({
+    body: "ok",
+    author,
+    createdAt: new Date(at).toISOString(),
+  });
+  const comments = [sent(90), sent(100), sent(120, "two"), sent(130)];
+  const two = replyWords([send, send], "ok");
+  if (!two) throw new Error("Missing replies");
+  expect(unsent(two.mine, two.sending, "one", comments)).toBe("ok\n\nok");
+  expect(unsent("ok", [], "one", comments)).toBe("ok");
+  expect(unsent("ok", [{ length: 2, at: 100 }], "one", comments)).toBe("");
 });
