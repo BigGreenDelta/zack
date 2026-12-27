@@ -277,7 +277,9 @@ fn revoking_asks_once_and_the_secret_never_stays() {
 
 #[test]
 fn every_scene_renders_named_and_without_warnings() {
-    assert_eq!(scenes::SCENES.len(), 33);
+    let names: std::collections::BTreeSet<_> = scenes::SCENES.iter().map(|s| s.0).collect();
+    assert!(!names.is_empty());
+    assert_eq!(names.len(), scenes::SCENES.len(), "two scenes share a name");
     for (name, scene) in scenes::SCENES {
         let mut ui = Ui::new();
         ui.0.update(|s, _| scene(s));

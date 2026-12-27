@@ -3855,8 +3855,9 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
         .join(format!("Library/LaunchAgents/{label}.plist"));
     let lint = std::process::Command::new("plutil")
         .arg("-lint")
-        .arg(&plist);
-    assert!({ lint }.status().unwrap().success());
+        .arg(&plist)
+        .status();
+    assert!(lint.unwrap().success());
 
     // Killed, launchd starts it again. That it also starts at sign-in is `RunAtLoad`.
     std::process::Command::new("kill")
