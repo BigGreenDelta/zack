@@ -464,7 +464,7 @@ export async function runLine(options: LineOptions) {
         Object.hasOwn(finals, error.reason) && finals[error.reason]();
       // An optional route can disappear during a server update.
       if (
-        (path === "event" || path === "work/answer") &&
+        (path === "event" || path === "work/event" || path === "work/answer") &&
         ["no_door", "listening"].includes(error.reason)
       )
         throw error;
@@ -1749,6 +1749,7 @@ export async function runLine(options: LineOptions) {
     used?: number;
     sessions?: number;
     work?: number;
+    workEvents?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1849,7 +1850,7 @@ export async function runLine(options: LineOptions) {
     }
     if (!ready) readyAt = performance.now();
     ready = true;
-    groups?.ready(row.events === 1 && row.work === 1);
+    groups?.ready(row.events === 1 && row.work === 1, row.workEvents === 1);
     ring("confirm");
     ring("work");
     ring("send");
@@ -2025,7 +2026,10 @@ export async function runLine(options: LineOptions) {
           query.set("files", "1");
           query.set("events", "1");
           query.set("threads", "1");
-          if (groups) query.set("work", "1");
+          if (groups) {
+            query.set("work", "1");
+            query.set("workEvents", "1");
+          }
         }
         if (options.take && first) query.set("take", "1");
         const response = await call(
@@ -2040,6 +2044,19 @@ export async function runLine(options: LineOptions) {
           throw new NetworkError("Zack returned an empty event stream.");
         const feed = sseFrames((frame) => {
           if (frame.event === "replaced") return fail(finals.replaced());
+          if (
+            frame.event === "workStop" ||
+            frame.event === "workNew" ||
+            frame.event === "workLinks"
+          ) {
+            if (since && groups) {
+              taking = taking.then(() =>
+                groups.control(frame.event, frame.data),
+              );
+              taking.catch(fail);
+            }
+            return;
+          }
           if (frame.event === "work") {
             if (since && groups) {
               taking = taking.then(() => groups.take(frame.data));

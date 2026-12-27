@@ -163,10 +163,16 @@ function said(value: unknown): Step[] {
   return text ? [{ name: "", text, said: true }] : [];
 }
 
-export function claudeSteps(row: unknown): Step[] {
+export function claudeSteps(
+  row: unknown,
+  clean?: (text: string) => string,
+): Step[] {
   return claudeParts(row).flatMap((part) => {
     if (!object(part)) return [];
-    if (part.type === "text") return said(part.text);
+    if (part.type === "text")
+      return said(
+        clean && typeof part.text === "string" ? clean(part.text) : part.text,
+      );
     if (part.type === "tool_use") return tool(part.name, part.input);
     if (part.type === "server_tool_use") {
       if (part.name === "web_search") return tool("WebSearch", part.input);

@@ -5,7 +5,7 @@ type Run = { id: string; startedAt: string; taken?: string[] };
 
 type Options = {
   instance: string;
-  program: "claude" | "codex";
+  program: "claude" | "codex" | "group";
   followUps?: boolean;
   choices?: LineChoices;
   commands?: string[];
@@ -92,16 +92,25 @@ export function lineEvents({
           kind: "state",
           instance,
           seq: ++seq,
-          program,
-          caps: [
-            "threads",
-            ...(followUps ? ["follow_ups"] : []),
-            ...commands,
-            ...(sessions ? ["sessions"] : []),
-            ...(folders ? ["folders"] : []),
-          ],
-          ...(choices && { choices }),
-          runs: snapshot,
+          ...(program === "group"
+            ? {
+                runs: snapshot.map(({ id, startedAt }) => ({
+                  run: id,
+                  startedAt,
+                })),
+              }
+            : {
+                program,
+                caps: [
+                  "threads",
+                  ...(followUps ? ["follow_ups"] : []),
+                  ...commands,
+                  ...(sessions ? ["sessions"] : []),
+                  ...(folders ? ["folders"] : []),
+                ],
+                ...(choices && { choices }),
+                runs: snapshot,
+              }),
         },
         signal,
       );

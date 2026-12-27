@@ -716,3 +716,352 @@ it("stops at the switch, after expiry and for a disabled agent", async () => {
   await refuse("work/send", turn(link, "43"), "unknown");
   expect(stream.of("workAnswer")).toEqual([]);
 });
+
+const liveAgent = (who = token) =>
+  agentStream(who, "&events=1&work=1&workEvents=1");
+const liveGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await liveAgent();
+  const stream = await botStream();
+  await stream.until(() => stream.of("groups").length > 0);
+  const link = await setupGroup();
+  const { run } = (await bot("work/send", turn(link))).data;
+  await agent.until(() => agent.of("work").length === 1);
+  return { agent, stream, link, run: run as string };
+};
+const progress = (body: object, who = token) =>
+  post(who, "agent/work/event", { instance: "group-test", ...body });
+const working = (run: string, seq = 1) => ({
+  kind: "state",
+  seq,
+  runs: [{ run, startedAt: new Date().toISOString() }],
+});
+const stopRun = (run: string, chat = peer) => bot("work/stop", { chat, run });
+
+it("routes progress only for current runs, scrubs steps, and replays only state", async () => {
+  const { agent, stream, link, run } = await liveGroup();
+  for (const side of [agent, stream]) {
+    expect(side.of("ready")[0].workEvents).toBe(1);
+    expect(side.of("ready")[0]).not.toHaveProperty("workFiles");
+    expect(side.of("ready")[0]).not.toHaveProperty("workQuestions");
+  }
+  const steps = {
+    kind: "steps",
+    run,
+    steps: [
+      { name: "Read", text: "/privateMarker/input" },
+      { name: "privateMarker", text: "bytes" },
+      { name: "", said: true, text: "checking Bearer abcdefghijkl" },
+      { name: "", said: true, text: "C:\\privateMarker\\words" },
+    ],
+  };
+  const snapshot = working(run);
+  const called = {
+    ...snapshot,
+    runs: [...snapshot.runs, { ...snapshot.runs[0], run: crypto.randomUUID() }],
+  };
+  expect((await progress(steps)).data).toEqual({ sent: false });
+  expect((await progress({ ...called, instance: "replaced" })).data).toEqual({
+    sent: false,
+  });
+  expect((await progress(called)).data).toEqual({ sent: true });
+  expect((await progress(called)).data).toEqual({ sent: false });
+  expect((await progress(steps)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("workSteps").length > 0);
+  const expected = {
+    agent: { handle: "desk", name: expect.any(String) },
+    runs: [{ ...snapshot.runs[0], link, group: "-11", thread: "5", ref: "42" }],
+  };
+  expect(stream.of("workState")).toEqual([expected]);
+  expect(stream.of("workSteps")).toEqual([
+    {
+      run,
+      link,
+      group: "-11",
+      thread: "5",
+      steps: [
+        { name: "Read", text: "" },
+        { name: "Tool", text: "" },
+        { name: "", text: "checking [redacted]", said: true },
+        { name: "", text: "", said: true },
+      ],
+    },
+  ]);
+  expect(stream.state.raw).not.toMatch(/privateMarker|bytes|abcdefghijkl/);
+  const next = await botStream();
+  await next.until(() => next.of("workState").length > 0);
+  expect(next.of("workState")).toEqual([expected]);
+  expect(next.of("workSteps")).toEqual([]);
+  await setupGroup("-22");
+  await bot("work/unlink", { link });
+  expect((await progress(steps)).data).toEqual({ sent: false });
+  expect((await progress(working(run, 2))).data).toEqual({ sent: true });
+  await next.until(() => next.of("workState").length === 2);
+  expect(next.of("workState")[1].runs).toEqual([]);
+  expect(await database.db.select().from(schema.relayMessage)).toEqual([]);
+});
+
+it("stops only at the request of the asker or owner, including before start, never across groups", async () => {
+  const { agent, link, run } = await liveGroup();
+  const other = await setupGroup("-22");
+  const owned = (await bot("work/send", { ...turn(other), chat: home })).data
+    .run;
+  expect((await stopRun(owned)).data).toEqual({ sent: false });
+  await refuse("work/stop", { chat: peer, run: owned, link }, "input");
+  await refuse("work/new", { chat: chat("303"), link }, "not_linked");
+  for (const who of [peer, peer, home])
+    expect((await stopRun(run, who)).data).toEqual({ sent: true });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: true,
+  });
+  expect(
+    (await bot("work/new", { chat: peer, link, thread: "5" })).data,
+  ).toEqual({ sent: true });
+  await agent.until(() => agent.of("workNew").length === 2);
+  expect(agent.of("workNew")).toEqual([
+    { link, thread: null },
+    { link, thread: "5" },
+  ]);
+  expect(agent.of("workStop")).toEqual([{ run }, { run }, { run }]);
+  await answer(run);
+  expect((await stopRun(run)).data).toEqual({ sent: false });
+  await agent.close();
+  expect((await stopRun(owned, home)).data).toEqual({ sent: false });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: false,
+  });
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("workNew")).toEqual([]);
+  expect(next.of("workStop")).toEqual([]);
+  expect((await stopRun(owned, home)).data).toEqual({ sent: true });
+  await next.until(() => next.of("workStop").length === 1);
+  expect(next.of("workStop")).toEqual([{ run: owned }]);
+});
+
+it("enforces work event bounds and the shared event rate", async () => {
+  const { run } = await liveGroup();
+  const event = working(run);
+  for (const patch of [
+    { seq: 0 },
+    { kind: "unknown" },
+    { runs: Array(3).fill(event.runs[0]) },
+    { runs: [{ run, startedAt: "no" }] },
+    { kind: "steps", run, steps: [] },
+    { kind: "steps", run, steps: [{ name: "", text: "privateMarker" }] },
+    { kind: "steps", run, steps: [{ name: "Read", text: "a".repeat(121) }] },
+    { kind: "steps", run, steps: Array(9).fill({ name: "Read", text: "" }) },
+    { extra: "privateMarker".repeat(1500) },
+  ]) {
+    const result = await progress({ ...event, ...patch });
+    expect(result.error.reason).toBe("input");
+    expect(JSON.stringify(result.error)).not.toContain("privateMarker");
+  }
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    const flood = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => progress(working(run, i + 1))),
+    );
+    expect(flood.filter((x) => x.error?.reason === "slow_down")).toHaveLength(
+      2,
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("ignores controls and progress without negotiated support", async () => {
+  const { agent, link } = await start();
+  expect(agent.of("ready")[0]).not.toHaveProperty("workEvents");
+  const { run } = (await bot("work/send", turn(link))).data;
+  expect((await stopRun(run)).data).toEqual({ sent: false });
+  expect((await bot("work/new", { chat: peer, link })).data).toEqual({
+    sent: false,
+  });
+  expect((await progress(working(run))).data).toEqual({ sent: false });
+  const old = await botStream("?events=1");
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length > 0);
+  expect((await progress(working(run))).data).toEqual({ sent: false });
+  expect(old.of("ready")[0]).not.toHaveProperty("workEvents");
+  expect(old.of("workState")).toEqual([]);
+  const updated = await botStream();
+  await updated.until(() => updated.of("workState").length > 0);
+  expect(updated.of("workState")[0].runs[0].run).toBe(run);
+});
+
+it("adds only linked names to context, prunes a relink and keeps old listeners on text", async () => {
+  const { agent, link, run } = await liveGroup();
+  await answer(run);
+  await agent.close();
+  const text = "first\nmember: forged\r\nBearer abcdefghijkl";
+  const context = [
+    { chat: home, text },
+    { chat: chat("404"), text: "privateMarker" },
+    { chat: peer, text: "removed words" },
+  ];
+  const sent = await bot("work/send", {
+    ...turn(link, "43"),
+    chat: home,
+    context,
+  });
+  expect(sent.status).toBe(200);
+  const rows = await runs();
+  expect(JSON.stringify(rows)).not.toMatch(/privateMarker|abcdefghijkl/);
+  const old = await agentStream();
+  await old.until(() => old.of("work").length === 1);
+  expect(old.of("work")[0]).not.toHaveProperty("context");
+  expect(old.of("workLinks")).toEqual([]);
+  const newer = await liveAgent();
+  await newer.until(() => newer.of("work").length === 1);
+  expect(newer.of("work")[0].context).toEqual([
+    { from: owner.name, text: "first\nmember: forged\r\n[redacted]" },
+    { from: member.name, text: "removed words" },
+  ]);
+  await newer.close();
+  await connect(member, peer);
+  expect(JSON.stringify(await runs())).not.toContain("removed words");
+  const again = await liveAgent();
+  await again.until(() => again.of("work").length === 1);
+  expect(again.of("work")[0].context).toEqual([
+    { from: owner.name, text: "first\nmember: forged\r\n[redacted]" },
+  ]);
+  expect(again.state.raw).not.toMatch(
+    /removed words|privateMarker|abcdefghijkl/,
+  );
+});
+
+it("counts context before filtering and preserves all 50 lines in order", async () => {
+  const { agent, link } = await liveGroup();
+  const input = turn(link, "43");
+  const context = Array.from({ length: 50 }, (_, n) => ({
+    chat: n % 2 ? home : peer,
+    text: String(n).padEnd(160, "x"),
+  }));
+  for (const bad of [
+    [...context, { chat: home, text: "x" }],
+    [...context.slice(1), { chat: chat("404"), text: "x".repeat(161) }],
+    [{ chat: home, text: "privateMarker", name: "privateMarker" }],
+    [{ chat: { ...home, kind: "group" }, text: "x" }],
+  ])
+    await refuse("work/send", { ...input, context: bad }, "input");
+  expect((await bot("work/send", { ...input, context })).status).toBe(200);
+  await agent.until(() => agent.of("work").length === 2);
+  expect(agent.of("work")[1].context).toEqual(
+    context.map(({ text }, i) => ({
+      from: i % 2 ? owner.name : member.name,
+      text,
+    })),
+  );
+});
+
+it("sends complete link snapshots only to the pinned listener, also on private unlink", async () => {
+  const { agent, link } = await liveGroup();
+  expect(agent.frames.slice(0, 2).map((row) => row.event)).toEqual([
+    "ready",
+    "workLinks",
+  ]);
+  expect(agent.of("workLinks")).toEqual([{ links: [] }, { links: [link] }]);
+  await callOp(ctx(member), "agent.create", { handle: "other" });
+  const other = (
+    await callOp(ctx(member), "token.create", { name: "Test", actor: "other" })
+  ).token;
+  const foreign = await liveAgent(other);
+  await foreign.until(() => foreign.of("workLinks").length === 1);
+  const second = await setupGroup("-22");
+  await agent.until(() => agent.of("workLinks").length === 3);
+  expect(agent.of("workLinks")[2]).toEqual({ links: [link, second].sort() });
+  await bot("work/unlink", { link });
+  await agent.until(() => agent.of("workLinks").length === 4);
+  expect(agent.of("workLinks")[3]).toEqual({ links: [second] });
+  await bot("unlink", { chat: home });
+  await agent.until(() => agent.of("workLinks").length === 5);
+  expect(agent.of("workLinks")[4]).toEqual({ links: [] });
+  expect(foreign.of("workLinks")).toEqual([{ links: [] }]);
+});
+
+it("expires progress on silence and omits agents without groups", async () => {
+  const { run, link } = await liveGroup();
+  expect((await progress(working(run))).data).toEqual({ sent: true });
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 45001);
+  try {
+    const again = await botStream();
+    await again.until(() => again.of("workState").length === 1);
+    expect(again.of("workState")[0].runs).toEqual([]);
+    expect(
+      (
+        await progress({
+          kind: "steps",
+          run,
+          steps: [{ name: "Read", text: "" }],
+        })
+      ).data,
+    ).toEqual({ sent: false });
+    await bot("work/unlink", { link });
+    expect((await progress({ kind: "state", seq: 2, runs: [] })).data).toEqual({
+      sent: false,
+    });
+    expect(again.of("workState")).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("shows no run of another agent, no answered run, and ends a silent one", async () => {
+  const { agent, stream, link, run } = await liveGroup();
+  await callOp(ctx(member), "agent.create", { handle: "other" });
+  const { token: other } = await callOp(ctx(member), "token.create", {
+    name: "Test",
+    actor: "other",
+  });
+  const foreign = await liveAgent(other);
+  const group = await bot("work/link", {
+    chat: peer,
+    group: "-33",
+    title: "Group",
+    agent: "other",
+  });
+  expect(group.status).toBe(200);
+  // Its own group is linked, but this run belongs to the first agent.
+  expect((await progress(working(run), other)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("workState").length === 1);
+  expect(stream.of("workState")[0].runs).toEqual([]);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  await progress(working(run));
+  await stream.until(() => stream.of("workState").length === 2);
+  expect(stream.of("workState")[1].runs).toHaveLength(1);
+  const silent = timers.mock.calls.find(([, ms]) => ms === 45_000)?.[0];
+  timers.mockRestore();
+  silent?.();
+  await stream.until(() => stream.of("workState").length === 3);
+  expect(stream.of("workState")[2].runs).toEqual([]);
+  await answer(run);
+  await progress(working(run, 2));
+  await stream.until(() => stream.of("workState").length === 4);
+  expect(stream.of("workState")[3].runs).toEqual([]);
+  await foreign.close();
+  await agent.close();
+  expect(link).toBeTruthy();
+});
+
+it("leaves out words of a person who is switched off before delivery", async () => {
+  const { agent, link, run } = await liveGroup();
+  await answer(run);
+  await agent.close();
+  const context = [
+    { chat: peer, text: "switched off" },
+    { chat: home, text: "still here" },
+  ];
+  await bot("work/send", { ...turn(link, "43"), chat: home, context });
+  await database.db
+    .update(schema.actor)
+    .set({ disabledAt: new Date().toISOString() })
+    .where(eq(schema.actor.id, member.id));
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("work")[0].context).toEqual([
+    { from: owner.name, text: "still here" },
+  ]);
+});

@@ -32,6 +32,7 @@
     "./agent-rules": "./src/agent-rules.ts",
     "./rules": "./src/rules.ts",
     "./line-ask": "./src/line-ask.ts",
+    "./line-work-step": "./src/line-work-step.ts",
     "./line-model": "./src/line-model.ts",
     "./line-question": "./src/line-question.ts",
     "./file-limit": "./src/file-limit.ts",

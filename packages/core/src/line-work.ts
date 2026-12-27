@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { actorHandle } from "./agent-handles.ts";
@@ -56,8 +56,18 @@ const send = disconnect.extend({
     .regex(/^[1-9]\d{0,18}$/)
     .nullish(),
   text: message(4096),
+  context: z
+    .array(z.strictObject({ chat, text: message(8000) }))
+    .max(50)
+    .refine(
+      (lines) =>
+        lines.reduce((size, line) => size + line.text.length, 0) <= 8000,
+    )
+    .optional(),
 });
 const done = z.strictObject({ run: z.guid() });
+const stop = done.extend({ chat });
+const fresh = send.pick({ chat: true, link: true, thread: true });
 
 function parse<T extends z.ZodType>(shape: T, value: unknown) {
   const result = shape.safeParse(value);
@@ -177,6 +187,47 @@ async function linkGroup(db: Db, input: z.output<typeof setup>) {
 export const expireWork = (db: Db) =>
   db.delete(work).where(sql`${work.expiresAt} <= clock_timestamp()`);
 
+function authors(db: Db, ids: string[], by: "chat" | "link") {
+  return db
+    .select({ link: link.id, chat: link.chatId, name: actor.name })
+    .from(link)
+    .innerJoin(actor, eq(actor.id, link.actorId))
+    .where(
+      and(
+        eq(link.kind, "private"),
+        eq(actor.kind, "human"),
+        active,
+        inArray(by === "chat" ? link.chatId : link.id, ids),
+      ),
+    );
+}
+
+function cleanText(value: string, limit: number) {
+  return scrubSecrets(value)
+    .slice(0, limit)
+    .replace(/[\ud800-\udbff]$/, "");
+}
+
+// Keep only linked messages. A later account at that chat has another ID.
+async function contextFor(db: Db, lines: z.output<typeof send>["context"]) {
+  if (!lines?.length) return;
+  const people = await authors(
+    db,
+    lines.map((line) => line.chat.id),
+    "chat",
+  );
+  const ids = new Map(people.map((row) => [row.chat, row.link]));
+  let left = 8000;
+  const context = lines.flatMap(({ chat, text }) => {
+    const link = ids.get(chat.id);
+    if (!link || !left) return [];
+    const clean = cleanText(text, left);
+    left -= clean.length;
+    return clean ? [{ link, text: clean }] : [];
+  });
+  if (context.length) return context;
+}
+
 async function sendWork(db: Db, input: z.output<typeof send>) {
   await expireWork(db);
   const from = await privateLink(db, input.chat);
@@ -204,6 +255,7 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
     ),
   );
   if (waiting >= 20 || recent >= 10) throw busy();
+  const context = await contextFor(db, input.context);
   const [row] = await db
     .insert(work)
     .values({
@@ -214,13 +266,34 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       ref: input.ref,
       key,
       thread: input.thread,
-      input: { text: scrubSecrets(input.text) },
+      input: { text: cleanText(input.text, 4096), ...(context && { context }) },
     })
     .returning({ run: work.id });
   return {
     data: { ...row, online: !!listener },
     notify: () => listener?.notify(row.run),
   };
+}
+
+// Telegram membership is checked by the bot. Never trust a supplied agent.
+async function controlTarget(
+  db: Db,
+  input: z.output<typeof stop> | z.output<typeof fresh>,
+) {
+  await privateLink(db, input.chat);
+  if ("run" in input) {
+    const row = await currentWork(db, input.run);
+    if (
+      row &&
+      !row.done &&
+      !row.answer &&
+      (row.chat === input.chat.id || row.owner === input.chat.id)
+    )
+      return row.agentId;
+  } else {
+    const [target] = await groups(db, input.link);
+    return target?.agentId;
+  }
 }
 
 /** Capture the open stream under the same lock as replay. Wake it after commit. */
@@ -234,10 +307,37 @@ export async function botWork(
     if (!(await isLineCredential(db, credential))) throw noCredential();
     if (!workEnabled()) throw unknown();
     switch (route) {
+      case "POST work/stop":
+      case "POST work/new": {
+        const input =
+          route === "POST work/stop" ? parse(stop, body) : parse(fresh, body);
+        const target = await controlTarget(db, input);
+        const feed = target && (await workListener(db, target))?.events;
+        return {
+          data: { sent: false },
+          control:
+            feed &&
+            (() =>
+              feed.control(async (tx, emit) => {
+                if (
+                  !(await isLineCredential(tx, credential)) ||
+                  !workEnabled() ||
+                  (await controlTarget(tx, input)) !== target
+                )
+                  return false;
+                return "run" in input
+                  ? emit("workStop", { run: input.run.toLowerCase() })
+                  : emit("workNew", {
+                      link: input.link.toLowerCase(),
+                      thread: input.thread ?? null,
+                    });
+              })),
+        };
+      }
       case "POST work/link":
         return {
           data: await linkGroup(db, parse(setup, body)),
-          notify: lineOpen.bot?.groups,
+          notify: groupsChanged,
         };
       case "POST work/unlink": {
         const input = parse(disconnect, body);
@@ -247,7 +347,7 @@ export async function botWork(
           .returning({ id: link.id });
         return {
           data: { unlinked: true },
-          notify: gone.length ? lineOpen.bot?.groups : undefined,
+          notify: gone.length ? groupsChanged : undefined,
         };
       }
       case "POST work/send":
@@ -271,8 +371,20 @@ export async function botWork(
         throw unknown();
     }
   });
+  if ("control" in result && result.control)
+    return { sent: await result.control() };
   if ("notify" in result) result.notify?.();
   return result.data;
+}
+
+function groupsChanged() {
+  lineOpen.bot?.groups?.();
+  for (const { work } of lineOpen.agents.values()) work?.events?.links();
+}
+
+export async function workLinks(db: Db, agentId: string) {
+  const rows = await groups(db).orderBy(link.id);
+  return rows.filter((row) => row.agentId === agentId).map((row) => row.link);
 }
 
 export async function groupList(db: Db) {
@@ -309,7 +421,7 @@ export function workQueue(db: Db, agentId?: string) {
     .orderBy(work.createdAt, work.id);
 }
 
-async function currentWork(db: Db, run: string, agentId?: string) {
+export async function currentWork(db: Db, run: string, agentId?: string) {
   const target = groups(db).as("target");
   const [row] = await db
     .select({
@@ -321,6 +433,8 @@ async function currentWork(db: Db, run: string, agentId?: string) {
       answer: work.answer,
       done: work.doneAt,
       group: target.group,
+      owner: target.owner,
+      agentId: work.agentId,
       chat: link.chatId,
       from: actor.name,
     })
@@ -346,23 +460,44 @@ async function currentWork(db: Db, run: string, agentId?: string) {
   return row;
 }
 
-export async function workEvent(db: Db, run: string, agentId?: string) {
+export async function workEvent(
+  db: Db,
+  run: string,
+  agentId?: string,
+  withContext = false,
+) {
   const row = await currentWork(db, run, agentId);
   if (!row || row.done) return;
   const { link, thread, from, input, answer, at, group, chat, ref } = row;
   if (agentId) {
-    if (!answer && input)
+    if (!answer && input) {
+      const lines = withContext ? input.context : undefined;
+      const people = lines?.length
+        ? await authors(
+            db,
+            lines.map((line) => line.link),
+            "link",
+          )
+        : [];
+      const context = lines
+        ? lines.flatMap(({ link, text }) => {
+            const person = people.find((row) => row.link === link);
+            return person ? [{ from: scrubSecrets(person.name), text }] : [];
+          })
+        : [];
       return {
         name: "work",
         data: {
           run,
           link,
           thread,
-          from,
+          from: scrubSecrets(from),
           text: input.text,
+          ...(context.length && { context }),
           at: new Date(at).toISOString(),
         },
       };
+    }
   } else if (answer) {
     return {
       name: "workAnswer",
@@ -410,9 +545,7 @@ export async function answerWork(
         answer: parts.map((part) => ({
           ...part,
           // A short secret grows when it is replaced.
-          text: scrubSecrets(part.text)
-            .slice(0, 4000)
-            .replace(/[\ud800-\udbff]$/, ""),
+          text: cleanText(part.text, 4000),
         })),
       })
       .where(eq(work.id, run));

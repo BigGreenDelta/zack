@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { scrubSecrets } from "@zack/core/credential";
 import { claudeHome } from "./hook-events.ts";
 import {
   AgentFailed,
@@ -9,12 +10,19 @@ import {
   type RunInput,
   runProgram,
 } from "./line-agents.ts";
+import { claudeSteps, claudeText, type Step } from "./line-steps.ts";
 
 const tools = ["Read", "Glob", "Grep", "Edit", "Write", "WebSearch"];
 
 type Turn = Pick<
   RunInput,
-  "session" | "signal" | "beforeInput" | "onSession" | "prompt"
+  | "session"
+  | "signal"
+  | "beforeInput"
+  | "onStep"
+  | "onSaid"
+  | "onSession"
+  | "prompt"
 > & { cwd: string; instruction: string };
 
 export type GroupProgram = (turn: Turn) => Promise<string>;
@@ -81,6 +89,8 @@ export function groupClaude(program: string, config: string): GroupProgram {
     signal,
     beforeInput,
     onSession,
+    onStep,
+    onSaid,
   }) => {
     const args = [
       "-p",
@@ -113,6 +123,8 @@ export function groupClaude(program: string, config: string): GroupProgram {
     const token = await signIn(program, config, signal);
     let saved: Promise<void> | undefined;
     let unsafe = false;
+    // Text is a progress update only once another tool follows it.
+    const pending: Step[] = [];
     let answer: string | undefined;
     let error = "";
     const ended = await runProgram(
@@ -152,6 +164,22 @@ export function groupClaude(program: string, config: string): GroupProgram {
               typeof row.result === "string"
             )
               answer = row.result;
+          } else if (
+            saved &&
+            !unsafe &&
+            !signal.aborted &&
+            answer === undefined
+          ) {
+            for (const text of claudeText(row)) onSaid?.(text);
+            for (const step of claudeSteps(row, scrubSecrets)) {
+              if (step.said) {
+                pending.push(step);
+                if (pending.length > 7) pending.shift();
+              } else {
+                for (const word of pending.splice(0)) onStep?.(word);
+                onStep?.(step);
+              }
+            }
           }
         }),
     );
