@@ -118,6 +118,7 @@ it("answers once across a kill in the middle of a run", async () => {
   const third = zack("line", "--exec", program);
   await until(() => third.output().includes("listening"));
   expect(door.requestedEvents).toBe(false);
+  expect(door.requestedThreads).toBe(false);
   expect(door.requestedFiles).toBe(false);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(door.answers).toHaveLength(1);
@@ -181,7 +182,14 @@ it.runIf(process.platform === "linux")(
     const systemctl = join(home, "bin", "systemctl");
     await writeFile(systemctl, `#!/bin/sh\necho "$@" >> ${calls}\n`);
     await chmod(systemctl, 0o755);
-    const install = zack("line", "install", "--agent", "claude", "--no-chores");
+    const install = zack(
+      "line",
+      "install",
+      "--agent",
+      "claude",
+      "--parallel=8",
+      "--no-chores",
+    );
     expect(await install.ended, install.output()).toBe(0);
     const unit = await readFile(
       join(home, ".config/systemd/user/zack-line-default.service"),
@@ -189,6 +197,7 @@ it.runIf(process.platform === "linux")(
     );
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
     expect(unit).toContain('"--no-chores"');
+    expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
     expect(unit).not.toContain(door.token);
     expect(await readFile(calls, "utf8")).toBe(
