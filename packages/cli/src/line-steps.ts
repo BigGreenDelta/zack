@@ -1,14 +1,25 @@
 export type Step = { name: string; text: string; said?: true };
 
+/** More text than a person reads in a chat: the program ran wild. */
+export const answerLimit = 200_000;
+
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 // Mask before shortening. A credential can straddle the display limit.
 const token =
-  /(?:sk[-_]|rk_live_|z[kl]_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{8,}|\b\d{6,}:[\w-]{20,}/gi;
+  /(?<![a-z0-9])(?:sk[-_]|rk_live_|z[kl]_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{5,}|\b\d{6,}:[\w-]{20,}/gi;
 const assignment =
-  /((?:token|secret|password|passwd|api[ _-]?key|private[_-]?key|access[_-]?key|auth(?:orization)?)["']?\s*[:=]\s*|--(?:token|secret|password|api-?key|auth)\s+|(?:bearer|basic)\s+).*/i;
+  /((?:token|secret|password|passwd|api[ _-]?key|private[_-]?key|access[_-]?key|auth(?:orization)?)["']?[ \t]*[:=][ \t]*|--(?:token|secret|password|api-?key|auth|user)[ \t]+|(?:bearer|basic)[ \t]+).*/gi;
+
+export function redact(text: string) {
+  return text
+    .replace(/-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*/i, "***")
+    .replace(/:\/\/[^/\s@]+@/g, "://***@")
+    .replace(assignment, "$1***")
+    .replace(token, "***");
+}
 
 function preview(text: string, limit = 120) {
   const line = text
@@ -16,12 +27,10 @@ function preview(text: string, limit = 120) {
     .trim()
     .split(/[\r\n]/, 1)[0]
     .trim()
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .replace(/-----BEGIN .*PRIVATE KEY-----.*/i, "***")
-    .replace(/:\/\/[^/\s@]+@/g, "://***@")
-    .replace(assignment, "$1***")
-    .replace(token, "***");
-  return line.slice(0, limit).replace(/\p{Cs}/gu, "");
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+  return redact(line)
+    .slice(0, limit)
+    .replace(/\p{Cs}/gu, "");
 }
 
 function summary(name: string, input: Record<string, unknown>) {
@@ -39,10 +48,21 @@ function summary(name: string, input: Record<string, unknown>) {
     case "LS": {
       const path =
         field("file_path") || field("path") || field("notebook_path");
-      return preview(path.slice(-512).split(/[\\/]/).at(-1) ?? "");
+      return path.length <= 4096
+        ? preview(path.split(/[\\/]/).at(-1) ?? "")
+        : "";
     }
-    case "Bash":
-      return preview(field("command"));
+    case "Bash": {
+      const command = field("command");
+      // Inline patches and redirected data are file contents.
+      if (
+        /\bapply_patch\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(
+          command.slice(0, 512),
+        )
+      )
+        return "";
+      return preview(command);
+    }
     case "Glob":
     case "Grep":
       return preview(field("pattern"), 60);
@@ -82,19 +102,27 @@ function claudeParts(row: unknown): unknown[] {
   )
     return [];
   const parts = row.message.content;
-  return Array.isArray(parts) ? parts : [];
+  return Array.isArray(parts) && parts.length <= 64 ? parts : [];
 }
 
 export function claudeText(row: unknown): string[] {
   const pieces: string[] = [];
   for (const part of claudeParts(row))
-    if (object(part) && part.type === "text" && typeof part.text === "string")
+    if (
+      object(part) &&
+      part.type === "text" &&
+      typeof part.text === "string" &&
+      part.text.length <= answerLimit
+    )
       pieces.push(part.text);
   return pieces;
 }
 
 function said(value: unknown): Step[] {
-  const text = typeof value === "string" ? preview(value) : "";
+  const text =
+    typeof value === "string" && value.length <= answerLimit
+      ? preview(value)
+      : "";
   return text ? [{ name: "", text, said: true }] : [];
 }
 
@@ -111,6 +139,22 @@ export function claudeSteps(row: unknown): Step[] {
   });
 }
 
+export function codexText(item: unknown) {
+  if (
+    !object(item) ||
+    item.type !== "agent_message" ||
+    typeof item.text !== "string"
+  )
+    return;
+  if (
+    item.phase == null ||
+    item.phase === "commentary" ||
+    item.phase === "partial_answer" ||
+    item.phase === "final_answer"
+  )
+    return item.text;
+}
+
 export function codexSteps(row: unknown): Step[] {
   if (
     !object(row) ||
@@ -122,7 +166,7 @@ export function codexSteps(row: unknown): Step[] {
   switch (item.type) {
     case "agent_message":
       return row.type === "item.completed" && item.phase !== "final_answer"
-        ? said(item.text)
+        ? said(codexText(item))
         : [];
     case "command_execution":
       return typeof item.command === "string" ? tool("Bash", item) : [];
@@ -130,13 +174,15 @@ export function codexSteps(row: unknown): Step[] {
       if (
         typeof item.server !== "string" ||
         !item.server ||
+        item.server.length > 48 ||
         typeof item.tool !== "string" ||
+        item.tool.length > 48 ||
         !item.tool
       )
         return [];
       return tool(`mcp__${item.server}__${item.tool}`, item.arguments ?? {});
     case "file_change":
-      if (!Array.isArray(item.changes)) return [];
+      if (!Array.isArray(item.changes) || item.changes.length > 64) return [];
       return item.changes.flatMap((change) =>
         object(change) && typeof change.path === "string"
           ? tool("Edit", { path: change.path })
@@ -145,7 +191,12 @@ export function codexSteps(row: unknown): Step[] {
     case "web_search": {
       // The query can be empty until completion.
       const action = object(item.action) ? item.action : {};
-      const query = item.query || action.query || action.pattern || action.url;
+      const query =
+        item.query ||
+        action.query ||
+        (Array.isArray(action.queries) && action.queries[0]) ||
+        action.pattern ||
+        action.url;
       return typeof query === "string" && query
         ? tool("WebSearch", { query })
         : [];

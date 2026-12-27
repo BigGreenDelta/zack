@@ -11,9 +11,12 @@ import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import type { TurnFiles } from "./line-files.ts";
 import {
+  answerLimit,
   claudeSteps,
   claudeText,
   codexSteps,
+  codexText,
+  redact,
   type Step,
 } from "./line-steps.ts";
 import { lineInstruction } from "./line-text.ts";
@@ -50,9 +53,6 @@ export type AgentOptions = {
   model?: string;
   web?: WebServer;
 };
-
-/** More text than a person reads in a chat: the program ran wild. */
-const answerLimit = 200_000;
 
 /**
  * Only these variables reach a built-in agent. Others could widen what it may
@@ -227,17 +227,61 @@ export async function runProgram(
   }
 }
 
-const jsonLines = (child: ChildProcess, onRow: (row: Row) => void) => {
+function jsonLines(
+  child: ChildProcess,
+  input: RunInput,
+  onRow: (row: Row) => true | undefined,
+) {
   if (!child.stdout) return;
-  createInterface({ input: child.stdout }).on("line", (line) => {
+  let done = false;
+  function read(line: string) {
+    if (!line || done || input.signal.aborted) return;
     try {
       const row = JSON.parse(line);
-      if (row && typeof row === "object") onRow(row);
+      if (row && typeof row === "object") done = onRow(row) === true;
     } catch {
       // Not one of its events.
     }
-  });
-};
+  }
+  if (!input.onSaid && !input.onStep) {
+    createInterface({ input: child.stdout }).on("line", read);
+    return;
+  }
+  // A tool result can be huge. Discard it up to the next newline, while
+  // leaving room for a full answer even if every character was escaped.
+  const limit = 2 * 1024 * 1024;
+  let pending: string | undefined = "";
+  child.stdout
+    .setEncoding("utf8")
+    .on("data", (chunk: string) => {
+      if (done || input.signal.aborted) return;
+      const lines = chunk.split(/\r\n?|\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (pending !== undefined)
+          pending =
+            pending.length + lines[i].length <= limit
+              ? pending + lines[i]
+              : undefined;
+        if (i === lines.length - 1) break;
+        if (pending) read(pending);
+        if (done) return;
+        pending = "";
+      }
+    })
+    .on("end", () => {
+      if (pending) read(pending);
+    });
+}
+
+function show(input: RunInput, steps: Step[]) {
+  for (const step of steps) {
+    if (input.signal.aborted) return;
+    // Even a search or a spoken preview can quote an attachment.
+    if (!input.files?.inputs.length) input.onStep?.(step);
+    else if (!step.said) input.onStep?.({ name: step.name, text: "" });
+  }
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: events of another program
 type Row = Record<string, any>;
 
@@ -353,7 +397,7 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files) throw error;
+        if (!input.files && !input.onStep && !input.onSaid) throw error;
         throw new AgentFailed(
           error instanceof AgentFailed ? error.sentence : "listener.notStarted",
         );
@@ -379,19 +423,30 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         signal: input.signal,
       },
       (child, stop) =>
-        jsonLines(child, (row) => {
+        jsonLines(child, input, (row) => {
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
             extra = unexpectedTools(row, options.web);
-            if (extra.length) return stop();
+            if (extra.length) {
+              stop();
+              return true;
+            }
             began = true;
             saved = input.onSession(input.session.id);
-          } else if (row.type === "result") result = row;
-          else if (began && !result && !input.signal.aborted) {
+          } else if (
+            row.type === "result" &&
+            (row.is_error === true ||
+              (row.is_error === false && typeof row.result === "string"))
+          ) {
+            result = row;
+            return true;
+          } else if (began) {
             if (input.onSaid)
-              for (const text of claudeText(row)) input.onSaid(text);
-            if (input.onStep)
-              for (const step of claudeSteps(row)) input.onStep(step);
+              for (const text of claudeText(row)) {
+                if (input.signal.aborted) return;
+                input.onSaid(redact(text));
+              }
+            if (input.onStep) show(input, claudeSteps(row));
           }
         }),
     );
@@ -521,7 +576,6 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
   return builtin("Codex", async (input) => {
     let answer = "";
     let failed = "";
-    let finished = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
     const ended = await runProgram(
@@ -537,25 +591,26 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
         signal: input.signal,
       },
       (child) =>
-        jsonLines(child, (row) => {
-          if (row.type === "thread.started")
-            saved = input.onSession(String(row.thread_id));
-          else if (
-            row.type === "item.completed" &&
-            row.item?.type === "agent_message"
+        jsonLines(child, input, (row) => {
+          if (
+            row.type === "thread.started" &&
+            typeof row.thread_id === "string"
+          )
+            saved = input.onSession(row.thread_id);
+          else if (row.type === "item.completed") {
+            const text = codexText(row.item);
+            if (text !== undefined) {
+              answer = text;
+              if (text.length <= answerLimit) input.onSaid?.(redact(text));
+            }
+          } else if (
+            row.type === "turn.failed" &&
+            typeof row.error?.message === "string"
           ) {
-            answer = String(row.item.text ?? "");
-            if (
-              !finished &&
-              !input.signal.aborted &&
-              typeof row.item.text === "string"
-            )
-              input.onSaid?.(row.item.text);
-          } else if (row.type === "turn.failed")
-            failed = String(row.error?.message ?? "failed");
-          if (row.type === "turn.completed" || row.type === "turn.failed")
-            finished = true;
-          if (finished || input.signal.aborted || !input.onStep) return;
+            failed = row.error.message || "failed";
+            return true;
+          } else if (row.type === "turn.completed") return true;
+          if (!input.onStep) return;
           // Some tools first give their arguments on completion. Show each once.
           const id = row.item?.id;
           if (row.type === "item.completed" && shown.delete(id)) return;
@@ -563,10 +618,12 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           if (
             row.type === "item.started" &&
             steps.length &&
-            typeof id === "string"
+            typeof id === "string" &&
+            id.length <= 128 &&
+            shown.size < 128
           )
             shown.add(id);
-          for (const step of steps) input.onStep(step);
+          show(input, steps);
         }),
     );
     await saved;
