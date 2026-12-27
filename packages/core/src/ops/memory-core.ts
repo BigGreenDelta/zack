@@ -1342,7 +1342,7 @@ export async function searchMemory(
 
   // Names and typos apart: with all of them in one "or", Postgres parses
   // every page's text, because it does not know what that costs.
-  const docNamed = sql<boolean>`${s.doc.id} in (
+  const docNamed = sql`(
     select ${s.doc.id} from ${s.doc} where ${or(
       eq(s.doc.slug, qLower),
       sql`${s.doc.aliases} @> array[${qLower}]::text[]`,
@@ -1369,14 +1369,14 @@ export async function searchMemory(
   ) * case when ${s.doc.fadedAt} is not null or ${s.doc.archivedAt} is not null then 0.4 when ${s.doc.staleFlaggedAt} is not null then 0.7 else 1 end`;
 
   const taskText = s.taskSearchText(s.task);
-  const taskNamed = sql<boolean>`${s.task.id} in (
+  const taskNamed = sql`(
     select ${s.task.id} from ${s.task} where ${or(
       taskNum ? eq(s.task.num, taskNum) : undefined,
       sql`lower(${s.task.title}) like ${contains} escape '\\'`,
       typo ? sql`${qLower} <% lower(${s.task.title})` : undefined,
     )}
     union
-    select ${s.comment.taskId} from ${s.comment}
+    select ${s.comment.taskId} as id from ${s.comment}
     where lower(${s.comment.body}) like ${contains} escape '\\'
   )`;
   const projectText = sql`(${s.project.name} || ' ' || ${s.project.slug} || ' ' || coalesce(${s.project.statusText}, ''))`;
@@ -1402,13 +1402,14 @@ export async function searchMemory(
         archivedAt: s.doc.archivedAt,
         share: sql<number | null>`found.share`,
         score: sql<number | null>`found.score`,
-        named: docNamed,
+        named: sql<boolean>`named.id is not null`,
       })
       .from(s.doc)
       .leftJoin(
         sql`${hitsOf("page", words)} found`,
         sql`found.id = ${s.doc.id}`,
       )
+      .leftJoin(sql`${docNamed} named`, sql`named.id = ${s.doc.id}`)
       .leftJoin(s.project, eq(s.project.id, s.doc.projectId))
       .where(
         and(
@@ -1418,7 +1419,7 @@ export async function searchMemory(
             ? undefined
             : and(isNull(s.doc.archivedAt), isNull(s.doc.fadedAt)),
           scope ? eq(s.doc.projectId, scope.id) : undefined,
-          or(sql`found.id is not null`, docNamed),
+          sql`(found.id is not null or named.id is not null)`,
           saysAll(
             [
               s.docSearchText(s.doc),
@@ -1441,13 +1442,14 @@ export async function searchMemory(
         status: s.task.status,
         project: s.project.slug,
         share: sql<number | null>`found.share`,
-        named: taskNamed,
+        named: sql<boolean>`named.id is not null`,
       })
       .from(s.task)
       .leftJoin(
         sql`${hitsOf("task", words)} found`,
         sql`found.id = ${s.task.id}`,
       )
+      .leftJoin(sql`${taskNamed} named`, sql`named.id = ${s.task.id}`)
       .leftJoin(s.project, eq(s.project.id, s.task.projectId))
       .where(
         and(
@@ -1461,7 +1463,7 @@ export async function searchMemory(
             "done",
           ]),
           scope ? eq(s.task.projectId, scope.id) : undefined,
-          or(sql`found.id is not null`, taskNamed),
+          sql`(found.id is not null or named.id is not null)`,
           saysAll([taskText], phrases),
           without.length
             ? sql`${s.task.id} not in (select id from ${hitsOf("task", without)})`
@@ -1473,7 +1475,7 @@ export async function searchMemory(
           when lower(${s.task.title}) like ${startsWith} escape '\\' then 1
           when lower(${s.task.title}) like ${contains} escape '\\' then 2 else 3 end`,
         // A comment that says all of it is worth as much as a text with every word.
-        sql`greatest(found.score, case when ${taskNamed} then 1 end) desc nulls last`,
+        sql`greatest(found.score, case when named.id is not null then 1 end) desc nulls last`,
         desc(s.task.updatedAt),
         s.task.num,
       )
