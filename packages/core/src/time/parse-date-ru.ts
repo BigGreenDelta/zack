@@ -157,6 +157,10 @@ const hour = (h: number, part = "") => {
 const time = (h: number, m = "00") =>
   h < 24 ? `${String(h).padStart(2, "0")}:${m}` : undefined;
 
+/** The end of "14.01", "14.01.2027", "14/01", "2027-01-14". */
+const figures =
+  "(?:\\d{1,2}(?:\\.\\d{1,2}|[/-](?:0[1-9]|1[0-2]))(?:[./-](?:\\d{4}|\\d{2})?)?|\\d{4}-\\d{2}-\\d{2})";
+
 type Rule = [
   pattern: string,
   english: (groups: string[], besideDay: () => boolean) => string | undefined,
@@ -233,9 +237,10 @@ const rules: Rule[] = [
   ],
   [`(?:в|во|на|к|ко|до)\\s+(${day})`, ([name]) => `on ${find(weekdays, name)}`],
   // Alone, "среда" is also an environment: it counts only as the whole text.
-  // After a number "Вт" is watts and "пт" points; after a time it is a day.
+  // After a number "вт" is watts and "пт" points; after a time it is a day.
+  // Right after a date in figures ("14.01 чт") it only repeats that date.
   [
-    "(?<!(?<![\\d:])\\d+\\s*)(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|вт|чт|пт|сб|вс)\\.?)",
+    `(?<!${figures}[\\s,(]+)(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|чт|сб|вс|(?<!(?<![\\d:])\\d+\\s*)(?:вт|пт))\\.?)`,
     ([name]) => find(weekdays, name),
   ],
   // Times. "3 дня" and "2 ночи" alone are lengths, and so is "на 3 дня".
@@ -280,6 +285,24 @@ const wholeMonth = new RegExp(
 const shortDate =
   /^\s*((?:(?:в|на|к|до)\s+)?([0-3]?\d)\.(0[1-9]|1[0-2]))(?:\s+(?:(?:в|к)\s+)?\d{1,2}:\d{2})?\s*$/iu;
 
+/** Days the parser reads by itself: "28.12.", "tomorrow", "Montag". */
+const otherDay =
+  "\\d{1,2}\\.\\d{1,2}\\.(?:\\d{4}|\\d{2})?|today|tomorrow|heute|(?:über)?morgen|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch";
+/** "28.12" right beside a time; "версия 2.10" and "цену до 9.05" are none. */
+const bareDate =
+  "(?<!(?:верс(?:и\\p{L}*)?[\\s.:№]+|(?:(?:релиз|сборк|цен)\\p{L}*|version|release|ubuntu|debian|android|ios|macos|node(?:\\.js)?|python|php|postgres(?:ql)?)\\s+)(?:(?:в|на|к|до)\\s+)?)(?:(?:в|на|к|до)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
+const beside = (pattern: string) =>
+  [
+    new RegExp(`(?<![\\p{L}\\d.])(?:${pattern})(?=[\\s,]*$)`, "iu"),
+    new RegExp(`(?<=^[\\s,]*)(?:${pattern})(?![\\p{L}\\d.])`, "iu"),
+  ] as const;
+const besideOther = beside(otherDay);
+const besideBare = beside(bareDate);
+const clock = /(?<![\d.:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:])/gu;
+// A leap year, so that 29.02 is a day.
+const isDay = (d: string, m: string) =>
+  new Date(Date.UTC(2028, Number(m) - 1, Number(d))).getUTCDate() === Number(d);
+
 export type RussianDate = {
   text: string;
   /** A stretch of the English text as a stretch of the typed one. */
@@ -297,18 +320,37 @@ export function readRussianDate(
     if (english && !pieces.some((p) => start < p.end && end > p.start))
       pieces.push({ start, end, english });
   };
-  /** Whether a day, not a whole week or month, stands right beside. */
-  const besideDay = (start: number, end: number) =>
-    /(?<![\d.])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})?[\s,]*$/u.test(
-      text.slice(0, start),
-    ) ||
-    pieces.some(
-      (p) =>
-        !/(?:next|last|this|of) (?:week|month)$/.test(p.english) &&
-        /^[\s,]*$/u.test(
-          p.end <= start ? text.slice(p.end, start) : text.slice(end, p.start),
-        ),
-    );
+  /**
+   * Whether a day, not a whole week or month, stands right beside. A date
+   * without its last dot becomes a day only here.
+   */
+  const besideDay = (start: number, end: number) => {
+    const sides = [text.slice(0, start), text.slice(end)];
+    if (
+      sides.some((side, i) => besideOther[i].test(side)) ||
+      pieces.some(
+        (p) =>
+          !/(?:next|last|this|of) (?:week|month)$|^\d\d:\d\d$/.test(
+            p.english,
+          ) &&
+          /^[\s,]*$/u.test(
+            p.end <= start
+              ? text.slice(p.end, start)
+              : text.slice(end, p.start),
+          ),
+      )
+    )
+      return true;
+    if (locale !== "ru") return false;
+    for (const [i, side] of sides.entries()) {
+      const bare = besideBare[i].exec(side);
+      if (!bare || !isDay(bare[1], bare[2])) continue;
+      const from = bare.index + (i ? end : 0);
+      add(from, from + bare[0].length, `bis ${bare[1]}.${bare[2]}.`);
+      return true;
+    }
+    return false;
+  };
   if (/[а-яё]/iu.test(text)) {
     const only = wholeMonth.exec(text);
     if (only)
@@ -329,6 +371,12 @@ export function readRussianDate(
           english(match.slice(1), () => besideDay(start, end)),
         );
       }
+    // A date without its last dot beside any other time: "28.12 в 15:00".
+    for (const p of pieces.filter((p) => /^\d\d:\d\d$/.test(p.english)))
+      besideDay(p.start, p.end);
+    for (const { index, 0: typed } of text.matchAll(clock))
+      if (!pieces.some((p) => index >= p.start && index < p.end))
+        besideDay(index, index + typed.length);
   }
   const short = locale === "ru" ? shortDate.exec(text) : null;
   if (short) {

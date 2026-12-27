@@ -63,7 +63,7 @@
   "webAccess.connectWhatAllowed": "Что ему можно?",
   "webAccess.levelReadTitle": "Только чтение",
   "webAccess.levelReadDetail": "Видит задачи, вики и время. Ничего не меняет.",
-  "webAccess.levelWorkTitle": "Совместная работа",
+  "webAccess.levelWorkTitle": "Совместно",
   "webAccess.levelWorkDetail": "Пишет предложения, комментарии, статусы, вики и время. Ничего не удаляет.",
   "webAccess.levelAdminTitle": "Всё, включая удаление",
   "webAccess.levelAdminDetail": "А ещё корзина, архив, удаление и отмена изменений.",

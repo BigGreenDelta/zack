@@ -273,7 +273,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Skill | Навык | |
 | Harness | The product's name (Claude Code, Codex), else *программа агента* | |
 | Client (a program that connects, OAuth) | Программа | *Клиент* is a customer. |
-| Collaborate | Совместная работа | As a choice in the access switch: *Совместно*. |
+| Collaborate | Совместно | The name of the access, everywhere. In a sentence that does not quote it: *совместная работа*. |
 
 ### People and access
 
