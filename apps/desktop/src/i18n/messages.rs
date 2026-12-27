@@ -13457,15 +13457,15 @@ pub fn web_agents_chore_declined_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_agents_chore_declined() -> &'static str { web_agents_chore_declined_in(lang()) }
 pub fn web_agents_chore_disabled_in(l: Lang) -> &'static str { match l { Lang::En => "This agent is unavailable. Remove it or choose another one.", Lang::De => "Dieser Agent ist nicht verfügbar. Entferne ihn oder wähle einen anderen." } }
 pub fn web_agents_chore_disabled() -> &'static str { web_agents_chore_disabled_in(lang()) }
-pub fn web_agents_chore_done_in(l: Lang) -> &'static str { match l { Lang::En => "Completed", Lang::De => "Erledigt" } }
-pub fn web_agents_chore_done() -> &'static str { web_agents_chore_done_in(lang()) }
-pub fn web_agents_chore_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No work yet this week.", Lang::De => "Diese Woche gab es noch keine Aufgaben." } }
+pub fn web_agents_chore_empty_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is waiting or running.", Lang::De => "Nichts wartet, nichts läuft." } }
 pub fn web_agents_chore_empty() -> &'static str { web_agents_chore_empty_in(lang()) }
 pub fn web_agents_chore_enable_in(l: Lang) -> &'static str { match l { Lang::En => "Turn on", Lang::De => "Einschalten" } }
 pub fn web_agents_chore_enable() -> &'static str { web_agents_chore_enable_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_enabled_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Workspace chores are on for @".to_string(), v_agent.to_string(), ".".to_string()].concat(), Lang::De => ["Hintergrundaufgaben sind für @".to_string(), v_agent.to_string(), " aktiviert.".to_string()].concat() } }
 pub fn web_agents_chore_enabled<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_enabled_in(lang(), v_agent) }
+pub fn web_agents_chore_ended_in(l: Lang) -> &'static str { match l { Lang::En => "Finished and failed chores", Lang::De => "Erledigte und fehlgeschlagene Aufgaben" } }
+pub fn web_agents_chore_ended() -> &'static str { web_agents_chore_ended_in(lang()) }
 pub fn web_agents_chore_everything_in(l: Lang) -> &'static str { match l { Lang::En => "Everything", Lang::De => "Alles" } }
 pub fn web_agents_chore_everything() -> &'static str { web_agents_chore_everything_in(lang()) }
 #[allow(unused_variables)]
@@ -13505,13 +13505,15 @@ pub fn web_agents_chore_one_try_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_agents_chore_one_try() -> &'static str { web_agents_chore_one_try_in(lang()) }
 pub fn web_agents_chore_online_in(l: Lang) -> &'static str { match l { Lang::En => "Listening", Lang::De => "Bereit" } }
 pub fn web_agents_chore_online() -> &'static str { web_agents_chore_online_in(lang()) }
+pub fn web_agents_chore_open_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting and running", Lang::De => "Wartend und in Arbeit" } }
+pub fn web_agents_chore_open() -> &'static str { web_agents_chore_open_in(lang()) }
 pub fn web_agents_chore_order_in(l: Lang) -> &'static str { match l { Lang::En => "The closest project comes first. Within each scope, Zack tries agents in this order.", Lang::De => "Zuerst zählt das nächstgelegene Projekt. Im selben Bereich fragt Zack die Agents in dieser Reihenfolge." } }
 pub fn web_agents_chore_order() -> &'static str { web_agents_chore_order_in(lang()) }
 pub fn web_agents_chore_paused_in(l: Lang) -> &'static str { match l { Lang::En => "Usage limit reached. The listener will try again later.", Lang::De => "Nutzungslimit erreicht. Der Listener versucht es später erneut." } }
 pub fn web_agents_chore_paused() -> &'static str { web_agents_chore_paused_in(lang()) }
 pub fn web_agents_chore_paused_short_in(l: Lang) -> &'static str { match l { Lang::En => "Usage limit reached", Lang::De => "Nutzungslimit erreicht" } }
 pub fn web_agents_chore_paused_short() -> &'static str { web_agents_chore_paused_short_in(lang()) }
-pub fn web_agents_chore_personal_in(l: Lang) -> &'static str { match l { Lang::En => "Your personal work since Monday", Lang::De => "Deine persönlichen Aufgaben seit Montag" } }
+pub fn web_agents_chore_personal_in(l: Lang) -> &'static str { match l { Lang::En => "Your personal work", Lang::De => "Deine persönlichen Aufgaben" } }
 pub fn web_agents_chore_personal() -> &'static str { web_agents_chore_personal_in(lang()) }
 pub fn web_agents_chore_program_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish because the program failed", Lang::De => "Nicht abgeschlossen, weil das Programm fehlgeschlagen ist" } }
 pub fn web_agents_chore_program() -> &'static str { web_agents_chore_program_in(lang()) }
@@ -13533,8 +13535,6 @@ pub fn web_agents_chore_request_title_in(l: Lang) -> &'static str { match l { La
 pub fn web_agents_chore_request_title() -> &'static str { web_agents_chore_request_title_in(lang()) }
 pub fn web_agents_chore_requested_in(l: Lang) -> &'static str { match l { Lang::En => "Requested", Lang::De => "Angefragt" } }
 pub fn web_agents_chore_requested() -> &'static str { web_agents_chore_requested_in(lang()) }
-pub fn web_agents_chore_retried_in(l: Lang) -> &'static str { match l { Lang::En => "Completed after retry", Lang::De => "Nach erneutem Versuch erledigt" } }
-pub fn web_agents_chore_retried() -> &'static str { web_agents_chore_retried_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_save_help_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Saving turns on workspace chores for @".to_string(), v_agent.to_string(), ".".to_string()].concat(), Lang::De => ["Beim Speichern werden Hintergrundaufgaben für @".to_string(), v_agent.to_string(), " aktiviert.".to_string()].concat() } }
 pub fn web_agents_chore_save_help<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_save_help_in(lang(), v_agent) }
@@ -13563,8 +13563,6 @@ pub fn web_agents_chore_waiting_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_agents_chore_waiting() -> &'static str { web_agents_chore_waiting_in(lang()) }
 pub fn web_agents_chore_waiting_own_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting for one of your agents", Lang::De => "Wartet auf einen deiner Agents" } }
 pub fn web_agents_chore_waiting_own() -> &'static str { web_agents_chore_waiting_own_in(lang()) }
-pub fn web_agents_chore_week_in(l: Lang) -> &'static str { match l { Lang::En => "Since Monday", Lang::De => "Seit Montag" } }
-pub fn web_agents_chore_week() -> &'static str { web_agents_chore_week_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_work_allowed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " now has Collaborate access on this connection.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann über diese Verbindung jetzt mitarbeiten.".to_string()].concat() } }
 pub fn web_agents_chore_work_allowed<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_work_allowed_in(lang(), v_agent) }
@@ -14400,6 +14398,10 @@ pub fn web_history_assumption_add_for_in<T0: std::fmt::Display>(l: Lang, v_ref: 
 pub fn web_history_assumption_add_for<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_assumption_add_for_in(lang(), v_ref) }
 pub fn web_history_before_prefix_in(l: Lang) -> &'static str { match l { Lang::En => "Before:", Lang::De => "Vorher:" } }
 pub fn web_history_before_prefix() -> &'static str { web_history_before_prefix_in(lang()) }
+pub fn web_history_chore_done_in(l: Lang) -> &'static str { match l { Lang::En => "finished a background chore", Lang::De => "hat eine Hintergrundaufgabe erledigt" } }
+pub fn web_history_chore_done() -> &'static str { web_history_chore_done_in(lang()) }
+pub fn web_history_chore_tried_in(l: Lang) -> &'static str { match l { Lang::En => "tried a background chore", Lang::De => "hat eine Hintergrundaufgabe versucht" } }
+pub fn web_history_chore_tried() -> &'static str { web_history_chore_tried_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_history_comment_add_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> String { match l { Lang::En => ["commented on ".to_string(), v_ref.to_string()].concat(), Lang::De => ["hat ".to_string(), v_ref.to_string(), " kommentiert".to_string()].concat() } }
 pub fn web_history_comment_add<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_comment_add_in(lang(), v_ref) }

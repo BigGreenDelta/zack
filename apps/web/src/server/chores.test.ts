@@ -176,7 +176,13 @@ it("keeps a grouped task's wiki check with its listener across a rename", async 
   );
   const dashboard = await callOp(ctx(owner), "ai.chores", {});
   expect(dashboard.picks).toMatchObject([{ agent: handle, project: "print" }]);
-  expect(dashboard.work).toMatchObject([{ agent: handle, state: "done" }]);
+  expect(dashboard.work).toEqual([]);
+  const history = await callOp(ctx(owner), "history.list", {});
+  expect(history.find((event) => event.chore)).toMatchObject({
+    op: "chore.done",
+    actor: handle,
+    chore: { job: "memory.check", tries: 1, reason: null },
+  });
 });
 
 it("orders project, parent and workspace, skips hidden pages and checks every lease again", async () => {
@@ -328,6 +334,16 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(await database.db.select().from(chore)).toMatchObject([
     { state: "done", agentId: other.id, request: null, answer: null },
   ]);
+  const told = async (actor: Actor) =>
+    (await callOp(ctx(actor), "history.list", {})).filter((e) => e.chore);
+  expect(await told(person)).toMatchObject([
+    {
+      actor: other.handle,
+      undoable: false,
+      chore: { job: "source.extract", failed: false, title: "Private notes" },
+    },
+  ]);
+  expect(await told(owner)).toEqual([]);
 });
 
 it("credits only the extracted draft when another agent reuses a transcript", async () => {

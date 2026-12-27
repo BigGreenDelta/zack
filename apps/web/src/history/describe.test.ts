@@ -41,6 +41,34 @@ function makeEvent(overrides: Partial<HistoryEvent>): HistoryEvent {
 }
 
 suite("history describe", () => {
+  it("names a finished and a failed chore with its chat", () => {
+    const chore = {
+      job: "source.file" as const,
+      failed: false,
+      reason: null,
+      tries: 1,
+      title: "Kiln talk",
+      pages: [],
+      retryId: null,
+    };
+    const say = (failed: boolean) =>
+      describeHistory(
+        makeEvent({
+          op: "chore.done",
+          entity: "source",
+          entityId: "s1",
+          after: {},
+          chore: { ...chore, failed },
+        }),
+        emptyLookup,
+        "en",
+      );
+    expect(say(false).text).toBe("finished a background chore");
+    expect(say(false).detail).toContain("Kiln talk");
+    expect(say(false).target).toEqual({ to: "saved", id: "s1" });
+    expect(say(true).text).toBe("tried a background chore");
+  });
+
   it("links published drafts to the page or task", () => {
     const op = "draft.publish";
     expect(

@@ -1,9 +1,11 @@
 import { eq } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
 import { mayEdit } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { stamp } from "./fields.ts";
-import { recordAppliedChange } from "./memory-core.ts";
+import { hasMore, pageAgain, revertFacts } from "./import-undo.ts";
+import { recordAppliedChange, syncDocLinks } from "./memory-core.ts";
 
 /**
  * New wiki pages by a person's own agents: published at once when the person
@@ -84,16 +86,51 @@ export const publishedPage = (event: Pick<Event, "changes">) =>
   )?.id;
 
 /**
+ * The page undoing this event takes back: the event published it for an agent,
+ * or brought it back after somebody took it back. Any other undo that brought a
+ * page back, of an archive or a merge, is undone like every other change.
+ */
+export async function pageToTakeBack(
+  { db }: RunContext,
+  event: Event,
+  author: string | null,
+) {
+  if (author === "agent") return publishedPage(event);
+  const page = pageAgain(event);
+  if (!page) return undefined;
+  // Undos form a chain. What its first entry did says what they are about.
+  return asServer(db, async () => {
+    for (let { revertsId } = event; revertsId; ) {
+      const [undone] = await db
+        .select({ event: s.event, author: s.actor.kind })
+        .from(s.event)
+        .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
+        .where(eq(s.event.id, revertsId));
+      if (undone?.author === "agent" && publishedPage(undone.event) === page)
+        return page;
+      revertsId = undone?.event.revertsId ?? null;
+    }
+  });
+}
+
+/**
  * Takes a page back that an agent published: it goes to the archive whole, with
- * its facts and whatever was written since, so restoring it loses nothing.
+ * its facts and whatever was written since, so restoring it loses nothing. A
+ * page an import made stays if anything else is on it: only its facts go.
  */
 export async function takeBackPage(ctx: RunContext, id: string, event: Event) {
   const [page] = await ctx.db.select().from(s.doc).where(eq(s.doc.id, id));
-  const summary = `Took back ${event.after?.slug ?? "a page"}.`;
+  const summary = `Took back ${page?.slug ?? event.after?.slug ?? "a page"}.`;
+  const { importId } = page ?? {};
+  let primary = { entity: "doc" as "doc" | "doc_entry", id };
   if (page && !page.archivedAt)
-    await ctx.audit.update("doc", page, { archivedAt: stamp(ctx) });
+    if (importId && (await hasMore(ctx, page, importId))) {
+      const [fact] = await revertFacts(ctx, importId, id);
+      if (fact) primary = { entity: "doc_entry", id: fact.id };
+      await syncDocLinks(ctx, id);
+    } else await ctx.audit.update("doc", page, { archivedAt: stamp(ctx) });
   const undone =
-    (await ctx.audit.flush(summary, event.id, { entity: "doc", id })) ??
+    (await ctx.audit.flush(summary, event.id, primary)) ??
     // Someone archived it before: the record is settled all the same.
     (await ctx.audit.flushKept(summary, event));
   return { id: undone.id, revertsId: event.id };

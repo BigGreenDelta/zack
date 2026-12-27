@@ -992,16 +992,20 @@
     "de": "Erlauben"
   },
   "webAgents.chorePersonal": {
-    "en": "Your personal work since Monday",
-    "de": "Deine persönlichen Aufgaben seit Montag"
+    "en": "Your personal work",
+    "de": "Deine persönlichen Aufgaben"
   },
-  "webAgents.choreWeek": {
-    "en": "Since Monday",
-    "de": "Seit Montag"
+  "webAgents.choreOpen": {
+    "en": "Waiting and running",
+    "de": "Wartend und in Arbeit"
+  },
+  "webAgents.choreEnded": {
+    "en": "Finished and failed chores",
+    "de": "Erledigte und fehlgeschlagene Aufgaben"
   },
   "webAgents.choreEmpty": {
-    "en": "No work yet this week.",
-    "de": "Diese Woche gab es noch keine Aufgaben."
+    "en": "Nothing is waiting or running.",
+    "de": "Nichts wartet, nichts läuft."
   },
   "webAgents.choreWaiting": {
     "en": "Waiting for an available agent with access",
@@ -1018,10 +1022,6 @@
   "webAgents.choreWorking": {
     "en": "In progress",
     "de": "In Arbeit"
-  },
-  "webAgents.choreDone": {
-    "en": "Completed",
-    "de": "Erledigt"
   },
   "webAgents.choreFailed": {
     "en": "Could not finish",
@@ -1046,10 +1046,6 @@
   "webAgents.choreChanged": {
     "en": "No longer needed",
     "de": "Nicht mehr nötig"
-  },
-  "webAgents.choreRetried": {
-    "en": "Completed after retry",
-    "de": "Nach erneutem Versuch erledigt"
   },
   "webAgents.choreOneTry": {
     "en": "1 try",
