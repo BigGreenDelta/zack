@@ -25,9 +25,10 @@ export const meetingJob = "meeting.extract" as const;
 export function meetingModel(
   db: Db,
   given?: Extractor,
+  processing = false,
 ): { extractor: Extractor } | { reason: string } {
   const extractor = given ?? devExtractor();
   if (extractor) return { extractor };
-  if (!aiProvider()) return { reason: problemText.no_key };
+  if (!processing && !aiProvider()) return { reason: problemText.no_key };
   return { extractor: createExtractor(db) };
 }

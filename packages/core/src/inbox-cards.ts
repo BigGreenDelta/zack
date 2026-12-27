@@ -38,6 +38,7 @@ export const reconnectAction = "reconnect";
 export const reassignAction = "reassign";
 /** An `agent_connected` row or a `notice` with one of these waits for its person. */
 export const waitingActions = [
+  "chore-access",
   reconnectAction,
   reassignAction,
   ...pageCardActions,

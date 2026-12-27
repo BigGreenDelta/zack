@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
+import { LineStore } from "./line-state.ts";
 
 const main = fileURLToPath(new URL("./main.ts", import.meta.url));
 const standIn = fileURLToPath(
@@ -178,13 +179,14 @@ it.runIf(process.platform === "linux")(
     const systemctl = join(home, "bin", "systemctl");
     await writeFile(systemctl, `#!/bin/sh\necho "$@" >> ${calls}\n`);
     await chmod(systemctl, 0o755);
-    const install = zack("line", "install", "--agent", "claude");
+    const install = zack("line", "install", "--agent", "claude", "--no-chores");
     expect(await install.ended, install.output()).toBe(0);
     const unit = await readFile(
       join(home, ".config/systemd/user/zack-line-default.service"),
       "utf8",
     );
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
+    expect(unit).toContain('"--no-chores"');
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
     expect(unit).not.toContain(door.token);
     expect(await readFile(calls, "utf8")).toBe(
@@ -324,3 +326,155 @@ exit 1
   },
   10_000,
 );
+
+const chore = (tier: string, action = "", leaseSeconds = 30) => ({
+  status: 200,
+  body: {
+    id: "job",
+    tier,
+    leaseSeconds,
+    system: "private instructions",
+    prompt: `private data ${action}`,
+    schema: { type: "object" },
+  },
+});
+const choreCalls = () =>
+  door.calls.filter((call) => call.path.startsWith("/api/v1/chores/"));
+const again = { status: 200, body: { state: "again", note: "private note" } };
+const done = { status: 200, body: { state: "done" } };
+
+it("does one chore at a time without Telegram and corrects an answer once", async () => {
+  door.linkId = null;
+  door.chores.push(
+    { status: 204 },
+    chore("fast"),
+    again,
+    done,
+    chore("balanced", "empty"),
+    { status: 409 },
+    chore("deep"),
+    done,
+    { status: 200, body: { idle: true, again: 600 } },
+  );
+  const line = zack("line", "--agent", "claude", "--model", "chat-model");
+  await until(() => choreCalls().length >= 9);
+  expect(line.output()).toContain("No Telegram");
+  expect(line.output()).not.toContain("private");
+  const next = {
+    path: "/api/v1/chores/next",
+    body: { programs: ["claude"], wait: 25 },
+  };
+  const answer = (model: string, corrected = false) => ({
+    path: "/api/v1/chores/job/answer",
+    body: { text: JSON.stringify({ model, corrected }) },
+  });
+  expect(choreCalls()).toEqual([
+    next,
+    next,
+    answer("haiku"),
+    answer("haiku", true),
+    next,
+    answer("sonnet"),
+    next,
+    answer("opus"),
+    next,
+  ]);
+  await expect(stat(join(home, "conversations.json"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+});
+
+it("reports failures without logging the input or accepting unsafe startup events", async () => {
+  door.chores.push(
+    chore("fast", "extra"),
+    done,
+    chore("fast", "external"),
+    done,
+    chore("fast", "server"),
+    done,
+    chore("fast", "skill"),
+    done,
+    chore("fast", "out"),
+    done,
+    chore("fast", "limit"),
+    done,
+    chore("fast"),
+    again,
+    again,
+    done,
+  );
+  const line = zack("line", "--agent", "claude");
+  await until(() => door.chores.length === 0);
+  expect(
+    choreCalls()
+      .filter((call) => call.path.endsWith("/failed"))
+      .map((call) => call.body),
+  ).toEqual([
+    { reason: "program" },
+    { reason: "program" },
+    { reason: "program" },
+    { reason: "program" },
+    { reason: "signed_out" },
+    { reason: "limit", until: "2030-01-01T00:00:00.000Z" },
+    { reason: "program" },
+  ]);
+  expect(line.output()).not.toContain("private");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+});
+
+it("answers chat during a hanging chore and removes its folder on timeout", async () => {
+  door.chores.push(chore("fast", "hang", 6), done);
+  const line = zack("line", "--agent", "claude");
+  const cwd = await vi.waitFor(() => readFile(join(home, "running"), "utf8"), {
+    timeout: 15000,
+  });
+  door.say("Hello");
+  await until(() => door.answers.length);
+  expect(choreCalls()).toHaveLength(1);
+  await until(() => choreCalls().length >= 3);
+  expect(choreCalls()[1]).toEqual({
+    path: "/api/v1/chores/job/failed",
+    body: { reason: "timeout" },
+  });
+  await expect(stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(line.output()).not.toContain("404");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+});
+
+it("skips chore polling with --no-chores", async () => {
+  door.say("Hello");
+  const line = zack("line", "--agent", "claude", "--no-chores");
+  await until(() => door.answers.length);
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+  expect(choreCalls()).toEqual([]);
+});
+
+it("starts a queued chat before asking for chores on restart", async () => {
+  const store = await LineStore.open(
+    join(home, ".local/state/zack/line/default"),
+  );
+  await store.change(({ queue }) => {
+    queue.push({
+      id: "waiting",
+      text: "hang",
+      at: new Date().toISOString(),
+      replyTo: null,
+      confirmed: true,
+      runs: 0,
+    });
+  });
+  const line = zack("line", "--agent", "claude");
+  await vi.waitFor(() => stat(join(home, "last-run.json")), { timeout: 15000 });
+  expect(choreCalls()).toEqual([]);
+  door.say("/stop");
+  await until(() => choreCalls().length);
+  expect(choreCalls()).toHaveLength(1);
+  expect(line.output()).not.toContain("404");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+});

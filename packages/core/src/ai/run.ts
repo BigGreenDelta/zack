@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
+import type { Delegate, RequestData } from "../chores/types.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { markSent, reserve, settle } from "./budget.ts";
@@ -33,6 +34,7 @@ export type AiContext = {
   signal?: AbortSignal;
   /** The source the call works on, for the ledger. */
   sourceId?: string;
+  delegate?: Delegate;
 };
 
 /**
@@ -240,6 +242,18 @@ export function wrap(data: unknown) {
   return `<data>\n${text.replace(/<(\s*\/?\s*data\b)/giu, "‹$1")}\n</data>`;
 }
 
+export function jobRequest(
+  instructions: string,
+  data: unknown,
+  schema: z.ZodType,
+): RequestData {
+  return {
+    system: `${instructions}\n\n${dataRule}`,
+    data: JSON.stringify(data),
+    schema: zodOutputFormat(schema).schema,
+  };
+}
+
 /**
  * Runs a job that reads data and returns structured output. The request is
  * built here and nowhere else: the job's instructions plus `dataRule` as the
@@ -257,7 +271,13 @@ export async function runJob<S extends z.ZodType>(
   }: { instructions: string; data: unknown; schema: S },
 ): Promise<{ value: z.output<S>; model: string }> {
   const spec = aiJobs[job];
-  const format = zodOutputFormat(schema);
+  const request = jobRequest(instructions, data, schema);
+  if (ai.delegate) {
+    const result = await ai.delegate(job, request);
+    if (result)
+      return { value: schema.parse(result.value), model: result.model };
+  }
+  const format = { type: "json_schema" as const, schema: request.schema };
   let note = "";
   let maxTokens: number = spec.maxTokens;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -266,7 +286,7 @@ export async function runJob<S extends z.ZodType>(
       system: [
         {
           type: "text",
-          text: `${instructions}\n\n${dataRule}`,
+          text: request.system,
           cache_control: { type: "ephemeral" },
         },
       ],

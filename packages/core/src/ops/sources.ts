@@ -27,6 +27,8 @@ import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
+import { settlePersonal } from "../chores/personal.ts";
+import { resumeWiki } from "../chores/wiki.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, forbidden, found, OpError, validation } from "../errors.ts";
@@ -231,8 +233,9 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
       }
       const made: { num: number; title: string }[] = [];
       const now = ctx.clock?.() ?? new Date();
+      const author = await settlePersonal(db, current, !!result);
       const audit = new Audit(db, {
-        actorId: ctx.actor.id,
+        actorId: author ?? ctx.actor.id,
         via: ctx.via,
         op: "source.ingest",
         at: now.toISOString(),
@@ -253,7 +256,9 @@ async function extractSource(ctx: OpContext, source: Source, attempt?: string) {
         const defaultProject = projects.find(
           (project) => project.id === source.projectId,
         );
-        const home = await homeOf(db, ctx.actor.id, source.projectId);
+        const home =
+          (await homeOf(db, ctx.actor.id, source.projectId)) ??
+          (author && (await homeOf(db, author, source.projectId)));
         if (home) result = keepHome(result, defaultProject);
         const actorByHandle = new Map(
           actors.map((actor) => [actor.handle, actor]),
@@ -963,6 +968,7 @@ const retry = defineOp({
 export async function resumeSources(
   ctx: Pick<OpContext, "db" | "bus" | "extractor" | "transcriber">,
 ) {
+  await resumeWiki(ctx.db);
   const cutoff = new Date(Date.now() - 60_000).toISOString();
   const sources = await ctx.db
     .select({ source: s.source, actor: s.actor })

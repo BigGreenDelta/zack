@@ -70,6 +70,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["group", "create rename delete member"],
     ["agent", "rules"],
     ["line", "credential"],
+    ["ai", "chore_picks chore_request"],
   ],
   none: [
     ["area", "set"],
@@ -91,6 +92,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["time", "absence_delete"],
     ["time", "suggestion_dismiss export"],
     ["ai", "settings"],
+    ["ai", "chore_switch chore_decide"],
     ["key", "group create update archive grant revoke rule move set import"],
     ["key", "restore erase reveal rewrap request fetch end extend"],
     ["key", "ssh-register"],
