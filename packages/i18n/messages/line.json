@@ -121,6 +121,18 @@
     "en": "I couldn't send these files. Please send them again.",
     "de": "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal."
   },
+  "line.fileLink": {
+    "en": "I couldn't create a hard link in my work folder. Use a disk that supports hard links or restart the listener with --no-inbox.",
+    "de": "Ich konnte in meinem Arbeitsordner keinen Hardlink erstellen. Verwende ein Laufwerk mit Hardlink-Unterstützung oder starte den Listener mit --no-inbox neu."
+  },
+  "line.fileIgnore": {
+    "en": "I couldn't protect the inbox from Git. Check its .gitignore or restart the listener with --no-inbox.",
+    "de": "Ich konnte den Posteingang nicht vor Git schützen. Prüfe seine .gitignore oder starte den Listener mit --no-inbox neu."
+  },
+  "line.fileCount": {
+    "en": "I couldn't send the attachments. The list must contain 1 to 10 files.",
+    "de": "Ich konnte die Anhänge nicht senden. Die Liste muss 1 bis 10 Dateien enthalten."
+  },
   "line.fileExpired": {
     "en": "The file expired. Please send it again.",
     "de": "Die Datei ist abgelaufen. Schick sie bitte noch einmal."
