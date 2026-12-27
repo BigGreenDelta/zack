@@ -10,6 +10,7 @@ import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
 import type {
+  GroupFolder,
   IncomingFile,
   KeptFile,
   MissingFile,
@@ -128,6 +129,7 @@ export type LineData = {
   session: Session;
   program?: string;
   sessions: Record<string, Session>;
+  groupFolders: Record<string, GroupFolder>;
   groups: Record<string, Pick<Session, "id" | "started"> & { reset?: true }>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
@@ -285,6 +287,7 @@ export class LineStore {
         saved.program ?? (await readJson(join(home, "status.json")))?.program,
       sessions: { ...saved.sessions, ...projects },
       groups: saved.groups ?? {},
+      groupFolders: saved.groupFolders ?? {},
       library: saved.library ?? {},
       children: saved.children ?? {},
       queue,

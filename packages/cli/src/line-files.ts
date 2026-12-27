@@ -12,7 +12,16 @@ import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { maxFileSize, maxLineSetSize } from "@zack/core/file-limit";
 import { questionList } from "@zack/core/line-question";
 import { parseTree, visit } from "jsonc-parser";
-import { link, mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
+import {
+  chmod,
+  link,
+  mkdir,
+  open,
+  rename,
+  rm,
+  rmdir,
+  unlink,
+} from "./home-fs.ts";
 import { type Converter, convertFile, convertible } from "./line-convert.ts";
 
 const mb = 1024 * 1024;
@@ -240,20 +249,24 @@ async function inDirectory<T>(
   }
 }
 
-async function childDirectory(parent: Root, name: string) {
+async function childDirectory(parent: Root, name: string, privateMode = false) {
   return inDirectory(parent, async (base, dir) => {
     const child = join(base, name);
+    let created = true;
     await mkdir(child, { mode: 0o700 }).catch(
       (error: NodeJS.ErrnoException) => {
         if (error.code !== "EEXIST") throw error;
+        created = false;
       },
     );
     const info = await inspect(child);
     if (!info.isDirectory() || info.dev !== parent.info.dev) refused();
-    const root = { path: join(parent.path, name), info };
+    const root = { path: join(parent.path, name), info, created };
     await inDirectory(root, async (_, handle) => {
       if (dir && handle && (await mount(handle)) !== (await mount(dir)))
         refused();
+      if (privateMode && !created)
+        await chmod(handle ? fdPath(handle) : root.path, 0o700);
     });
     return root;
   });
@@ -447,6 +460,77 @@ async function clearTurn(root: Root, device?: string) {
         await rmdir(path);
       } else await unlink(path);
     }
+  });
+}
+
+export type GroupFolder = {
+  root: string;
+  parent: string;
+  created: boolean;
+  topics: Record<string, string>;
+};
+
+export async function groupTopic(folder: string, link: string, name: string) {
+  const root = await rootOf(folder);
+  const parent = await childDirectory(root, link, true);
+  const topic = await childDirectory(parent, name, true);
+  return {
+    path: topic.path,
+    stamp: savedId(topic.info),
+    created: topic.created,
+    parent: {
+      root: savedId(root.info),
+      parent: savedId(parent.info),
+      created: parent.created,
+    },
+  };
+}
+
+// A topic can contain links. Use the same checked walk as for turn files.
+// A matching name alone never gives us ownership, even below our own root.
+export async function removeGroup(
+  folder: string,
+  link: string,
+  saved: GroupFolder,
+) {
+  if (!uuid.test(link)) refused();
+  const root = await rootOf(folder);
+  if (savedId(root.info) !== saved.root) return;
+  await inDirectory(root, async (base, dir) => {
+    const parent = await rootOf(join(folder, link));
+    if (
+      savedId(parent.info) !== saved.parent ||
+      parent.info.dev !== root.info.dev
+    )
+      return;
+    await inDirectory(parent, async (path, handle) => {
+      const device = dir && (await mount(dir));
+      if (handle && (await mount(handle)) !== device) refused();
+      for (const [name, stamp] of Object.entries(saved.topics)) {
+        if (!/^(main|[1-9]\d{0,18})$/.test(name)) refused();
+        const child = join(path, name);
+        const info = await inspect(child).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          },
+        );
+        if (
+          !info?.isDirectory() ||
+          savedId(info) !== stamp ||
+          info.dev !== root.info.dev
+        )
+          continue;
+        await clearTurn({ path: join(parent.path, name), info }, device);
+        if (savedId(await inspect(child)) === stamp) await rmdir(child);
+      }
+    });
+    if (
+      saved.created &&
+      savedId(await inspect(join(base, link))) === saved.parent
+    )
+      await rmdir(join(base, link)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOTEMPTY") throw error;
+      });
   });
 }
 

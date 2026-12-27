@@ -2044,7 +2044,11 @@ export async function runLine(options: LineOptions) {
           throw new NetworkError("Zack returned an empty event stream.");
         const feed = sseFrames((frame) => {
           if (frame.event === "replaced") return fail(finals.replaced());
-          if (frame.event === "workStop" || frame.event === "workNew") {
+          if (
+            frame.event === "workStop" ||
+            frame.event === "workNew" ||
+            frame.event === "workLinks"
+          ) {
             if (since && groups) {
               taking = taking.then(() =>
                 groups.control(frame.event, frame.data),

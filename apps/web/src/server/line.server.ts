@@ -71,6 +71,7 @@ import {
   groupList,
   workEnabled,
   workEvent,
+  workLinks,
   workListener,
   workQueue,
 } from "../../../../packages/core/src/line-work";
@@ -220,7 +221,16 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
   if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
   if (route.startsWith("POST work/"))
     return ok(
-      await botWork(ctx, credential, route, await body(request, z.unknown())),
+      await botWork(
+        ctx,
+        credential,
+        route,
+        await body(
+          request,
+          z.unknown(),
+          route === "POST work/send" ? 96 * 1024 : maxBody,
+        ),
+      ),
     );
   if (route.startsWith("POST files/"))
     return fileResult(await botFile(ctx, request, route, credential));
@@ -524,11 +534,12 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId?: string,
+  links?: (db: Db) => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
       if (!(await valid(db))) return stream.close();
-      const event = await workEvent(db, run, agentId);
+      const event = await workEvent(db, run, agentId, !!links);
       if (event) stream.event(event.name, event.data);
     });
   const pending = await writeTransaction(ctx.db, async (db) => {
@@ -537,6 +548,7 @@ async function startWork(
       return [];
     }
     if (!agentId) stream.event("groups", await groupList(db));
+    await links?.(db);
     const rows = await workQueue(db, agentId);
     attach((run) => void stream.next(() => send(run)));
     return rows;
@@ -787,11 +799,28 @@ async function agentStream(
           },
         }
       : undefined;
+    let previousLinks: string | undefined;
+    async function showLinks(db: Db) {
+      const links = await workLinks(db, agent.id);
+      const key = links.join(",");
+      if (key !== previousLinks) {
+        previousLinks = key;
+        stream.event("workLinks", { links });
+      }
+    }
     const progress: WorkFeed | undefined = workEvents
       ? {
           agentId: agent.id,
           get agent() {
             return { handle: shown.handle, name: shown.name };
+          },
+          links() {
+            void stream.next(() =>
+              writeTransaction(ctx.db, async (db) => {
+                if (!(await stillValid(db))) return stream.close();
+                await showLinks(db);
+              }),
+            );
           },
           seq: 0,
           async control(send) {
@@ -872,6 +901,13 @@ async function agentStream(
       }
     };
     const unsubscribe = ctx.bus?.subscribe((event) => {
+      if (
+        event.op === "line.link" ||
+        event.op === "line.credential" ||
+        event.entity === "actor" ||
+        event.accessChanged
+      )
+        progress?.links();
       if (event.op === "relay.message") {
         if (event.actorId === person.id && event.audience?.includes(agent.id))
           stream.next(send);
@@ -930,6 +966,7 @@ async function agentStream(
             };
           },
           agent.id,
+          progress && showLinks,
         );
       await send();
     });

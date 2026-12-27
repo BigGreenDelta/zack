@@ -38,6 +38,7 @@ type Emit = (name: string, data: object) => boolean;
 export type WorkFeed = {
   agentId: string;
   agent: { handle: string; name: string };
+  links: () => void;
   seq: number;
   state?: { runs: Run[]; until: number };
   timer?: ReturnType<typeof setTimeout>;

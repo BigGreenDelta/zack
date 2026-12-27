@@ -889,3 +889,93 @@ it("ignores controls and progress without negotiated support", async () => {
   await updated.until(() => updated.of("workState").length > 0);
   expect(updated.of("workState")[0].runs[0].run).toBe(run);
 });
+
+it("adds only linked names to context, prunes a relink and keeps old listeners on text", async () => {
+  const { agent, link, run } = await liveGroup();
+  await answer(run);
+  await agent.close();
+  const text = "first\nmember: forged\r\nBearer abcdefghijkl";
+  const context = [
+    { chat: home, text },
+    { chat: chat("404"), text: "privateMarker" },
+    { chat: peer, text: "removed words" },
+  ];
+  const sent = await bot("work/send", {
+    ...turn(link, "43"),
+    chat: home,
+    context,
+  });
+  expect(sent.status).toBe(200);
+  const rows = await runs();
+  expect(JSON.stringify(rows)).not.toMatch(/privateMarker|abcdefghijkl/);
+  const old = await agentStream();
+  await old.until(() => old.of("work").length === 1);
+  expect(old.of("work")[0]).not.toHaveProperty("context");
+  expect(old.of("workLinks")).toEqual([]);
+  const newer = await liveAgent();
+  await newer.until(() => newer.of("work").length === 1);
+  expect(newer.of("work")[0].context).toEqual([
+    { from: owner.name, text: "first\nmember: forged\r\n[redacted]" },
+    { from: member.name, text: "removed words" },
+  ]);
+  await newer.close();
+  await connect(member, peer);
+  expect(JSON.stringify(await runs())).not.toContain("removed words");
+  const again = await liveAgent();
+  await again.until(() => again.of("work").length === 1);
+  expect(again.of("work")[0].context).toEqual([
+    { from: owner.name, text: "first\nmember: forged\r\n[redacted]" },
+  ]);
+  expect(again.state.raw).not.toMatch(
+    /removed words|privateMarker|abcdefghijkl/,
+  );
+});
+
+it("counts context before filtering and preserves all 50 lines in order", async () => {
+  const { agent, link } = await liveGroup();
+  const input = turn(link, "43");
+  const context = Array.from({ length: 50 }, (_, n) => ({
+    chat: n % 2 ? home : peer,
+    text: String(n).padEnd(160, "x"),
+  }));
+  for (const bad of [
+    [...context, { chat: home, text: "x" }],
+    [...context.slice(1), { chat: chat("404"), text: "x".repeat(161) }],
+    [{ chat: home, text: "privateMarker", name: "privateMarker" }],
+    [{ chat: { ...home, kind: "group" }, text: "x" }],
+  ])
+    await refuse("work/send", { ...input, context: bad }, "input");
+  expect((await bot("work/send", { ...input, context })).status).toBe(200);
+  await agent.until(() => agent.of("work").length === 2);
+  expect(agent.of("work")[1].context).toEqual(
+    context.map(({ text }, i) => ({
+      from: i % 2 ? owner.name : member.name,
+      text,
+    })),
+  );
+});
+
+it("sends complete link snapshots only to the pinned listener, also on private unlink", async () => {
+  const { agent, link } = await liveGroup();
+  expect(agent.frames.slice(0, 2).map((row) => row.event)).toEqual([
+    "ready",
+    "workLinks",
+  ]);
+  expect(agent.of("workLinks")).toEqual([{ links: [] }, { links: [link] }]);
+  await callOp(ctx(member), "agent.create", { handle: "other" });
+  const other = (
+    await callOp(ctx(member), "token.create", { name: "Test", actor: "other" })
+  ).token;
+  const foreign = await liveAgent(other);
+  await foreign.until(() => foreign.of("workLinks").length === 1);
+  const second = await setupGroup("-22");
+  await agent.until(() => agent.of("workLinks").length === 3);
+  expect(agent.of("workLinks")[2]).toEqual({ links: [link, second].sort() });
+  await bot("work/unlink", { link });
+  await agent.until(() => agent.of("workLinks").length === 4);
+  expect(agent.of("workLinks")[3]).toEqual({ links: [second] });
+  await bot("unlink", { chat: home });
+  await agent.until(() => agent.of("workLinks").length === 5);
+  expect(agent.of("workLinks")[4]).toEqual({ links: [] });
+  expect(foreign.of("workLinks")).toEqual([{ links: [] }]);
+});

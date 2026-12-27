@@ -340,7 +340,10 @@ export const lineWork = pgTable(
     thread: text("thread"),
     ref: text("ref"),
     key: text("key").notNull(),
-    input: jsonb("input").$type<{ text: string }>(),
+    input: jsonb("input").$type<{
+      text: string;
+      context?: { link: string; text: string }[];
+    }>(),
     answer: jsonb("answer").$type<{ text: string; format?: "md" }[]>(),
     doneAt: time("done_at"),
   },

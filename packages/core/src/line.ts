@@ -1284,8 +1284,8 @@ export async function whileLinked<T>(
   return result;
 }
 
-const deleteGroups = (db: Db, owners: string[]) =>
-  db
+async function deleteGroups(db: Db, owners: string[]) {
+  await db
     .delete(ours.telegramLink)
     .where(
       and(
@@ -1293,6 +1293,20 @@ const deleteGroups = (db: Db, owners: string[]) =>
         inArray(ours.telegramLink.actorId, owners),
       ),
     );
+
+  // A relink must not bring the previous account's context back.
+  const { lineWork: work, telegramLink: link } = ours;
+  await db
+    .update(work)
+    .set({
+      input: sql`jsonb_set(${work.input}, '{context}', coalesce((
+      select jsonb_agg(item order by n)
+      from jsonb_array_elements(${work.input}->'context') with ordinality as entries(item,n)
+      where exists (select 1 from ${link} where ${link.id}::text = item->>'link' and ${link.kind} = 'private')
+    ), '[]'::jsonb))`,
+    })
+    .where(sql`${work.input} ? 'context'`);
+}
 
 /** A stale disconnect must spare both the newer link and its groups. */
 export async function unlink(

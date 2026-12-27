@@ -9,7 +9,7 @@ import {
   checkAgentFolder,
   within,
 } from "./line-agents.ts";
-import { openLineFiles } from "./line-files.ts";
+import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { sessionId } from "./line-history.ts";
 import {
@@ -53,6 +53,7 @@ type Active = {
   startedAt: string;
   reset?: true;
   answering?: boolean;
+  removed?: boolean;
 };
 
 async function directory(path: string) {
@@ -116,12 +117,27 @@ export async function groupRunner(
       if (fresh) session = newSession();
       await directory(config);
       await directory(root);
-      const link = join(root, job.link);
-      const topic = join(link, job.thread ?? "main");
-      await directory(link);
-      const stamp = await directory(topic);
-      await checkAgentFolder(topic, home);
-      const files = await openLineFiles(topic, home);
+      const name = job.thread ?? "main";
+      const { path, stamp, created, parent } = await groupTopic(
+        root,
+        job.link,
+        name,
+      );
+      if (created || parent.created)
+        await save(() => {
+          let record = data.groupFolders[job.link];
+          if (
+            !record ||
+            record.root !== parent.root ||
+            record.parent !== parent.parent
+          )
+            record = data.groupFolders[job.link] = { ...parent, topics: {} };
+          if (parent.created) record.created = true;
+          if (created) record.topics[name] = stamp;
+        });
+      await checkAgentFolder(path, home);
+      const files = await openLineFiles(path, home);
+      stop.throwIfAborted();
       const launch = () =>
         files.runHere(stamp, (cwd) =>
           program({
@@ -194,6 +210,8 @@ export async function groupRunner(
   const waiting: Job[] = [];
   const active = new Map<string, Active>();
   const tasks = new Set<Promise<void>>();
+  const cleaning = new Map<string, Promise<void>>();
+  let linked: Set<string> | undefined;
   const seen = new Set<string>();
   const finished: string[] = [];
   const topic = (job: Pick<Job, "link" | "thread">) =>
@@ -210,9 +228,51 @@ export async function groupRunner(
     });
     tasks.add(done);
   }
+  async function clean(link: string) {
+    const keys = Object.keys(data.groups).filter((key) =>
+      key.startsWith(`${link}:`),
+    );
+    // A listener killed while its child ran may have left that child alive.
+    while (keys.some((key) => ownerAlive(data.children[data.groups[key].id]))) {
+      if (signal.aborted || linked?.has(link)) return;
+      await sleep(200, undefined, { signal }).catch(() => undefined);
+    }
+    if (signal.aborted || linked?.has(link)) return;
+    const record = data.groupFolders[link];
+    if (record) {
+      try {
+        await removeGroup(root, link, record);
+      } catch {
+        log("could not remove a group folder");
+      }
+    }
+    await save(() => {
+      for (const key of keys) {
+        delete data.children[data.groups[key].id];
+        delete data.groups[key];
+      }
+      delete data.groupFolders[link];
+    });
+  }
+  function cleanup(link: string) {
+    if (
+      cleaning.has(link) ||
+      [...active.values()].some((row) => row.job.link === link)
+    )
+      return;
+    const task = clean(link)
+      .catch(fail)
+      .finally(() => {
+        cleaning.delete(link);
+        start();
+      });
+    cleaning.set(link, task);
+  }
   function start() {
     while (!signal.aborted && active.size < 2) {
-      const index = waiting.findIndex((job) => !active.has(topic(job)));
+      const index = waiting.findIndex(
+        (job) => !active.has(topic(job)) && !cleaning.has(job.link),
+      );
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
       const key = topic(job);
@@ -229,17 +289,23 @@ export async function groupRunner(
           .then((result) => {
             current.answering = true;
             options.changed?.();
-            if (!signal.aborted) return job.reply(result);
+            if (!signal.aborted && !current.removed) return job.reply(result);
           })
           .finally(() => {
             active.delete(key);
+            if (current.removed) cleanup(job.link);
           }),
       );
     }
   }
   return {
     enqueue(job: Job) {
-      if (signal.aborted || seen.has(job.run)) return;
+      if (
+        signal.aborted ||
+        seen.has(job.run) ||
+        (linked && !linked.has(job.link))
+      )
+        return;
       if (
         !sessionId.test(job.link) ||
         (job.thread !== null && !/^[1-9]\d{0,18}$/.test(job.thread))
@@ -265,6 +331,7 @@ export async function groupRunner(
       track(job, job.reply({ text: "", stopped: true, restarted: false }));
     },
     fresh(link: string, thread: string | null) {
+      if (linked && !linked.has(link)) return;
       const key = topic({ link, thread });
       const current = active.get(key);
       if (current) current.reset = true;
@@ -277,13 +344,33 @@ export async function groupRunner(
         else delete data.groups[key];
       });
     },
+    links(ids: string[]) {
+      linked = new Set(ids);
+      for (let i = waiting.length - 1; i >= 0; i--) {
+        if (linked.has(waiting[i].link)) continue;
+        seen.delete(waiting[i].run);
+        waiting.splice(i, 1);
+      }
+      for (const current of active.values()) {
+        if (linked.has(current.job.link)) continue;
+        current.removed = true;
+        current.cancel.abort();
+      }
+      const known = new Set([
+        ...Object.keys(data.groupFolders),
+        ...Object.keys(data.groups).map((key) => key.split(":")[0]),
+      ]);
+      for (const link of known) if (!linked.has(link)) cleanup(link);
+    },
     disconnect() {
+      linked = undefined;
       // The next stream replays only work that still has a live link.
       for (const job of waiting) seen.delete(job.run);
       waiting.length = 0;
     },
     async settled() {
-      while (tasks.size) await Promise.all(tasks);
+      while (tasks.size || cleaning.size)
+        await Promise.all([...tasks, ...cleaning.values()]);
     },
   };
 }

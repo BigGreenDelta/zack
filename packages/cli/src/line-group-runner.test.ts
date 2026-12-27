@@ -3,8 +3,10 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   stat,
   symlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -205,4 +207,119 @@ it("does not use a personal configuration as the group configuration", async () 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("cleans only recorded topic folders and unlinks entries without following them", async () => {
+  const runner = await open();
+  const other = crypto.randomUUID();
+  runner?.links([link, other]);
+  runner?.enqueue(job());
+  runner?.enqueue(job(null));
+  runner?.enqueue({ ...job(), link: other });
+  await runner?.settled();
+  const groups = `${folder}-groups`;
+  const parent = join(groups, link);
+  await writeFile(join(folder, "keep"), "outside");
+  await symlink(folder, join(parent, "5", "redirect"), "dir");
+  await mkdir(join(parent, "5", "nested"));
+  await writeFile(join(parent, "5", "nested", "message"), "inside");
+  await mkdir(join(parent, "9"));
+  await writeFile(join(parent, "9", "keep"), "unrecorded");
+  expect(Object.keys(store.data.groupFolders[link].topics).sort()).toEqual([
+    "5",
+    "main",
+  ]);
+  store = await LineStore.open(home);
+  const again = await open();
+  again?.links([other]);
+  await again?.settled();
+  for (const name of ["5", "main"])
+    await expect(stat(join(parent, name))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  expect(await readFile(join(folder, "keep"), "utf8")).toBe("outside");
+  expect(await readFile(join(parent, "9", "keep"), "utf8")).toBe("unrecorded");
+  expect(Object.keys(store.data.groups)).toEqual([`${other}:5`]);
+  expect(Object.keys(store.data.groupFolders)).toEqual([other]);
+  expect((await stat(join(groups, other, "5"))).isDirectory()).toBe(true);
+  expect(fail).not.toHaveBeenCalled();
+});
+
+it.each(["root", "parent", "topic", "replacement", "preexisting"])(
+  "spares a %s outside the folder record",
+  async (which) => {
+    const runner = await open();
+    const root = `${folder}-groups`;
+    const parent = join(root, link);
+    const path = join(parent, "5");
+    if (which === "preexisting") await mkdir(path, { recursive: true });
+    runner?.enqueue(job());
+    await runner?.settled();
+    expect(runs.length).toBe(1);
+    if (which !== "preexisting") {
+      const target =
+        which === "root" ? root : which === "parent" ? parent : path;
+      await rename(target, `${target}.old`);
+      if (which === "replacement") await mkdir(target);
+      else await symlink(folder, target, "dir");
+      await mkdir(path, { recursive: true });
+    }
+    await writeFile(join(path, "keep"), "private marker");
+    runner?.links([]);
+    await runner?.settled();
+    expect(await readFile(join(path, "keep"), "utf8")).toBe("private marker");
+    expect(store.data.groups).toEqual({});
+    expect(fail).not.toHaveBeenCalled();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private marker");
+  },
+);
+
+it("drops the queue and waits for the child to finish before removing a link", async () => {
+  const runner = await open();
+  const first = job(),
+    second = job();
+  const ended = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  program = async (input) => {
+    await input.beforeInput?.(process.pid);
+    await input.onSession(input.session.id);
+    started.resolve();
+    await ended.promise;
+    return "not delivered";
+  };
+  runner?.enqueue(first);
+  runner?.enqueue(second);
+  await started.promise;
+  runner?.links([]);
+  expect(runs[0].signal.aborted).toBe(true);
+  const parent = join(`${folder}-groups`, link);
+  expect((await stat(parent)).isDirectory()).toBe(true);
+  ended.resolve();
+  await runner?.settled();
+  expect(runs).toHaveLength(1);
+  expect(first.reply).not.toHaveBeenCalled();
+  expect(second.reply).not.toHaveBeenCalled();
+  await expect(stat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(store.data.groups).toEqual({});
+  expect(store.data.children).toEqual({});
+});
+
+it("holds cleanup across restart while a saved child lives", async () => {
+  const runner = await open();
+  runner?.enqueue(job());
+  await runner?.settled();
+  const id = store.data.groups[key].id;
+  await store.change((data) => {
+    data.children[id] = childOwner(process.ppid);
+  });
+  store = await LineStore.open(home);
+  const again = await open();
+  again?.links([]);
+  const parent = join(`${folder}-groups`, link);
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  expect((await stat(parent)).isDirectory()).toBe(true);
+  delete store.data.children[id];
+  await again?.settled();
+  await expect(stat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(store.data.groups).toEqual({});
 });
