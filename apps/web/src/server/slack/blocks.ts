@@ -25,7 +25,7 @@ export function linkTasks(
   refs?: ReadonlyMap<string, { num: number; key: string }>,
 ) {
   return text.replace(
-    /(\[[^\]]*\]\([^)]*\)|https?:\/\/[^\s<>]+)|(?<![\p{L}\p{N}_@/#[-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_\](-])/giu,
+    /(\[[^\]]*\]\([^)]*\)|(?:https?:\/\/|www\.)[^\s<>]+)|(?<![\p{L}\p{N}_@./#[-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_@\](-]|\.[\p{L}\p{N}])/giu,
     (raw, link) => {
       if (link) return raw;
       const task = refs?.get(raw.toUpperCase());

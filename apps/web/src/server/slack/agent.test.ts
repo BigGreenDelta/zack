@@ -3643,7 +3643,7 @@ it("links only resolved keys and keeps task URLs numeric", () => {
   const link = `[HOME-1](${url})`;
   expect(
     linkTasks(
-      "HOME-1 Z-42 [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1",
+      "HOME-1 Z-42 [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1 foo.HOME-1 HOME-1@x.test https://x.test/?q=HOME-1",
       settings,
       new Map([
         ["HOME-1", ref],
@@ -3651,6 +3651,6 @@ it("links only resolved keys and keeps task URLs numeric", () => {
       ]),
     ),
   ).toBe(
-    `${link} ${link} [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1`,
+    `${link} ${link} [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1 foo.HOME-1 HOME-1@x.test https://x.test/?q=HOME-1`,
   );
 });
