@@ -1286,3 +1286,18 @@ function describeKey(
       return { text: t("webHistory.keyOther", { keys }) };
   }
 }
+
+/** A listener's audit event has the built-in author on the suggestion itself. */
+export function historyCredit(event: HistoryEvent, language: Language) {
+  if (
+    event.op === "doc.upkeep" &&
+    event.via === "system" &&
+    event.entity === "doc_suggestion" &&
+    !event.before &&
+    event.actorKind === "agent" &&
+    event.actor &&
+    event.after?.authorId &&
+    event.after.authorId !== event.actorId
+  )
+    return translator(language)("webAgents.aiWith", { agent: event.actor });
+}

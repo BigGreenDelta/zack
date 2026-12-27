@@ -5,6 +5,7 @@ import {
   excerpt,
   fieldChange,
   type HistoryEvent,
+  historyCredit,
   type Lookup,
   worthShowing,
 } from "./describe";
@@ -412,4 +413,17 @@ suite("history rows a person can use", () => {
     expect(shown("inbox.clear", "inbox_item", true)).toBe(true);
     expect(shown("time.add", "time_entry")).toBe(true);
   });
+});
+
+it("names a listener only for delegated background suggestions", () => {
+  const event = makeEvent({
+    op: "doc.upkeep",
+    via: "system",
+    entity: "doc_suggestion",
+    after: { authorId: "ai" },
+  });
+  expect(historyCredit(event, "en")).toBe("Zack AI with @scout");
+  expect(historyCredit(event, "de")).toBe("Zack AI mit @scout");
+  expect(historyCredit({ ...event, actorId: "ai" }, "en")).toBeUndefined();
+  expect(historyCredit({ ...event, op: "doc.update" }, "en")).toBeUndefined();
 });

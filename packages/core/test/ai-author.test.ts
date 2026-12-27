@@ -1,9 +1,11 @@
 import { expect, it } from "vitest";
 import { agentIdFor, handleTaken } from "../src/agent-handles.ts";
+import { writeTransaction } from "../src/db/index.ts";
 import { actor } from "../src/db/schema.ts";
 import { callOp } from "../src/index.ts";
 import { systemWrite } from "../src/meetings/arrive.ts";
 import { aiIdentity } from "../src/ops/ai-actor.ts";
+import { finishModelWork } from "../src/ops/memory.ts";
 import { sendRelayMessage } from "../src/relay.ts";
 import { realRules } from "./any-db.ts";
 
@@ -103,6 +105,76 @@ it("recognises an old writer's first job even after migration", async () => {
       handle: "zack-ai",
     });
     expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
+  } finally {
+    await close();
+  }
+});
+
+it("credits only the agent that worked on this suggestion, including after a rename", async () => {
+  const { db, close } = await realRules();
+  try {
+    const [person] = await db
+      .insert(actor)
+      .values({ kind: "human", role: "owner", name: "Anna", handle: "anna" })
+      .returning();
+    const [agent] = await db
+      .insert(actor)
+      .values({
+        kind: "agent",
+        ownerId: person.id,
+        name: "Bob",
+        handle: "bob-anna",
+      })
+      .returning();
+    const ctx = {
+      db,
+      actor: person,
+      via: "ui" as const,
+      now: new Date(),
+      readerLanguage: "en" as const,
+    };
+    for (const slug of ["listener", "provider"]) {
+      await callOp(ctx, "doc.create", { slug, title: slug });
+      const doc = await db.query.doc.findFirst({
+        where: (doc, { eq }) => eq(doc.slug, slug),
+      });
+      if (!doc) throw new Error("Missing page");
+      const outcome = await writeTransaction(db, (tx) =>
+        finishModelWork(
+          tx,
+          ctx,
+          "2026-12-01",
+          {
+            doc,
+            job: "stand_refresh",
+            input: { ...doc, entries: [], standMaxChars: 1800 },
+          },
+          { standMd: "Open at noon.", standSources: [], reason: "New hours" },
+          undefined,
+          slug === "listener" ? agent : undefined,
+        ),
+      );
+      expect(outcome).toBe("proposed");
+    }
+    await callOp(ctx, "doc.upkeep", {});
+    await callOp(ctx, "actor.update", {
+      handle: agent.handle,
+      newHandle: "sky",
+    });
+    const read = async (doc: string) =>
+      (await callOp(ctx, "suggestion.preview", { doc })).suggestions[0];
+    expect(await read("listener")).toMatchObject({
+      author: "zack-ai",
+      listener: "sky-anna",
+    });
+    expect((await read("provider")).listener).toBeUndefined();
+    const digest = (await callOp(ctx, "inbox.list", {})).find(
+      (row) => row.kind === "memory_digest",
+    );
+    expect(digest?.digestSummary).toContain("Zack AI with @sky-anna");
+    expect(
+      digest?.digestLines?.find((line) => line.ref === "provider")?.label,
+    ).not.toContain("sky-anna");
   } finally {
     await close();
   }

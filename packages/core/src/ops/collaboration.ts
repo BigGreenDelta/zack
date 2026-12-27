@@ -15,6 +15,7 @@ import { z } from "zod";
 import { readableLines, readableSummary } from "../acl/loss.ts";
 import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
+import { creditInbox } from "../chores/credit.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -815,7 +816,7 @@ async function inboxReader(
       }
     }
   };
-  return { waitingCards, recordCards, complete };
+  return { waitingCards, recordCards, complete, viewerLanguage };
 }
 
 /**
@@ -925,7 +926,7 @@ export async function listInbox(
   if (hasMore && out.length > 0) {
     out[out.length - 1] = { ...out[out.length - 1], hasMore: true };
   }
-  return out;
+  return creditInbox(ctx.db, ctx.actor.id, out, reader.viewerLanguage);
 }
 
 /**

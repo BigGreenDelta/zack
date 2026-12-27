@@ -140,12 +140,12 @@
     "de": "„{title}“ laut {source} korrigieren?"
   },
   "serverInbox.digestMerge": {
-    "en": "Merge “{title}” with a duplicate page? (by @{author})",
-    "de": "„{title}“ mit einer Doppelseite zusammenführen? (von @{author})"
+    "en": "Merge “{title}” with a duplicate page? (by {author})",
+    "de": "„{title}“ mit einer Doppelseite zusammenführen? (von {author})"
   },
   "serverInbox.digestStand": {
-    "en": "Apply new current state for “{title}” from @{author}?",
-    "de": "Neuer Stand für „{title}“ von @{author} übernehmen?"
+    "en": "Apply new current state for “{title}” from {author}?",
+    "de": "Neuer Stand für „{title}“ von {author} übernehmen?"
   },
   "serverInbox.digestDraft": {
     "en": "Approve proposal “{title}” from @{author}?",
