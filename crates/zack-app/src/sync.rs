@@ -429,6 +429,8 @@ struct Worker {
     unsent: HashSet<String>,
     /// Pages whose versions somebody wants to see, and from where on.
     asks: Vec<(String, Option<String>)>,
+    /// Pages as our own saves left them, `None` when archived, until a pull brings them.
+    fresh: HashMap<String, Option<Row>>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     offline: bool,
@@ -493,6 +495,7 @@ impl Worker {
             done: vec![],
             unsent: HashSet::new(),
             asks: Vec::new(),
+            fresh: HashMap::new(),
             away: HashMap::new(),
             offline: false,
             proven: false,
@@ -604,7 +607,7 @@ impl Worker {
             return;
         }
         self.stale = false;
-        let rows = self.store.rows().unwrap_or_default();
+        let rows = self.rows();
         let pending = self.store.pending().unwrap_or_default();
         self.tell(News::Db(Box::new(project(
             overlay(rows, &pending),
@@ -687,6 +690,7 @@ impl Worker {
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
+            self.fresh.clear();
             self.show();
             if changed || self.stale {
                 self.publish();
@@ -766,7 +770,7 @@ impl Worker {
                 };
             }
             Cmd::Write(mut p) => {
-                let (rows, given) = (self.store.rows().unwrap_or_default(), p.input.clone());
+                let (rows, given) = (self.rows(), p.input.clone());
                 complete(&mut p, &rows);
                 pages::complete_base(&mut p, &given, &rows);
                 if self.join(&p) {
@@ -840,6 +844,9 @@ impl Worker {
             match answer {
                 Ok(v) => {
                     self.stale = true;
+                    if page {
+                        self.remember(&p, &v);
+                    }
                     if let Some(rev) = find_rev(&v["data"], &id) {
                         revs.insert(id, rev);
                     }

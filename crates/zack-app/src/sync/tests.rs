@@ -355,10 +355,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.rev += 1;
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
-        (
-            200,
-            json!({"data": {"id": input["id"], "rev": f.rev.to_string()}, "event_id": "e1"}),
-        )
+        let mut data = json!({"id": input["id"], "rev": f.rev.to_string()});
+        if line.ends_with("/page.save") {
+            for k in ["slug", "title", "markdown"] {
+                data[k] = input[k].clone();
+            }
+            data = json!({"type": "page", "value": data});
+        }
+        (200, json!({"data": data, "event_id": "e1"}))
     };
     f.seen.push(Seen {
         line,
@@ -2513,4 +2517,29 @@ fn unsent_edits_of_an_older_cache_are_shown_and_never_sent() {
     assert_eq!(titles, ["Stranded 0", "Stranded 1"]);
     drop(open);
     assert_eq!(store::unsent(&path).unwrap(), kept);
+}
+
+#[test]
+fn a_saved_page_stays_while_the_next_pull_fails() {
+    let (fake, _device, mut ui) = open_window();
+    let page = uuid::Uuid::from_u128(9).to_string();
+    fake.lock().unwrap().then_denied = vec![("old-token".into(), SYNC, 503, "unavailable")];
+    let input = json!({"id": page, "expected": "0", "slug": "fresh", "title": "Fresh",
+        "markdown": "one", "purpose": "knowledge", "scope": "workspace"});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("page.save", "0".into(), input)
+    });
+    wait(&mut ui, "sent", |s| s.offline && s.queued == 0);
+    // Any other write shows the replica again.
+    write_to(&mut ui, "an edit");
+    wait(&mut ui, "a newer look", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Mine")
+    });
+    assert_eq!(
+        ui.state.db.page("fresh").map(|p| p.md.as_str()),
+        Some("one")
+    );
 }

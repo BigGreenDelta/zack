@@ -219,6 +219,38 @@ impl Worker {
         Err(Fail::Later("the page keeps changing".into()))
     }
 
+    /// The next pull may take a while. Until then the page stays as the reply has it.
+    pub(super) fn remember(&mut self, p: &Pending, reply: &Value) {
+        let Some(page) = page_of(reply) else { return };
+        let text = |k: &str| page[k].as_str().unwrap_or_default().to_string();
+        let row = (p.input["archived"] != true).then(|| Row {
+            kind: "page".into(),
+            id: text("id"),
+            rev: text("rev"),
+            data: page.clone(),
+        });
+        self.fresh.insert(text("id"), row);
+    }
+    /// The replica with our own latest saves.
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let mut rows = self.store.rows().unwrap_or_default();
+        let number = |r: &Row| r.rev.parse::<u64>().unwrap_or(0);
+        for (id, new) in &self.fresh {
+            let at = rows.iter().position(|r| r.kind == "page" && r.id == *id);
+            match (at, new) {
+                // A repeated request answers with what it did the first time.
+                (Some(n), Some(new)) if number(&rows[n]) >= number(new) => {}
+                (Some(n), Some(new)) => rows[n] = new.clone(),
+                (Some(n), None) => {
+                    rows.remove(n);
+                }
+                (None, Some(new)) => rows.push(new.clone()),
+                (None, None) => {}
+            }
+        }
+        rows
+    }
+
     /// The server did not take this edit of a page. False when it is not one we could show again.
     pub(super) fn keep(&mut self, p: &Pending, e: &Value) -> Res<bool> {
         self.store.conflict(p, e).map_err(sql)?;
