@@ -949,9 +949,21 @@ impl Worker {
         // Check the final bytes after completion and rebasing, including old offline edits.
         // Private key.set has its own typed, memory-only path.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
-            return Err(Fail::No(
-                json!({"code":"invalid_input","message":"Check the fields and submit again."}),
-            ));
+            let fields = &input["fields"];
+            let message = if fields["title"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() > 180)
+            {
+                "Shorten the title to 180 characters or fewer."
+            } else if fields["body"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() > 4000)
+            {
+                "Shorten the description to 4,000 characters or fewer."
+            } else {
+                "Check the fields and submit again."
+            };
+            return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
         self.post(&p.op, &p.key, body).await
     }

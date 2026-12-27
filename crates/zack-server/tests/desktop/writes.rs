@@ -68,6 +68,7 @@ async fn desktop_writes() {
     .await;
     assert_eq!(ui.state.draft.desc.text, "Keep my notes");
     assert_eq!(ui.state.draft.title.text.len(), 181);
+    assert!(ui.state.toast.as_ref().unwrap().text.contains("180"));
     assert_eq!(
         stack
             .count("SELECT count(*) FROM issues WHERE workspace_id=$1")
