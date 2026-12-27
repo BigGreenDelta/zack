@@ -324,6 +324,15 @@ it("continues a turn cut short once, only for its asker, not after a reset", asy
   expect((await send(peer, { ...go, thread: "6" })).error.reason).toBe(
     "not_yours",
   );
+  const { data: elsewhere } = await bot("work/link", {
+    chat: home,
+    group: "-22",
+    agent: "desk",
+    title: "Other group",
+  });
+  expect((await send(peer, { ...go, link: elsewhere.link })).error.reason).toBe(
+    "unknown",
+  );
   const first = await send(peer, go);
   expect(first.status).toBe(200);
   expect((await send(peer, go)).data.run).toBe(first.data.run);

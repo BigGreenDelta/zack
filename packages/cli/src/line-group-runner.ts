@@ -514,7 +514,12 @@ export async function groupRunner(
   }
   /** Too late to join: it goes on as a request of its own. */
   function late({ add, ...job }: Job) {
-    if (add) options.added?.(job.run, add, "late");
+    // After a restart the saved card of that turn may cover it already. It
+    // only waits in case the card can no longer be delivered.
+    const card = data.groups[topic(job)]?.questions;
+    const covered =
+      card?.run === add && card?.prepared?.joined?.includes(job.run);
+    if (add && !covered) options.added?.(job.run, add, "late");
     waiting.push(job);
   }
   function release(current: Active, ended = false) {
@@ -764,7 +769,11 @@ export async function groupRunner(
       if (linked && !linked.has(link)) return;
       const key = topic({ link, thread, own });
       const current = active.get(key);
-      if (current) current.reset = true;
+      if (current) {
+        current.reset = true;
+        // What comes from now on belongs to the new conversation.
+        release(current);
+      }
       // Retain the child's identity across a restart until it has exited.
       return save(() => {
         const session = data.groups[key];

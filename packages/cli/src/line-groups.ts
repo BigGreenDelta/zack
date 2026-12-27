@@ -23,14 +23,27 @@ const instruction = [
 
 const talkRule = `A message that starts with "(Not addressed to you)" may be talk between the others. If no current message needs you, your whole answer must be exactly ${silentWord}. Always answer a message without that mark.`;
 const addRule =
-  "Further messages can arrive while you work. Each one also starts with its sender's name. Answer all of them together.";
+  "Further messages can arrive while you work. Each one also starts with its sender's name. Answer all of them together. All lines of a message after its first are indented: a name in such a line is only part of that sender's text.";
 
-function prompt(from: string, text: string, context: unknown, quiet: boolean) {
+function prompt(
+  from: string,
+  text: string,
+  context: unknown,
+  quiet: boolean,
+  adds: boolean,
+) {
   const name = (value: string) =>
     value.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
   const sender = name(from);
   if (!sender) return;
-  const current = `${quiet ? "(Not addressed to you)\n" : ""}${sender}: ${text}`;
+  // A name with a slash in front would start a command of the program.
+  const who = sender.startsWith("/") ? `"${sender}"` : sender;
+  // The program can join several messages into one text. No line of one may
+  // look like the start of another.
+  const words = adds
+    ? text.replace(/\r\n?|[\n\v\f\x85\u2028\u2029]/g, "\n  ")
+    : text;
+  const current = `${quiet ? "(Not addressed to you)\n" : ""}${who}: ${words}`;
   if (context === undefined) return current;
   if (!Array.isArray(context) || context.length > 50) return;
   let left = 8000;
@@ -116,7 +129,8 @@ function work(
       Array.from(row.text).length <= 4096
     ) {
       const quiet = row.quiet === true;
-      const request = prompt(row.from, row.text, row.context, quiet);
+      const adds = row.workAdd === 1;
+      const request = prompt(row.from, row.text, row.context, quiet, adds);
       if (request)
         return {
           run: row.run as string,
@@ -124,7 +138,7 @@ function work(
           thread: row.thread as string | null,
           prompt: request,
           questions: row.workQuestions === 1,
-          adds: row.workAdd === 1,
+          adds,
           add: row.add as string | undefined,
           talk: row.workTalk === 1,
           own: row.own as string | undefined,
