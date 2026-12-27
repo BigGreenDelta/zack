@@ -325,6 +325,26 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| panic!("not a string: {v}"))
 }
 
+#[tokio::test]
+async fn activity_counts_only_the_page_and_one_visible_successor() {
+    let w = World::new().await;
+    for name in ["first", "second", "third"] {
+        w.issue(w.ada, name).await;
+    }
+    w.issue_with(w.ada, json!({"title":"hidden","scope":"private"}))
+        .await;
+    let mut input = json!({"limit":1});
+    let mut ids = std::collections::HashSet::new();
+    for count in [2, 2, 1] {
+        let page = w.ok(w.bob, "event.list", input.clone()).await;
+        assert_eq!(page["total_count"], count);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert!(ids.insert(page["items"][0]["id"].clone()));
+        input["cursor"] = page["cursor"].clone();
+    }
+    assert!(input["cursor"].is_null());
+}
+
 // ---- Issues ----
 
 #[tokio::test]
