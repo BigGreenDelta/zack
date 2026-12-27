@@ -95,7 +95,7 @@
   "serverInbox.portfolioNo": "Нет",
   "serverInbox.portfolioClear": "Очистить",
   "serverInbox.portfolioFieldTitle": "Название",
-  "serverInbox.portfolioFieldSummary": "Кратко",
+  "serverInbox.portfolioFieldSummary": "Краткое описание",
   "serverInbox.portfolioFieldNotes": "Заметки",
   "serverInbox.portfolioFieldTags": "Теги",
   "serverInbox.portfolioFieldStatus": "Статус",
@@ -104,7 +104,7 @@
   "serverInbox.portfolioFieldUseFor": "Для чего",
   "serverInbox.portfolioFieldLastContact": "Последний разговор",
   "serverInbox.portfolioFieldExpectedEffect": "Ожидаемый эффект",
-  "serverInbox.portfolioFieldValue": "Ценность",
+  "serverInbox.portfolioFieldValue": "Польза",
   "serverInbox.portfolioFieldEffort": "Усилия",
   "serverInbox.portfolioFieldConfidence": "Уверенность",
   "serverInbox.portfolioFieldSentence": "Успех",
@@ -132,5 +132,11 @@
   "serverInbox.offTasks": "Над этим сейчас никто не работает: {list}.",
   "serverInbox.offRoutines": "Эти регулярные задачи больше не запускаются: {list}.",
   "serverInbox.offList": "{more, plural, =0 {{items}} one {{items} и ещё #} few {{items} и ещё #} many {{items} и ещё #} other {{items} и ещё #}}",
-  "serverInbox.meetingUnreadRetry": "Открой встречу в новой версии приложения или в браузере и запусти разбор ещё раз."
+  "serverInbox.meetingUnreadRetry": "Открой встречу в новой версии приложения или в браузере и запусти разбор ещё раз.",
+  "serverInbox.docCreated": "@{handle} публикует новую страницу «{title}»",
+  "serverInbox.sourceSecrets": "Смени: {kinds}. До сих пор это можно было прочитать в «{title}», теперь оттуда убрано ({source}).",
+  "serverInbox.secretPassword": "пароль",
+  "serverInbox.secretToken": "токен доступа",
+  "serverInbox.secretKey": "закрытый ключ",
+  "serverInbox.secretOther": "другой секрет"
 }

@@ -65,6 +65,10 @@ export const formatWeekday = (
   style: "short" | "long" = "short",
 ) => formatDate(language, value, { weekday: style });
 
+/** Between two dates or times. Russian texts in Zack use the plain hyphen. */
+export const rangeDash = (language: Language) =>
+  language === "ru" ? "-" : "\u2013";
+
 /** 14:30 in both languages. */
 export const formatClock = (language: Language, value: DateInput) =>
   formatDate(language, value, {

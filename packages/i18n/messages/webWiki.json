@@ -73,6 +73,10 @@
   },
   "webWiki.loesen": {
     "de": "Lösen",
+    "en": "Unpin"
+  },
+  "webWiki.entsperren": {
+    "de": "Lösen",
     "en": "Unlock"
   },
   "webWiki.festhalten": {

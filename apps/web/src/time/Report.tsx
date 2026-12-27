@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
+import { rangeDash } from "@zack/i18n";
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
@@ -142,8 +143,8 @@ export function RangePicker({ model }: { model: ReturnType<typeof useRange> }) {
       )}
       {model.preset !== "custom" && (
         <span className="pb-2.5 text-meta text-text-3">
-          {dayLabel(model.range.from, undefined, language)} –{" "}
-          {dayLabel(model.range.to, undefined, language)}
+          {dayLabel(model.range.from, undefined, language)}{" "}
+          {rangeDash(language)} {dayLabel(model.range.to, undefined, language)}
         </span>
       )}
     </div>

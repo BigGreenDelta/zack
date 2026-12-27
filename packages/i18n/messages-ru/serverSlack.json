@@ -7,7 +7,7 @@
   "serverSlack.draft": "Предложено",
   "serverSlack.accept": "Принять",
   "serverSlack.apply": "Применить",
-  "serverSlack.discard": "Убрать",
+  "serverSlack.discard": "Отклонить",
   "serverSlack.undo": "Отменить",
   "serverSlack.confirmPrefix": "Подтверди:",
   "serverSlack.confirm": "Подтвердить",

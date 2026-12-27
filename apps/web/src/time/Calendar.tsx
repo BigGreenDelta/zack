@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { rangeDash } from "@zack/i18n";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
@@ -603,7 +604,8 @@ export function CalendarView({
                             {entryLabel(entry, language)}
                           </span>
                           <span className="block max-w-full truncate font-mono text-[10px] text-text-2">
-                            {clockTime(entry.startedAt, zone)}–
+                            {clockTime(entry.startedAt, zone)}
+                            {rangeDash(language)}
                             {entry.endedAt
                               ? clockTime(entry.endedAt, zone)
                               : t("webTime.laeuft")}

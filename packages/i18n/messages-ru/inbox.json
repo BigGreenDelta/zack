@@ -23,7 +23,7 @@
   "inbox.nothing": "Тебя ничего не ждёт.",
   "inbox.linkMissing": "Этого запроса больше нет, или он не для тебя.",
   "inbox.linkReadOnly": "Запрос открыт, но отвечать на него не тебе. Здесь ничего делать не нужно.",
-  "inbox.linkLoading": "Загрузка запроса …",
+  "inbox.linkLoading": "Загрузка запроса…",
   "inbox.linkEyebrow": "Запрос",
   "inbox.linkClose": "Назад к стопке",
   "inbox.review": "Просмотреть",

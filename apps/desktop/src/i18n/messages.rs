@@ -15425,7 +15425,7 @@ pub fn web_ideas_more_views() -> &'static str { web_ideas_more_views_in(lang()) 
 pub fn web_ideas_moved_to_build_in<T0: std::fmt::Display>(l: Lang, v_idea: T0) -> String { match l { Lang::En => ["Moved ".to_string(), v_idea.to_string(), " to Build".to_string()].concat(), Lang::De => [v_idea.to_string(), " auf Bauen gesetzt".to_string()].concat() } }
 pub fn web_ideas_moved_to_build<T0: std::fmt::Display>(v_idea: T0) -> String { web_ideas_moved_to_build_in(lang(), v_idea) }
 #[allow(unused_variables)]
-pub fn web_ideas_nach_in<T0: std::fmt::Display>(l: Lang, v_value: T0) -> String { match l { Lang::En => ["By ".to_string(), v_value.to_string()].concat(), Lang::De => ["Nach ".to_string(), v_value.to_string()].concat() } }
+pub fn web_ideas_nach_in<T0: std::fmt::Display>(l: Lang, v_value: T0) -> String { match l { Lang::En => ["Move to ".to_string(), v_value.to_string()].concat(), Lang::De => ["Nach ".to_string(), v_value.to_string()].concat() } }
 pub fn web_ideas_nach<T0: std::fmt::Display>(v_value: T0) -> String { web_ideas_nach_in(lang(), v_value) }
 #[allow(unused_variables)]
 pub fn web_ideas_nach_start_geaendert_start_in<T0: std::fmt::Display>(l: Lang, v_initialThreshold: T0) -> String { match l { Lang::En => ["(changed after start · originally ".to_string(), v_initialThreshold.to_string(), ")".to_string()].concat(), Lang::De => ["(nach Start geändert · Start: ".to_string(), v_initialThreshold.to_string(), " )".to_string()].concat() } }
@@ -15631,6 +15631,9 @@ pub fn web_ideas_stimme_zuruecknehmen_in(l: Lang) -> &'static str { match l { La
 pub fn web_ideas_stimme_zuruecknehmen() -> &'static str { web_ideas_stimme_zuruecknehmen_in(lang()) }
 pub fn web_ideas_stimmen_in(l: Lang) -> &'static str { match l { Lang::En => "Votes", Lang::De => "Stimmen" } }
 pub fn web_ideas_stimmen() -> &'static str { web_ideas_stimmen_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_ideas_stimmen_anzahl_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " vote".to_string()].concat() } else { [int(l, v_count), " votes".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Stimme".to_string()].concat() } else { [int(l, v_count), " Stimmen".to_string()].concat() } }].concat() } }
+pub fn web_ideas_stimmen_anzahl(v_count: i64) -> String { web_ideas_stimmen_anzahl_in(lang(), v_count) }
 pub fn web_ideas_stuetzt_in(l: Lang) -> &'static str { match l { Lang::En => "Supports", Lang::De => "Stützt" } }
 pub fn web_ideas_stuetzt() -> &'static str { web_ideas_stuetzt_in(lang()) }
 pub fn web_ideas_suchen_titel_grund_erkenntnis_in(l: Lang) -> &'static str { match l { Lang::En => "Search titles, reasons or findings …", Lang::De => "Suchen (Titel, Grund, Erkenntnis) …" } }
@@ -19238,6 +19241,9 @@ pub fn web_time_leistung_pruefen_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_time_leistung_pruefen() -> &'static str { web_time_leistung_pruefen_in(lang()) }
 pub fn web_time_leistungen_in(l: Lang) -> &'static str { match l { Lang::En => "entries", Lang::De => "Leistungen" } }
 pub fn web_time_leistungen() -> &'static str { web_time_leistungen_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_time_leistungen_anzahl_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " entry".to_string()].concat() } else { [int(l, v_count), " entries".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Leistung".to_string()].concat() } else { [int(l, v_count), " Leistungen".to_string()].concat() } }].concat() } }
+pub fn web_time_leistungen_anzahl(v_count: i64) -> String { web_time_leistungen_anzahl_in(lang(), v_count) }
 pub fn web_time_leistungen_werden_geladen_in(l: Lang) -> &'static str { match l { Lang::En => "Loading entries …", Lang::De => "Leistungen werden geladen …" } }
 pub fn web_time_leistungen_werden_geladen() -> &'static str { web_time_leistungen_werden_geladen_in(lang()) }
 pub fn web_time_leistungsnachweis_in(l: Lang) -> &'static str { match l { Lang::En => "Timesheet", Lang::De => "Leistungsnachweis" } }
@@ -20328,6 +20334,8 @@ pub fn web_wiki_entfernen_in(l: Lang) -> &'static str { match l { Lang::En => "R
 pub fn web_wiki_entfernen() -> &'static str { web_wiki_entfernen_in(lang()) }
 pub fn web_wiki_entscheidung_in(l: Lang) -> &'static str { match l { Lang::En => "Decision", Lang::De => "Entscheidung" } }
 pub fn web_wiki_entscheidung() -> &'static str { web_wiki_entscheidung_in(lang()) }
+pub fn web_wiki_entsperren_in(l: Lang) -> &'static str { match l { Lang::En => "Unlock", Lang::De => "Lösen" } }
+pub fn web_wiki_entsperren() -> &'static str { web_wiki_entsperren_in(lang()) }
 pub fn web_wiki_entwurf_erscheint_erst_nach_in(l: Lang) -> &'static str { match l { Lang::En => "Proposed - appears in briefings and search once you approve it.", Lang::De => "Vorgeschlagen - erscheint erst nach deiner Freigabe in Briefings und der Suche." } }
 pub fn web_wiki_entwurf_erscheint_erst_nach() -> &'static str { web_wiki_entwurf_erscheint_erst_nach_in(lang()) }
 pub fn web_wiki_erkenntnis_in(l: Lang) -> &'static str { match l { Lang::En => "Finding", Lang::De => "Erkenntnis" } }
@@ -20451,7 +20459,7 @@ pub fn web_wiki_loeschen_in(l: Lang) -> &'static str { match l { Lang::En => "De
 pub fn web_wiki_loeschen() -> &'static str { web_wiki_loeschen_in(lang()) }
 pub fn web_wiki_loescht_gerade_in(l: Lang) -> &'static str { match l { Lang::En => "Deleting …", Lang::De => "Löscht …" } }
 pub fn web_wiki_loescht_gerade() -> &'static str { web_wiki_loescht_gerade_in(lang()) }
-pub fn web_wiki_loesen_in(l: Lang) -> &'static str { match l { Lang::En => "Unlock", Lang::De => "Lösen" } }
+pub fn web_wiki_loesen_in(l: Lang) -> &'static str { match l { Lang::En => "Unpin", Lang::De => "Lösen" } }
 pub fn web_wiki_loesen() -> &'static str { web_wiki_loesen_in(lang()) }
 pub fn web_wiki_markdown_copied_in(l: Lang) -> &'static str { match l { Lang::En => "Markdown copied", Lang::De => "Markdown kopiert" } }
 pub fn web_wiki_markdown_copied() -> &'static str { web_wiki_markdown_copied_in(lang()) }

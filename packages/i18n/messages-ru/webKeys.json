@@ -72,7 +72,7 @@
   "webKeys.abbrechen": "Отмена",
   "webKeys.istGeloescht": "Ключ {name} удалён.",
   "webKeys.endgueltigLoeschen": "Удалить {name} навсегда",
-  "webKeys.deineEigenenSchluesselNiemand": "Твои собственные ключи. Кроме тебя, их никто не видит.",
+  "webKeys.deineEigenenSchluesselNiemand": "Твои личные ключи. Кроме тебя, их никто не видит.",
   "webKeys.deineSammlung": "Твой набор",
   "webKeys.sammlungVon": "Владелец набора: {personName}",
   "webKeys.wofuer": "Для чего",

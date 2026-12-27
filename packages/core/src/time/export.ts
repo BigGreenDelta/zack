@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { type Language, rangeDash, t } from "@zack/i18n";
 import { z } from "zod";
 import { validation } from "../errors.ts";
 import { saveAuditedFile } from "../files.ts";
@@ -462,7 +462,7 @@ export const timeExport = defineOp({
         group.push(line);
         const first = dayAt(start, zone);
         const last = dayAt(end, zone);
-        const times = `${localTime(start, zone).slice(0, 5)}–${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${shortDate(last, language)})`}`;
+        const times = `${localTime(start, zone).slice(0, 5)}${rangeDash(language)}${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${shortDate(last, language)})`}`;
         rows.push({
           cells: [
             shortDate(first, language),

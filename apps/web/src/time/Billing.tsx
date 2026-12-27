@@ -490,10 +490,9 @@ export function BillingView({ today }: { today: string }) {
                 {confirmation && (
                   <div className="space-y-3 p-5">
                     <p className="text-body text-text-2">
-                      {confirmation.ids.length}{" "}
-                      {confirmation.ids.length === 1
-                        ? t("webTime.leistung")
-                        : t("webTime.leistungen")}{" "}
+                      {t("webTime.leistungenAnzahl", {
+                        count: confirmation.ids.length,
+                      })}{" "}
                       {t("webTime.rechnung", {
                         money: money(confirmation.total, currency, language),
                       })}{" "}

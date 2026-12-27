@@ -280,6 +280,7 @@
   "webIdeas.stimme": "Голос",
   "webIdeas.stimmeZuruecknehmen": "Отозвать голос",
   "webIdeas.stimmen": "Голоса",
+  "webIdeas.stimmenAnzahl": "{count, plural, one {# голос} few {# голоса} many {# голосов} other {# голоса}}",
   "webIdeas.stuetzt": "За",
   "webIdeas.suchenTitelGrundErkenntnis": "Искать: название, причина, вывод…",
   "webIdeas.tagOffset": "Через сколько дней",

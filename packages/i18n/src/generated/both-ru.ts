@@ -61,6 +61,7 @@ export const translated = (h: Helpers) => ({
   "serverInbox.digestStale": (p: { days: number; title: string | number }) => `«${p.title}» - всё ещё верно? Последнее подтверждение: ${h.plural(p.days, { "one": `${h.num(p.days)} день`, "few": `${h.num(p.days)} дня`, "many": `${h.num(p.days)} дней`, "other": `${h.num(p.days)} дня` })} назад.`,
   "serverInbox.digestStand": (p: { author: string | number; title: string | number }) => `Принять новую сводку для «${p.title}»? Предлагает ${p.author}`,
   "serverInbox.digestTitle": (p: { count: number }) => `Память: ${h.plural(p.count, { "one": `${h.num(p.count)} пункт`, "few": `${h.num(p.count)} пункта`, "many": `${h.num(p.count)} пунктов`, "other": `${h.num(p.count)} пункта` })} для тебя`,
+  "serverInbox.docCreated": (p: { handle: string | number; title: string | number }) => `@${p.handle} публикует новую страницу «${p.title}»`,
   "serverInbox.docEdited": (p: { handle: string | number; title: string | number }) => `@${p.handle} меняет «${p.title}»`,
   "serverInbox.draftReminder": (p: { title: string | number }) => `Неопубликованный черновик: ${p.title}`,
   "serverInbox.factChecksWaitingNoWorker": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} страница ждёт`, "few": `${h.num(p.count)} страницы ждут`, "many": `${h.num(p.count)} страниц ждут`, "other": `${h.num(p.count)} страницы ждут` })} проверки источников.`,
@@ -130,12 +131,12 @@ export const translated = (h: Helpers) => ({
   "serverInbox.portfolioFieldRelationship": "Отношения",
   "serverInbox.portfolioFieldSentence": "Успех",
   "serverInbox.portfolioFieldStatus": "Статус",
-  "serverInbox.portfolioFieldSummary": "Кратко",
+  "serverInbox.portfolioFieldSummary": "Краткое описание",
   "serverInbox.portfolioFieldTags": "Теги",
   "serverInbox.portfolioFieldTime": "Время",
   "serverInbox.portfolioFieldTitle": "Название",
   "serverInbox.portfolioFieldUseFor": "Для чего",
-  "serverInbox.portfolioFieldValue": "Ценность",
+  "serverInbox.portfolioFieldValue": "Польза",
   "serverInbox.portfolioFieldWeekdays": "Дни недели",
   "serverInbox.portfolioFieldWeight": "Вес",
   "serverInbox.portfolioNo": "Нет",
@@ -151,6 +152,11 @@ export const translated = (h: Helpers) => ({
   "serverInbox.requestWithdrawn": (p: { by: string | number; question: string | number; reason: string | number }) => `Отозвано · ${p.question} · @${p.by}: ${p.reason}`,
   "serverInbox.runawayCutoffTitle": (p: { time: string | number }) => `Таймер всё ещё идёт после ${p.time}`,
   "serverInbox.runawayLongTitle": "Таймер идёт уже долго",
+  "serverInbox.secretKey": "закрытый ключ",
+  "serverInbox.secretOther": "другой секрет",
+  "serverInbox.secretPassword": "пароль",
+  "serverInbox.secretToken": "токен доступа",
+  "serverInbox.sourceSecrets": (p: { kinds: string | number; source: string | number; title: string | number }) => `Смени: ${p.kinds}. До сих пор это можно было прочитать в «${p.title}», теперь оттуда убрано (${p.source}).`,
   "serverInbox.sshCheckName": "проверка",
   "serverInbox.sshFingerprintCheck": "Сверь отпечаток ключа по другому каналу связи.",
   "serverInbox.standingApprovalRemoved": "Постоянное одобрение снято.",
@@ -160,12 +166,6 @@ export const translated = (h: Helpers) => ({
 
 // No Russian yet: the English text, with English plurals and numbers.
 export const english = (h: Helpers) => ({
-  "serverInbox.docCreated": (p: { handle: string | number; title: string | number }) => `@${p.handle} published the new page “${p.title}”`,
-  "serverInbox.secretKey": "private key",
-  "serverInbox.secretOther": "other secret",
-  "serverInbox.secretPassword": "password",
-  "serverInbox.secretToken": "access token",
-  "serverInbox.sourceSecrets": (p: { kinds: string | number; source: string | number; title: string | number }) => `Change these: ${p.kinds}. Readable in “${p.title}” until now, removed there (${p.source}).`,
 });
 
 export const ru = (h: Helpers) => ({
