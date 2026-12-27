@@ -228,6 +228,20 @@ export async function runLine(options: LineOptions) {
     : undefined;
   if (!workspace) await clearLineSpool(options.home);
   const alive = (file: SpoolFile) => Date.parse(file.expiresAt) > Date.now();
+  // A kill after the manifest but before the answer leaves a marked folder.
+  // Keep the choices even if the interrupted program does not write them again.
+  if (workspace) {
+    for (const head of data.queue) {
+      if (!head.questionTurn) continue;
+      const list = await workspace.recover(head.questionTurn).catch(() => {
+        log("ignored an invalid question list");
+      });
+      await store.change(() => {
+        if (list) head.recovered = list;
+        delete head.questionTurn;
+      });
+    }
+  }
   await workspace?.sweep(
     new Set(
       data.outbox.flatMap(({ file }) =>
@@ -800,6 +814,7 @@ export async function runLine(options: LineOptions) {
       if (expired()) return own("line.fileExpired");
       const ask =
         questionsEnabled &&
+        !head.recovered &&
         !pending &&
         !summary &&
         head.from === "telegram" &&
@@ -812,6 +827,7 @@ export async function runLine(options: LineOptions) {
       const session = store.session(head.thread);
       await store
         .change(() => {
+          if (ask) head.questionTurn = ask.questionPath.split("/")[0];
           for (const message of messages) message.runs += 1;
         })
         .catch((error) => {
@@ -860,6 +876,7 @@ export async function runLine(options: LineOptions) {
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       if (formatted) markdown = result;
+      questions = head.recovered;
       if (ask) {
         try {
           questions = await ask.questions();
@@ -884,6 +901,8 @@ export async function runLine(options: LineOptions) {
     }
 
     async function closeTurn() {
+      if (signal.aborted && head.questionTurn && data.queue.includes(head))
+        return;
       await turn?.close().catch(() => log("could not clear a turn folder"));
       turn = undefined;
     }

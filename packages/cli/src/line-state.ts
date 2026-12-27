@@ -55,6 +55,9 @@ export type LineMessage = {
 export type Queued = LineMessage & {
   /** Carried by the last reply until its turn is committed. */
   context?: OpenQuestions;
+  /** The program can finish writing before we get its result. */
+  questionTurn?: string;
+  recovered?: LineQuestion[];
   /** IDs offered to a running program, for one retry after interruption. */
   offered?: string[][];
   /** Zack knows that we have it, so it does not come again. */

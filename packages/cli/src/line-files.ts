@@ -399,6 +399,23 @@ export async function openLineFiles(folder: string, home: string) {
 
   // Only the private state can say a turn directory is ours. Its name alone
   // is not enough: the agent could also have made one, or replaced it.
+  async function recover(name: string) {
+    if (!name.startsWith("turn-") || !uuid.test(name.slice(5))) refused();
+    const record = await checked(state, name, 1024, true);
+    if (!record) return;
+    const saved = JSON.parse(record.toString());
+    if (!matches(saved.root, work.info)) refused();
+    const turn = await rootOf(join(folder, name));
+    if (!matches(saved.turn, turn.info)) refused();
+    return readQuestions(turn);
+  }
+
+  async function readQuestions(turn: Root) {
+    await checkRoot(work);
+    const bytes = await checked(turn, "questions.json", 4096, true);
+    return bytes && questions(bytes);
+  }
+
   async function clean(name: string) {
     const marker = join(state.path, name);
     const record = await checked(state, name, 1024, true);
@@ -511,15 +528,7 @@ export async function openLineFiles(folder: string, home: string) {
         add: (input: IncomingFile, data: Uint8Array) =>
           add(input, data).catch(refused),
         questionPath: `${name}/questions.json`,
-        questions: async () => {
-          try {
-            await checkRoot(work);
-            const bytes = await checked(turn, "questions.json", 4096, true);
-            return bytes && questions(bytes);
-          } catch {
-            refused();
-          }
-        },
+        questions: () => readQuestions(turn).catch(refused),
         snapshot: () => snapshot().catch(refused),
         close: () => clean(name).catch(refused),
       };
@@ -560,6 +569,7 @@ export async function openLineFiles(folder: string, home: string) {
 
   return {
     start: () => start().catch(refused),
+    recover: (name: string) => recover(name).catch(refused),
     read: (file: SpoolFile) => read(file).catch(refused),
     remove: async (key: string) => {
       await checkRoot(state).catch(refused);

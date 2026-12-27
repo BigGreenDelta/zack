@@ -483,3 +483,16 @@ it("rejects malformed questions without quoting their contents", async () => {
   await symlink(manifest, path);
   await expect(turn.questions()).rejects.toThrow(refused);
 });
+
+it("recovers only the original marked turn's question list", async () => {
+  const name = turn.questionPath.split("/")[0];
+  const path = join(folder, turn.questionPath);
+  await writeFile(path, JSON.stringify([question]));
+  const restarted = await openLineFiles(folder, home);
+  expect(await restarted.recover(name)).toEqual([question]);
+  await rename(dirname(path), join(folder, "other"));
+  await mkdir(dirname(path));
+  await writeFile(path, JSON.stringify([question]));
+  await expect(restarted.recover(name)).rejects.toThrow(refused);
+  await expect(restarted.recover("../other")).rejects.toThrow(refused);
+});

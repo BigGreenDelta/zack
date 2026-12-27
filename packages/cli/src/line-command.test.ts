@@ -1210,3 +1210,81 @@ it("keeps messages already waiting for a slot in their original turns", async ()
   await release(second);
   await until(() => answered(second));
 }, 60_000);
+
+it("recovers questions across kills after the manifest, during delivery and inside the last turn", async () => {
+  door.question = true;
+  const first = topic("4", "Ask twice. Hold here");
+  let line = launchThreads();
+  const original = await attempt(first);
+  await vi.waitFor(() => stat(join(home, `${first}.asked`)), {
+    timeout: 20000,
+  });
+  const addition = topic("4", "Remember the date");
+  await until(() => taken(first)?.includes(addition));
+  const restart = async () => {
+    line.child.kill("SIGKILL");
+    await line.ended;
+    line = launchThreads();
+  };
+  await restart();
+  const retry = await attempt(first, 1);
+  expect(retry.session).toBe(original.session);
+  expect(retry.prompt).toContain("Remember the date");
+  expect(retry.prompt).not.toContain("questions.json");
+  // The first answer blocks its already committed question.
+  door.broken.push({ path: "answer", how: "holdReceipt" });
+  await release(first);
+  await until(() => door.receipts.length === 1);
+  expect((await localState()).threadOutbox).toHaveLength(2);
+  await restart();
+  await until(() => door.answers.length === 2);
+  expect(door.answers[1]).toMatchObject({
+    question: { prompt: "When?" },
+    replyTo: first,
+  });
+  // Lose the next question's receipt. The reply reaches the queue first.
+  door.broken.push({ path: "files/text", how: "holdReceipt" });
+  const typed = topic("4", "Friday");
+  await until(() => door.receipts.length === 2);
+  expect(door.answers[2]).toMatchObject({
+    question: { prompt: "Backup day?" },
+    replyTo: typed,
+  });
+  const last = door.say("Tomorrow. Hold here", {
+    thread: "4",
+    from: "telegram",
+    linkId: door.linkId ?? undefined,
+    pick: true,
+    replyTo: { id: door.answers[2].id, text: door.answers[2].text },
+  });
+  await until(() => door.taken().includes(last));
+  await restart();
+  const final = await attempt(last);
+  expect(final.prompt).toMatch(
+    /When\?[\s\S]*Friday[\s\S]*Backup day\?[\s\S]*Tomorrow\. Hold here/,
+  );
+  expect(final.session).toBe(original.session);
+  await restart();
+  const again = await attempt(last, 1);
+  expect(again.interrupted).toBe(true);
+  expect(again.prompt).toContain("Friday");
+  expect(again.prompt).toContain("Tomorrow. Hold here");
+  await release(last);
+  await until(() => answered(last));
+  expect(door.answers.map((a) => a.replyTo)).toEqual([
+    first,
+    first,
+    typed,
+    last,
+  ]);
+  await vi.waitFor(
+    async () => expect((await localState()).threadOutbox).toEqual([]),
+    { timeout: 20000 },
+  );
+  expect((await localState()).done.sort()).toEqual(
+    [first, addition, typed, last].sort(),
+  );
+  expect(JSON.stringify(await localState())).not.toContain("Backup day?");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 90000);

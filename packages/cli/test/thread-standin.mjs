@@ -79,6 +79,18 @@ appendFileSync(
   })}\n`,
 );
 say(codex ? { type: "thread.started", thread_id: session } : init);
+const path = prompt.match(/turn-[\w-]+\/questions\.json/)?.[0];
+if (path && prompt.includes("Ask twice") && !prompt.includes("was cut off")) {
+  const options = [{ label: "Today" }, { label: "Tomorrow" }];
+  writeFileSync(
+    path,
+    JSON.stringify([
+      { prompt: "When?", options },
+      { prompt: "Backup day?", options },
+    ]),
+  );
+  writeFileSync(`${message}.asked`, "");
+}
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
     if (parent !== process.ppid) process.exit(0);
