@@ -1135,6 +1135,45 @@ const ask = async (ref = "42.2", thread: string | null = "37") =>
     })
   ).data.id as string;
 
+it("refuses Stop while the listener is still waiting for ready", async () => {
+  await connect("mia", miasChat);
+  const response = await request(
+    tokens.desk,
+    `agent/stream?instance=${instance}&files=1&events=1`,
+  );
+  const feed = lineOpen.agents.get(actors.desk.id)?.feed;
+  const event = { kind: "stop", run: crypto.randomUUID() } as const;
+  expect(feed?.stop(event)).toBe(false);
+  const reader = response.body?.getReader();
+  await reader?.read(); // Retry interval.
+  const first = await reader?.read();
+  expect(new TextDecoder().decode(first?.value)).toMatch(/^event: ready\n/);
+  expect(feed?.stop(event)).toBe(true);
+  await reader?.cancel();
+});
+
+it("scrubs step names and keeps redacted previews within their limits", async () => {
+  await connect("mia", miasChat);
+  await liveDesk();
+  const stream = await liveBot();
+  const run = await ask();
+  await emit(snapshot(1, run));
+  const url = "https://a:b@x ";
+  const batch = {
+    ...steps(run),
+    steps: [
+      { name: "token=not-a-real-value", text: url.repeat(8) },
+      { name: url.repeat(3), text: "" },
+    ],
+  };
+  expect((await emit(batch)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("steps").length === 1);
+  const [first, second] = stream.of("steps")[0].steps;
+  expect.soft(first.name).toBe("[redacted]");
+  expect.soft(first.text).toBe("https://[redacted]@x ".repeat(8).slice(0, 120));
+  expect(second.name).toBe("https://[redacted]@x ".repeat(3).slice(0, 48));
+});
+
 it("keeps only current Telegram runs of this agent and replays state after ready", async () => {
   const { linkId } = (await connect("mia", miasChat)).settings;
   await connect("leo", leosChat);
@@ -1166,7 +1205,7 @@ it("keeps only current Telegram runs of this agent and replays state after ready
   others.push(ordinary.id);
   const traffic: LiveEvent[] = [];
   const unsubscribe = bus.subscribe((event) => traffic.push(event));
-  expect((await emit(snapshot(2, run, ...others))).data).toEqual({
+  expect((await emit(snapshot(2, run, ...others, run))).data).toEqual({
     sent: false,
   });
   expect((await emit(snapshot(1))).data).toEqual({ sent: false });

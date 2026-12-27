@@ -622,6 +622,7 @@ async function agentStream(
           seq: 0,
           valid: () => stillValid().catch(() => false),
           stop(event) {
+            if (linkId === undefined) return false;
             stream.event("event", event);
             return !stream.closed;
           },
