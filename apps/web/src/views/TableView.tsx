@@ -7,12 +7,14 @@ import { useShortcut } from "../keyboard/registry";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { pageScroller } from "../shell/scroller";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText, priorityKey, statusShortKey } from "../tasks/labels";
 import {
   dueLabel,
   dueWord,
   type Status,
   type TaskCard,
+  taskId,
   timeAgo,
 } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
@@ -103,6 +105,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
   const t = useT();
   const language = useLanguage();
   const { tasks } = useTasks(filter);
+  const keyFor = useTaskKeyLookup(tasks.some((row) => !!row.blockedBy?.length));
   const actors = useActors();
   const projects = useProjects();
   const me = useMe();
@@ -288,7 +291,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
         </div>
         <div className="flex flex-col gap-1.5">
           {rows.map((task) => {
-            const blocker = blockerText(t, task);
+            const blocker = blockerText(t, task, keyFor);
             const assignee = task.assignee
               ? actors.byHandle.get(task.assignee)
               : undefined;
@@ -340,7 +343,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-text-3">
                     <span className="font-mono whitespace-nowrap">
-                      Z-{task.num}
+                      {taskId(task)}
                     </span>
                     {compare !== "project" && project && (
                       <span className="flex min-w-0 items-center gap-1.5 text-text-2">
@@ -496,7 +499,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
             )}
             {items.map((item) => {
               const task = rows[item.index];
-              const blocker = blockerText(t, task);
+              const blocker = blockerText(t, task, keyFor);
               const assignee = task.assignee
                 ? actors.byHandle.get(task.assignee)
                 : undefined;
@@ -565,7 +568,7 @@ export function TableView({ filter, empty, emptyHint }: ViewProps) {
                         {task.title}
                       </span>
                       <span className="shrink-0 font-mono text-[12px] whitespace-nowrap text-text-3">
-                        Z-{task.num}
+                        {taskId(task)}
                       </span>
                     </button>
                   </td>

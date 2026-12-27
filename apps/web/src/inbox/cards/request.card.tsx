@@ -17,7 +17,7 @@ import { errorText, op, opKey, opQuery } from "../../lib/api";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import { taskId } from "../../tasks/model";
+import { useTaskKeyLookup } from "../../tasks/key-index";
 import { toast } from "../../ui/Toast";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import { deliveryLine } from "../delivery";
@@ -479,11 +479,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const actors = useActors();
   const actions = useTaskActions();
   const client = useQueryClient();
+  const withRequests = !!env.focus || items.some((item) => item.requestId);
+  const keyFor = useTaskKeyLookup(withRequests);
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const keyCard = useKeyReviewCard();
+  const keyCard = useKeyReviewCard(withRequests);
   const text = texts(t);
   const fullDate = (at: string) => dateTime(language, at);
 
@@ -716,7 +718,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
       // Its title is one click away; the headline is the question.
-      meta: row.task == null ? [] : [taskId(row.task)],
+      meta: row.task == null ? [] : [keyFor(row.task)],
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -1107,10 +1109,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           : [
               settled.taskTitle
                 ? t("inbox.linkedTask", {
-                    task: taskId(settled.task),
+                    task: keyFor(settled.task),
                     title: settled.taskTitle,
                   })
-                : taskId(settled.task),
+                : keyFor(settled.task),
             ],
       detail: pendingHandoff ? (
         <RequestDetail row={settled} why="" readOnly />

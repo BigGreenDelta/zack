@@ -3,20 +3,23 @@ import { useSearch } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
+import { taskId } from "./model";
 import { taskQuery, useTask } from "./queries";
 import { FullPage } from "./TaskDisplay";
 import { PanelBody } from "./TaskPanel";
-import { taskNumber } from "./task-link";
+import { taskAddress } from "./task-link";
 import "./task-page.css";
 
 export function TaskPage({ taskRef }: { taskRef: string }) {
-  const num = taskNumber(taskRef);
+  const address = taskAddress(taskRef);
   const t = useT();
   const { t: panel } = useSearch({ strict: false });
+  const { data, error, isFetching } = useTask(address);
+  const num =
+    typeof address === "number" ? address : !error ? data?.num : undefined;
   useScope("panel", !!num && !panel);
-  const { data, error, isFetching } = useTask(num);
   useScope("modal", isFetching && !panel);
-  const title = data && !error ? `Z-${data.num} ${data.title}` : "Zack";
+  const title = data && !error ? `${taskId(data)} ${data.title}` : "Zack";
   useEffect(() => {
     document.title = title;
   }, [title]);
@@ -36,12 +39,22 @@ export function TaskPage({ taskRef }: { taskRef: string }) {
 }
 
 export async function taskPageTitle(client: QueryClient, ref: string) {
-  const num = taskNumber(ref);
+  const address = taskAddress(ref);
   // Open from a panel immediately. The page refreshes stale data in place.
   const task =
-    num &&
+    address &&
     (await client
-      .query({ ...taskQuery(num), staleTime: "static" })
+      .query({
+        ...taskQuery(address),
+        staleTime: typeof address === "number" ? "static" : 30_000,
+      })
       .catch(() => null));
-  return task ? `Z-${task.num} ${task.title}` : "Zack";
+  if (task && typeof address === "string") {
+    const key = taskQuery(task.num).queryKey;
+    const updatedAt =
+      client.getQueryState(taskQuery(address).queryKey)?.dataUpdatedAt ?? 0;
+    if (updatedAt > (client.getQueryState(key)?.dataUpdatedAt ?? 0))
+      client.setQueryData(key, task, { updatedAt });
+  }
+  return task ? `${taskId(task)} ${task.title}` : "Zack";
 }

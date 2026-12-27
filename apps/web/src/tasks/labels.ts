@@ -31,10 +31,11 @@ export function decisionLabel(
 export function blockerText(
   t: Translate,
   task: Pick<TaskCard, "blocker" | "blockedBy">,
+  keyFor: (num: number) => string = taskId,
 ) {
   if (task.blocker) return task.blocker;
   return task.blockedBy?.length
-    ? t("webTasks.waitsFor", { tasks: task.blockedBy.map(taskId).join(", ") })
+    ? t("webTasks.waitsFor", { tasks: task.blockedBy.map(keyFor).join(", ") })
     : null;
 }
 

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
@@ -13,6 +14,8 @@ import {
 } from "react";
 import { useLanguage } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
+import { taskAddress } from "../tasks/task-link";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -96,10 +99,14 @@ const atEnd = (list: HTMLElement) =>
   list.scrollHeight - list.scrollTop - list.clientHeight < 48;
 
 /** `dm:…` reads as the other person; task and project channels as Z-12 and #slug. */
-function label(channel: string, partner: Actor | null | undefined) {
+function label(
+  channel: string,
+  partner: Actor | null | undefined,
+  keyFor: (num: number) => string,
+) {
   if (channel.startsWith("dm:")) return partner ? `@${partner.handle}` : "@";
   return channel
-    .replace(/^task:/, "Z-")
+    .replace(/^task:(\d+)$/, (_, num) => keyFor(Number(num)))
     .replace(/^project:/, "#")
     .replace(/^room:/, "# ");
 }
@@ -135,20 +142,33 @@ function dayLabel(iso: string, language: string) {
 /** Z-12 in a message is a small pill that opens the task. */
 function Body({ text }: { text: string }) {
   const openTask = useOpenTask();
+  const navigate = useNavigate();
+  const keyFor = useTaskKeyLookup(/\bZ-\d/i.test(text));
   const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of text.matchAll(/\bZ-(\d{1,9})\b/g)) {
+  for (const match of text.matchAll(
+    /\b(?:Z|[A-Z][A-Z0-9]{1,9})-\d{1,10}\b/gi,
+  )) {
     const at = match.index ?? 0;
     if (at > last) parts.push(text.slice(last, at));
-    const num = Number(match[1]);
+    const num = taskAddress(match[0]);
+    if (!num) {
+      parts.push(match[0]);
+      last = at + match[0].length;
+      continue;
+    }
     parts.push(
       <button
         key={`${at}-${num}`}
         type="button"
-        onClick={() => openTask(num)}
+        onClick={() =>
+          typeof num === "number"
+            ? openTask(num)
+            : void navigate({ to: "/alle/$ref", params: { ref: num } })
+        }
         className="press mx-px inline-flex h-[1.45em] items-center rounded-full bg-strom/14 px-1.5 align-[0.06em] font-mono text-[0.86em] font-medium text-strom-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_32%,transparent)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-strom/24 focus-visible:outline-solid"
       >
-        {match[0]}
+        {typeof num === "number" ? keyFor(num) : match[0]}
       </button>,
     );
     last = at + match[0].length;
@@ -190,6 +210,7 @@ export function Drawer({
   const t = copy[language];
   const queries = useQueryClient();
   // Closing gives the keyboard back to where it was, e.g. the rail's icon.
+  const keyFor = useTaskKeyLookup(channel.startsWith("task:"));
   const [before] = useState(() => document.activeElement);
   useEffect(
     () => () => {
@@ -395,7 +416,7 @@ export function Drawer({
                   ? partner.kind === "agent"
                     ? `@${partner.handle}`
                     : partner.name
-                  : label(current, null)}
+                  : label(current, null, keyFor)}
               </h2>
               {partner && (
                 <p className="flex items-center gap-1.5 text-meta text-text-3">
@@ -490,7 +511,7 @@ export function Drawer({
             requestedChannel={channel}
             channel={current}
             placeholder={t.placeholder(
-              partner ? `@${partner.handle}` : label(current, null),
+              partner ? `@${partner.handle}` : label(current, null, keyFor),
             )}
             sendLabel={t.send}
             failed={t.failed}

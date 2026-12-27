@@ -1,4 +1,5 @@
 import type { PlainKey } from "@zack/i18n";
+import { taskId } from "../tasks/model";
 
 export type ShortcutGroup =
   | "general"
@@ -351,7 +352,9 @@ export function keyCaps(id: ShortcutId, mac: boolean): string[][] {
 /** Handle the platform Copy command for a selected task. Native copy events
  * supply the writable clipboard for keyboard and browser-menu activation. */
 export function bindTaskCopy(
-  task: { num: number; title: string } | { num: number; title: string }[],
+  task:
+    | { num: number; key?: string; title: string }
+    | { num: number; key?: string; title: string }[],
   copied: () => void,
 ) {
   function copy(event: ClipboardEvent) {
@@ -370,8 +373,7 @@ export function bindTaskCopy(
     )
       return;
     const links = (Array.isArray(task) ? task : [task]).map((item) => {
-      const url = new URL(location.href);
-      url.searchParams.set("t", String(item.num));
+      const url = new URL(`/tasks/${taskId(item)}`, location.href);
       const link = document.createElement("a");
       link.href = url.href;
       link.textContent = taskReference(item);
@@ -392,6 +394,10 @@ export function bindTaskCopy(
   return () => document.removeEventListener("copy", copy, Array.isArray(task));
 }
 
-export function taskReference(task: { num: number; title: string }) {
-  return `Z-${task.num} ${task.title}`;
+export function taskReference(task: {
+  num: number;
+  key?: string;
+  title: string;
+}) {
+  return `${taskId(task)} ${task.title}`;
 }

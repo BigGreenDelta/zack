@@ -253,7 +253,7 @@ const known: Known[] = [
     "errors.notAwaitingApprovalReject",
   ],
   [
-    /^Unpublished text conflicts with the published description of (Z-\d+)\./,
+    /^Unpublished text conflicts with the published description of ([A-Z][A-Z0-9]{0,9}-\d+)\./,
     (m, t) => t("errors.taskDraftConflict", { task: m[1] }),
   ],
   [
@@ -288,7 +288,7 @@ const known: Known[] = [
   [/^Source processing cannot be reverted/, "errors.sourceNotRevertible"],
   [/^Link two different tasks/, "errors.linkSelf"],
   [
-    /^This link would close a circle: ([Z\d→ -]+)\./,
+    /^This link would close a circle: ([A-Z\d→ -]+)\./,
     (m, t) => t("errors.linkCircle", { chain: m[1] }),
   ],
   [/^The task belongs to another project/, "errors.otherProject"],

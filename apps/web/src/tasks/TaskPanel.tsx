@@ -60,6 +60,7 @@ import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import { onBlockerRequest, takeBlockerRequest } from "./blocker-request";
 import { DictateButton } from "./Dictate";
+import { useTaskKeyLookup } from "./key-index";
 import {
   blockerText,
   decisionLabel,
@@ -73,8 +74,10 @@ import {
   daysLeft,
   dueLabel,
   expiryPhrase,
+  type NumberedTask,
   showsSides,
   type TaskDetail,
+  taskId,
 } from "./model";
 import {
   CommentComposer,
@@ -109,10 +112,10 @@ export function PanelBody({ num }: { num: number }) {
   const language = useLanguage();
   const { data: task, error } = useTask(num);
   const { mayEdit } = useRights();
-  if (!task)
+  if (!task || error)
     return (
       <>
-        <PanelHeader num={num} />
+        <PanelHeader task={{ num }} />
         {!error && (
           <div
             aria-hidden="true"
@@ -138,16 +141,16 @@ export function PanelBody({ num }: { num: number }) {
       </>
     );
   if (!mayEdit(task.project))
-    return <ViewTask task={task} header={<PanelHeader num={num} />} />;
+    return <ViewTask task={task} header={<PanelHeader task={task} />} />;
   return <PanelContent task={task} />;
 }
 
 function PanelHeader({
-  num,
+  task,
   children,
   actions,
 }: {
-  num: number;
+  task: NumberedTask;
   children?: ReactNode;
   actions?: ReactNode;
 }) {
@@ -157,12 +160,12 @@ function PanelHeader({
     <div className="relative flex min-h-[60px] shrink-0 items-center gap-2 pr-4 pl-4 max-sm:min-h-14 max-sm:pr-3 max-sm:pl-3.5">
       {children ?? (
         <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-2">
-          <TaskKey num={num} />
+          <TaskKey task={task} />
         </span>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         {actions}
-        <DisplayControl num={num} />
+        <DisplayControl task={task} />
         {!full && (
           <SheetClose
             render={
@@ -205,6 +208,7 @@ function Banner({
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
+  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const language = useLanguage();
   const me = useMe();
@@ -466,7 +470,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           },
         ];
 
-  const display = useTaskDisplay(task.num);
+  const display = useTaskDisplay(task);
   const moreItems: MenuEntry[] = [
     {
       label: display.label,
@@ -508,7 +512,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {
             label: t("webTasks.logTime"),
             icon: <IconClock size={14} />,
-            onSelect: () => timer.openLine(`Z-${task.num} `),
+            onSelect: () => timer.openLine(`${taskId(task)} `),
           },
         ]
       : []),
@@ -541,7 +545,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   ];
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
-  const blocker = blockerText(t, task);
+  const blocker = blockerText(t, task, keyFor);
   const statusText =
     (blocker || task.decision?.stage === "waiting") && !closed
       ? t("webViews.blocked")
@@ -560,7 +564,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         }
       />
       <PanelHeader
-        num={task.num}
+        task={task}
         actions={
           <Menu
             label={t("webTasks.moreActions")}
@@ -660,7 +664,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
             </Button>
           )}
           <span className="task-key shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
-            <TaskKey num={task.num} />
+            <TaskKey task={task} />
           </span>
         </div>
       </PanelHeader>
@@ -673,7 +677,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           )}
         >
           <span className="hidden font-mono text-[12px] text-text-3 max-sm:inline">
-            <TaskKey num={task.num} />
+            <TaskKey task={task} />
           </span>
           {task.routine && (
             <Link
@@ -1145,7 +1149,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                             label={t("webTasks.logTime")}
                             onClick={() => {
                               setAddOpen(false);
-                              timer.openLine(`Z-${task.num} `);
+                              timer.openLine(`${taskId(task)} `);
                             }}
                           />
                         )}

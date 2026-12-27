@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText } from "../lib/api";
 import { useOpenTask } from "../shell/shell-state";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -111,7 +112,7 @@ export function EntryLine({
                   onClick={() => openTask(entry.task?.num ?? 0)}
                   className="font-mono text-[12px] text-strom"
                 >
-                  Z-{entry.task.num}
+                  {taskId(entry.task)}
                 </button>
               )}
               <span className="font-mono text-[12px]">

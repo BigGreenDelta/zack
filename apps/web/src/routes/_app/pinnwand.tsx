@@ -11,6 +11,7 @@ import { NewTaskButton } from "../../shell/NewTaskButton";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
+import { useTaskKeyLookup } from "../../tasks/key-index";
 import { blockerText, weightKey } from "../../tasks/labels";
 import {
   dueWord,
@@ -128,12 +129,13 @@ function Card({
   select: (num: number) => void;
 }) {
   const language = useLanguage();
+  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const multi = useListSelection();
   const edits = useRights().mayEdit(task.project);
   const human = useMe().kind === "human" && edits;
   const [menu, setMenu] = useState<"menu" | "sheet" | null>(null);
-  const blocker = blockerText(t, task);
+  const blocker = blockerText(t, task, keyFor);
   const projects = useProjects();
   const actors = useActors();
   const openTask = useOpenTask();
@@ -190,11 +192,11 @@ function Card({
           </>
         )}
         <span className="ml-auto shrink-0 font-mono text-[12px] text-text-3">
-          {taskId(task.num)}
+          {taskId(task)}
         </span>
       </p>
       <a
-        href={`?t=${task.num}`}
+        href={`/tasks/${taskId(task)}`}
         draggable={false}
         data-row-open
         onClick={(e) => {

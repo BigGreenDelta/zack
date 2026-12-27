@@ -40,7 +40,9 @@ export const openStatuses: Status[] = [
 
 export const tiers: Tier[] = ["firma", "produkt", "beratung"];
 
-export const taskId = (num: number) => `Z-${num}`;
+export type NumberedTask = { num: number; key?: string };
+export const taskId = (task: NumberedTask | number) =>
+  typeof task === "number" ? `Z-${task}` : (task.key ?? `Z-${task.num}`);
 
 /** Local calendar date as YYYY-MM-DD. */
 export function isoDate(date: Date) {

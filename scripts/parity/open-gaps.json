@@ -1,6 +1,12 @@
 [
   {
     "side": "web",
+    "branch": "AJIADb9/prefix-web",
+    "reason": "Desktop lacks project prefix settings and previews, task key labels, links and key lookup.",
+    "items": ["operation project.prefix"]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/task-links",
     "reason": "The desktop app has no full task page or shortcut to switch between the page and the panel yet.",
     "items": [

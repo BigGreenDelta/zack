@@ -1,9 +1,4 @@
-import {
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { useDeferredValue, useState } from "react";
 import { useLanguage, useT } from "../../i18n";
@@ -13,8 +8,9 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconClose, IconLink, IconPlus } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
+import { taskIndexQuery } from "../key-index";
+import { taskSearchText } from "../key-search";
 import { type TaskDetail, taskId } from "../model";
-import { taskQuery } from "../queries";
 
 /** A link as this task sees it; `task.link` always goes from the blocker. */
 const kinds = {
@@ -51,12 +47,7 @@ export function Links({
       ? "blockedBy"
       : link.kind) as Kind,
   }));
-  const linked = useQueries({
-    queries: others.map((link) => ({
-      ...taskQuery(link.other),
-      staleTime: 60_000,
-    })),
-  });
+  const linked = useQuery({ ...taskIndexQuery, enabled: others.length > 0 });
   const change = useMutation({
     mutationFn: async ({
       other,
@@ -118,8 +109,10 @@ export function Links({
         )}
       </div>
       <ul className="flex flex-col">
-        {others.map((link, index) => {
-          const other = linked[index]?.data;
+        {others.map((link) => {
+          const other = linked.error
+            ? undefined
+            : linked.data?.byNum[link.other];
           return (
             <li
               key={link.id}
@@ -140,7 +133,7 @@ export function Links({
                 className="min-w-0 flex-1 truncate rounded-[4px] py-1 text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
-                  {taskId(link.other)}
+                  {taskId(other ?? link.other)}
                 </span>
                 {other?.title ?? ""}
               </button>
@@ -191,7 +184,7 @@ function LinkSearch({
   const [kind, setKind] = useState<Kind>("relates");
   const deferred = useDeferredValue(query.trim());
   const { data } = useQuery({
-    ...opQuery("search", { query: deferred, limit: 8 }),
+    ...opQuery("search", { query: taskSearchText(deferred), limit: 8 }),
     enabled: deferred.length > 0,
   });
   const results = (data?.tasks ?? []).filter((t) => !exclude.includes(t.num));
@@ -247,7 +240,7 @@ function LinkSearch({
             className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-contrast/[0.07] pointer-coarse:h-11"
           >
             <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
-              {taskId(result.num)}
+              {taskId(result)}
             </span>
             <span className="truncate">{result.title}</span>
           </Command.Item>

@@ -1,6 +1,7 @@
 import type { OpInput, OpOutput } from "@zack/core";
 import { useState } from "react";
 import { useFormat, useT } from "../i18n";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { Button } from "../ui/Button";
 import { Input, Textarea } from "../ui/Input";
 
@@ -132,6 +133,7 @@ export function ProposalReview({
   /** "Alle annehmen" and "Alle verwerfen" under the list (the card has its own). */
   bulk?: boolean;
 }) {
+  const keyFor = useTaskKeyLookup(proposals.some((p) => !!p.proposed.task));
   const t = useT();
   const { date } = useFormat();
   return (
@@ -141,7 +143,7 @@ export function ProposalReview({
           const { proposed } = proposal;
           const details = [
             proposal.kind === "update" && proposed.task
-              ? `Z-${proposed.task}`
+              ? keyFor(proposed.task)
               : null,
             proposed.assignee ? `@${proposed.assignee}` : null,
             proposed.project,

@@ -12,13 +12,8 @@ import { inputLimit } from "../../lib/limits";
 import { useActors, useMe } from "../../shell/data";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
-import {
-  daysLeft,
-  dueLabel,
-  isoDate,
-  taskId,
-  timeAgo,
-} from "../../tasks/model";
+import { useTaskKeyLookup } from "../../tasks/key-index";
+import { daysLeft, dueLabel, isoDate, timeAgo } from "../../tasks/model";
 import { isRecord } from "../classify";
 import type { Card, CardEnv, CardOption, CardType } from "../contract";
 import type { InboxItem, InboxKind } from "../model";
@@ -255,6 +250,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const language = useLanguage();
   const text = texts(t);
   const actions = useTaskActions();
+  const keyFor = useTaskKeyLookup(items.some((item) => !!item.task));
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const actors = useActors();
@@ -284,7 +280,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ? lead.options
         : null;
     const patch = lead.patch as { title?: string } | null;
-    const task = num == null ? undefined : { num, title };
+    const task =
+      num == null
+        ? undefined
+        : { num, title, key: isIdea ? ideaId(num) : keyFor(num) };
 
     const clears = (kinds: InboxKind[], action: string): ClearStep[] =>
       group
@@ -763,7 +762,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
         ? undefined
         : isIdea
           ? ideaId(num)
-          : taskId(num);
+          : keyFor(num);
     const who = sender?.kind === "human" ? sender.name : (handle ?? "");
     const whyOf = text.why[proof ? "proof" : (kind as keyof typeof text.why)];
     const returned = kind === "assigned" && !!lead.commentId;
