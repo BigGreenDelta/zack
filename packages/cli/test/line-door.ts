@@ -48,6 +48,12 @@ export async function startDoor() {
     workFiles: false,
     workQuestions: false,
     workStopCard: false,
+    workAdd: false,
+    workTalk: false,
+    requestedWorkAdd: false,
+    joins: [] as Record<string, unknown>[],
+    /** Whether a further message may still join. Undefined: it is gone. */
+    mayJoin: true as boolean | undefined,
     workDrafts: false,
     requestedWorkDrafts: false,
     workJobs: false,
@@ -131,6 +137,8 @@ export async function startDoor() {
                 door.workJobs &&
                 door.requestedWorkJobs && { workJobs: 1 }),
               ...(door.workStopCard && { workStopCard: 1 }),
+              ...(door.workAdd && door.requestedWorkAdd && { workAdd: 1 }),
+              ...(door.workTalk && { workTalk: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -269,6 +277,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkAdd = url.searchParams.get("workAdd") === "1";
       door.requestedWorkDrafts = url.searchParams.get("workDrafts") === "1";
       door.requestedWorkJobs = url.searchParams.get("workJobs") === "1";
       door.requestedWorkQuestions =
@@ -286,6 +295,11 @@ export async function startDoor() {
       return done({ ok: true, data: { sent: true } });
     if (path === "work/event" && door.workEvents && door.requestedWorkEvents)
       return done({ ok: true, data: { sent: true } });
+    if (path === "work/join") {
+      door.joins.push(body);
+      if (door.mayJoin === undefined) return no(404, "unknown");
+      return done({ ok: true, data: { join: door.mayJoin } });
+    }
     if (path === "work/schedule") {
       const row = door.jobs.get(body.run) as
         | Record<string, unknown>
@@ -307,6 +321,7 @@ export async function startDoor() {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))
         return no(404, "unknown");
       if (!door.replies.has(body.run)) door.replies.set(body.run, body.parts);
+      for (const id of body.joined ?? []) door.jobs.delete(id);
       return done({ ok: true, data: { accepted: true } });
     }
     if (path === "taken") {

@@ -5,6 +5,7 @@ import { claudeHome } from "./hook-events.ts";
 import {
   AgentFailed,
   claudeEnv,
+  type FollowUps,
   failureDetail,
   jsonLines,
   type RunInput,
@@ -23,6 +24,9 @@ type Turn = Pick<
   | "onSaid"
   | "onSession"
   | "prompt"
+  | "usage"
+  | "followUps"
+  | "onAnswered"
 > & { cwd: string; instruction: string; job?: "group" | "webhook" };
 
 export type GroupProgram = (turn: Turn) => Promise<string>;
@@ -92,6 +96,9 @@ export function groupClaude(program: string, config: string): GroupProgram {
     onSession,
     onStep,
     onSaid,
+    usage,
+    followUps,
+    onAnswered,
   }) => {
     const allowed = job === "webhook" ? ["WebSearch"] : tools;
     const args = [
@@ -122,6 +129,9 @@ export function groupClaude(program: string, config: string): GroupProgram {
       instruction,
       !job && session.started ? "--resume" : "--session-id",
       session.id,
+      ...(followUps
+        ? ["--input-format", "stream-json", "--replay-user-messages"]
+        : []),
     ];
     const token = await signIn(program, config, signal);
     let saved: Promise<void> | undefined;
@@ -129,6 +139,16 @@ export function groupClaude(program: string, config: string): GroupProgram {
     // Text is a progress update only once another tool follows it.
     const pending: Step[] = [];
     let answer: string | undefined;
+    // Answers before a further message that got one of its own.
+    const answers: string[] = [];
+    const written = new Map<string, () => void>();
+    const closed = new AbortController();
+    let feeding: ReturnType<FollowUps> | undefined;
+    function message(content: string, taken?: () => void) {
+      const uuid = crypto.randomUUID();
+      if (taken) written.set(uuid, taken);
+      return `${JSON.stringify({ type: "user", uuid, message: { role: "user", content } })}\n`;
+    }
     let error = "";
     const ended = await runProgram(
       program,
@@ -138,11 +158,22 @@ export function groupClaude(program: string, config: string): GroupProgram {
         beforeInput,
         env: groupEnv(config, token),
         signal,
-        input: prompt,
+        input: followUps ? message(prompt) : prompt,
+        keepOpen: !!followUps,
         killImmediately: true,
       },
-      (child, stop) =>
+      (child, stop) => {
+        const pipe = child.stdin;
+        const write = (text: string, taken: () => void) => {
+          if (!pipe?.writable || closed.signal.aborted || signal.aborted)
+            return false;
+          pipe.write(message(text, taken));
+          return true;
+        };
+        pipe?.once("error", () => closed.abort());
+        child.once("exit", () => closed.abort());
         jsonLines(child, { signal }, (row) => {
+          usage?.claude(row, !session.started);
           if (row.type === "system" && row.subtype === "init") {
             if (
               row.permissionMode !== "dontAsk" ||
@@ -158,8 +189,29 @@ export function groupClaude(program: string, config: string): GroupProgram {
             if (!saved) {
               saved = onSession(session.id);
               saved.catch(stop);
+              if (!closed.signal.aborted)
+                feeding = followUps?.(write, closed.signal);
+            }
+          } else if (
+            followUps &&
+            row.type === "user" &&
+            row.isReplay === true
+          ) {
+            const taken = written.get(row.uuid);
+            if (!taken) return;
+            written.delete(row.uuid);
+            taken();
+            if (answer !== undefined) {
+              answers.push(answer);
+              answer = undefined;
+              onAnswered?.(answers.filter(Boolean).join("\n\n"));
             }
           } else if (row.type === "result") {
+            // EOF drains messages that arrived just before the result.
+            if (followUps && !closed.signal.aborted) {
+              closed.abort();
+              pipe?.end();
+            }
             if (row.is_error) error = String(row.result || row.errors || "");
             else if (
               saved &&
@@ -185,10 +237,16 @@ export function groupClaude(program: string, config: string): GroupProgram {
               }
             }
           }
-        }),
-    );
+        });
+      },
+    ).finally(async () => {
+      closed.abort();
+      await feeding;
+    });
     await saved;
     if (unsafe) throw new AgentFailed("listener.moreTools");
+    if (ended.code === 0 && !error && answers.length)
+      return [...answers, answer].filter(Boolean).join("\n\n");
     if (ended.code === 0 && answer !== undefined) return answer;
     const detail = ended.stderr + error;
     // A kill may leave a new transcript just before init was recorded.

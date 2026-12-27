@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { scrubSecrets } from "@zack/core/credential";
 import { type LineQuestion, questionText } from "@zack/core/line-question";
-import { groupStep } from "@zack/core/line-work-step";
+import { groupStep, silentWord } from "@zack/core/line-work-step";
 import { type Language, t } from "@zack/i18n";
 import { lineEvents } from "./line-events.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
@@ -21,12 +21,16 @@ const instruction = [
   "Answer the group directly. Use ordinary Markdown.",
 ].join(" ");
 
-function prompt(from: string, text: string, context: unknown) {
+const talkRule = `A message that starts with "(Not addressed to you)" may be talk between the others. If no current message needs you, your whole answer must be exactly ${silentWord}. Always answer a message without that mark.`;
+const addRule =
+  "Further messages can arrive while you work. Each one also starts with its sender's name. Answer all of them together.";
+
+function prompt(from: string, text: string, context: unknown, quiet: boolean) {
   const name = (value: string) =>
     value.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
   const sender = name(from);
   if (!sender) return;
-  const current = `${sender}: ${text}`;
+  const current = `${quiet ? "(Not addressed to you)\n" : ""}${sender}: ${text}`;
   if (context === undefined) return current;
   if (!Array.isArray(context) || context.length > 50) return;
   let left = 8000;
@@ -60,6 +64,8 @@ function work(
   questions: boolean,
   jobs: boolean,
   prompts: boolean,
+  adds: boolean,
+  talk: boolean,
 ) {
   try {
     const row = JSON.parse(frame);
@@ -72,10 +78,19 @@ function work(
           (events && key === "context") ||
           (files && prompts && key === "fileText" && row.fileText === true) ||
           (questions && (key === "replyTo" || key === "workQuestions")) ||
+          (adds && (key === "add" || key === "workAdd")) ||
+          (talk && ["own", "quiet", "workTalk"].includes(key)) ||
           (files &&
             ["workFiles", "files", "expiresAt", "fileError"].includes(key)),
       ) &&
-      (row.workQuestions === undefined || row.workQuestions === 1) &&
+      [row.workQuestions, row.workAdd, row.workTalk].every(
+        (flag) => flag === undefined || flag === 1,
+      ) &&
+      [row.add, row.own].every(
+        (id) =>
+          id === undefined || (typeof id === "string" && sessionId.test(id)),
+      ) &&
+      (row.quiet === undefined || row.quiet === true) &&
       (row.replyTo === undefined ||
         (typeof row.replyTo === "string" &&
           sessionId.test(row.replyTo) &&
@@ -100,7 +115,8 @@ function work(
       row.text.length > 0 &&
       Array.from(row.text).length <= 4096
     ) {
-      const request = prompt(row.from, row.text, row.context);
+      const quiet = row.quiet === true;
+      const request = prompt(row.from, row.text, row.context, quiet);
       if (request)
         return {
           run: row.run as string,
@@ -108,6 +124,11 @@ function work(
           thread: row.thread as string | null,
           prompt: request,
           questions: row.workQuestions === 1,
+          adds: row.workAdd === 1,
+          add: row.add as string | undefined,
+          talk: row.workTalk === 1,
+          own: row.own as string | undefined,
+          quiet,
           replyTo: row.replyTo,
           attachments: row.files,
           inline: row.fileText === true,
@@ -127,33 +148,40 @@ type Part = {
   files?: string[];
   question?: LineQuestion;
 };
+/** Nothing at all is the answer to talk that needs none. */
 export function groupParts(
-  result: GroupResult,
+  outcome: GroupResult,
   language: Language,
   minutes: number,
 ): Part[] {
-  if ("failure" in result)
-    return [
-      {
-        text:
-          result.failure === "timeout"
-            ? t(language, "listener.tooLong", { minutes })
-            : t(language, "listener.claudeFailed"),
-      },
-    ];
+  const failed = "failure" in outcome && outcome.failure;
+  const failure =
+    failed === "timeout"
+      ? t(language, "listener.tooLong", { minutes })
+      : failed === "cut"
+        ? t(language, "listener.cutOff")
+        : failed && t(language, "listener.claudeFailed");
+  const result =
+    "failure" in outcome
+      ? { text: outcome.text ?? "", restarted: false }
+      : outcome;
   // Control characters can use six bytes each in JSON. Keep even 12 full
   // parts within the request limit, and never send a database NUL.
-  const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
+  const text = result.text
+    .replaceAll(silentWord, "")
+    .replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
   // The server checks each part separately. A cut could hide a credential.
   const pieces = splitMarkdown(scrubSecrets(text));
-  if (
+  if (failure) {
+    if (!pieces.length && outcome.quiet && failed !== "timeout") return [];
+  } else if (
     !pieces.length &&
     !result.stopped &&
     !result.files &&
     !result.notice &&
     !result.question
   )
-    return [{ text: t(language, "listener.noWords") }];
+    return outcome.quiet ? [] : [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
     ? [{ text: t(language, "listener.conversationGone") }]
     : [];
@@ -168,6 +196,7 @@ export function groupParts(
       text: questionText(result.question),
       question: result.question,
     });
+  if (failure) tail.push({ text: failure });
   if (result.stopped) tail.push({ text: t(language, "listener.stopped") });
   const max = 12 - tail.length;
   if (parts.length > max)
@@ -199,6 +228,9 @@ export async function lineGroups(
         // Words with a path are left empty: no line is better than a blank one.
         if (shown.name || shown.text) events?.step(run, shown);
       },
+      join: (run, to, stop) => join({ run, to }, stop),
+      added: (run, to, result) =>
+        void join({ run, to, result }, options.signal).catch(() => undefined),
     },
     options.make,
   );
@@ -210,21 +242,55 @@ export async function lineGroups(
   let stopCard = false;
   let jobs = false;
   let prompts = false;
+  let adds = false;
+  let talk = false;
+
+  async function join(body: object, stop: AbortSignal) {
+    for (let failures = 1; ; failures++) {
+      try {
+        const answer = await lineJson(await post("work/join", body, stop));
+        if (typeof answer?.data?.join === "boolean")
+          return answer.data.join as boolean;
+      } catch (error) {
+        if (error instanceof Refused && error.reason === "unknown") return;
+      }
+      if (failures >= 3) return false;
+      await sleep(backoff(failures), undefined, { signal: stop });
+    }
+  }
 
   async function reply(
     run: string,
     result: GroupResult,
     expires?: number,
-  ): Promise<undefined | "plain"> {
+  ): Promise<undefined | "plain" | "gone"> {
+    const { joined, used } = result;
+    const resume = "failure" in result && result.resume;
     const body = {
       run,
       parts: groupParts(result, store.data.language, minutes),
     };
+    const silent = !body.parts.length;
+    // An older server knows none of these fields.
+    const extras = () => ({
+      ...(adds && joined && { joined }),
+      ...(talk && {
+        ...(silent && { silent: true }),
+        ...(resume && !silent && { resume: true }),
+        ...(used && { used }),
+      }),
+      ...(silent &&
+        !talk && {
+          parts: [{ text: t(store.data.language, "listener.noWords") }],
+        }),
+    });
     let failures = 0;
     while (!signal.aborted && (!expires || Date.now() < expires)) {
       if (enabled && (!expires || jobs)) {
         try {
-          const answer = await lineJson(await post("work/answer", body));
+          const answer = await lineJson(
+            await post("work/answer", { ...body, ...extras() }),
+          );
           if (answer?.ok === true && answer.data?.accepted === true)
             return body.parts.some((p) => p.question) ? undefined : "plain";
         } catch (error) {
@@ -250,7 +316,8 @@ export async function lineGroups(
               body.parts = body.parts.map(({ files: _, ...part }) => part);
               continue;
             }
-            if (error.reason !== "unknown") log("group answer refused");
+            if (error.reason === "unknown") return "gone";
+            log("group answer refused");
             return "plain";
           }
         }
@@ -269,7 +336,11 @@ export async function lineGroups(
       scheduled = false,
       excerpts = false,
       scopedStop = false,
+      further = false,
+      talking = false,
     ) {
+      adds = allowed && further;
+      talk = allowed && talking;
       stopCard = allowed && cards && scopedStop;
       prompts = allowed && excerpts;
       jobs = allowed && scheduled;
@@ -326,19 +397,33 @@ export async function lineGroups(
               ? row.question
               : null,
         );
+      const own =
+        talk && typeof row?.own === "string" && sessionId.test(row.own)
+          ? row.own
+          : undefined;
       if (
         name === "workNew" &&
+        (row?.own === undefined || own) &&
         typeof row?.link === "string" &&
         sessionId.test(row.link) &&
         (row.thread === null ||
           (typeof row.thread === "string" &&
             /^[1-9]\d{0,18}$/.test(row.thread)))
       )
-        await runner.fresh(row.link, row.thread);
+        await runner.fresh(row.link, row.thread, own);
     },
     take(frame: string) {
       if (!enabled) return;
-      const row = work(frame, !!events, files, questions, jobs, prompts);
+      const row = work(
+        frame,
+        !!events,
+        files,
+        questions,
+        jobs,
+        prompts,
+        adds,
+        talk,
+      );
       if (!row) return log("ignored invalid group work");
       if ("notification" in row) {
         runner.enqueue({
@@ -363,7 +448,9 @@ export async function lineGroups(
                 row.inline,
               )
             : undefined,
-        instruction,
+        instruction: [instruction, row.adds && addRule, row.talk && talkRule]
+          .filter(Boolean)
+          .join(" "),
         reply: (result) => reply(row.run, result),
       });
     },
