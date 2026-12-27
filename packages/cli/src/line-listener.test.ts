@@ -1208,3 +1208,41 @@ it("bounds repeated reconnect waits so later text gets through", async () => {
   expect(calls("files/answer").length).toBeLessThanOrEqual(4);
   expect(await spool()).toEqual([]);
 });
+
+it("stops just the named run once and answers what waited next", async () => {
+  door.events = true;
+  door.files = "off";
+  const id = telegram("First");
+  const waiting = telegram("Next");
+  const speech = "a".repeat(3900);
+  reply = (input) => {
+    if (input.env.ZACK_LINE_MESSAGE !== id) return "Second answer";
+    input.onSaid?.(speech);
+    input.onSaid?.("So far.");
+    return forever(input);
+  };
+  const { store } = await start({ folder });
+  await until(() => runs.length && door.taken().includes(waiting));
+  door.event(id, "other");
+  door.event(waiting);
+  await until(() => calls("event").length >= 2);
+  expect(runs[0].signal.aborted).toBe(false);
+  door.event(id);
+  door.event(id);
+  await until(() => door.answers.length >= 3);
+  expect(runs[0].signal.aborted).toBe(true);
+  expect(runs).toHaveLength(2);
+  expect(texts()).toEqual([
+    speech,
+    "So far.\n\nStopped. Parts may be done already.",
+    "Second answer",
+  ]);
+  expect(door.answers.map(({ replyTo, ref }) => [replyTo, ref])).toEqual([
+    [id, `${id}.1`],
+    [id, `${id}.2`],
+    [waiting, `${waiting}.1`],
+  ]);
+  expect(store.data.done).toEqual([id, waiting]);
+  expect(calls("answer")).toHaveLength(3);
+  expect(JSON.stringify(calls("event"))).not.toContain("So far.");
+});

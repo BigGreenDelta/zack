@@ -381,6 +381,7 @@ export async function runLine(options: LineOptions) {
     startedAt: string;
     messages: Queued[];
     abort: AbortController;
+    said: string[];
   };
   const running = new Map<string, Run>();
   let events: ReturnType<typeof lineEvents> | undefined;
@@ -510,11 +511,12 @@ export async function runLine(options: LineOptions) {
   async function answer(messages: Queued[], summary?: string) {
     const [head] = messages;
     const abort = new AbortController();
-    const current = {
+    const current: Run = {
       id: messages[messages.length - 1].id,
       startedAt: new Date().toISOString(),
       messages,
       abort,
+      said: [],
     };
     running.set(head.thread ?? "", current);
     events?.changed();
@@ -568,6 +570,9 @@ export async function runLine(options: LineOptions) {
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files: turn?.files,
         session: { ...session },
+        onSaid: (text) => {
+          if (!stop.aborted && workspace) current.said.push(text);
+        },
         onStep: (step) => {
           if (stop.aborted || !events) return;
           // A summary can quote the name or caption of an attachment.
@@ -937,6 +942,29 @@ export async function runLine(options: LineOptions) {
     ring("send");
   }
 
+  // finish takes the messages out of the queue synchronously, before its
+  // first await. A Stop during that write cannot claim the same run again.
+  const active = (id?: string) =>
+    Array.from(running.values()).find(
+      (run) =>
+        (id === undefined || run.id === id) &&
+        data.queue.includes(run.messages[0]),
+    );
+
+  async function stopRun(id: string) {
+    if (!events) return;
+    const run = active(id);
+    if (run) {
+      run.abort.abort();
+      await finish(
+        run.messages,
+        [...run.said, own("listener.stopped")].join("\n\n"),
+      );
+      ended(run);
+    }
+    events.now();
+  }
+
   async function take(message: LineMessage) {
     if (store.knows(message.id)) {
       // The confirmation was lost on the way.
@@ -955,9 +983,7 @@ export async function runLine(options: LineOptions) {
       lineCommandIn(message.text) === "stop" &&
       !isOld(message)
     ) {
-      const current = Array.from(running.values()).find((run) =>
-        data.queue.includes(run.messages[0]),
-      );
+      const current = active();
       current?.abort.abort();
       // All that waits came before this. A /new among it still counts.
       const waiting = data.queue.filter(
@@ -1032,6 +1058,15 @@ export async function runLine(options: LineOptions) {
           throw new NetworkError("Zack returned an empty event stream.");
         const feed = sseFrames((frame) => {
           if (frame.event === "replaced") return fail(finals.replaced());
+          if (frame.event === "event") {
+            if (!since || !workspace) return;
+            const row = JSON.parse(frame.data);
+            if (row?.kind === "stop" && typeof row.run === "string") {
+              taking = taking.then(() => stopRun(row.run));
+              taking.catch(fail);
+            }
+            return;
+          }
           if (frame.event !== "ready" && frame.event !== "message") return;
           const row = JSON.parse(frame.data);
           if (frame.event === "ready") {
