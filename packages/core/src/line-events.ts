@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { scrubDraft } from "./credential.ts";
 import {
   aboutMessage,
   aboutMessages,
@@ -200,9 +201,10 @@ export async function agentEvent(
     )
       return { sent: false };
     feed.live.set(run, now);
-    const clean = scrubSecrets(text)
+    const clean = scrubDraft(text)
       .slice(0, 4000)
       .replace(/\p{Cs}/gu, "");
+    if (!clean) return { sent: false };
     return { sent: (await bot.forward?.(feed, { run, text: clean })) ?? false };
   }
   if (input.kind === "steps") {

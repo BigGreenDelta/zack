@@ -2104,7 +2104,9 @@ it("negotiates live text at both ends, limits it by run and never replays it", a
   expect(desk.of("message")[1].live).toBe(true);
   expect((await sendLive(run)).data.sent).toBe(false);
   await emit(snapshot(2, run));
-  expect((await sendLive(run, "token=abcdefghijk")).data.sent).toBe(true);
+  expect((await sendLive(run, "token=abcdefghijk, token=abc")).data.sent).toBe(
+    true,
+  );
   expect((await sendLive(run)).data.sent).toBe(false);
   await stream.until(() => stream.of("live").length === 1);
   expect(stream.of("live")[0]).toEqual({
@@ -2112,7 +2114,7 @@ it("negotiates live text at both ends, limits it by run and never replays it", a
     linkId,
     agent: { handle: "desk", name: actors.desk.name },
     run,
-    text: "[redacted]",
+    text: "[redacted] ",
   });
   const again = await listen(credential, "stream?events=1&live=1");
   await again.until(() => again.of("state").length === 1);

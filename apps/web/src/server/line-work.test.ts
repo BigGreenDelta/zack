@@ -1223,11 +1223,11 @@ const card = {
   prompt: "Which day?",
   options: [{ label: "Today" }, { label: "Tomorrow" }],
 };
-const askGroup = async (flags = questionFlags) => {
+const askGroup = async (flags = questionFlags, botFlags = flags) => {
   await connect(owner, home);
   await connect(member, peer);
   const agent = await agentStream(token, `&${flags}`);
-  const stream = await botStream(`?${flags}`);
+  const stream = await botStream(`?${botFlags}`);
   await stream.until(() => stream.of("groups").length > 0);
   for (const side of [agent, stream]) {
     expect(side.of("ready")[0].workQuestions).toBe(1);
@@ -2066,4 +2066,17 @@ it("closes only a card belonging to the stopped run's requester", async () => {
     { run: own, question: next },
   ]);
   await refuse("work/send", { ...pick, ref: "45", replyTo: next }, "not_yours");
+});
+
+it.each([
+  ["bot", `${questionFlags}&workStopCard=1`, questionFlags],
+  ["listener", questionFlags, `${questionFlags}&workStopCard=1`],
+])("stops as before with an older %s", async (_, flags, botFlags) => {
+  const { link, agent, run, ask } = await askGroup(flags, botFlags);
+  expect((await ask(card)).data.accepted).toBe(true);
+  await bot("work/done", { run });
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await stopRun(next)).data).toEqual({ sent: true });
+  await agent.until(() => agent.of("workStop").length === 1);
+  expect(agent.of("workStop")).toEqual([{ run: next }]);
 });
