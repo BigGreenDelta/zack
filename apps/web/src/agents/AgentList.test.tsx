@@ -102,7 +102,11 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
   expect(sun.match(/Wake this agent/g)).toHaveLength(1);
   expect(sun.match(/Also starts tasks assigned by others/g)).toHaveLength(1);
   expect(sun.match(/Wake sessions on this machine/g)).toHaveLength(3);
-  expect(sun).toContain("Waker active");
+  const [signIns, settings] = sun.split("Agent settings");
+  expect(signIns).toContain("Waker active");
+  expect(signIns).not.toContain("Wake this agent");
+  expect(settings).toContain("Wake this agent");
+  expect(settings).not.toContain("Wake sessions on this machine");
   const [fern = "", pine] = sun.match(/<details.*?<\/details>/gs) ?? [];
   expect(fern).toContain("Sample");
   expect(pine).not.toContain("Sample");
@@ -111,6 +115,11 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
   expect(summary).toContain("until 20 Mar");
   expect(summary).toContain("not used yet");
   expect(summary).toContain("Collaborate");
+  const detail = fern.split("</summary>")[1];
+  expect(detail).toContain("connected ");
+  expect(detail).not.toContain("fern");
+  expect(detail).not.toContain("not used yet");
+  expect(sky).toContain("Agent settings");
   expect(sky).toContain("No sign-ins yet");
   expect(sky).not.toContain("Wake this agent");
   expect(html.match(/Disconnect all/g)).toHaveLength(1);

@@ -3,6 +3,10 @@
     "en": "Sign-ins",
     "de": "Anmeldungen"
   },
+  "webAgents.agentSettings": {
+    "en": "Agent settings",
+    "de": "Einstellungen des Agenten"
+  },
   "webAgents.noSignIns": {
     "en": "No sign-ins yet. Copy the prompt above to connect this agent.",
     "de": "Noch keine Anmeldung. Kopier oben den Prompt, um diesen Agent zu verbinden."
