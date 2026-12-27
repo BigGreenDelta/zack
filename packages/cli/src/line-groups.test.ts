@@ -1247,7 +1247,11 @@ it("runs a schedule that the server offers again after a refused check", async (
   door.broken.push({ path: "work/schedule", how: "unknown" });
   const run = send(scheduled());
   await until(() => door.calls.some((c) => c.path === "work/schedule"));
-  await until(async () => !(await readdir(`${folder}-groups`)).length);
+  // The refused job is over once its folder is gone.
+  await vi.waitFor(
+    async () => expect(await readdir(`${folder}-groups`)).toEqual([]),
+    { timeout: 5000, interval: 10 },
+  );
   const count = door.streams;
   door.drop();
   await until(() => door.streams > count);
