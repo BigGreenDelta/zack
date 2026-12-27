@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   stat,
   symlink,
   unlink,
@@ -2112,4 +2113,54 @@ it("retries an occupied first id once without announcing a lost conversation", a
   expect(answered(first)?.text).toBe("Message 1");
   expect((await localState()).session.id).not.toBe(id);
   expect(door.answers).toHaveLength(1);
+}, 60_000);
+
+it("returns to the main conversation even if the project disappeared and retries a read failure", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const send = async () => {
+    const id = door.say("Continue", {
+      from: "telegram",
+      linkId: door.linkId ?? undefined,
+    });
+    await until(() => answered(id));
+    return id;
+  };
+  const first = await attempt(await send());
+  expect(await liveAsk("folder", { name: "Sample" })).toMatchObject({
+    ok: true,
+  });
+  expect((await attempt(await send())).cwd).toBe(cwd);
+  await rename(root, join(home, "moved"));
+  const name = "Agent's own folder";
+  expect(await liveAsk("folders", { page: 0 })).toMatchObject({
+    data: { items: [{ name }] },
+  });
+  expect(await liveAsk("folder", { name })).toMatchObject({
+    ok: true,
+    data: { name },
+  });
+  const file = join(
+    home,
+    ".claude",
+    "projects",
+    first.cwd.replace(/[^a-z0-9]/gi, "-"),
+    `${first.session}.jsonl`,
+  );
+  const saved = await readFile(file);
+  await writeFile(file, "{");
+  expect(answered(await send())?.text).toBe(
+    "I could not read the conversation. Please try again.",
+  );
+  await writeFile(file, saved);
+  expect(await attempt(await send())).toMatchObject({
+    session: first.session,
+    cwd: first.cwd,
+    resumed: true,
+  });
 }, 60_000);
