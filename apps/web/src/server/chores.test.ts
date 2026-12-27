@@ -331,6 +331,7 @@ it("keeps personal work with its uploader without a switch or a provider", async
 });
 
 it("credits only the extracted draft when another agent reuses a transcript", async () => {
+  await callOp(ctx(owner), "area.set", { area: "ideas", enabled: true });
   const [silver] = await database.db
     .insert(s.actor)
     .values({
@@ -356,6 +357,15 @@ it("credits only the extracted draft when another agent reuses a transcript", as
   const draft = (await inbox()).find((r) => r.kind === "draft");
   expect(draft?.listener).toBe(other.handle);
   const agent = { ...ctx(silver), via: "mcp" as const };
+  const idea = await callOp(agent, "idea.create", { title: "Reuse paper" });
+  await database.db
+    .update(s.idea)
+    .set({ sourceId: source.id })
+    .where(eq(s.idea.id, idea.id));
+  const proposed = (await inbox()).find((r) => r.ideaId === idea.id);
+  expect(proposed?.kind).toBe("idea_draft");
+  expect(proposed?.sourceId).toBe(source.id);
+  expect(proposed?.listener).toBeUndefined();
   await callOp(agent, "doc.import", {
     label: "Orders",
     sourceId: source.id,
