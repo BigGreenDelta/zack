@@ -35,7 +35,8 @@ enum Cmd {
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
     Retry(String),
-    Undo,
+    /// The writes of one step, by key.
+    Undo(Vec<String>),
 }
 
 /// The UI's end of the worker.
@@ -51,15 +52,17 @@ pub struct Handle {
     sent: u64,
 }
 impl Handle {
-    pub fn send(&mut self, op: &str, base_rev: String, input: Value) {
+    /// Returns the key of the write, which `undo` takes back.
+    pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
         self.sent += 1;
         let key = uuid::Uuid::new_v4().to_string();
         let _ = self.tx.send(Cmd::Write(Pending {
-            key,
+            key: key.clone(),
             op: op.into(),
             input,
             base_rev,
         }));
+        key
     }
     pub fn save_key(&mut self, name: KeyName, value: Secret) {
         self.sent += 1;
@@ -69,9 +72,10 @@ impl Handle {
         self.sent += 1;
         let _ = self.tx.send(Cmd::Retry(key));
     }
-    pub fn undo(&mut self) {
+    /// What still waits here is dropped, what the server has is undone there.
+    pub fn undo(&mut self, writes: Vec<String>) {
         self.sent += 1;
-        let _ = self.tx.send(Cmd::Undo);
+        let _ = self.tx.send(Cmd::Undo(writes));
     }
     pub fn drain(&mut self) -> Vec<News> {
         let sent = self.sent;
@@ -397,8 +401,8 @@ struct Worker {
     out: mpsc::Sender<(u64, News)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
-    /// Events of our own writes, newest last, for Undo.
-    done: Vec<String>,
+    /// Events of our own writes by the key of the write, for Undo.
+    done: HashMap<String, String>,
     offline: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
@@ -458,7 +462,7 @@ impl Worker {
             out,
             wake,
             seen: 0,
-            done: vec![],
+            done: HashMap::new(),
             offline: false,
             proven: false,
             shown: false,
@@ -570,10 +574,22 @@ impl Worker {
         self.stale = false;
         let rows = self.store.rows().unwrap_or_default();
         let pending = self.store.pending().unwrap_or_default();
-        self.tell(News::Db(Box::new(project(
-            overlay(rows, &pending),
-            Local::now().date_naive(),
-        ))));
+        let mut db = project(overlay(rows, &pending), Local::now().date_naive());
+        // The rows alone can only guess whose window this is.
+        if let Some(p) = &self.login.profile {
+            let id = p.actor_id.to_string();
+            let is_me = |w: &&Who| w.human && w.remote.as_ref().is_some_and(|r| r.id == id);
+            if let Some(w) = db.who.iter().find(is_me) {
+                db.me = w.id.clone();
+            }
+        }
+        // A note that still waits here has no author yet.
+        for n in db.contacts.iter_mut().flat_map(|c| &mut c.notes) {
+            if n.who.is_empty() {
+                n.who = db.me.clone();
+            }
+        }
+        self.tell(News::Db(Box::new(db)));
     }
 
     async fn run(mut self, mut cmds: chan::UnboundedReceiver<Cmd>) {
@@ -717,12 +733,7 @@ impl Worker {
                 complete(&mut p, &self.store.rows().unwrap_or_default());
                 Some(p)
             }
-            Cmd::Undo => self.done.pop().map(|e| Pending {
-                key: uuid::Uuid::new_v4().to_string(),
-                op: "event.undo".into(),
-                input: json!({ "event_id": e }),
-                base_rev: "0".into(),
-            }),
+            Cmd::Undo(writes) => return self.take_back(writes),
             Cmd::Retry(key) => {
                 self.store
                     .take_conflict(&key)
@@ -754,18 +765,50 @@ impl Worker {
         }
     }
 
+    /// Undo one step: its writes, newest first.
+    fn take_back(&mut self, writes: Vec<String>) {
+        let waiting = self.store.pending().unwrap_or_default();
+        let mut found = false;
+        for key in writes.into_iter().rev() {
+            let taken = if waiting.iter().any(|p| p.key == key) {
+                self.store.settle(&key)
+            } else if let Some(event) = self.done.remove(&key) {
+                self.store.push(&Pending {
+                    key: uuid::Uuid::new_v4().to_string(),
+                    op: "event.undo".into(),
+                    input: json!({ "event_id": event }),
+                    base_rev: "0".into(),
+                })
+            } else {
+                continue;
+            };
+            found = true;
+            if let Err(e) = taken {
+                self.tell(News::Say(format!("Not undone: {e}")));
+            }
+        }
+        if !found {
+            self.tell(News::Say("Nothing left to undo on the server".into()));
+        }
+    }
+
     async fn flush(&mut self) -> Res<()> {
         // Revisions move while the queue drains, so later writes to the same object follow along.
         let mut revs: HashMap<String, String> = HashMap::new();
-        for p in self.store.pending().map_err(sql)? {
+        let queue = self.store.pending().map_err(sql)?;
+        for (n, p) in queue.iter().enumerate() {
             let mut input = p.input.clone();
+            if p.op == "contact.save" {
+                let rows = self.store.rows().map_err(sql)?;
+                merge(&mut input, &overlay(rows, &queue[..n]));
+            }
             let id = input["id"].as_str().unwrap_or_default().to_string();
             if let Some(r) = revs.get(&id)
                 && input.get("expected").is_some()
             {
                 input["expected"] = json!(r);
             }
-            match self.call(&p, &input).await {
+            match self.call(p, &input).await {
                 Ok(v) => {
                     self.stale = true;
                     if let Some(rev) = find_rev(&v["data"], &id) {
@@ -773,7 +816,7 @@ impl Worker {
                     }
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        self.done.push(e.into());
+                        self.done.insert(p.key.clone(), e.into());
                     }
                     self.store.settle(&p.key).map_err(sql)?;
                 }
@@ -799,7 +842,7 @@ impl Worker {
                             e["message"].as_str().unwrap_or("the server refused it")
                         ),
                     };
-                    self.store.conflict(&p, &e).map_err(sql)?;
+                    self.store.conflict(p, &e).map_err(sql)?;
                     self.tell(News::Rejected {
                         key: p.key.clone(),
                         text: why,
@@ -1225,6 +1268,33 @@ fn complete(p: &mut Pending, rows: &[Row]) {
     }
 }
 
+/// `contact.save` replaces the whole contact, but the queue only holds the fields that somebody
+/// touched. The rest is what is known when the write leaves, so a second try after a conflict keeps
+/// what a colleague changed meanwhile. An emptied field is null here and absent on the wire.
+fn merge(input: &mut Value, rows: &[Row]) {
+    let row = rows
+        .iter()
+        .find(|r| r.kind == "contact" && input["id"] == r.id.as_str());
+    let Some(fields) = input.as_object_mut() else {
+        return;
+    };
+    if let Some(row) = row {
+        for f in [
+            "project", "name", "company", "email", "phone", "stage", "owner", "next", "scope",
+            "archived",
+        ] {
+            if !fields.contains_key(f) {
+                fields.insert(f.into(), row.data[f].clone());
+            }
+        }
+        // Written while the first save was still on its way.
+        if fields.get("expected") == Some(&json!("0")) {
+            fields.insert("expected".into(), json!(row.rev));
+        }
+    }
+    fields.retain(|_, v| !v.is_null());
+}
+
 pub fn snooze_time(z: Snooze) -> String {
     let now = Local::now();
     let days = match z {
@@ -1289,7 +1359,24 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "project.save" | "page.save" if at.is_some() => {
+            "contact.save" | "note.save" if at.is_none() => {
+                let mut data = p.input.clone();
+                if p.op == "note.save" && data["at"].is_null() {
+                    data["at"] = json!(Utc::now().to_rfc3339());
+                }
+                rows.push(Row {
+                    kind: if p.op == "note.save" {
+                        "contact_note"
+                    } else {
+                        "contact"
+                    }
+                    .into(),
+                    id: id.into(),
+                    rev: "0".into(),
+                    data,
+                });
+            }
+            "project.save" | "page.save" | "contact.save" if at.is_some() => {
                 for (k, v) in p
                     .input
                     .as_object()
@@ -1475,6 +1562,12 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             remote: remote(r),
         });
     }
+    let due = |v: &Value| {
+        v.as_str().and_then(date).map(|d| Due {
+            label: short(d),
+            day: day(d),
+        })
+    };
     let labels: HashMap<&str, String> = all("label")
         .map(|r| (r.id.as_str(), s(&r.data["name"])))
         .collect();
@@ -1492,6 +1585,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             .position(|p| d["priority"] == *p)
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
+        i.due = due(&d["due_on"]);
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -1609,6 +1703,64 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             i.id.trim_start_matches("Z-").parse::<u32>().unwrap_or(0),
         )
     });
+
+    let mut said: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for r in all("contact_note").filter(|r| r.data["archived"] != true) {
+        said.entry(r.data["contact"].as_str().unwrap_or_default())
+            .or_default()
+            .push(r);
+    }
+    for r in all("contact").filter(|r| r.data["archived"] != true) {
+        let d = &r.data;
+        let Some(project) = d["project"].as_str().and_then(|p| projects.get(p)) else {
+            continue;
+        };
+        let mut notes = said.remove(r.id.as_str()).unwrap_or_default();
+        let at = |r: &Row| DateTime::parse_from_rfc3339(r.data["at"].as_str().unwrap_or("")).ok();
+        notes.sort_by_key(|n| std::cmp::Reverse(at(n)));
+        db.contacts.push(Contact {
+            id: r.id.clone(),
+            project: project.clone(),
+            name: s(&d["name"]),
+            company: s(&d["company"]),
+            email: s(&d["email"]),
+            phone: s(&d["phone"]),
+            stage: Stage::ALL
+                .into_iter()
+                .find(|x| d["stage"] == x.wire())
+                .unwrap_or(Stage::Lead),
+            owner: person(&d["owner"]),
+            next: number(&d["next"]),
+            private: d["scope"] == "private",
+            up: notes
+                .first()
+                .map(|n| ago(n.data["at"].as_str().unwrap_or_default()))
+                .unwrap_or_default(),
+            notes: notes
+                .into_iter()
+                .map(|n| Note {
+                    meeting: n.data["kind"] == "meeting",
+                    at: at(n).map_or_else(String::new, |t| {
+                        let d = t.with_timezone(&Local).date_naive();
+                        if d.year() == today.year() {
+                            short(d)
+                        } else {
+                            d.format("%b %-d, %Y").to_string()
+                        }
+                    }),
+                    text: s(&n.data["text"]),
+                    with: n.data["attendees"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(&s)
+                        .collect(),
+                    who: person(&n.data["author"]),
+                })
+                .collect(),
+            remote: remote(r),
+        });
+    }
 
     for r in all("agent_session") {
         let id = person(&r.data["actor"]);

@@ -225,6 +225,8 @@ struct Fake {
     /// Answers to every pull, if there are any: the first without a cursor, number n for cursor "n".
     /// Status 0 hangs up instead.
     pages: Vec<(u16, Value)>,
+    /// Rows besides the ones of `rows()`, part of every pull.
+    more: Vec<Row>,
     seen: Vec<Seen>,
 }
 /// Requests signed by any other installation key than ours are refused, as in the real server.
@@ -321,6 +323,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             .filter(|r| r.id != I1)
             .map(wire)
             .chain([issue(&f)])
+            .chain(f.more.iter().map(wire))
             .collect();
         (
             200,
@@ -330,6 +333,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.starts_with("GET") {
         let mut frame = json!({"seq": f.rev.to_string(), "event_ids": [], "signals": [],
             "changes": [{"type": "upsert", "row": issue(&f)}]});
+        for r in &f.more {
+            let change = json!({"type": "upsert", "row": wire(r)});
+            frame["changes"].as_array_mut().unwrap().push(change);
+        }
         if f.quiet {
             frame["changes"] = json!([]);
         }
@@ -360,7 +367,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.denied.extend(more);
         (
             200,
-            json!({"data": {"id": input["id"], "rev": f.rev.to_string()}, "event_id": "e1"}),
+            json!({"data": {"id": input["id"], "rev": f.rev.to_string()}, "event_id": format!("e{}", f.rev)}),
         )
     };
     f.seen.push(Seen {
@@ -738,7 +745,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
 
         // Nothing was lost: signed in as before, the old write goes out.
         device.sign_in(&origin, "old-token-2");
-        h.undo();
+        h.undo(vec![]);
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
         assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into())]);
@@ -1077,7 +1084,7 @@ fn a_token_of_another_actor_under_the_same_ids_closes_the_open_window() {
 
         // With the right login back, the window opens again and both edits go out.
         device.sign_in(&origin, "old-token-2");
-        ui.update(|s, _| s.live.as_mut().unwrap().undo());
+        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![]));
         wait(&mut ui, "the rows again", |s| {
             s.locked.is_none() && s.db.issue("Z-42").is_some() && s.queued == 0
         });
@@ -1152,7 +1159,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
     let mut rest = VecDeque::new();
     locked_unseen(&mut h, &mut rest);
     // Neither does a later round.
-    h.undo();
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| {
         assert!(!matches!(n, News::Db(_)));
         matches!(n, News::Locked(t) if t.starts_with("Not saved."))
@@ -1165,7 +1172,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
 
     // The token of this installation opens the window and sends the write.
     device.sign_in(&origin, a);
-    h.undo();
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| queued(n, 0));
     let sent = (format!("Bearer {a}"), "POST /api/v1/op/issue.update".into());
     assert_eq!(posts(&fake), vec![sent]);
@@ -2516,4 +2523,185 @@ fn unsent_edits_of_an_older_cache_are_shown_and_never_sent() {
     assert_eq!(titles, ["Stranded 0", "Stranded 1"]);
     drop(open);
     assert_eq!(store::unsent(&path).unwrap(), kept);
+}
+
+// ── Contacts ───────────────────────────────────────────────────────────────
+
+use crate::state::contacts::ContactAct;
+use rune::TextEdit;
+
+const C1: &str = "00000000-0000-4000-8000-00000000000b";
+fn lena(rev: &str, company: &str) -> Row {
+    row(
+        "contact",
+        C1,
+        rev,
+        json!({"project": P1, "name": "Lena Vogt", "company": company, "stage": "lead",
+            "owner": U1, "scope": "workspace", "creator": U1, "archived": false}),
+    )
+}
+/// The body of every write to `op`, as the server's own types read it.
+fn sent<T: serde::de::DeserializeOwned>(f: &Mutex<Fake>, op: &str) -> Vec<T> {
+    let line = format!("POST /api/v1/op/{op}");
+    let f = f.lock().unwrap();
+    let hits = f.seen.iter().filter(|s| s.line == line);
+    hits.map(|s| {
+        serde_json::from_value(s.body.clone()).unwrap_or_else(|e| panic!("{op}: {e}: {}", s.body))
+    })
+    .collect()
+}
+fn act(ui: &mut Window, a: ContactAct) {
+    ui.update(|s, tx| s.run(Act::Contact(a), tx));
+}
+fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers")];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    (fake, device, ui)
+}
+
+#[test]
+fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
+    let (fake, _device, mut ui) = with_lena();
+    fake.lock().unwrap().down = true;
+    ui.update(|s, tx| {
+        s.contacts.add = TextEdit::new("Anna Berg, anna@example.com, Example GmbH, met at a fair");
+        s.run(Act::Contact(ContactAct::Add), tx);
+    });
+    let id = ui.state.contacts.cur.clone();
+    act(&mut ui, ContactAct::Open(id.clone()));
+    ui.update(|s, tx| {
+        s.contacts.step = TextEdit::new("Send the offer tomorrow");
+        s.run(Act::Contact(ContactAct::SaveStep), tx);
+    });
+    // The view comes from the queue now, not from what was typed.
+    wait(&mut ui, "all four queued", |s| s.queued == 4);
+    wait(&mut ui, "the queue shown", |s| {
+        s.db.contact(&id).is_some_and(|c| {
+            let me = c
+                .notes
+                .first()
+                .is_some_and(|n| n.who == s.db.me && n.text == "met at a fair");
+            me && c.company == "Example GmbH"
+                && s.db
+                    .next_step(c)
+                    .is_some_and(|i| i.title == "Anna Berg: Send the offer" && i.due.is_some())
+        })
+    });
+
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "an empty queue", |s| s.queued == 0);
+    let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
+    let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
+    let issues: Vec<zack_proto::dto::IssueCreateInput> = sent(&fake, "issue.create");
+    let last = saved.last().unwrap();
+    assert_eq!(last.name, "Anna Berg");
+    assert_eq!(last.email.as_deref(), Some("anna@example.com"));
+    assert!(last.next.is_some(), "the step is linked");
+    assert_ne!(
+        last.expected.to_string(),
+        "0",
+        "it follows its own first save"
+    );
+    assert_eq!(notes[0].contact, last.id);
+    assert!(!issues.is_empty());
+}
+
+#[test]
+fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    {
+        let mut f = fake.lock().unwrap();
+        (f.refuse, f.rev) = (true, 9);
+        f.more = vec![lena("9", "Vogt & Sons")];
+    }
+    act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
+    wait(&mut ui, "taken back", |s| toasted(s, "taken back"));
+    wait(&mut ui, "theirs", |s| {
+        s.db.contact(C1)
+            .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
+    });
+    let toast = ui.state.toast.clone().unwrap();
+    let crate::state::ToastAct::Retry(key) = toast.act else {
+        panic!("no way to try again")
+    };
+    ui.update(|s, tx| s.run(Act::Retry(key), tx));
+    wait(&mut ui, "sent again", |s| {
+        s.queued == 0 && posts(&fake).len() == 2
+    });
+    let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
+    let last = saved.last().unwrap();
+    assert_eq!(last.company.as_deref(), Some("Vogt & Sons"));
+    assert_eq!(last.expected.to_string(), "9");
+    assert_eq!(serde_json::to_value(last.stage).unwrap(), "offer");
+}
+
+#[test]
+fn undo_takes_back_the_whole_step_wherever_it_is() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    let step = |ui: &mut Window| {
+        ui.update(|s, tx| {
+            s.contacts.step = TextEdit::new("Call back");
+            s.run(Act::Contact(ContactAct::SaveStep), tx);
+        });
+    };
+    // Still waiting here: both writes are dropped, the server never hears of them.
+    fake.lock().unwrap().down = true;
+    step(&mut ui);
+    wait(&mut ui, "both queued", |s| s.queued == 2);
+    ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
+    wait(&mut ui, "both dropped", |s| s.queued == 0);
+    {
+        let mut f = fake.lock().unwrap();
+        f.down = false;
+        f.seen.clear();
+    }
+
+    // On the server already: both events are undone there, the newest first.
+    step(&mut ui);
+    wait(&mut ui, "both sent", |s| {
+        s.queued == 0 && posts(&fake).len() == 2
+    });
+    ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
+    wait(&mut ui, "both undone", |s| {
+        s.queued == 0 && posts(&fake).len() == 4
+    });
+    let undone: Vec<Value> = sent(&fake, "event.undo");
+    let number = |v: &Value| v["event_id"].as_str().unwrap()[1..].parse::<u32>().unwrap();
+    assert_eq!(number(&undone[0]), number(&undone[1]) + 1);
+}
+
+#[test]
+fn a_new_contact_belongs_to_whoever_is_signed_in() {
+    let (origin, fake) = serve();
+    let mara = uuid::Uuid::from_u128(12);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("maras-token".into(), [1, 12, 3]);
+        let data = json!({"kind": "human", "name": "Mara", "handle": "mara"});
+        f.more = vec![row("actor", &mara.to_string(), "1", data)];
+    }
+    let device = Device::new(&origin);
+    device.sign_in_as(&origin, "maras-token", [1, 12, 3]);
+    let mut ui = window(&device);
+    wait(&mut ui, "the project", |s| {
+        s.db.project("checkout").is_some()
+    });
+    assert_eq!(ui.state.db.me, "mara");
+    ui.update(|s, tx| {
+        s.run(Act::OpenProject("checkout".into()), tx);
+        s.contacts.add = TextEdit::new("Anna");
+        s.run(Act::Contact(ContactAct::Add), tx);
+    });
+    wait(&mut ui, "sent", |s| {
+        s.queued == 0 && posts(&fake).len() == 1
+    });
+    let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
+    assert_eq!(saved[0].owner.unwrap().to_string(), mara.to_string());
 }

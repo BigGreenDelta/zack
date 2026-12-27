@@ -233,6 +233,7 @@ pub fn db() -> Db {
             },
         ],
         pages: pages(),
+        contacts: contacts(),
         timeline: Timeline {
             months: [
                 ("Nov", 0),
@@ -265,8 +266,113 @@ pub fn db() -> Db {
         .filter(|i| !i.draft && !["Z-57", "Z-62", "Z-35", "Z-36"].contains(&i.id.as_str()))
         .map(|i| i.id.clone())
         .collect();
+    if let Some(i) = db.issue_mut("Z-58") {
+        i.due = Some(Due {
+            label: s("Dec 30"),
+            day: 59,
+        });
+    }
     db.derive();
     db
+}
+
+/// The shops of the pilot. Every address ends in a domain that belongs to nobody.
+fn contacts() -> Vec<Contact> {
+    let one = |id: &str, name: &str, company: &str, stage, owner: &str, next: &str| Contact {
+        id: s(id),
+        project: s("checkout"),
+        name: s(name),
+        company: s(company),
+        email: format!("{id}@example.com"),
+        phone: String::new(),
+        stage,
+        owner: s(owner),
+        next: s(next),
+        private: false,
+        notes: vec![],
+        up: String::new(),
+        remote: None,
+    };
+    let note = |who: &str, at: &str, meeting, with: &[&str], text: &str| Note {
+        meeting,
+        at: s(at),
+        text: s(text),
+        with: list(with),
+        who: s(who),
+    };
+    vec![
+        Contact {
+            phone: s("+49 30 5550 142"),
+            up: s("5d"),
+            notes: vec![
+                note(
+                    "claude-mara",
+                    "Dec 22",
+                    true,
+                    &["Lena Vogt", "Mara"],
+                    "Takes cards at the counter only. Wants to start with gift boxes in January. Needs the receipt with VAT per line, see [[Z-45]].",
+                ),
+                note(
+                    "mara",
+                    "Dec 9",
+                    false,
+                    &[],
+                    "Found us through the trade fair. Two shops, one online store.",
+                ),
+            ],
+            ..one(
+                "lena",
+                "Lena Vogt",
+                "Vogt Flowers",
+                Stage::Talking,
+                "mara",
+                "Z-58",
+            )
+        },
+        Contact {
+            up: s("9d"),
+            notes: vec![note(
+                "jonas",
+                "Dec 18",
+                true,
+                &["Tom Keller", "Jonas"],
+                "Asked for yearly prices. The offer goes out once the price table is final.",
+            )],
+            ..one(
+                "tom",
+                "Tom Keller",
+                "Keller Coffee GmbH",
+                Stage::Offer,
+                "jonas",
+                "Z-59",
+            )
+        },
+        one(
+            "sofia",
+            "Sofia Marin",
+            "Marin Books",
+            Stage::Lead,
+            "leo",
+            "",
+        ),
+        one("studio", "Studio Falk", "", Stage::Lead, "", ""),
+        Contact {
+            up: s("20d"),
+            notes: vec![note("leo", "Dec 7", false, &[], "Signed for the pilot.")],
+            ..one("paul", "Paul Ott", "Ott Bikes", Stage::Won, "leo", "")
+        },
+        Contact {
+            up: s("31d"),
+            notes: vec![note(
+                "mara",
+                "Nov 26",
+                false,
+                &[],
+                "Stays with the old terminal.",
+            )],
+            ..one("nina", "Nina Roth", "Roth & Sons", Stage::Lost, "mara", "")
+        },
+    ]
 }
 
 fn people() -> Vec<Who> {
