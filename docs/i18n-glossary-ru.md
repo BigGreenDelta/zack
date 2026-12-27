@@ -167,7 +167,8 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Cancel, Stop (a run) | Остановить | So it is never mixed up with *Отменить*. |
 | I'll take it | Возьму | |
 | Return to pinboard | Вернуть в свободные | |
-| Keep 7 days / Discard | Оставить на 7 дней / Убрать | |
+| Keep 7 days / Discard | Оставить на 7 дней / Убрать | A task that would expire, a timer. |
+| Discard, dismiss (a proposal, a suggestion, an idea) | Отклонить, отклонено | One word in tasks, Inbox, wiki, meetings, time and ideas. |
 | Discard (own edits) | Отбросить | |
 | Delete | Удалить | Only when it is gone for good. |
 | Snooze | Отложить | |
@@ -265,10 +266,11 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Provider / AI provider | Провайдер / ИИ-провайдер | Not *Поставщик ИИ*. |
 | Request | Запрос | |
 | Chores (checks in the background) | Фоновые задачи | |
-| Capability | Навык | |
+| Capability | Возможность | |
+| Skill | Навык | |
 | Harness | The product's name (Claude Code, Codex), else *программа агента* | |
 | Client (a program that connects, OAuth) | Программа | *Клиент* is a customer. |
-| Collaborate | Совместная работа | |
+| Collaborate | Совместная работа | As a choice in the access switch: *Совместно*. |
 
 ### People and access
 

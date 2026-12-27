@@ -66,7 +66,7 @@
   "errors.tooLongLimit": "Слишком длинно. Знаков должно быть не больше {limit}.",
   "errors.keyUndo": "Действия с ключами нельзя отменить в истории. Измени ключ на странице «Ключи».",
   "errors.keyExists": "{name} уже есть здесь: {bundle}.",
-  "errors.ownKeys": "твои собственные ключи",
+  "errors.ownKeys": "твои личные ключи",
   "errors.keyHeld": "{name} уже лежит здесь: {bundle}.",
   "errors.keyAccess": "У тебя нет доступа к {name}. Обратись к @{handle}.",
   "errors.keyBundleGone": "Набора {bundle} больше нет.",

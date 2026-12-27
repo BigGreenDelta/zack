@@ -128,7 +128,7 @@
   "webHistory.entityEdited": "меняет {entity}",
   "webHistory.linkAdd": "добавляет связь",
   "webHistory.linkRemove": "убирает связь",
-  "webHistory.winAdd": "добавляет успех",
+  "webHistory.winAdd": "записывает успех",
   "webHistory.winRemove": "убирает успех",
   "webHistory.routineCreate": "создаёт регулярную задачу",
   "webHistory.routinePause": "ставит на паузу регулярную задачу",
