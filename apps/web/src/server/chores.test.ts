@@ -371,6 +371,40 @@ it.each(["silent", "stopped", "handover"])(
   30_000,
 );
 
+it.each(["timeout", "changed"])(
+  "reports %s when a personal job loses its listener or its original input",
+  async (reason) => {
+    await next(other);
+    await callOp(ctx(person), "source.ingest", {
+      kind: "transcript",
+      title: "Notes",
+      text: "Order red paper.",
+    });
+    const lease = await post(other, "next", { ...poll, wait: 10 });
+    expect(lease.status).toBe(200);
+    if (reason === "timeout") {
+      await database.db.update(choreAgent).set({ seenAt: null });
+      await database.db.execute(
+        sql`update ours_chore set lease_end=now()-interval '1 second'`,
+      );
+    } else {
+      await database.db.update(s.source).set({ title: "Revised notes" });
+      expect(
+        (await answer(other, lease.data.id, { tasks: [], timeline: [] }))
+          .status,
+      ).toBe(409);
+    }
+    await settle();
+    expect(await database.db.select().from(chore)).toMatchObject([
+      {
+        state: reason === "timeout" ? "failed" : "obsolete",
+        reason,
+        attempts: 1,
+      },
+    ]);
+  },
+);
+
 it("runs a meeting and a voice note through only the person's agent", async () => {
   await callOp(ctx(owner), "area.set", { area: "meetings", enabled: true });
   await pick(first, 0);
@@ -812,6 +846,10 @@ it("still rejects a personal answer if a catalog task became hidden", async () =
   expect(
     (await answer(other, lease.data.id, { tasks: [], timeline: [] })).status,
   ).toBe(409);
+  await settle();
+  expect(await db.select().from(chore)).toMatchObject([
+    { state: "failed", reason: "access" },
+  ]);
 });
 
 it("does not take the global write lock to poll another agent's queue", async () => {

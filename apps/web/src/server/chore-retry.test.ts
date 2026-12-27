@@ -1,4 +1,5 @@
 import { type Actor, callOp, schema as s } from "@zack/core";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerAiProvider } from "../../../../packages/core/src/ai/provider";
 import { resumeWiki } from "../../../../packages/core/src/chores/wiki";
@@ -215,6 +216,24 @@ it("discards a changed page without reporting a failure", async () => {
   expect(await post(a, `${lease.id}/answer`, valid)).toBe(409);
   expect(await rows()).toMatchObject([
     { state: "obsolete", reason: "changed", request: null },
+  ]);
+});
+
+it("retires a pair when its pages no longer have the same readers", async () => {
+  await callOp(ctx(), "project.create", { slug: "print", name: "Print" });
+  await queue();
+  const lease = await next(a);
+  const [project] = await database.db.select().from(s.project);
+  await database.db
+    .update(s.doc)
+    .set({ projectId: project.id })
+    .where(eq(s.doc.slug, "kiln-in-hall-2"));
+  expect(await post(a, `${lease.id}/answer`, valid)).toBe(409);
+  expect(await rows()).toMatchObject([
+    { state: "obsolete", reason: "changed", request: null },
+  ]);
+  expect((await callOp(ctx(), "ai.chores", {})).work).toMatchObject([
+    { retryId: null },
   ]);
 });
 

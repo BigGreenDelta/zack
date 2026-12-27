@@ -3,7 +3,7 @@ import { AiUnavailable, problemText } from "../ai/problem.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import type * as s from "../db/schema.ts";
 import { chore } from "../db/schema-ours.ts";
-import { choose, present, sourceOwner } from "./access.ts";
+import { choose, present, selectAgent, sourceOwner } from "./access.ts";
 import type { Chore, Delegate } from "./types.ts";
 
 type Source = typeof s.source.$inferSelect;
@@ -11,7 +11,13 @@ const attemptOf = (source: Source) =>
   and(
     sql`${chore.subject}->>'source'=${source.id}`,
     sql`${chore.subject}->>'attempt'=${String(source.meta?.processingAttempt)}`,
-    inArray(chore.state, ["waiting", "leased", "answered", "failed"]),
+    inArray(chore.state, [
+      "waiting",
+      "leased",
+      "answered",
+      "failed",
+      "obsolete",
+    ]),
   );
 export const closed = (
   state: "done" | "failed" | "obsolete",
@@ -37,7 +43,7 @@ export async function release(
     .update(chore)
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
-        ? closed("failed", now, reason)
+        ? closed(reason === "changed" ? "obsolete" : "failed", now, reason)
         : {
             state: "waiting",
             attempts: row.attempts,
@@ -102,31 +108,40 @@ export function personalDelegate(
           row = queued;
         }
         id = row.id;
-        if (row.state === "failed") return null;
+        if (row.state === "failed" || row.state === "obsolete") return null;
         if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") > +now)
           return "wait";
-        if (
-          row.state === "answered" &&
-          row.agentId &&
-          row.request &&
-          JSON.parse(row.request.data).sourceText ===
-            JSON.parse(request.data).sourceText &&
-          (await choose(tx, row, now, { holder: row.agentId }))
-        )
-          return { value: row.answer, model: `agent:${row.agentId}` };
         if (row.state === "leased") {
           await release(tx, row, now);
           if (row.attempts >= 3) return null;
         }
-        if (
-          row.state !== "answered" &&
-          row.attempts < 3 &&
-          (await choose(tx, row, now))
-        )
-          return "wait";
+        let reason: Chore["reason"] = "timeout";
+        if (row.state === "answered") {
+          if (
+            !row.request ||
+            JSON.parse(row.request.data).sourceText !==
+              JSON.parse(request.data).sourceText
+          )
+            reason = "changed";
+          else if (!row.agentId) reason = "access";
+          else {
+            const choice = await selectAgent(tx, row, now, {
+              holder: row.agentId,
+            });
+            if (choice.id)
+              return { value: row.answer, model: `agent:${choice.id}` };
+            reason = choice.reason;
+          }
+        } else if (row.attempts < 3) {
+          const choice = await selectAgent(tx, row, now);
+          if (choice.id) return "wait";
+          reason = choice.reason;
+        }
         await tx
           .update(chore)
-          .set(closed("failed", now, "access"))
+          .set(
+            closed(reason === "changed" ? "obsolete" : "failed", now, reason),
+          )
           .where(eq(chore.id, row.id));
         return null;
       });
@@ -162,7 +177,7 @@ export async function settlePersonal(db: Db, source: Source, using: boolean) {
     author = row.agentId;
   }
   for (const row of rows)
-    if (row.state !== "failed")
+    if (row.state !== "failed" && row.state !== "obsolete")
       await db
         .update(chore)
         .set(

@@ -5,7 +5,7 @@ import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
 import { chore, choreAgent } from "../db/schema-ours.ts";
 import type { Actor } from "../ops/define.ts";
-import { active, choose, seen } from "./access.ts";
+import { active, choose, seen, selectAgent } from "./access.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
 import { validate } from "./validate.ts";
@@ -177,8 +177,9 @@ export async function answerChore(
     await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
-  if (!(await choose(db, row, now, { holder: actor.id }))) {
-    await retry(db, row, now, "access");
+  const choice = await selectAgent(db, row, now, { holder: actor.id });
+  if (choice.reason) {
+    await retry(db, row, now, choice.reason);
     return null;
   }
   if ("reason" in input) {

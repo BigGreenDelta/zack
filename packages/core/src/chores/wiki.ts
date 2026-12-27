@@ -1,6 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { asServer } from "../acl/identity.ts";
-import { sameReaders } from "../acl/recipients.ts";
 import {
   type MemoryJob,
   type MemoryJobInput,
@@ -113,7 +112,7 @@ export async function wikiProblem(
   db: Db,
   row: Chore,
   now: Date,
-): Promise<"changed" | "access" | null> {
+): Promise<"changed" | null> {
   if (
     row.subject.kind !== "wiki" ||
     !row.request ||
@@ -121,9 +120,6 @@ export async function wikiProblem(
   )
     return "changed";
   const projects = await wikiProjects(db, row.subject, row.request.data);
-  const [first, second] = row.subject.pages;
-  if (!projects && second && !(await sameReaders(db, first.id, second.id)))
-    return "access";
   if (!projects || projects.join() !== row.projects.join()) return "changed";
   const input: WikiInput = JSON.parse(row.request.data);
   if ("sources" in input) {
