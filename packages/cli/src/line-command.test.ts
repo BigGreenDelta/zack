@@ -478,3 +478,17 @@ it("starts a queued chat before asking for chores on restart", async () => {
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 });
+
+it("returns a hanging chore on SIGTERM before exiting, even to an older server", async () => {
+  door.chores.push(chore("fast", "hang"), { status: 422 });
+  const line = zack("line", "--agent", "claude");
+  await vi.waitFor(() => readFile(join(home, "running"), "utf8"), {
+    timeout: 15000,
+  });
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+  expect(choreCalls()[1]).toEqual({
+    path: "/api/v1/chores/job/failed",
+    body: { reason: "stopped" },
+  });
+});

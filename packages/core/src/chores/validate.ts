@@ -1,6 +1,11 @@
 import type { z } from "zod";
 import { extractionResultSchema } from "../ai/index.ts";
-import { type MemoryJob, type MemoryJobInput, output } from "../ai/memory.ts";
+import {
+  type MemoryJob,
+  type MemoryJobInput,
+  type MemoryJobOutput,
+  output,
+} from "../ai/memory.ts";
 import type { RequestData } from "./types.ts";
 
 // Paths come from strict schemas and array indices. Never echo input, unknown
@@ -102,9 +107,10 @@ export function validate(
     Array.from(value.standMd).length > data.standMaxChars
   )
     return `standMd must have at most ${data.standMaxChars} characters. Rewrite it more concisely.`;
-  if ("standSources" in value) {
+  if (job === "stand_refresh") {
+    const { standSources } = value as MemoryJobOutput["stand_refresh"];
     const { entries } = data as MemoryJobInput["stand_refresh"];
-    if (value.standSources.some((id) => !entries.some((e) => e.id === id)))
+    if (standSources.some((id) => !entries.some((e) => e.id === id)))
       return "standSources must contain only ids from entries.";
   }
   if ("ref" in value) {

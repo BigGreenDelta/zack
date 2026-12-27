@@ -14,7 +14,7 @@ import { currentWiki, finishWiki } from "./wiki.ts";
 const leaseSeconds = 300;
 const done = { state: "done" } as const;
 type Failure = {
-  reason: "limit" | "signed_out" | "program" | "timeout";
+  reason: "limit" | "signed_out" | "program" | "timeout" | "stopped";
   until?: string;
 };
 
@@ -22,6 +22,24 @@ async function retry(db: Db, row: Chore, now: Date) {
   if (row.subject.kind === "wiki" && row.attempts >= 3)
     await finishWiki(db, row, now, null);
   else await release(db, row, now);
+}
+
+/** The choice just changed under the workspace lock. A remaining, wider
+ * scope still covers its lease. Personal work never needs a workspace pick. */
+export async function returnUnpicked(db: Db, now: Date, agentId?: string) {
+  const rows = await db
+    .select()
+    .from(chore)
+    .where(
+      and(
+        eq(chore.state, "leased"),
+        sql`${chore.subject}->>'kind'='wiki' and ${chore.leaseEnd}>${now.toISOString()}`,
+        agentId ? eq(chore.agentId, agentId) : undefined,
+      ),
+    );
+  for (const row of rows)
+    if (row.agentId && !(await choose(db, row, now, { holder: row.agentId })))
+      await release(db, { ...row, attempts: row.attempts - 1 }, now);
 }
 
 /** A heartbeat only touches this listener's row. No domain lock while polling. */
@@ -123,6 +141,7 @@ export async function answerChore(
   id: string,
   input: { text: string } | Failure,
   now: Date,
+  firstRound = false,
 ) {
   const [row] = await db
     .select()
@@ -135,10 +154,15 @@ export async function answerChore(
       ),
     );
   if (!row || Date.parse(row.leaseEnd ?? "") <= +now) return null;
+  const stopped = "reason" in input && input.reason === "stopped";
   await db
     .update(choreAgent)
-    .set({ seenAt: now.toISOString() })
+    .set({ seenAt: stopped ? null : now.toISOString() })
     .where(eq(choreAgent.agentId, actor.id));
+  if (stopped) {
+    await release(db, { ...row, attempts: row.attempts - 1 }, now);
+    return done;
+  }
   if (!(await choose(db, row, now, { holder: actor.id }))) {
     await retry(db, row, now);
     return null;
@@ -170,8 +194,14 @@ export async function answerChore(
     input.text,
   );
   if (typeof reply === "string") {
-    if (!row.retried) {
-      await db.update(chore).set({ retried: true }).where(eq(chore.id, row.id));
+    // A restart may have lost the correction note after the write committed.
+    // Older listeners omit the round and retain the original two-post protocol.
+    if (!row.retried || firstRound) {
+      if (!row.retried)
+        await db
+          .update(chore)
+          .set({ retried: true })
+          .where(eq(chore.id, row.id));
       return {
         state: "again",
         note: `${reply} Return one complete object matching the schema.`,
