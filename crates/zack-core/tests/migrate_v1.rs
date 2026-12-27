@@ -555,4 +555,102 @@ async fn contacts(source: String, target: String) {
         .await,
         0
     );
+
+    // A later note belongs to a contact that is here already. It is found, and its links count.
+    sqlx::raw_sql(
+        "INSERT INTO crm_interaction(contact_id,project_id,kind,title,summary) VALUES
+           ('60000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','meeting','Kickoff','Zanzibar, see [[Z-2]]')",
+    )
+    .execute(&v1)
+    .await
+    .unwrap();
+    assert!(run(false).await.applied);
+    all(
+        &v2,
+        "SELECT count(*) FROM search_documents WHERE normalized_text LIKE '%zanzibar%'",
+    )
+    .await;
+    all(
+        &v2,
+        "SELECT count(*) FROM memory_edges e JOIN memory_entities f ON f.id=e.from_id JOIN memory_entities t ON t.id=e.to_id
+         JOIN issues i ON i.id=t.object_id WHERE f.kind='contact' AND f.object_id='60000000-0000-4000-8000-000000000001' AND i.number=2",
+    )
+    .await;
+
+    // What does not fit arrives in pieces instead of stopping the import. The dry run says so.
+    let long = "word ".repeat(9_000);
+    let name = "N".repeat(200);
+    let place = "'20000000-0000-4000-8000-000000000001'";
+    sqlx::raw_sql(&format!(
+        "INSERT INTO crm_contact(id,project_id,name,company,phone,notes) VALUES
+           ('60000000-0000-4000-8000-00000000000a',{place},'   ','Blank GmbH',NULL,NULL),
+           ('60000000-0000-4000-8000-00000000000b',{place},'  ',NULL,NULL,NULL),
+           ('60000000-0000-4000-8000-00000000000c',{place},'{name}',NULL,repeat('1',70),'{long}end');
+         INSERT INTO crm_interaction(id,contact_id,project_id,kind,title,summary,occurred_at) VALUES
+           ('61000000-0000-4000-8000-00000000000a','60000000-0000-4000-8000-00000000000a',{place},'call','  ',NULL,'2026-01-05Z'),
+           ('61000000-0000-4000-8000-00000000000c','60000000-0000-4000-8000-00000000000c',{place},'note','T',repeat('x',45000),'2026-01-05Z');"
+    ))
+    .execute(&v1)
+    .await
+    .unwrap();
+    let dry = run(true).await;
+    let done = run(false).await;
+    assert!(done.applied, "{:?}", done.blockers);
+    assert_eq!(dry.blockers, Vec::<String>::new());
+    assert_eq!(
+        (&dry.notes, &dry.tables),
+        (&done.notes, &done.tables),
+        "the dry run finds what the real one does"
+    );
+    for (reason, times) in [
+        (
+            "contact fields that are too long were cut, the full text opens the timeline",
+            2,
+        ),
+        (
+            "contacts without a name are called by their company, address or number",
+            2,
+        ),
+        ("interactions without a text are called by their kind", 1),
+        ("notes longer than 20,000 characters were split", 2),
+    ] {
+        assert_eq!(done.notes.get(reason), Some(&times), "{reason}");
+    }
+    for sql in [
+        "SELECT count(*) FROM contacts WHERE name='Blank GmbH' AND company='Blank GmbH'",
+        "SELECT count(*) FROM contacts WHERE name='Without a name'",
+        "SELECT count(*) FROM contacts WHERE name=repeat('N',180) AND phone=repeat('1',60)",
+        "SELECT count(*) FROM contact_notes WHERE text='Call' AND kind='meeting'",
+        "SELECT count(*) FROM contact_notes WHERE text LIKE 'Name: '||repeat('N',200)||E'\n\nPhone: '||repeat('1',70)||E'\n\nword%'",
+    ] {
+        all(&v2, sql).await;
+    }
+    // Read from the top, the pieces are the whole text again.
+    let read = async |kind: &str| {
+        let texts: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT n.text FROM contact_notes n JOIN migration_map m ON m.target_ref='contact_note:'||n.id
+             WHERE n.contact_id='60000000-0000-4000-8000-00000000000c' AND m.source_table='{kind}' ORDER BY n.at DESC,n.id DESC"
+        ))
+        .fetch_all(&v2)
+        .await
+        .unwrap();
+        texts
+    };
+    let notes = read("crm_contact#notes").await;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        notes.join(" "),
+        format!("Name: {name}\n\nPhone: {}\n\n{long}end", "1".repeat(70))
+    );
+    assert_eq!(
+        read("crm_interaction").await.concat().replace("\n\n", ""),
+        format!("T{}", "x".repeat(45_000))
+    );
+    // Once here, a longer text in v1 does not send its end after it.
+    sqlx::raw_sql("UPDATE crm_interaction SET summary=repeat('y',90000) WHERE title='T'")
+        .execute(&v1)
+        .await
+        .unwrap();
+    let again = run(false).await;
+    assert!(again.tables.values().all(|t| t.imported == 0), "{again:?}");
 }

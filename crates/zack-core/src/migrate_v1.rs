@@ -233,6 +233,25 @@ fn list<'a>(row: &'a Value, field: &str) -> impl Iterator<Item = &'a str> {
 fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
+/// What one note holds.
+const NOTE: usize = 20_000;
+/// The text in pieces that fit a note, cut between words where there is one to cut at.
+fn pieces(text: &str) -> Vec<String> {
+    let mut found = vec![];
+    let mut rest = text.trim();
+    while let Some((most, _)) = rest.char_indices().nth(NOTE) {
+        let at = match rest[..most].rfind(char::is_whitespace) {
+            Some(at) if at > most / 2 => at,
+            _ => most,
+        };
+        found.push(rest[..at].trim_end().to_owned());
+        rest = rest[at..].trim_start();
+    }
+    if !rest.is_empty() {
+        found.push(rest.to_owned());
+    }
+    found
+}
 fn digest(row: &Value) -> [u8; 32] {
     Sha256::digest(row.to_string()).into()
 }
@@ -944,17 +963,37 @@ impl Mapper<'_> {
                 }
             };
             kept.insert(id);
+            // What a contact in v2 has no field for, or no room, opens its timeline instead.
+            let mut parts = vec![];
+            let mut fit = |field: &str, label: &str, most: usize| {
+                let full = text(c, field)?.trim();
+                if full.chars().count() <= most {
+                    return Some(full.to_owned());
+                }
+                self.report.note(
+                    "contact fields that are too long were cut, the full text opens the timeline",
+                );
+                parts.push(format!("{label}: {full}"));
+                Some(cut(full, most).trim_end().to_owned())
+            };
+            let name = fit("name", "Name", 180);
+            let company = fit("company", "Company", 160);
+            let email = fit("email", "Email", 254);
+            let phone = fit("phone", "Phone", 60);
+            let name = name.unwrap_or_else(|| {
+                self.report
+                    .note("contacts without a name are called by their company, address or number");
+                let other = [&company, &email, &phone].into_iter().flatten().next();
+                other.map_or_else(|| "Without a name".into(), |o| cut(o, 180))
+            });
             let row = json!({
                 "id":id,"created_at":c["created_at"],"updated_at":c["updated_at"],"archived_at":c["archived_at"],"rev":1,
                 "project_id":c["project_id"],"creator_id":creator,"owner_id":owner,"next_id":next,"scope":"workspace",
-                "stage":stage,"name":c["name"].as_str().unwrap_or_default().trim(),"company":text(c,"company"),
-                "email":text(c,"email"),"phone":text(c,"phone"),
+                "stage":stage,"name":name,"company":company,"email":email,"phone":phone,
             });
             let target = object("contact", id);
             self.push("crm_contact", c, id, "contacts", target, row);
 
-            // What a contact in v2 has no field for opens its timeline instead.
-            let mut parts = vec![];
             if let Some(role) = text(c, "role") {
                 parts.push(format!("Role: {role}"));
             }
@@ -976,8 +1015,7 @@ impl Mapper<'_> {
                 let note = derived(self.workspace, "contact-notes", &id.to_string());
                 let row = json!({"id":note,"created_at":c["created_at"],"updated_at":c["created_at"],"rev":1,"contact_id":id,
                     "author_id":creator,"kind":"note","at":c["created_at"],"text":parts.join("\n\n"),"attendees":[]});
-                let target = object("contact_note", note);
-                self.push("crm_contact#notes", c, id, "contact_notes", target, row);
+                self.said("crm_contact#notes", c, id, row);
             }
         }
         for n in self.source.rows("crm_interaction") {
@@ -996,23 +1034,60 @@ impl Mapper<'_> {
                 self.report
                     .note("attendees of recorded meetings are not carried over");
             }
-            let mut said = n["title"].as_str().unwrap_or_default().trim().to_owned();
-            if let Some(summary) = text(n, "summary") {
-                said = format!("{said}\n\n{summary}");
+            let mut said: Vec<String> = [text(n, "title"), text(n, "summary")]
+                .into_iter()
+                .flatten()
+                .map(|t| t.trim().to_owned())
+                .collect();
+            if said.is_empty() {
+                self.report
+                    .note("interactions without a text are called by their kind");
+                let kind = match n["kind"].as_str() {
+                    Some("meeting") => "Meeting",
+                    Some("call") => "Call",
+                    Some("email") => "Email",
+                    _ => "Note",
+                };
+                said.push(kind.into());
             }
             if let Some((number, _)) = uuid(n, "task_id").and_then(|t| issues.get(&t)) {
-                said = format!("{said}\n\n[[Z-{number}]]");
+                said.push(format!("[[Z-{number}]]"));
             }
             let kind = match n["kind"].as_str() {
                 Some("meeting" | "call") => "meeting",
                 _ => "note",
             };
             let row = json!({"id":id,"created_at":n["created_at"],"updated_at":n["created_at"],"rev":1,"contact_id":contact,
-                "author_id":author,"kind":kind,"at":n["occurred_at"],"text":said,"attendees":[]});
-            let target = object("contact_note", id);
-            self.push("crm_interaction", n, id, "contact_notes", target, row);
+                "author_id":author,"kind":kind,"at":n["occurred_at"],"text":said.join("\n\n"),"attendees":[]});
+            self.said("crm_interaction", n, id, row);
         }
         Ok(())
+    }
+    /// One note, or as many as its text needs. The timeline shows the newest first, so each further
+    /// piece is a moment older than the one before it.
+    fn said(&mut self, source: &'static str, from: &Value, id: Id, row: Value) {
+        let texts = pieces(row["text"].as_str().unwrap_or_default());
+        if texts.len() > 1 {
+            self.report
+                .note("notes longer than 20,000 characters were split");
+        }
+        for (n, text) in texts.into_iter().enumerate() {
+            let mut row = row.clone();
+            row["text"] = json!(text);
+            let mut name = id.to_string();
+            if n > 0 {
+                name = format!("{name}#{}", n + 1);
+                row["id"] = json!(derived(self.workspace, source, &name));
+                if let Some(at) = time(&row, "at") {
+                    row["at"] = json!(at - Duration::microseconds(n as i64));
+                }
+            }
+            let Some(note) = uuid(&row, "id") else {
+                continue;
+            };
+            let target = object("contact_note", note);
+            self.push(source, from, name, "contact_notes", target, row);
+        }
     }
 
     fn files(&mut self) -> Result<(), String> {
@@ -1569,6 +1644,11 @@ async fn compare(
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
+        // A note that grew in v1 after it arrived does not send its new end alone.
+        let earlier = earlier.or_else(|| {
+            let (first, _) = item.id.split_once('#')?;
+            known.get(&(item.source.to_owned(), first.to_owned()))
+        });
         let entry = report.tables.entry(item.source.into()).or_default();
         match earlier {
             None => {
@@ -1852,6 +1932,7 @@ async fn apply(
     }
 
     // Links resolve against everything that came over, so the index is built last.
+    let mut told = HashSet::new();
     for item in &items {
         let kind = match item.table {
             "actors" => EntityKind::Actor,
@@ -1860,12 +1941,19 @@ async fn apply(
             "comments" => EntityKind::Comment,
             "pages" => EntityKind::Page,
             "memory_facts" => EntityKind::Fact,
-            "contacts" => EntityKind::Contact,
+            "contacts" | "contact_notes" => EntityKind::Contact,
             _ => continue,
         };
-        let Ref::Object { id, .. } = item.target else {
+        let Ref::Object { mut id, .. } = item.target else {
             continue;
         };
+        // A contact is found by its notes and links what they mention. They may arrive after it.
+        if kind == EntityKind::Contact {
+            id = uuid(&item.row, "contact_id").unwrap_or(id);
+            if !told.insert(id) {
+                continue;
+            }
+        }
         match zack_memory::index::refresh(&mut tx, workspace, kind, id).await {
             // Archived records stay out of search.
             Ok(_) | Err(ErrorCode::NotFound) => {}
