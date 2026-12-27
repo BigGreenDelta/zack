@@ -134,9 +134,9 @@
     }
   },
   "Operations": {
-    "limit": 202,
+    "limit": 203,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping, a code-only task prefix preview, and trying a background check again.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping, a code-only task prefix preview, trying a background check again, and the search window asking for saved chats on their own (code-only).",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -401,6 +401,12 @@
       "You have a shell (Claude Code, Codex, Cursor, Gemini CLI, any CLI agent)": 1561,
       "Other paths": 482
     }
+  },
+  "Operations / palette": {
+    "limit": 1,
+    "target": 1,
+    "why": "Make growth in this operation group an explicit decision.",
+    "baseline": {}
   },
   "Operations / task": {
     "limit": 24,

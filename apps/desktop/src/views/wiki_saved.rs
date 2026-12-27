@@ -138,7 +138,9 @@ pub fn chat(state: &State) -> El {
         out = out.child(col().key("wiki-saved-pages").w_full().gap(6.0).child(label(messages::saved_pages(), META_STRONG, text_2())).children(
             chat.pages.iter().map(|page| {
                 let slug = page.slug.clone();
-                title_link(&format!("wiki-saved-page-{}", page.slug), &page.title, move |s, tx| s.wiki_open(&slug, tx))
+                let link = title_link(&format!("wiki-saved-page-{}", page.slug), &page.title, move |s, tx| s.wiki_open(&slug, tx));
+                let line = row().gap(8.0).child(link);
+                if page.draft { line.child(label(messages::publish_draft(), META, text_3())) } else { line }
             }),
         ));
     } else if chat.saved.as_ref().is_some_and(Filing::sorted) {

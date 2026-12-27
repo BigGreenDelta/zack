@@ -15,7 +15,7 @@ fn chat(index: usize) -> Value {
     json!({
         "id": id, "title": title, "occurredAt": super::memory::ago(days), "meta": {},
         "saved": { "state": state, "urgent": urgent, "note": (!note.is_empty()).then_some(note), "finishedAt": null },
-        "pages": if state == "sorted" { json!([{ "slug": "farnquadrat-handbuch", "title": "Farnquadrat" }]) } else { json!([]) },
+        "pages": if state == "sorted" { json!([{ "slug": "farnquadrat-handbuch", "title": "Farnquadrat", "draft": true }]) } else { json!([]) },
     })
 }
 
