@@ -145,7 +145,8 @@ export function useProjectActions() {
           const { events } = await optimistic(
             () => plan.ordered,
             () => opWithEvents("project.update", plan.input),
-            !!target && picked.tier !== target.tier,
+            plan.input.parent !== undefined ||
+              (!!target && picked.tier !== target.tier),
           );
           if (!events.length) return;
           offerUndo(
@@ -165,7 +166,12 @@ export function useProjectActions() {
           return undoVisibleToast;
         }).catch((error) => toast.error(errorText(error, language)));
       },
-      create: (values: { name: string; tier: Tier; parent?: Project }) => {
+      create: (values: {
+        name: string;
+        tier: Tier;
+        parent?: Project;
+        prefix?: string | null;
+      }) => {
         const all = [
           ...snapshot(),
           ...(client.getQueryData<Project[]>(archivedProjectsQuery.queryKey) ??
@@ -181,8 +187,9 @@ export function useProjectActions() {
           name: values.name,
           tier: values.tier,
           parentId: values.parent?.id ?? null,
-          prefix: null,
-          effectivePrefix: values.parent?.effectivePrefix ?? null,
+          prefix: values.prefix ?? null,
+          effectivePrefix:
+            values.prefix ?? values.parent?.effectivePrefix ?? null,
           focus: null,
           statusText: null,
           statusAt: null,
@@ -213,18 +220,22 @@ export function useProjectActions() {
               name: values.name,
               tier: values.tier,
               parent: values.parent?.slug,
+              prefix: values.prefix,
             }),
         );
       },
       /** Rejects with the server error so the dialog can show it inline. */
       update: (
         project: Project,
-        values: Partial<Pick<Project, "name" | "tier" | "color" | "focus">>,
+        values: Partial<
+          Pick<Project, "name" | "tier" | "color" | "focus" | "prefix">
+        >,
       ) =>
         optimistic(
           patch(project.slug, values),
           () => op("project.update", { slug: project.slug, ...values }),
-          values.tier !== undefined && values.tier !== project.tier,
+          values.prefix !== undefined ||
+            (values.tier !== undefined && values.tier !== project.tier),
         ),
       setFocus: (project: Project, focus: Side | null) =>
         optimistic(patch(project.slug, { focus }), () =>

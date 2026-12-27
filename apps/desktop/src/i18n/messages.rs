@@ -12835,6 +12835,33 @@ pub fn task_handover_updated_stand() -> &'static str { task_handover_updated_sta
 #[allow(unused_variables)]
 pub fn task_handover_via_agent_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["through @".to_string(), v_agent.to_string()].concat(), Lang::De => ["über @".to_string(), v_agent.to_string()].concat() } }
 pub fn task_handover_via_agent<T0: std::fmt::Display>(v_agent: T0) -> String { task_handover_via_agent_in(lang(), v_agent) }
+#[allow(unused_variables)]
+pub fn task_prefix_change_in<T0: std::fmt::Display>(l: Lang, v_count: i64, v_prefix: T0) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["One task will use ".to_string(), v_prefix.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " tasks will use ".to_string(), v_prefix.to_string(), ".".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Eine Aufgabe erhält ".to_string(), v_prefix.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " Aufgaben erhalten ".to_string(), v_prefix.to_string(), ".".to_string()].concat() } }].concat() } }
+pub fn task_prefix_change<T0: std::fmt::Display>(v_count: i64, v_prefix: T0) -> String { task_prefix_change_in(lang(), v_count, v_prefix) }
+pub fn task_prefix_default_in(l: Lang) -> &'static str { match l { Lang::En => "Leave blank to use Z numbers.", Lang::De => "Für Z-Nummern leer lassen." } }
+pub fn task_prefix_default() -> &'static str { task_prefix_default_in(lang()) }
+#[allow(unused_variables)]
+pub fn task_prefix_example_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Example: ".to_string(), v_key.to_string()].concat(), Lang::De => ["Beispiel: ".to_string(), v_key.to_string()].concat() } }
+pub fn task_prefix_example<T0: std::fmt::Display>(v_key: T0) -> String { task_prefix_example_in(lang(), v_key) }
+#[allow(unused_variables)]
+pub fn task_prefix_inherited_in<T0: std::fmt::Display>(l: Lang, v_prefix: T0) -> String { match l { Lang::En => ["Inherits ".to_string(), v_prefix.to_string(), " from the parent project.".to_string()].concat(), Lang::De => ["Übernimmt ".to_string(), v_prefix.to_string(), " vom übergeordneten Projekt.".to_string()].concat() } }
+pub fn task_prefix_inherited<T0: std::fmt::Display>(v_prefix: T0) -> String { task_prefix_inherited_in(lang(), v_prefix) }
+pub fn task_prefix_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "Use 2 to 10 letters or digits, starting with a letter.", Lang::De => "2 bis 10 Buchstaben oder Ziffern, mit einem Buchstaben beginnen." } }
+pub fn task_prefix_invalid() -> &'static str { task_prefix_invalid_in(lang()) }
+pub fn task_prefix_label_in(l: Lang) -> &'static str { match l { Lang::En => "Task prefix", Lang::De => "Aufgabenkürzel" } }
+pub fn task_prefix_label() -> &'static str { task_prefix_label_in(lang()) }
+#[allow(unused_variables)]
+pub fn task_prefix_range_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_count: i64, v_first: T0, v_last: T1) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["One task becomes ".to_string(), v_first.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " tasks become ".to_string(), v_first.to_string(), " to ".to_string(), v_last.to_string(), ".".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Eine Aufgabe wird zu ".to_string(), v_first.to_string(), ".".to_string()].concat() } else { [int(l, v_count), " Aufgaben werden zu ".to_string(), v_first.to_string(), " bis ".to_string(), v_last.to_string(), ".".to_string()].concat() } }].concat() } }
+pub fn task_prefix_range<T0: std::fmt::Display, T1: std::fmt::Display>(v_count: i64, v_first: T0, v_last: T1) -> String { task_prefix_range_in(lang(), v_count, v_first, v_last) }
+pub fn task_prefix_remove_in(l: Lang) -> &'static str { match l { Lang::En => "Remove", Lang::De => "Entfernen" } }
+pub fn task_prefix_remove() -> &'static str { task_prefix_remove_in(lang()) }
+pub fn task_prefix_short_in(l: Lang) -> &'static str { match l { Lang::En => "Use at least 2 characters.", Lang::De => "Mindestens 2 Zeichen eingeben." } }
+pub fn task_prefix_short() -> &'static str { task_prefix_short_in(lang()) }
+pub fn task_prefix_taken_in(l: Lang) -> &'static str { match l { Lang::En => "This prefix is taken.", Lang::De => "Dieses Kürzel ist bereits vergeben." } }
+pub fn task_prefix_taken() -> &'static str { task_prefix_taken_in(lang()) }
+#[allow(unused_variables)]
+pub fn task_prefix_use_in<T0: std::fmt::Display>(l: Lang, v_prefix: T0) -> String { match l { Lang::En => ["Use ".to_string(), v_prefix.to_string()].concat(), Lang::De => [v_prefix.to_string(), " verwenden".to_string()].concat() } }
+pub fn task_prefix_use<T0: std::fmt::Display>(v_prefix: T0) -> String { task_prefix_use_in(lang(), v_prefix) }
 pub fn task_selection_all_in(l: Lang) -> &'static str { match l { Lang::En => "Select all tasks", Lang::De => "Alle Aufgaben auswählen" } }
 pub fn task_selection_all() -> &'static str { task_selection_all_in(lang()) }
 #[allow(unused_variables)]

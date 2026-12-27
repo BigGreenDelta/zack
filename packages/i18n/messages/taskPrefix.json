@@ -1,0 +1,46 @@
+{
+  "taskPrefix.label": {
+    "en": "Task prefix",
+    "de": "Aufgabenkürzel"
+  },
+  "taskPrefix.use": {
+    "en": "Use {prefix}",
+    "de": "{prefix} verwenden"
+  },
+  "taskPrefix.remove": {
+    "en": "Remove",
+    "de": "Entfernen"
+  },
+  "taskPrefix.inherited": {
+    "en": "Inherits {prefix} from the parent project.",
+    "de": "Übernimmt {prefix} vom übergeordneten Projekt."
+  },
+  "taskPrefix.default": {
+    "en": "Leave blank to use Z numbers.",
+    "de": "Für Z-Nummern leer lassen."
+  },
+  "taskPrefix.short": {
+    "en": "Use at least 2 characters.",
+    "de": "Mindestens 2 Zeichen eingeben."
+  },
+  "taskPrefix.invalid": {
+    "en": "Use 2 to 10 letters or digits, starting with a letter.",
+    "de": "2 bis 10 Buchstaben oder Ziffern, mit einem Buchstaben beginnen."
+  },
+  "taskPrefix.taken": {
+    "en": "This prefix is taken.",
+    "de": "Dieses Kürzel ist bereits vergeben."
+  },
+  "taskPrefix.range": {
+    "en": "{count, plural, one {One task becomes {first}.} other {# tasks become {first} to {last}.}}",
+    "de": "{count, plural, one {Eine Aufgabe wird zu {first}.} other {# Aufgaben werden zu {first} bis {last}.}}"
+  },
+  "taskPrefix.change": {
+    "en": "{count, plural, one {One task will use {prefix}.} other {# tasks will use {prefix}.}}",
+    "de": "{count, plural, one {Eine Aufgabe erhält {prefix}.} other {# Aufgaben erhalten {prefix}.}}"
+  },
+  "taskPrefix.example": {
+    "en": "Example: {key}",
+    "de": "Beispiel: {key}"
+  }
+}
