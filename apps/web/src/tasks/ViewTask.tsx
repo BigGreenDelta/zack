@@ -20,6 +20,7 @@ import { Comments } from "./panel/Comments";
 import { History } from "./panel/History";
 import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
+import { TaskSections } from "./TaskSections";
 import { VoiceMemo } from "./VoiceMemo";
 
 /**
@@ -53,7 +54,7 @@ export function ViewTask({
   return (
     <>
       {header}
-      <div className="scroll-fade relative flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-6 pt-1 pb-8 max-sm:px-5">
+      <TaskSections>
         <p className="text-meta text-text-2">{t("groups.viewOnly")}</p>
         <div className="flex flex-col gap-1.5">
           <h2 className="text-panel font-semibold tracking-[-0.018em] text-balance wrap-anywhere">
@@ -86,7 +87,7 @@ export function ViewTask({
             {blocker}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div data-task-fields className="flex flex-wrap items-center gap-1.5">
           <Chip icon={<StateRing state={ringState(task)} size={14} />}>
             {t(statusKey[task.status])}
           </Chip>
@@ -160,7 +161,7 @@ export function ViewTask({
           </section>
         )}
         <History num={task.num} readOnly />
-      </div>
+      </TaskSections>
     </>
   );
 }

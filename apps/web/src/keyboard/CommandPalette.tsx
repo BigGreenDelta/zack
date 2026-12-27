@@ -36,6 +36,7 @@ import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
 import { finishTask } from "../tasks/panel/finish";
 import { useParsedDate } from "../tasks/pickers";
 import { useTask } from "../tasks/queries";
+import { taskPageNumber } from "../tasks/task-link";
 import { useTimer } from "../time/Timer";
 import { Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
@@ -190,7 +191,8 @@ export function Palette({ close }: { close: () => void }) {
   const signOut = useSignOut();
   const openTask = useOpenTask();
   const actions = useTaskActions();
-  const { t: panelNum } = useSearch({ strict: false });
+  const { t: openTaskNum } = useSearch({ strict: false });
+  const panelNum = openTaskNum ?? taskPageNumber(pathname);
   const panelTask = useTask(panelNum).data;
   const recents = useRecents(me.handle);
 

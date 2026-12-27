@@ -7,6 +7,7 @@ import { useInboxCount } from "../shell/data";
 import type { NavItem } from "../shell/nav";
 import { useNewTask } from "../shell/new-task";
 import { useDayShown, useNavTarget } from "../shell/start";
+import { taskPageNumber } from "../tasks/task-link";
 import { Orb } from "../ui/Button";
 import { CountBadge, countOnTab } from "../ui/CountBadge";
 import { cx } from "../ui/cx";
@@ -44,7 +45,8 @@ function Dock({ onMore, more }: { onMore: () => void; more: boolean }) {
   const day = useDayShown();
   const pathname = useLocation({ select: (location) => location.pathname });
   // `/` can open with everybody's tasks instead of my day.
-  const path = pathname === "/" && !day ? "/alle" : pathname;
+  const path =
+    (pathname === "/" && !day) || taskPageNumber(pathname) ? "/alle" : pathname;
   const found = tabs.findIndex((tab) => tab.to === path);
   const active = more || found < 0 ? 3 : found;
   return (

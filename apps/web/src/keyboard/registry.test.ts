@@ -23,3 +23,28 @@ it("keeps plain panel keys quiet only while a comment draft is open", () => {
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["[role='dialog']", ".task-page"])(
+  "protects a blurred comment in %s from task shortcuts",
+  (surface) => {
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) =>
+        selector.includes(surface) &&
+        selector.endsWith(" [data-comment-draft]"),
+    });
+    try {
+      for (const key of ["s", "x", "F"]) {
+        expect(
+          commentBlocksShortcut("panel", {
+            key,
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+          }),
+        ).toBe(true);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
