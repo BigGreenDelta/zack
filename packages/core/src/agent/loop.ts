@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { type Language, t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { hidesFrom, readFor } from "../acl/recipients.ts";
+import { actorHandle } from "../agent-handles.ts";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
 import {
@@ -290,7 +291,7 @@ export async function ensureDelegate(
         .from(s.actor)
         .where(
           and(
-            eq(s.actor.handle, handleFor(requester)),
+            actorHandle(handleFor(requester)),
             eq(s.actor.kind, "agent"),
             eq(s.actor.ownerId, requester.id),
           ),

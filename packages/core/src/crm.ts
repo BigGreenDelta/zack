@@ -13,6 +13,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { requireAccess } from "./access.ts";
 import { actAs, asServer } from "./acl/identity.ts";
+import { actorHandle } from "./agent-handles.ts";
 import { isAreaOn } from "./areas.ts";
 import { type Db, deferredTransaction } from "./db/index.ts";
 import {
@@ -149,9 +150,7 @@ async function resolvePerson(db: Db, key: string) {
     .from(actor)
     .where(
       and(
-        recordId.safeParse(key).success
-          ? eq(actor.id, key)
-          : eq(actor.handle, key),
+        recordId.safeParse(key).success ? eq(actor.id, key) : actorHandle(key),
         isNull(actor.disabledAt),
         isNull(actor.removedAt),
       ),

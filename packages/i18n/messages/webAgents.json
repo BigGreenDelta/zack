@@ -75,9 +75,13 @@
     "en": "no owner",
     "de": "ohne Besitzer"
   },
-  "webAgents.nameOf": {
-    "en": "Name of {handle}",
-    "de": "Name von {handle}"
+  "webAgents.rename": {
+    "en": "Rename",
+    "de": "Umbenennen"
+  },
+  "webAgents.renameTitle": {
+    "en": "Rename @{handle}",
+    "de": "@{handle} umbenennen"
   },
   "webAgents.name": {
     "en": "Name",

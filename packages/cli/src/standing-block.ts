@@ -21,7 +21,7 @@ function inline(value: string, budget: number) {
 export function standingBlock({ url, handle, person }: StandingIdentity) {
   const identity = person ? `, an agent of ${inline(person, 100)}` : "";
   return `${begin} v${standingVersion} -->
-${instructions(inline(url, 240), `@${inline(handle, 64)}${identity}`)}
+${instructions(inline(url, 240), `@${inline(handle, 80)}${identity}`)}
 ${end}
 `;
 }

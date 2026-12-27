@@ -1056,3 +1056,32 @@ it("closes both streams at the next heartbeat when a sign-in ends", async () => 
   await Promise.all([stream.ended(), desk.ended()]);
   await reload("desk");
 });
+
+it("keeps an open stream and its unconfirmed messages through a rename", async () => {
+  await connect("mia", miasChat);
+  const desk = await agentStream("desk");
+  const send = (ref: string, agent: string) =>
+    bot("send", { chat: chat(miasChat), ref, text: ref, agent });
+  await send("before", "desk");
+  await desk.until(() => desk.texts().length === 1);
+  await op("mia", "actor.update", {
+    handle: "desk",
+    newHandle: "robin",
+    name: "Robin",
+  });
+  await desk.until(() =>
+    desk.of("ready").some((row) => row.agent.handle === "robin"),
+  );
+  expect((await send("after", "@desk")).data.agent.handle).toBe("robin");
+  await desk.until(() => desk.texts().length === 2);
+  expect(desk.texts()).toEqual(["before", "after"]);
+  expect((await op("mia", "line.update", { agent: "desk" })).agent).toBe(
+    "robin",
+  );
+  await desk.close();
+  const again = await agentStream("desk");
+  expect(again.of("ready")[0].agent.handle).toBe("robin");
+  await again.until(() => again.texts().length === 2);
+  expect(again.texts()).toEqual(["before", "after"]);
+  await again.close();
+});
