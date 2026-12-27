@@ -323,12 +323,14 @@ export function CommentComposer({
 }) {
   const t = useT();
   const client = useQueryClient();
+  const { data } = useQuery(commentsQuery(num));
   return (
     <div className="relative shrink-0 px-6 pt-2 pb-[max(14px,var(--safe-bottom))] max-sm:px-5">
       <CommentBox
         fields={fields}
         key={num}
         replyTo={`task-comment:${num}`}
+        comments={data}
         id={composerId}
         placeholder={placeholder ?? t("webTasks.writeComment")}
         send={(text) =>

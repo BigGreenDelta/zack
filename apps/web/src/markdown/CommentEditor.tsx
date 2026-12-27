@@ -11,7 +11,15 @@ import {
   useState,
 } from "react";
 import type { LocalCopy } from "../drafts/localWords";
-import { replyWords, unsent } from "../drafts/pendingComments";
+import {
+  confirmed,
+  isStamp,
+  newestOwn,
+  replyWords,
+  type Send,
+  type Stamp,
+  unsent,
+} from "../drafts/pendingComments";
 import { LocalWords, Restored } from "../drafts/UnsavedText";
 import { useLanguage, useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
@@ -45,6 +53,7 @@ import "./text.css";
 
 export default function CommentEditor({
   replyTo,
+  comments,
   fields,
   id,
   placeholder,
@@ -61,9 +70,8 @@ export default function CommentEditor({
   const store = useContext(LocalWords);
   const copy = useRef<LocalCopy | undefined>(undefined);
   const { handle } = useMe();
-  const sending = useRef(
-    new Set<{ body: string; at: number; request: Promise<unknown> }>(),
-  );
+  const receipt = useRef<Stamp | undefined>(undefined);
+  const sending = useRef(new Set<Send & { request: Promise<unknown> }>());
   const [restored, setRestored] = useState(false);
   useScope("modal", saving);
   const [initial] = useState(() =>
@@ -253,14 +261,27 @@ export default function CommentEditor({
     focusIfIdle(editor.view);
     const item = {
       body,
-      at: Date.now(),
+      after: newestOwn(
+        comments,
+        handle,
+        receipt.current,
+        replyTo?.startsWith("task-comment:") ? 100 : undefined,
+      ),
       request: Promise.resolve().then(() => send(body)),
     };
     sending.current.add(item);
     editor.commands.clearContent();
     try {
-      await item.request;
+      const sent = await item.request;
       sending.current.delete(item);
+      if (isStamp(sent)) {
+        if (
+          !receipt.current ||
+          Date.parse(sent.createdAt) > Date.parse(receipt.current.createdAt)
+        )
+          receipt.current = sent;
+        confirmed(sending.current, body, sent.id);
+      }
       copy.current?.flush();
     } catch (failure) {
       copy.current?.failed(failure, body);

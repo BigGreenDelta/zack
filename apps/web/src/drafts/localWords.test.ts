@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { browserWords, clearWords } from "./localWords";
-import { replyWords, unsent } from "./pendingComments";
+import { confirmed, newestOwn, replyWords, unsent } from "./pendingComments";
 
 class Memory {
   getItem(key: string) {
@@ -294,7 +294,7 @@ it.each([true, false])(
   async (sent) => {
     const store = open();
     const request = Promise.withResolvers<void>();
-    let pending = replyWords([{ at: Date.now(), body: "ok" }], "");
+    let pending = replyWords([{ after: null, body: "ok" }], "");
     const first = store("task-comment:2", () => pending);
     first.close(request.promise);
     const verify = vi.fn(async (text: string) => text);
@@ -317,7 +317,7 @@ it.each([true, false])(
 
 it("checks sends after tab close without dropping later typing", async () => {
   const at = Date.now();
-  const sent = { body: "ok", at };
+  const sent = { body: "ok", after: newestOwn([], "one") };
   const first = open()("idea-comment:2", () => replyWords([sent], "next"));
   vi.advanceTimersByTime(500);
   first.close();
@@ -333,6 +333,7 @@ it("checks sends after tab close without dropping later typing", async () => {
         {
           body: "ok",
           author: "one",
+          id: "first",
           createdAt: new Date(at + 20).toISOString(),
         },
       ]),
@@ -342,17 +343,77 @@ it("checks sends after tab close without dropping later typing", async () => {
   expect(entries()).toMatchObject([{ mine: reply, sending: [] }]);
 });
 
-it("counts only one newer comment by the sender for each attempted reply", () => {
-  const send = { body: "ok", at: 100 };
-  const sent = (at: number, author = "one") => ({
+function comment(at: number, author = "one") {
+  return {
+    id: String(at),
     body: "ok",
     author,
     createdAt: new Date(at).toISOString(),
-  });
-  const comments = [sent(90), sent(100), sent(120, "two"), sent(130)];
+  };
+}
+
+it.each([-120000, -2000, 2000, 120000])(
+  "checks an equal reply using server time with device skew %i ms",
+  (skew) => {
+    const server = Date.UTC(2026, 0, 1);
+    vi.setSystemTime(server + skew);
+    const earlier = comment(server - 50);
+    const history = [
+      comment(server - 10, "two"),
+      earlier,
+      comment(server - 80),
+    ];
+    const after = newestOwn(history, "one");
+    const tab = open()("task-comment:2", () =>
+      replyWords([{ body: "ok", after }], ""),
+    );
+    tab.close();
+    const [{ mine, sending }] = entries();
+    expect(sending).toEqual([
+      { length: 2, after: { id: earlier.id, createdAt: earlier.createdAt } },
+    ]);
+    expect(unsent(mine, sending, "one", history)).toBe("ok");
+    expect(
+      unsent(mine, sending, "one", [comment(server + 10), ...history]),
+    ).toBe("");
+  },
+);
+
+it("counts only one newer comment by the sender for each attempted reply", () => {
+  const history = [comment(90), comment(100)];
+  const send = { body: "ok", after: newestOwn(history, "one") };
+  const comments = [...history, comment(120, "two"), comment(130)];
   const two = replyWords([send, send], "ok");
   if (!two) throw new Error("Missing replies");
   expect(unsent(two.mine, two.sending, "one", comments)).toBe("ok\n\nok");
+  expect(
+    unsent(two.mine, two.sending, "one", [...comments, comment(140)]),
+  ).toBe("ok");
   expect(unsent("ok", [], "one", comments)).toBe("ok");
-  expect(unsent("ok", [{ length: 2, at: 100 }], "one", comments)).toBe("");
+});
+
+it("does not count the receipt for another equal send twice", () => {
+  const first = comment(100);
+  const after = newestOwn([comment(90)], "one", first);
+  expect(unsent("ok", [{ length: 2, after }], "one", [first])).toBe("ok");
+  const pending = [{ body: "ok", after: null }];
+  confirmed(pending, "ok", first.id);
+  const words = replyWords(pending, "");
+  if (!words) throw new Error("Missing reply");
+  expect(unsent(words.mine, words.sending, "one", [first])).toBe("ok");
+  expect(unsent(words.mine, words.sending, "one", [first, comment(110)])).toBe(
+    "",
+  );
+});
+
+it("keeps words when history was unavailable or an older entry lacks a server marker", () => {
+  const comments = [comment(100)];
+  for (const after of [
+    newestOwn(undefined, "one"),
+    newestOwn([comment(90, "two")], "one", undefined, 1),
+  ]) {
+    expect(unsent("ok", [{ length: 2, after }], "one", comments)).toBe("ok");
+  }
+  expect(unsent("ok", [{ length: 2 }], "one", comments)).toBe("ok");
+  expect(unsent("ok", [{ length: 2, after: null }], "one", [])).toBe("ok");
 });

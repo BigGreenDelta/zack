@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import type { CommentKey } from "../drafts/localWords";
+import type { Comment } from "../drafts/pendingComments";
 import type { TextFields } from "../tasks/panel/Editors";
 
 const Editor = lazy(() => import("./CommentEditor"));
@@ -17,6 +18,7 @@ export function focusIfIdle(target: { focus(): void } | null) {
 
 export type CommentProps = {
   replyTo?: CommentKey;
+  comments?: Comment[];
   fields?: TextFields;
   id?: string;
   placeholder: string;
