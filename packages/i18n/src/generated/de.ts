@@ -861,6 +861,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.groupCut": "Ich habe die Antwort gekürzt, damit sie in diesen Chat passt.",
   "listener.moreTools": "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach.",
   "listener.newConversation": "Neues Gespräch. Das alte kenne ich nicht mehr.",
+  "listener.newInOwnFolder": "Neues Gespräch. Den Projektordner kann ich von hier aus nicht benutzen, darum geht es in meinem eigenen Ordner weiter.",
   "listener.noWords": "Ich bin fertig, aber ohne eine Antwort in Worten.",
   "listener.notStarted": "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line.",
   "listener.nothingRuns": "Es läuft gerade nichts.",

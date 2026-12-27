@@ -1,6 +1,6 @@
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import {
   type ListenerAsk,
   type ListenerReply,
@@ -8,13 +8,15 @@ import {
 } from "@zack/core/line-ask";
 import type { LinePick } from "@zack/core/line-model";
 import { t } from "@zack/i18n";
-import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
+import { AgentFailed } from "./line-agents.ts";
 import {
   checkTranscript,
   claudeIds,
+  claudePath,
   sessionId,
   transcript,
 } from "./line-history.ts";
+import { lineProjects } from "./line-projects.ts";
 import {
   cancelQuestions,
   type LineStore,
@@ -38,6 +40,7 @@ type Options = {
 
 const gone = { ok: false, reason: "gone" } as const;
 const busy = { ok: false, reason: "busy" } as const;
+const lostFolder = { ok: false, reason: "folder" } as const;
 const success = (data: Record<string, unknown>): ListenerReply => ({
   ok: true,
   data,
@@ -79,23 +82,8 @@ export function lineSessions(options: Options) {
   // only where to recheck a displayed id, never its title or transcript.
   const offered = new Map<string, Place | undefined>();
 
-  async function place(path: string): Promise<Place | undefined> {
-    if (
-      !projects ||
-      dirname(path) !== projects ||
-      path === base ||
-      basename(path).startsWith(".")
-    )
-      return;
-    try {
-      const info = await lstat(path, { bigint: true });
-      if (!info.isDirectory() || (await realpath(path)) !== path) return;
-      await checkAgentFolder(path, home);
-      return { path, stamp: `${info.ino}:${info.birthtimeNs}` };
-    } catch {
-      return;
-    }
-  }
+  const tree = lineProjects(store, base, home, projects);
+  const { valid } = tree;
 
   async function folders() {
     const list: Place[] = [];
@@ -111,14 +99,11 @@ export function lineSessions(options: Options) {
         !replyData.folder.safeParse({ name: entry.name }).success
       )
         continue;
-      const found = await place(join(projects, entry.name));
+      const found = await tree.place(join(projects, entry.name), true);
       if (found) list.push(found);
     }
     return list.sort((a, b) => a.path.localeCompare(b.path));
   }
-
-  const valid = async (selected?: Place) =>
-    !selected || (await place(selected.path))?.stamp === selected.stamp;
 
   function remember(
     session: Session,
@@ -139,6 +124,23 @@ export function lineSessions(options: Options) {
     };
   }
 
+  // The transcript stays where the conversation began.
+  function move(id: string, place?: Place) {
+    const record = owns(id);
+    if (!record) return;
+    const path = place?.path ?? base;
+    if (record.folder !== path) record.origin ??= record.folder;
+    record.folder = path;
+  }
+
+  // Where a conversation belongs, also if that folder is gone (null).
+  async function locate(id: string, session: Session) {
+    const saved = offered.has(id) ? offered.get(id) : session.place;
+    const path = owns(id)?.folder ?? saved?.path ?? base;
+    if (path === base) return { path };
+    return { path, place: (await tree.find(path)) ?? null };
+  }
+
   function migrate() {
     for (const [, session] of active()) {
       if (session.started && !owns(session.id)) remember(session, session.id);
@@ -153,7 +155,7 @@ export function lineSessions(options: Options) {
       ((!record || record.terminal) && !terminal)
     )
       return;
-    const item = await transcript(path, id, {
+    const item = await transcript(record?.origin ?? path, id, {
       codexCreated: codex ? record?.created : undefined,
       count,
       rename: codex ? undefined : rename,
@@ -163,16 +165,20 @@ export function lineSessions(options: Options) {
     return { ...item, id, ...(codex && { at: record.at }) };
   }
 
-  async function list(path: string, ownOnly = false) {
-    const ids = new Set<string>();
-    for (const [key, record] of Object.entries(data.library)) {
-      if (
-        key.startsWith(prefix) &&
-        record.folder === path &&
-        (!ownOnly || !record.terminal)
-      )
-        ids.add(key.slice(prefix.length));
-    }
+  async function list(path: string, ownOnly = false, all = false) {
+    const ids = new Set(
+      Object.entries(data.library)
+        .filter(
+          ([key, record]) =>
+            key.startsWith(prefix) &&
+            (all || record.folder === path) &&
+            (!ownOnly || !record.terminal),
+        )
+        .sort(([, a], [, b]) => b.at.localeCompare(a.at))
+        // Other folders have no page of their own to bound them.
+        .slice(0, all ? 256 : undefined)
+        .map(([key]) => key.slice(prefix.length)),
+    );
     if (terminal && !ownOnly)
       for (const id of await claudeIds(path)) ids.add(id);
     const items: { id: string; title: string; at: string }[] = [];
@@ -182,7 +188,10 @@ export function lineSessions(options: Options) {
         { length: Math.min(ids.size, availableParallelism()) },
         async () => {
           for (const id of remaining) {
-            const item = await lookup(path, id);
+            const item = await lookup(
+              all ? (owns(id)?.folder ?? path) : path,
+              id,
+            );
             if (item) items.push({ id, title: item.title, at: item.at });
           }
         },
@@ -212,7 +221,12 @@ export function lineSessions(options: Options) {
     else data.session = session;
   }
 
-  async function change(thread: string, selected?: Place, id?: string) {
+  async function change(
+    thread: string,
+    selected?: Place,
+    id?: string,
+    from = selected?.path ?? base,
+  ) {
     const other = id ? owner(id) : undefined;
     if (
       (id && ownerAlive(data.children[id])) ||
@@ -226,15 +240,49 @@ export function lineSessions(options: Options) {
       if (
         id &&
         other === thread &&
-        folderOf(store.session(thread)) === (selected?.path ?? base)
+        folderOf(store.session(thread)) === (selected?.path ?? base) &&
+        // A folder made anew under the same name needs its new stamp.
+        store.session(thread).place?.stamp === selected?.stamp
       )
         return;
+      if (id && other === thread) store.keepTotal(store.session(thread));
       const next = id
         ? { id, started: true, place: selected, total: owns(id)?.total }
         : newSession(selected);
-      if (id && !owns(id)) remember(next, id, undefined, true);
+      if (id && !owns(id)) {
+        remember(next, id, undefined, true);
+        owns(id).folder = from;
+      }
+      if (id) move(id, selected);
       assign(thread, next);
     });
+  }
+
+  async function choose(thread: string, session: Session, selected?: Place) {
+    if (!selected) {
+      const id = session.homeId;
+      const record = id && owns(id);
+      const back =
+        id &&
+        record &&
+        record.folder === base &&
+        (!record.terminal || terminal) &&
+        owner(id) === undefined
+          ? id
+          : undefined;
+      return change(thread, undefined, back);
+    }
+    const choices = await list(selected.path, true);
+    if (!(await valid(selected))) return gone;
+    // Check ownership after the last await. Two topics can pick together.
+    const latest = choices.find(({ id }) => {
+      const other = owner(id);
+      return (
+        (other === undefined || other === thread) &&
+        !ownerAlive(data.children[id])
+      );
+    });
+    return change(thread, selected, latest?.id);
   }
 
   async function ask(request: ListenerAsk): Promise<ListenerReply> {
@@ -243,6 +291,47 @@ export function lineSessions(options: Options) {
     const session = current(thread) ?? newSession();
     const path = folderOf(session);
     const folder = basename(path);
+    if (request.what === "bind" || request.what === "project") {
+      const selected = await tree.resolve(request.ref);
+      if (selected === null) return lostFolder;
+      const previous = current(thread);
+      const before = previous?.started ? previous.id : undefined;
+      if (
+        previous &&
+        previous.place?.path === selected?.path &&
+        previous.place?.stamp === selected?.stamp
+      ) {
+        await store.saved();
+      } else if ((request.what === "bind" && previous) || occupied(thread)) {
+        return busy;
+      } else if (!thread) {
+        const refused = await choose(thread, session, selected);
+        if (refused) return refused;
+      } else {
+        // A topic never adopts a conversation just because it used this folder.
+        await store.change(() => {
+          const next = previous ?? newSession();
+          move(next.id, selected);
+          next.place = selected;
+          delete next.homeId;
+          cancelQuestions(data, thread);
+          data.sessions[prefix + thread] = next;
+        });
+      }
+      const [row] = await tree.describe([selected]);
+      return success({
+        ...row,
+        ...(before && current(thread)?.id === before && { kept: true }),
+      });
+    }
+    if (request.what === "projects") {
+      const result = await tree.browse(
+        session.place,
+        request.page,
+        request.parent,
+      );
+      return result ? success(result) : lostFolder;
+    }
     if (request.what === "folder" || request.what === "folders") {
       if (!projects) return gone;
       const all = await folders();
@@ -259,39 +348,19 @@ export function lineSessions(options: Options) {
         return success(pageOf(items, request.page, 20));
       }
       if (occupied(thread)) return busy;
-      if (session.place && request.name === homeName) {
-        const id = session.homeId;
-        const record = id && owns(id);
-        const back =
-          id &&
-          record &&
-          record.folder === base &&
-          (!record.terminal || terminal) &&
-          owner(id) === undefined
-            ? id
-            : undefined;
-        return (
-          (await change(thread, undefined, back)) ?? success({ name: homeName })
-        );
-      }
       const selected = all.find((item) => basename(item.path) === request.name);
-      if (!selected) return gone;
-      const choices = await list(selected.path, true);
-      if (!(await valid(selected))) return gone;
-      // Check ownership after the last await. Two topics can pick together.
-      const latest = choices.find(({ id }) => {
-        const other = owner(id);
-        return (
-          (other === undefined || other === thread) &&
-          !ownerAlive(data.children[id])
-        );
-      });
+      if (!selected && !(session.place && request.name === homeName))
+        return gone;
       return (
-        (await change(thread, selected, latest?.id)) ??
+        (await choose(thread, session, selected)) ??
         success({ name: request.name })
       );
     }
-    if (!(await valid(session.place))) return gone;
+    // A session of another folder can still be found and opened from here.
+    const anywhere =
+      request.all && ["sessions", "open", "history"].includes(request.what);
+    if (!anywhere && !(await valid(session.place)))
+      return request.all ? lostFolder : gone;
     if (request.what === "status") {
       const running = options.running(thread);
       const waiting =
@@ -313,15 +382,28 @@ export function lineSessions(options: Options) {
       });
     }
     if (request.what === "sessions") {
-      const all = await list(path);
+      const all = await list(path, false, request.all);
       const page = pageOf(all, request.page, 6);
-      const items = page.items.map((item) => {
-        offered.set(item.id, session.place);
+      const places = await Promise.all(
+        page.items.map(async ({ id }) =>
+          request.all ? locate(id, session) : { path, place: session.place },
+        ),
+      );
+      const rows = request.all
+        ? await tree.describe(places.map(({ place }) => place ?? undefined))
+        : [];
+      const items = page.items.map((item, index) => {
+        const { path: dir, place } = places[index];
+        const row = rows[index];
+        if (place !== null) offered.set(item.id, place);
         if (offered.size > 128)
           offered.delete(offered.keys().next().value as string);
         return {
           ...item,
           thread: owner(item.id) || undefined,
+          ...(place === null
+            ? { folder: basename(dir), missing: true }
+            : row && { folder: row.name, ref: row.ref, own: row.own }),
           ...(session.id === item.id && { current: true }),
         };
       });
@@ -335,9 +417,19 @@ export function lineSessions(options: Options) {
       return success({ title: request.title });
     }
     const id = request.session ?? session.id;
-    const selected = offered.has(id) ? offered.get(id) : session.place;
+    const own = request.what === "open" && request.own;
+    const found = anywhere ? await locate(id, session) : undefined;
+    if (found?.place === null && request.what === "open" && !own)
+      return lostFolder;
+    const place = found
+      ? found.place
+      : offered.has(id)
+        ? offered.get(id)
+        : session.place;
+    const selected = own ? undefined : (place ?? undefined);
     // A tap may target a brand new topic. Other operations stay local.
     if (
+      !anywhere &&
       (selected?.path ?? base) !== path &&
       (request.what !== "open" || session.started || session.place)
     )
@@ -353,7 +445,7 @@ export function lineSessions(options: Options) {
     )
       return busy;
     const item = await lookup(
-      dir,
+      found?.path ?? dir,
       id,
       request.what === "history" ? request.count : 0,
       request.what === "rename" ? request.title : undefined,
@@ -370,7 +462,7 @@ export function lineSessions(options: Options) {
       return success({ id, title: request.title });
     }
     return (
-      (await change(thread, selected, id)) ??
+      (await change(thread, selected, id, found?.path)) ??
       success({ id, title: item.title, folder: basename(dir) })
     );
   }
@@ -387,11 +479,14 @@ export function lineSessions(options: Options) {
       throw new AgentFailed("listener.folderGone");
     if (record?.terminal && !terminal)
       throw new AgentFailed("listener.terminalUnavailable");
-    if (session.started && (verify || record?.terminal || session.place)) {
+    if (
+      session.started &&
+      (verify || record?.terminal || record?.origin || session.place)
+    ) {
       const state =
         record &&
         (await checkTranscript(
-          folderOf(session),
+          record.origin ?? folderOf(session),
           session.id,
           codex ? record.created : undefined,
         ));
@@ -409,6 +504,17 @@ export function lineSessions(options: Options) {
       session.started = true;
     }
   }
+  // Claude prefers a same-id file under its new cwd. Name the checked
+  // transcript explicitly after a move, even if another copy exists.
+  async function resumePath(session: Session) {
+    const origin = owns(session.id)?.origin;
+    if (codex || !session.started || !origin || origin === folderOf(session))
+      return;
+    const path = await claudePath(origin, session.id);
+    if (!path) throw new AgentFailed("listener.readFailed");
+    return path;
+  }
+
   async function applyTitle(session: Session) {
     const { id, draft } = session;
     if (!draft || !session.started || !owns(id)) return;
@@ -422,6 +528,7 @@ export function lineSessions(options: Options) {
   return {
     ask,
     check,
+    resumePath,
     valid,
     remember,
     migrate,

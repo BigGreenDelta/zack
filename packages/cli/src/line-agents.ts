@@ -64,7 +64,7 @@ export type RunInput = LinePick & {
   prompt: string;
   markdown?: boolean;
   files?: TurnFiles;
-  session: { id: string; started: boolean };
+  session: { id: string; started: boolean; resumePath?: string };
   /** The session exists now; another id if the program chose its own. */
   onSession: (id: string) => Promise<void>;
   onStep?: (step: Step) => void;
@@ -442,7 +442,7 @@ export function claudeTools(web?: WebServer) {
 export function claudeArgs(
   options: AgentOptions,
   bridge: { command: string; args: string[] },
-  session: { id: string; started: boolean },
+  session: { id: string; started: boolean; resumePath?: string },
   markdown = false,
   protectInstructions = false,
   schedule = false,
@@ -516,7 +516,7 @@ export function claudeArgs(
     ...(model ? ["--model", model] : []),
     ...(options.effort ? ["--effort", options.effort] : []),
     session.started ? "--resume" : "--session-id",
-    session.id,
+    session.started ? (session.resumePath ?? session.id) : session.id,
   ];
 }
 export const claudeEnv = (ownSetup = false) =>
@@ -920,7 +920,8 @@ export function codexArgs(
   return [
     "exec",
     ...(options.ownSetup ? [] : ["--web-search", "live"]),
-    ...(session.started ? ["resume"] : []),
+    // Without --cd, resume restores the old working directory.
+    ...(session.started ? ["--cd", ".", "resume"] : []),
     // Fresh exec accepts a list, resume takes one file per flag. End the
     // list with another option before the session id and the stdin marker.
     ...images.flatMap((path) => {

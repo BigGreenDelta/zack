@@ -1987,6 +1987,44 @@ it("delivers one private session reply to the asking stream only", async () => {
   expect(replacement.of("reply")).toEqual([]);
 });
 
+it("asks for project folders only a listener that offers them", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const desk = await liveDesk();
+  const stream = await liveBot();
+  await liveSessions();
+  const ref = crypto.randomUUID();
+  const common = { kind: "ask", chat: miasChat, linkId, agent: "desk" };
+  const asks = [
+    { what: "projects", page: 0, parent: ref },
+    { what: "bind", thread: "37", ref },
+    { what: "project", thread: "37", ref },
+  ].map((row) => ({ ...common, ask: crypto.randomUUID(), ...row }));
+  for (const request of asks)
+    expect((await bot("event", request)).data).toEqual({ sent: false });
+  await emit({ ...snapshot(2), caps: ["sessions", "folders", "projects"] });
+  for (const change of [{ ref: "/private/path" }, { thread: undefined }])
+    expect(await bot("event", { ...asks[1], ...change })).toMatchObject(
+      refusedWith(422, "input"),
+    );
+  for (const request of asks)
+    expect((await bot("event", request)).data).toEqual({ sent: true });
+  await desk.until(() => desk.of("event").length === 3);
+  const reply = (index: number, more: object) =>
+    emit({ kind: "reply", instance, ask: asks[index].ask, ...more });
+  const project = { name: "Private folder", ref };
+  // A full path is not a name.
+  expect(
+    await reply(1, { ok: true, data: { ...project, name: "/private/path" } }),
+  ).toMatchObject(refusedWith(422, "input"));
+  const kept = { ok: true, data: { ...project, kept: true } };
+  expect((await reply(2, kept)).data).toEqual({ sent: true });
+  const lost = { ok: false, reason: "folder" };
+  expect((await reply(1, lost)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("reply").length === 2);
+  expect(stream.of("reply")).toMatchObject([kept, lost]);
+  expect(JSON.stringify(logged)).not.toContain("Private folder");
+});
+
 it("drops session replies on replacement, disconnect or relink", async () => {
   const { linkId } = (await connect("mia", miasChat)).settings;
   const desk = await liveDesk();

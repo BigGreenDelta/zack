@@ -38,6 +38,7 @@ export async function startDoor() {
     telegram: undefined as string | undefined,
     question: false,
     sessions: false,
+    projects: false,
     used: false,
     requestedEvents: false,
     requestedThreads: false,
@@ -133,6 +134,7 @@ export async function startDoor() {
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
+              ...(door.projects && { projects: 1 }),
               ...(door.question && { question: 1 }),
             }),
         });

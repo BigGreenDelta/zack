@@ -2713,3 +2713,116 @@ it("accepts group work only with a willing Claude listener and server", async ()
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 60000);
+
+it("runs the first private topic message in its bound nested project", async () => {
+  door.sessions = door.projects = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  const folder = join(root, "sample", "nested");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).toContain("projects");
+  const rows = async (parent?: string) =>
+    (await liveAsk("projects", { page: 0, parent })).data?.items as {
+      ref: string;
+    }[];
+  const [, first] = await rows();
+  const [child] = await rows(first.ref);
+  const thread = "19";
+  const bind = () => liveAsk("bind", { thread, ref: child.ref });
+  expect(await bind()).toMatchObject({
+    ok: true,
+    data: { name: "nested", ref: child.ref },
+  });
+  const id = topic(thread);
+  const start = await attempt(id);
+  expect(start).toMatchObject({ cwd: folder, resumed: false });
+  expect(await bind()).toMatchObject({ ok: true });
+  await release(id);
+  await until(() => answered(id));
+  expect(await liveAsk("status", { thread })).toMatchObject({
+    data: { session: start.session },
+  });
+  expect(line.output()).not.toContain(folder);
+}, 60_000);
+
+it("goes on in another folder with the same conversation and says when /new leaves a lost one", async () => {
+  door.sessions = door.projects = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  const folder = join(root, "sample");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const thread = "23";
+  const say = async (text: string) => {
+    const id = topic(thread, text);
+    await until(() => answered(id));
+    return { id, said: answered(id)?.text };
+  };
+  const first = await attempt((await say("One")).id);
+  const { items } = (await liveAsk("projects", { page: 0, thread })).data as {
+    items: { ref: string }[];
+  };
+  const go = (ref: string) => liveAsk("project", { thread, ref });
+  expect(await go(items[1].ref)).toMatchObject({ data: { kept: true } });
+  const second = await attempt((await say("Two")).id);
+  expect(second).toMatchObject({
+    session: first.session,
+    resumed: true,
+    cwd: folder,
+  });
+  // Both turns are in the one file that the conversation began with.
+  const file = join(
+    home,
+    ".claude/projects",
+    first.cwd.replace(/[^a-z0-9]/gi, "-"),
+    `${first.session}.jsonl`,
+  );
+  expect((await readFile(file, "utf8")).split("\n").length).toBeGreaterThan(2);
+  await rename(folder, join(home, "away"));
+  expect((await say("Three")).said).toContain("cannot use the chosen project");
+  expect(await go(items[0].ref)).toMatchObject({ data: { kept: true } });
+  const back = await attempt((await say("Four")).id);
+  expect(back).toMatchObject({ session: first.session, cwd: first.cwd });
+  await rename(join(home, "away"), folder);
+  expect(await go(items[1].ref)).toMatchObject({ ok: true });
+  await rename(folder, join(home, "away"));
+  expect((await say("/new")).said).toContain("goes on in my own folder");
+  const fresh = await attempt((await say("Five")).id);
+  expect(fresh).toMatchObject({ resumed: false, cwd: first.cwd });
+  expect((await say("/new")).said).toContain("no longer know the old one");
+  // It still knows the project's files, so the app gets nothing from it.
+  const open = { session: first.session, all: true };
+  expect(await liveAsk("open", open)).toMatchObject({ reason: "folder" });
+  expect(await liveAsk("open", { ...open, own: true })).toMatchObject({
+    ok: true,
+  });
+  const app = door.say("From the app");
+  await until(() => answered(app));
+  expect(answered(app)?.text).toContain("cannot use this");
+  expect(line.output()).not.toContain(root);
+}, 60_000);
+
+it("offers project folders only to a server that knows them and forgets them on a new link", async () => {
+  door.sessions = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  await mkdir(join(root, "sample"), { recursive: true });
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).toContain("folders");
+  expect(snapshots()[0].caps).not.toContain("projects");
+  expect(await liveAsk("projects", { page: 0 })).toMatchObject({ ok: true });
+  expect(Object.keys((await localState()).projectRefs)).toHaveLength(2);
+  door.linkId = "00000000-0000-4000-8000-000000000222";
+  door.rename("new-handle");
+  await vi.waitFor(async () =>
+    expect((await localState()).projectRefs).toBeUndefined(),
+  );
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60_000);

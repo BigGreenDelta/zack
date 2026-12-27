@@ -350,7 +350,14 @@ it("starts Codex without the member's configuration", () => {
   const bridge = { command: "node", args: ["zack", "mcp"] };
   const session = { id: "abc", started: true };
   const args = codexArgs({ folder, program: "codex" }, bridge, session);
-  expect(args.slice(0, 4)).toEqual(["exec", "--web-search", "live", "resume"]);
+  expect(args.slice(0, 6)).toEqual([
+    "exec",
+    "--web-search",
+    "live",
+    "--cd",
+    ".",
+    "resume",
+  ]);
   expect(args.slice(-2)).toEqual(["abc", "-"]);
   expect(args).toContain("--ignore-user-config");
   expect(args).toContain('default_permissions="line"');
