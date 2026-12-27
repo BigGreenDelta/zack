@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { scrubSecrets } from "@zack/core/credential";
 import { type Language, t } from "@zack/i18n";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { type GroupResult, groupRunner } from "./line-group-runner.ts";
@@ -66,7 +67,8 @@ export function groupParts(
   // Control characters can use six bytes each in JSON. Keep even 12 full
   // parts within the request limit, and never send a database NUL.
   const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
-  const pieces = splitMarkdown(text);
+  // The server checks each part separately. A cut could hide a credential.
+  const pieces = splitMarkdown(scrubSecrets(text));
   if (!pieces.length) return [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
     ? [{ text: t(language, "listener.conversationGone") }]
