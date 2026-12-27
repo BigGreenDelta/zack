@@ -30,11 +30,11 @@ import {
 } from "./line-service.ts";
 import {
   defaultFolder,
-  type LineData,
   LineStore,
   lineHome,
   listenerAlive,
   lockLine,
+  type SavedLine,
 } from "./line-state.ts";
 
 export const lineUsage = `Usage:
@@ -185,7 +185,7 @@ function serviceFlags(
 
 async function status(json: boolean) {
   const home = lineHome();
-  const saved: LineData | null = await readJson(join(home, "state.json"));
+  const saved: SavedLine | null = await readJson(join(home, "state.json"));
   const last = (await readJson(join(home, "status.json"))) ?? {};
   const running = await listenerAlive(home);
   const data = {
@@ -195,8 +195,8 @@ async function status(json: boolean) {
     agent: last.agent ?? null,
     person: last.person ?? null,
     program: last.program ?? null,
-    waiting: saved?.queue?.length ?? 0,
-    unsent: saved?.outbox?.length ?? 0,
+    waiting: (saved?.queue?.length ?? 0) + (saved?.threadQueue?.length ?? 0),
+    unsent: (saved?.outbox?.length ?? 0) + (saved?.threadOutbox?.length ?? 0),
   };
   if (json) return JSON.stringify({ ok: true, data });
   return [

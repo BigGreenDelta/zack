@@ -1097,7 +1097,7 @@ it("keeps an open stream and its unconfirmed messages through a rename", async (
 
 const startedAt = "2026-01-01T09:30:00Z";
 const liveDesk = (id = instance) =>
-  agentStream("desk", `instance=${id}&take=1&files=1&events=1`);
+  agentStream("desk", `instance=${id}&take=1&files=1&events=1&threads=1`);
 const liveBot = () => listen(credential, "stream?events=1");
 const emit = (data: unknown) => post(tokens.desk, "agent/event", data);
 const snapshot = (seq: number, ...ids: string[]) => ({
@@ -1356,6 +1356,22 @@ it("takes the thread from the original DM even with storage off", async () => {
   });
 });
 
+it("keeps an unconfirmed topic out of an older listener on replay", async () => {
+  await connect("mia", miasChat);
+  const desk = await liveDesk();
+  const topic = await ask();
+  await desk.until(() => desk.texts().length === 1);
+  const main = await ask("43", null);
+  for (const flags of ["", "&files=1&events=1"]) {
+    const older = await agentStream("desk", `instance=${instance}${flags}`);
+    await older.until(() => older.of("message").some((m) => m.id === main));
+    expect(older.of("message").map((m) => m.id)).toEqual([main]);
+  }
+  const again = await liveDesk();
+  await again.until(() => again.texts().length === 2);
+  expect(again.of("message").map((m) => m.id)).toEqual([topic, main]);
+});
+
 it.each(["old", "off"])(
   "preserves the exact streams and answer receipt with events %s",
   async (mode) => {
@@ -1371,7 +1387,7 @@ it.each(["old", "off"])(
     const stream = off ? await liveBot() : await listen(credential, "stream");
     const agent = { handle: "desk", name: actors.desk.name };
     const target = chat(miasChat);
-    const id = await ask();
+    const id = await ask("42.2", null);
     await desk.until(() => desk.texts().length === 1);
     expect((await emit(snapshot(1, id))).data).toEqual({ sent: false });
     expect((await bot("event", stop(linkId, id))).data).toEqual({

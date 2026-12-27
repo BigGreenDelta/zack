@@ -947,7 +947,7 @@ it.each(["files/get", "agent/files/get"])(
 );
 
 it("keeps a file turn in its first thread for progress and both answer routes", async () => {
-  const desk = await listen(token, `${instance}&files=1&events=1`);
+  const desk = await listen(token, `${instance}&files=1&events=1&threads=1`);
   const stream = await listen(credential, "stream?files=1&events=1");
   const fields = { chat: to, linkId, ref: "9", thread: "12" };
   const route = await post(credential, "files/prepare", {

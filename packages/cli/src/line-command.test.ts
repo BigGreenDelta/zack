@@ -376,16 +376,19 @@ it("recovers across kills before Stop and after the server took its answer", asy
   expect(await saved()).toMatchObject({
     done: [id],
     queue: [],
-    outbox: [{ ref: `${id}.1`, replyTo: id }],
+    threadOutbox: [{ ref: `${id}.1`, replyTo: id }],
   });
   expect(JSON.stringify(await saved())).not.toContain("private");
 
   const following = door.say("Next", { from: "telegram", linkId });
   launch();
   await until(() => door.answers.length >= 2);
-  await vi.waitFor(async () => expect((await saved()).outbox).toEqual([]), {
-    timeout: 20_000,
-  });
+  await vi.waitFor(
+    async () => expect((await saved()).threadOutbox).toEqual([]),
+    {
+      timeout: 20_000,
+    },
+  );
   expect(calls("files/get")).toHaveLength(2);
   expect(calls("files/text")).toHaveLength(2);
   expect(door.answers.map(({ replyTo, text }) => [replyTo, text])).toEqual([

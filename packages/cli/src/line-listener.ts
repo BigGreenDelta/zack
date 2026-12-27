@@ -205,6 +205,7 @@ async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal | null) {
 export async function runLine(options: LineOptions) {
   const { store, agent, log } = options;
   const { data } = store;
+  await store.useProgram(agent.name);
   const workspace = options.folder
     ? await openLineFiles(options.folder, options.home)
     : undefined;
@@ -456,6 +457,7 @@ export async function runLine(options: LineOptions) {
     const { id, linkId } = parent;
     return splitAnswer(answer).map((text, index) => ({
       ref: `${id}.${index + 1}`,
+      thread: parent.thread,
       replyTo: id,
       linkId,
       ...(scoped
@@ -489,6 +491,7 @@ export async function runLine(options: LineOptions) {
       expire(file);
       outgoing.push({
         ref: `${parent.id}.file`,
+        thread: parent.thread,
         replyTo: parent.id,
         linkId: parent.linkId,
         text: own("line.fileNotice"),
@@ -603,6 +606,7 @@ export async function runLine(options: LineOptions) {
       const text = messages.map((m) => m.text).join("\n");
       const prompt = summary ?? plainPrompt({ ...head, text }, turn?.files);
       const interrupted = head.runs > 0;
+      const session = store.session(head.thread);
       await store
         .change(() => {
           for (const message of messages) message.runs += 1;
@@ -613,7 +617,6 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const session = data.session;
       const result = await agent.run({
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files: turn?.files,
@@ -629,9 +632,10 @@ export async function runLine(options: LineOptions) {
             events.step(current.id, { name: step.name, text: "" });
         },
         onSession: async (id) => {
-          if (!stop.aborted && data.session === session)
-            await store.change((state) => {
-              state.session = { id, started: true };
+          if (!stop.aborted && store.session(head.thread) === session)
+            await store.change(() => {
+              session.id = id;
+              session.started = true;
             });
         },
         signal: stop,
@@ -760,7 +764,7 @@ export async function runLine(options: LineOptions) {
             state.done.push(...old.map((m) => m.id));
           });
       } else if (command === "new") {
-        await store.freshSession();
+        await store.freshSession(head.thread);
         if (data.queue[0] !== head) continue;
         await finish([head], own("listener.newConversation"));
       } else {
@@ -888,6 +892,7 @@ export async function runLine(options: LineOptions) {
         if (part.file && !stale(reason)) {
           notice = {
             ref: `${part.replyTo}.${part.noticeNumber ?? 1}`,
+            thread: part.thread,
             text: own("line.fileNotice"),
             scopedText: own(fileNotice(reason, true)),
             linkId: part.linkId,
@@ -979,7 +984,10 @@ export async function runLine(options: LineOptions) {
       (isLanguage(language) && language !== data.language)
     ) {
       await store.change((state) => {
-        if (changed) state.session = newSession();
+        if (changed) {
+          state.session = newSession();
+          state.sessions = {};
+        }
         if (isLanguage(language)) state.language = language;
         state.scope = scope;
         state.queue = state.queue.filter((m) => !dropped.includes(m));
@@ -1106,6 +1114,7 @@ export async function runLine(options: LineOptions) {
         if (workspace) {
           query.set("files", "1");
           query.set("events", "1");
+          query.set("threads", "1");
         }
         if (options.take && first) query.set("take", "1");
         const response = await call(
