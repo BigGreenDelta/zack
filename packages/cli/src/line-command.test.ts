@@ -562,7 +562,7 @@ it("starts a queued chat before asking for chores on restart", async () => {
   expect(await line.ended).toBe(0);
 });
 
-const launchThreads = () => {
+const launchThreads = (...extra: string[]) => {
   door.events = true;
   door.files = "on";
   const program = fileURLToPath(
@@ -575,6 +575,7 @@ const launchThreads = () => {
     "--no-chores",
     "--program",
     program,
+    ...extra,
   );
 };
 const topic = (thread: string, text = "Hold here") =>
@@ -738,4 +739,354 @@ it("sends text from another child during a held file receipt", async () => {
   expect((await attempt(after)).session).toBe((await attempt(file)).session);
   again.child.kill("SIGTERM");
   expect(await again.ended).toBe(0);
+}, 60_000);
+
+const additions = async (id: string, count: number) =>
+  vi.waitFor(
+    async () => {
+      const rows = (await readFile(join(home, `${id}.added`), "utf8"))
+        .trim()
+        .split("\n");
+      expect(rows).toHaveLength(count);
+      return rows.map((row) => JSON.parse(row) as string);
+    },
+    { timeout: 20_000 },
+  );
+
+const snapshots = () =>
+  door.calls
+    .filter((call) => call.path === "event")
+    .map(
+      (call) =>
+        call.body as {
+          kind: string;
+          runs: { id: string; taken?: string[] }[];
+          caps: string[];
+        },
+    )
+    .filter((event) => event.kind === "state");
+const taken = (id: string) =>
+  snapshots()
+    .at(-1)
+    ?.runs.find((run) => run.id === id)?.taken;
+const localState = async () =>
+  JSON.parse(
+    await readFile(
+      join(home, ".local/state/zack/line/default/state.json"),
+      "utf8",
+    ),
+  );
+
+it("feeds two threads independently and stops at a queued reset", async () => {
+  const a = topic("1");
+  const b = topic("11");
+  const line = launchThreads();
+  const [first] = await Promise.all([attempt(a), attempt(b)]);
+  const one = topic("1", "More");
+  const two = topic("1", "Repeat replay");
+  const reset = topic("1", "/new");
+  const after = topic("1", "After");
+  const long = "part ".repeat(500);
+  const three = topic("11", long);
+  const four = topic("11", "End");
+  const cmd = topic("11", "/other option");
+  const behind = topic("11", "Later");
+  expect(await additions(a, 2)).toEqual(["More", "Repeat replay"]);
+  expect(await additions(b, 1)).toEqual([`${long}\nEnd`]);
+  await until(() => taken(a)?.length === 2 && taken(b)?.length === 2);
+  expect(taken(a)).toEqual([one, two]);
+  expect(taken(b)).toEqual([three, four]);
+  expect(door.answers).toEqual([]);
+  await release(a);
+  await until(() => answered(after));
+  expect(door.answers.map((x) => x.replyTo)).toEqual([a, reset, after]);
+  expect((await attempt(after)).session).not.toBe(first.session);
+  await release(b);
+  await until(() => answered(behind));
+  expect(door.answers.map((x) => x.replyTo)).toEqual([
+    a,
+    reset,
+    after,
+    b,
+    cmd,
+    behind,
+  ]);
+  expect((await localState()).done.sort()).toEqual(
+    [a, b, one, two, reset, after, three, four, cmd, behind].sort(),
+  );
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60_000);
+
+it("drains a replay after the result and leaves an unacknowledged write for its own turn", async () => {
+  const a = topic("1", "Hold here. Drain after result");
+  const b = topic("2");
+  launchThreads();
+  await Promise.all([attempt(a), attempt(b)]);
+  const late = topic("1", "Late");
+  const next = topic("2", "No replay");
+  await Promise.all([additions(a, 1), additions(b, 1)]);
+  await until(() => snapshots().at(-1)?.runs.length === 2);
+  expect(taken(a)).toBeUndefined();
+  expect(taken(b)).toBeUndefined();
+  await Promise.all([release(a), release(b)]);
+  await until(() => answered(a) && answered(next));
+  expect(answered(a)?.text).toBe("Done\n\nAlso done");
+  expect(answered(late)).toBeUndefined();
+  expect(answered(b)?.text).toBe("Done");
+  expect(door.answers).toHaveLength(3);
+  expect((await localState()).done.sort()).toEqual([a, b, late, next].sort());
+}, 60_000);
+
+it("Stop and child failure finish just the replayed additions", async () => {
+  const a = topic("1");
+  const b = topic("2", "Hold here. Crash on release");
+  launchThreads();
+  await Promise.all([attempt(a), attempt(b)]);
+  const first = topic("1", "More");
+  const second = topic("2", "More");
+  await until(() => taken(a)?.includes(first) && taken(b)?.includes(second));
+  const next = topic("1", "No replay");
+  const other = topic("2", "No replay");
+  await Promise.all([additions(a, 2), additions(b, 2)]);
+  door.event(a);
+  await release(b);
+  await until(() => answered(next) && answered(other));
+  expect(answered(a)?.text).toContain("Stopped");
+  expect(answered(b)?.text).not.toBe("Done");
+  expect(door.answers.map((x) => x.replyTo).sort()).toEqual(
+    [a, b, next, other].sort(),
+  );
+  expect((await localState()).done.sort()).toEqual(
+    [a, b, first, second, next, other].sort(),
+  );
+}, 60_000);
+
+it("keeps standard input and separate answers with --no-follow-ups", async () => {
+  const first = topic("1");
+  launchThreads("--no-follow-ups");
+  expect((await attempt(first)).streaming).toBe(false);
+  const second = topic("1", "Later");
+  await until(() => door.taken().includes(second));
+  expect(snapshots()[0].caps).toEqual(["threads"]);
+  await release(first);
+  await until(() => answered(second));
+  expect(door.answers.map((x) => x.replyTo)).toEqual([first, second]);
+  expect((await attempt(second)).resumed).toBe(true);
+}, 60_000);
+
+function sendFile(thread: string, photo: boolean, hold = false) {
+  const id = crypto.randomUUID();
+  const data = photo
+    ? Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      )
+    : Buffer.from("private bytes");
+  door.inputs.set(id, data);
+  return door.say("Attachment", {
+    thread,
+    from: "telegram",
+    linkId: door.linkId ?? undefined,
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    files: [
+      {
+        id,
+        part: "1",
+        kind: photo ? "photo" : "document",
+        name: photo ? "private.png" : "private.pdf",
+        mime: photo ? "image/png" : "application/pdf",
+        size: data.length,
+        caption: hold ? "Hold here" : "private caption",
+        forwarded: false,
+      },
+    ],
+  });
+}
+
+it("queues additions during a photo download and keeps a file addition private on Stop", async () => {
+  door.broken.push({ path: "files/get", how: "holdReceipt" });
+  const photo = sendFile("1", true, true);
+  const other = topic("2");
+  const line = launchThreads();
+  await until(() => door.receipts.length);
+  const text = topic("1", "Also this");
+  await attempt(other);
+  const file = sendFile("2", false);
+  const next = sendFile("2", true);
+  await until(() => taken(other)?.includes(next));
+  expect(taken(other)).toEqual([file, next]);
+  const { turn, cwd } = await attempt(other);
+  const [pdf, image] = await additions(other, 2);
+  expect(pdf).toContain(`${turn}/in/01.pdf`);
+  expect(image).toContain(`${turn}/in/02.png`);
+  expect(image).not.toContain("private.pdf");
+  expect(await readFile(join(cwd, turn, "in", "01.pdf"), "utf8")).toBe(
+    "private bytes",
+  );
+  door.receipts[0]();
+  await until(() => taken(photo)?.includes(text));
+  expect(await additions(photo, 1)).toEqual(["Also this"]);
+  await release(photo);
+  await until(() => answered(photo));
+  door.event(other);
+  await until(() => door.answers.some((x) => x.ref === `${other}.2`));
+  expect(answered(other)?.text).toContain("private bytes");
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+  const events = door.calls.filter((c) => c.path === "event");
+  expect(JSON.stringify(events) + line.output()).not.toContain("private");
+  expect((await localState()).done.sort()).toEqual(
+    [photo, other, text, file, next].sort(),
+  );
+}, 60_000);
+
+it("cancels a late download at EOF and retries the file as its own turn", async () => {
+  door.broken.push({ path: "files/get", how: "hang" });
+  const first = topic("1");
+  launchThreads();
+  await attempt(first);
+  const next = sendFile("1", true);
+  await until(() => door.calls.some((c) => c.path === "files/get"));
+  await release(first);
+  await until(() => door.aborted && answered(next));
+  expect(door.answers.map((a) => a.replyTo)).toEqual([first, next]);
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(2);
+}, 60_000);
+
+it("recovers offered groups across kills before replay, after replay and during answer saves", async () => {
+  const expected: string[] = [];
+  const answeredIds: string[] = [];
+  let line = launchThreads();
+  for (const phase of ["offered", "echoed", "saving", "saving"]) {
+    const first = topic("1");
+    const original = await attempt(first);
+    const text = phase === "offered" ? "No replay" : "More";
+    const next = topic("1", text);
+    expected.push(first, next);
+    answeredIds.push(first);
+    await additions(first, 1);
+    if (phase !== "offered") await until(() => taken(first)?.includes(next));
+    if (phase === "saving") await release(first);
+    await new Promise((resolve) => setTimeout(resolve, Math.random() * 45));
+    line.child.kill("SIGKILL");
+    await line.ended;
+    line = launchThreads();
+    await until(() => line.output().includes("listening"));
+    if (phase !== "saving") {
+      const retried = await attempt(first, 1);
+      expect(retried).toMatchObject({
+        session: original.session,
+        interrupted: true,
+      });
+      expect(retried.prompt).toContain(text);
+      await until(() => taken(first)?.includes(next));
+      await release(first);
+    }
+    await until(() => answered(first));
+    await vi.waitFor(
+      async () => {
+        const state = await localState();
+        expect(state.done.sort()).toEqual([...expected].sort());
+        expect(state.threadQueue).toEqual([]);
+        expect(state.threadOutbox).toEqual([]);
+      },
+      { timeout: 20_000 },
+    );
+    expect(door.answers.map((x) => x.replyTo)).toEqual(answeredIds);
+  }
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 90_000);
+
+it("starts the next Codex turn with the same session while a receipt waits", async () => {
+  door.events = true;
+  door.files = "on";
+  door.broken.push({ path: "answer", how: "holdReceipt" });
+  const first = topic("1");
+  zack(
+    "line",
+    "--agent=codex",
+    "--allow-broader-permissions",
+    "--program",
+    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+  );
+  const { session } = await attempt(first);
+  const second = topic("1", "Next");
+  await until(() => door.taken().includes(second));
+  await release(first);
+  expect(await attempt(second)).toMatchObject({
+    session,
+    resumed: true,
+    streaming: false,
+  });
+  expect(snapshots()[0].caps).toEqual(["threads"]);
+  await until(() => door.receipts.length);
+  door.receipts[0]();
+  await until(() => answered(second));
+  expect(door.answers.map((x) => x.replyTo)).toEqual([first, second]);
+}, 60_000);
+
+it("keeps unacknowledged messages queued at the time limit", async () => {
+  const { runLine } = await import("./line-listener.ts");
+  const { claudeAgent } = await import("./line-agents.ts");
+  const folder = join(home, "folder");
+  await mkdir(folder);
+  door.events = true;
+  door.files = "on";
+  const first = topic("1");
+  const stop = new AbortController();
+  const store = await LineStore.open(join(home, "state"));
+  vi.stubEnv("HOME", home);
+  const agent = await claudeAgent({
+    folder,
+    program: fileURLToPath(
+      new URL("../test/thread-standin.mjs", import.meta.url),
+    ),
+  });
+  const running = runLine({
+    home: join(home, "state"),
+    folder,
+    store,
+    agent,
+    minutes: 0.05,
+    signal: stop.signal,
+    credentials: async () => ({ url: door.url, token: door.token }),
+    recheck: async () => false,
+    log: () => {},
+  });
+  try {
+    await attempt(first);
+    const accepted = topic("1", "More");
+    const waiting = topic("1", "No replay");
+    await additions(first, 2);
+    await until(() => answered(waiting));
+    expect(answered(first)).toMatchObject({ resume: true });
+    expect(door.answers.map((x) => x.replyTo)).toEqual([first, waiting]);
+    expect(store.data.done).toEqual([first, accepted, waiting]);
+  } finally {
+    stop.abort();
+    await running;
+    vi.unstubAllEnvs();
+  }
+}, 60_000);
+
+it("keeps messages already waiting for a slot in their original turns", async () => {
+  const first = topic("1");
+  const second = topic("2");
+  launchThreads();
+  await Promise.all([attempt(first), attempt(second)]);
+  const waiting = topic("3");
+  const another = topic("3", "Waiting too");
+  await until(() => door.taken().includes(another));
+  await release(first);
+  await attempt(waiting);
+  await release(waiting);
+  await until(() => answered(another) || answered(waiting));
+  expect((await attempt(another)).resumed).toBe(true);
+  await until(() => answered(another));
+  expect(
+    door.answers.filter((x) => x.ref.endsWith(".1")).map((x) => x.replyTo),
+  ).toEqual([first, waiting, another]);
+  await release(second);
+  await until(() => answered(second));
 }, 60_000);

@@ -601,6 +601,10 @@ export async function runLine(options: LineOptions) {
     const parent = first[first.length - 1];
     const groups = [first, ...retry];
     const messages = groups.flat();
+    // Existing work already waits for its own turn. Only later arrivals can join.
+    const accepting =
+      followUps && head.from === "telegram" && !summary && !command(head);
+    const backlogged = accepting && inThread(head).length > messages.length;
     const abort = new AbortController();
     const current: Run = {
       id: parent.id,
@@ -650,6 +654,7 @@ export async function runLine(options: LineOptions) {
     }
 
     const feed: FollowUps = async (write, closed) => {
+      if (backlogged) return;
       const reading = AbortSignal.any([stop, closed]);
       let count = messages.length - first.length;
       while (!reading.aborted && count < maxTaken) {
@@ -766,11 +771,7 @@ export async function runLine(options: LineOptions) {
       const result = await agent.run({
         markdown: formatted,
         followUps:
-          followUps &&
-          formatted &&
-          head.from === "telegram" &&
-          !summary &&
-          !command(head)
+          accepting && formatted
             ? (write, closed) => feed(write, closed).catch(fail)
             : undefined,
         onReplay: retry.length ? () => taken(retry.flat()) : undefined,

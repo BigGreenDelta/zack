@@ -18,28 +18,67 @@ if (args.includes("--help")) {
 }
 const flag = (name) => args[args.indexOf(name) + 1];
 const say = (row) => console.log(JSON.stringify(row));
-const resumed = args.includes("--resume");
-const session = flag(resumed ? "--resume" : "--session-id");
-const prompt = await readPrompt(args);
+const codex = args[0] === "exec";
+const resumed = args.includes(codex ? "resume" : "--resume");
+const session = codex
+  ? resumed
+    ? args.at(-2)
+    : crypto.randomUUID()
+  : flag(resumed ? "--resume" : "--session-id");
+
 const message = join(process.env.HOME, process.env.ZACK_LINE_MESSAGE);
+const init = {
+  type: "system",
+  subtype: "init",
+  tools: flag("--tools").split(","),
+  permissionMode: "dontAsk",
+};
+const pending = [];
+const prompt = await readPrompt(args, (row) => {
+  const text = row.message.content;
+  appendFileSync(`${message}.added`, `${JSON.stringify(text)}\n`);
+  say({ type: "command_lifecycle", state: "queued", command_uuid: row.uuid });
+  if (text === "No replay") {
+    say({ ...row, isReplay: false });
+    say({ ...row, isReplay: true, uuid: crypto.randomUUID() });
+    return;
+  }
+  if (prompt.includes("Drain after result")) {
+    pending.push(row);
+    return;
+  }
+  say({ ...row, isReplay: true });
+  if (text === "Repeat replay") say({ ...row, isReplay: true });
+  if (text.includes("private caption"))
+    say({
+      type: "assistant",
+      message: {
+        content: [
+          { type: "text", text: "private bytes" },
+          {
+            type: "tool_use",
+            name: "Read",
+            input: { file_path: "private.pdf" },
+          },
+        ],
+      },
+    });
+});
 const turn = prompt.match(/(turn-[0-9a-f-]+)\/send\.json/)?.[1];
 const parent = process.ppid;
 appendFileSync(
   message,
   `${JSON.stringify({
     session,
+    streaming: args.includes("--input-format"),
+    prompt,
     resumed,
     turn,
     cwd: process.cwd(),
     interrupted: prompt.includes("was cut off"),
   })}\n`,
 );
-say({
-  type: "system",
-  subtype: "init",
-  tools: flag("--tools").split(","),
-  permissionMode: "dontAsk",
-});
+say(codex ? { type: "thread.started", thread_id: session } : init);
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
     if (parent !== process.ppid) process.exit(0);
@@ -51,4 +90,20 @@ if (prompt.includes("Return private file")) {
   writeFileSync(path, readFileSync(join(turn, "in", "01.pdf")));
   writeFileSync(join(turn, "send.json"), JSON.stringify({ path }));
 }
+if (prompt.includes("Crash on release")) process.exit(1);
+if (codex) {
+  say({
+    type: "item.completed",
+    item: { type: "agent_message", text: "Done" },
+  });
+  say({ type: "turn.completed" });
+  process.exit(0);
+}
 say({ type: "result", is_error: false, result: "Done" });
+if (pending.length) {
+  if (!process.stdin.readableEnded)
+    await new Promise((resolve) => process.stdin.once("end", resolve));
+  say(init);
+  for (const row of pending) say({ ...row, isReplay: true });
+  say({ type: "result", is_error: false, result: "Also done" });
+}
