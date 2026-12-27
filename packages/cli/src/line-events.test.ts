@@ -72,3 +72,45 @@ it("keeps only the latest state behind a request or a retry", async () => {
   events.close();
   expect(post.mock.calls[0][1].aborted).toBe(true);
 });
+
+it("holds eight recent steps until announced and uses one separate slot", async () => {
+  const { events, runs, post } = setup();
+  const steps = Array.from({ length: 10 }, (_, i) => ({
+    name: "Read",
+    text: String(i),
+  }));
+  const held = Promise.withResolvers<void>();
+  runs.push(run);
+  events.changed();
+  for (const step of steps) events.step(run.id, step);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(post).not.toHaveBeenCalled();
+  post.mockResolvedValueOnce().mockReturnValueOnce(held.promise);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(post.mock.calls[1][0]).toEqual({
+    kind: "steps",
+    instance: "here",
+    run: run.id,
+    steps: steps.slice(-8),
+  });
+  events.step(run.id, steps[0]);
+  events.now();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(post.mock.calls[2][0]).toMatchObject({ kind: "state", seq: 2 });
+  expect(post).toHaveBeenCalledTimes(3);
+  held.reject(new Error());
+  await vi.advanceTimersByTimeAsync(1);
+  expect(post.mock.calls[3][0]).toMatchObject({ steps: [steps[0]] });
+  events.step(run.id, steps[1]);
+  await vi.advanceTimersByTimeAsync(998);
+  expect(post).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(post.mock.calls[4][0]).toMatchObject({ steps: [steps[1]] });
+  events.step(run.id, steps[2]);
+  runs.pop();
+  events.changed();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(post).toHaveBeenCalledTimes(6);
+  expect(post.mock.calls[5][0]).toMatchObject({ kind: "state", runs: [] });
+  events.close();
+});

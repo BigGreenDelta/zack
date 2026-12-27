@@ -568,6 +568,13 @@ export async function runLine(options: LineOptions) {
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
         files: turn?.files,
         session: { ...session },
+        onStep: (step) => {
+          if (stop.aborted || !events) return;
+          // A summary can quote the name or caption of an attachment.
+          if (!hasFiles(head)) events.step(current.id, step);
+          else if (!step.said)
+            events.step(current.id, { name: step.name, text: "" });
+        },
         onSession: async (id) => {
           if (!stop.aborted && data.session === session)
             await store.change((state) => {
