@@ -148,16 +148,26 @@ it("rechecks access on allow and adds only the requested view rule", async () =>
   await expect(request("art")).rejects.toMatchObject({ code: "conflict" });
   await group("none");
   expect((await show(member)).requests).toEqual([]);
-  await expect(decide(opened.id, true)).rejects.toMatchObject({
-    code: "conflict",
+  expect(await decide(opened.id, true)).toEqual({
+    id: opened.id,
+    state: "declined",
   });
   await group("edit");
-  await decide(opened.id, true);
+  const stale = await request("paint");
+  await group("none");
+  await toggle(member, false);
+  await decide((await request()).id, true);
+  await group("edit");
+  expect(
+    (await callOp(as(member), "inbox.list", {})).map((item) => item.id),
+  ).not.toContain(stale.cardId);
+  const fresh = await request("paint");
+  await decide(fresh.id, true);
   expect(
     (await callOp(as(member), "access.projects", { agent: "sun" })).chosen,
   ).toEqual([{ project: "paint", level: "view" }]);
   expect((await show()).picks[0].hidden).toBe(0);
-  await expect(decide(opened.id, true)).rejects.toMatchObject({
+  await expect(decide(fresh.id, true)).rejects.toMatchObject({
     code: "conflict",
   });
   await toggle(member, false);
@@ -169,6 +179,42 @@ it("rechecks access on allow and adds only the requested view rule", async () =>
     { enabled: false },
   ]);
 });
+
+it.each(["agent", "project"])(
+  "clears only the recipient's card after %s deletion",
+  async (target) => {
+    let opened;
+    if (target === "agent") {
+      await database.db
+        .insert(s.actor)
+        .values({
+          kind: "agent",
+          name: "Moon",
+          handle: "moon",
+          ownerId: member.id,
+        });
+      opened = await callOp(as(owner), "ai.chore_request", { agent: "moon" });
+      await callOp(as(member), "agent.delete", { handle: "moon" });
+    } else {
+      await callOp(as(owner), "project.create", {
+        name: "Ink",
+        slug: "ink",
+        parent: "art",
+      });
+      opened = await request("ink");
+      await callOp(as(owner), "project.delete", { slug: "ink" });
+    }
+    const { id, cardId } = opened;
+    await expect(
+      callOp(as(owner), "ai.chore_decide", { id, allow: false }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await decide(id, true)).toEqual({ id, state: "declined" });
+    expect(
+      (await callOp(as(member), "inbox.list", {})).map((item) => item.id),
+    ).not.toContain(cardId);
+    await expect(decide(id, false)).rejects.toMatchObject({ code: "conflict" });
+  },
+);
 
 it("does not give the workspace owner another person's personal history", async () => {
   await database.db.insert(chore).values({

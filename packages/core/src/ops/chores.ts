@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@zack/i18n";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { scopesFor } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
@@ -164,6 +164,15 @@ async function workConnection(
   return found(row, "Connection");
 }
 
+async function hidden(ctx: RunContext, ask: typeof choreAccess.$inferSelect) {
+  if (!ask.projectId || process.env.ZACK_ACL === "off") return false;
+  return !resultRows(
+    await ctx.db.execute(
+      sql`select 1 where acl.may(${ask.personId},'project',${ask.projectId}::text,1)`,
+    ),
+  ).length;
+}
+
 const request = defineOp({
   name: "ai.chore_request",
   mcp: "code-only",
@@ -201,7 +210,16 @@ const request = defineOp({
             eq(choreAccess.state, "requested"),
           ),
         );
-      if (open) {
+      if (open && (await hidden(ctx, open))) {
+        await db
+          .update(choreAccess)
+          .set({ state: "declined" })
+          .where(eq(choreAccess.id, open.id));
+        await db
+          .update(s.inboxItem)
+          .set({ clearedAt: ctx.now.toISOString(), action: "declined" })
+          .where(eq(s.inboxItem.id, open.cardId));
+      } else if (open) {
         const [card] = await db
           .select()
           .from(s.inboxItem)
@@ -282,13 +300,22 @@ const decide = defineOp({
             eq(choreAccess.state, "requested"),
           ),
         );
-      if (!ask) conflict("There is no open request for you.");
       const [card] = await db
         .select()
         .from(s.inboxItem)
-        .where(eq(s.inboxItem.id, ask.cardId));
-      const state = allow ? ("allowed" as const) : ("declined" as const);
-      if (allow) {
+        .where(
+          and(
+            eq(s.inboxItem.actorId, ctx.actor.id),
+            eq(s.inboxItem.action, "chore-access"),
+            isNull(s.inboxItem.clearedAt),
+            sql`${s.inboxItem.meta}->>'id' = ${id}`,
+            ask ? eq(s.inboxItem.id, ask.cardId) : undefined,
+          ),
+        );
+      if (!ask && !card) conflict("There is no open request for you.");
+      const grant = allow && ask && !(await hidden(ctx, ask));
+      const state = grant ? ("allowed" as const) : ("declined" as const);
+      if (grant) {
         const who = found(
           (await candidates(ctx)).find(
             (a) => a.id === ask.agentId && a.personId === ctx.actor.id,
@@ -333,7 +360,11 @@ const decide = defineOp({
           );
         }
       }
-      await db.update(choreAccess).set({ state }).where(eq(choreAccess.id, id));
+      if (ask)
+        await db
+          .update(choreAccess)
+          .set({ state })
+          .where(eq(choreAccess.id, id));
       ctx.audit.restrictTo([ctx.actor.id]);
 
       if (card)
