@@ -1678,3 +1678,19 @@ it("confirms compaction in the language of the person", async () => {
   await until(() => answered(id));
   expect(answered(id)?.text).toBe("Kontext gekürzt.");
 }, 60_000);
+
+it("delivers queued command text after a restart on a server without usage", async () => {
+  door.used = true;
+  door.broken.push({ path: "files/text", how: "hang" });
+  const id = topic("1", "/usage");
+  const listener = launchThreads();
+  await until(() => door.calls.some((call) => call.path === "files/text"));
+  listener.child.kill("SIGKILL");
+  await listener.ended;
+  door.used = false;
+  launchThreads();
+  await until(() => answered(id));
+  expect(answered(id)?.text).toBe("Done");
+  expect(answered(id)).not.toHaveProperty("used");
+  expect(door.answers).toHaveLength(1);
+}, 60_000);

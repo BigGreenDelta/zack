@@ -81,8 +81,6 @@ export type Part = {
   used?: LineUsed;
   linkId?: string;
   scopedText?: string;
-  /** An old server might echo account information into ordinary chat. */
-  commandText?: string;
   file?: SpoolFile;
   noticeNumber?: number;
 };

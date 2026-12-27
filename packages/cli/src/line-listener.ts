@@ -538,7 +538,6 @@ export async function runLine(options: LineOptions) {
       resume,
       markdown,
       questions,
-      native,
       usage,
     }: {
       parent?: Queued;
@@ -547,7 +546,6 @@ export async function runLine(options: LineOptions) {
       resume?: boolean;
       markdown?: string;
       questions?: LineQuestion[];
-      native?: boolean;
       usage?: Run["usage"];
     } = {},
   ) {
@@ -557,11 +555,6 @@ export async function runLine(options: LineOptions) {
       hasFiles(parent) || !!file || unsafe,
       markdown,
     );
-    if (native)
-      for (const part of outgoing) {
-        part.commandText = part.scopedText;
-        part.scopedText = own("listener.claudeFailed");
-      }
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (file) {
       expire(file);
@@ -1008,7 +1001,6 @@ export async function runLine(options: LineOptions) {
         resume,
         markdown,
         questions,
-        native,
         usage: current.usage,
       });
       ended(current);
@@ -1271,7 +1263,7 @@ export async function runLine(options: LineOptions) {
             linkId,
             replyTo,
             ref,
-            text: usageEnabled ? (part.commandText ?? scopedText) : scopedText,
+            text: scopedText,
             ...metadata,
           },
           stop,
