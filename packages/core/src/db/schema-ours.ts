@@ -398,6 +398,99 @@ export const textDraft = pgTable(
   ],
 );
 
+/** Only an agent's own person can opt it into shared work. */
+export const choreAgent = pgTable("ours_chore_agent", {
+  agentId: uuid("agent_id")
+    .primaryKey()
+    .references(() => actor.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  seenAt: time("seen_at"),
+  connectionId: uuid("connection_id"),
+  pauseUntil: time("pause_until"),
+});
+
+/** A null project covers the workspace. A deleted scope never becomes wider. */
+export const chorePick = pgTable(
+  "ours_chore_pick",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    position: integer("position").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_scope").on(
+      t.agentId,
+      sql`coalesce(${t.projectId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+    ),
+  ],
+);
+
+export const chore = pgTable(
+  "ours_chore",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    job: text("job").$type<import("../ai/jobs.ts").AiJob>().notNull(),
+    subject: jsonb("subject")
+      .$type<import("../chores/types.ts").Subject>()
+      .notNull(),
+    projects: uuid("projects").array().notNull(),
+    request: jsonb("request").$type<import("../chores/types.ts").RequestData>(),
+    state: text("state", {
+      enum: ["waiting", "leased", "provider", "answered", "done", "failed"],
+    })
+      .notNull()
+      .default("waiting"),
+    agentId: uuid("agent_id").references(() => actor.id, {
+      onDelete: "set null",
+    }),
+    leaseId: uuid("lease_id").unique(),
+    leaseEnd: time("lease_end"),
+    attempts: integer("attempts").notNull().default(0),
+    retried: boolean("retried").notNull().default(false),
+    finishedAt: time("finished_at"),
+    answer: jsonb("answer"),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_one_lease")
+      .on(t.agentId)
+      .where(sql`${t.state} = 'leased'`),
+    index("ours_chore_state").on(t.state, t.createdAt),
+  ],
+);
+
+export const choreAccess = pgTable(
+  "ours_chore_access",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => project.id, {
+      onDelete: "cascade",
+    }),
+    kind: text("kind", { enum: ["enable", "view", "work"] }).notNull(),
+    state: text("state", { enum: ["requested", "allowed", "declined"] })
+      .notNull()
+      .default("requested"),
+    cardId: uuid("card_id").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("ours_chore_one_request")
+      .on(t.agentId)
+      .where(sql`${t.state} = 'requested'`),
+  ],
+);
+
 /** Keep the reservation even if an unused agent is hard-deleted. */
 export const agentAlias = pgTable("ours_agent_alias", {
   handle: text("handle").primaryKey(),

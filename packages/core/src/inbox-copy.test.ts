@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatAgentConnected,
   formatKeyEnded,
+  formatNoticeEntry,
   formatTimeBudget,
   formatTimeRunaway,
   localizeInboxRow,
@@ -17,6 +18,15 @@ const base = {
 };
 
 describe("server inbox copy", () => {
+  it("explains a paused pick in both languages", () => {
+    expect(formatNoticeEntry({ kind: "chores_paused" }, "en")).toContain(
+      "usage limit",
+    );
+    expect(formatNoticeEntry({ kind: "chores_paused" }, "de")).toContain(
+      "Nutzungslimit",
+    );
+  });
+
   it("sets meetingLate from meta.late or legacy Nachtrag prefix and localizes title", () => {
     const structured = {
       ...base,
