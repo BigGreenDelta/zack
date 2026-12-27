@@ -75,7 +75,7 @@ export function claudeChores(program: string): ChoreProgram {
           signal,
         },
         (child, stop) =>
-          jsonLines(child, (row) => {
+          jsonLines(child, { signal }, (row) => {
             if (row.type === "system" && row.subtype === "init") {
               // Claude Code delivers --json-schema answers through StructuredOutput.
               const {
@@ -101,7 +101,8 @@ export function claudeChores(program: string): ChoreProgram {
                 row.permissionMode !== "dontAsk"
               ) {
                 unsafe = true;
-                return stop();
+                stop();
+                return true;
               }
               began = true;
             } else if (

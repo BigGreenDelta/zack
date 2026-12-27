@@ -28,6 +28,8 @@ export async function startDoor() {
     streams: 0,
     files: "old" as "on" | "off" | "old",
     requestedFiles: false,
+    events: false,
+    requestedEvents: false,
     linkId: "00000000-0000-4000-8000-000000000100" as string | null,
     personId: "00000000-0000-4000-8000-000000000101",
     agentId: "00000000-0000-4000-8000-000000000102",
@@ -68,7 +70,11 @@ export async function startDoor() {
           linked: !!door.linkId,
           ...(ids && { linkId: door.linkId }),
           ...(ids && door.files === "on" && { files: 1 }),
+          ...(door.events && door.requestedEvents && { events: 1 }),
         });
+    },
+    event(run: string, kind = "stop") {
+      if (open) send(open.response, "event", { kind, run });
     },
     /** Answers like a proxy whose server is away. */
     away: undefined as number | undefined,
@@ -186,11 +192,14 @@ export async function startDoor() {
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (door.silent) return response.write(": nothing\n\n");
       door.requestedFiles = url.searchParams.get("files") === "1";
+      door.requestedEvents = url.searchParams.get("events") === "1";
       door.rename("desk");
       for (const message of messages.slice(place + 1))
         send(response, "message", message);
       return;
     }
+    if (path === "event" && door.events && door.requestedEvents)
+      return done({ ok: true, data: { sent: true } });
     if (path === "taken") {
       if (door.confirmOnly && body.id !== door.confirmOnly)
         return response.destroy();

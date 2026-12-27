@@ -14,6 +14,7 @@ import {
   linkOfChat,
   linkOfMember,
   noCredential,
+  sendInput,
 } from "../../../../packages/core/src/line";
 import {
   answerLineFile,
@@ -37,6 +38,7 @@ const part = z.string().regex(/^[1-9]\d{0,19}$/);
 const chat = z.strictObject({ kind: z.literal("private"), id: part });
 const turn = {
   chat,
+  thread: sendInput.shape.thread,
   linkId: uuid,
   ref: z.string().regex(/^(?:[1-9]\d{0,19}|a\.[\w.-]{1,62})$/),
 };
@@ -77,6 +79,7 @@ const attachment = z
 const text = z
   .strictObject({
     ...answer,
+    resume: answerInput.shape.resume,
     text: z
       .string()
       .transform((s) => s.replaceAll("\0", ""))
@@ -147,19 +150,37 @@ function metadata<T extends z.ZodType>(request: Request, shape: T) {
   return parse(bytes, shape);
 }
 
+// A lost connection can outlive the listener's next attempt.
+const uploading = new Map<string, AbortController>();
+function latestUpload(agentId: string) {
+  const current = new AbortController();
+  // i18n-ignore: stable agent or HTTP protocol text
+  uploading.get(agentId)?.abort(new LineError("slow_down", "Upload replaced."));
+  uploading.set(agentId, current);
+  return {
+    signal: current.signal,
+    [Symbol.dispose]() {
+      if (uploading.get(agentId) === current) uploading.delete(agentId);
+    },
+  };
+}
+
 async function upload<T>(
   request: Request,
   limit: number,
-  write: (data: Buffer) => Promise<T>,
+  write: (data: Buffer, signal: AbortSignal) => Promise<T>,
+  agentId?: string,
 ) {
   const length = request.headers.get("content-length");
   if (length !== null && !/^\d+$/.test(length)) throw input();
   const declared = length === null ? undefined : Number(length);
   if (declared !== undefined && (!declared || declared > limit)) throw size();
 
+  using latest = agentId ? latestUpload(agentId) : undefined;
   using _place = await uploadPlace(request);
   const signal = AbortSignal.any([
     request.signal,
+    ...(latest ? [latest.signal] : []),
     AbortSignal.timeout(fileTransferMs),
   ]);
   const data = await boundedBody(
@@ -175,7 +196,7 @@ async function upload<T>(
     throw size();
   using _turn = await fileTurn(data.length);
   signal.throwIfAborted();
-  return await write(data);
+  return await write(data, signal);
 }
 
 function download(data: Buffer) {
@@ -258,9 +279,6 @@ export async function botFile(
   }
 }
 
-// A slow listener must not take all the shared upload places.
-const uploading = new Set<string>();
-
 export async function agentFile(
   ctx: LineContext,
   request: Request,
@@ -298,18 +316,16 @@ export async function agentFile(
     case "POST agent/files/answer": {
       const fields = metadata(request, attachment);
       await check(fields.linkId);
-      if (uploading.has(agent.id))
-        // i18n-ignore: stable agent or HTTP protocol text
-        throw new LineError("slow_down", "An upload is already in progress.");
-      uploading.add(agent.id);
-      try {
-        return await upload(request, maxFileSize, async (data) => {
+      return upload(
+        request,
+        maxFileSize,
+        async (data, signal) => {
           await check(fields.linkId);
+          signal.throwIfAborted();
           return answerLineFile(now(ctx), listener, { ...fields, data });
-        });
-      } finally {
-        uploading.delete(agent.id);
-      }
+        },
+        agent.id,
+      );
     }
     case "POST agent/files/text": {
       const fields = await json(request, text);

@@ -530,3 +530,105 @@ it("offers a fresh manifest for a negotiated text turn and never infers one from
     ),
   ).toThrow();
 });
+
+const init = {
+  type: "system",
+  subtype: "init",
+  tools: [],
+  permissionMode: "dontAsk",
+};
+async function replay(
+  make: typeof claudeAgent,
+  rows: object[],
+  callbacks: Pick<Parameters<LineAgent["run"]>[0], "onStep" | "onSaid"> = {},
+) {
+  const path = join(home, "rows.mjs");
+  await writeFile(
+    path,
+    `#!/usr/bin/env node
+process.stdin.resume();
+for (const row of ${JSON.stringify(rows)}) console.log(JSON.stringify(row));
+`,
+    { mode: 0o755 },
+  );
+  const agent = await make({ folder, program: path });
+  return agent.run({
+    session: { id: crypto.randomUUID(), started: false },
+    prompt: "sample input",
+    env: {},
+    signal: new AbortController().signal,
+    onSession: async () => {},
+    ...callbacks,
+  });
+}
+
+it.each([claudeAgent, codexAgent])(
+  "keeps the full visible text for Stop with %s",
+  async (make) => {
+    const text = "Here are some basic steps to install it.\nToken: sk-example";
+    const onSaid = vi.fn();
+    const rows =
+      make === claudeAgent
+        ? [
+            init,
+            {
+              type: "assistant",
+              message: { content: [{ type: "text", text }] },
+            },
+            { type: "result", is_error: false, result: text },
+          ]
+        : [{ type: "item.completed", item: { type: "agent_message", text } }];
+    await replay(make, rows, { onSaid });
+    expect(onSaid).toHaveBeenCalledWith(text);
+  },
+);
+
+it("keeps safe failure details with progress enabled", async () => {
+  const options = { onStep: vi.fn() };
+  await expect(
+    replay(
+      claudeAgent,
+      [init, { type: "result", is_error: true, result: "Not signed in" }],
+      options,
+    ),
+  ).rejects.toMatchObject({ detail: "exit 0: Not signed in" });
+  await expect(
+    replay(
+      codexAgent,
+      [{ type: "turn.failed", error: { message: "limit reached" } }],
+      options,
+    ),
+  ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
+});
+
+it("omits arbitrary program output from failure details", async () => {
+  await expect(
+    replay(claudeAgent, [
+      init,
+      {
+        type: "result",
+        is_error: true,
+        result: "sample input, answer, file.txt",
+      },
+    ]),
+  ).rejects.toMatchObject({ detail: "exit 0" });
+});
+
+it("uses the last result and stops progress at the first", async () => {
+  const onSaid = vi.fn();
+  const result = { type: "result", is_error: false, result: "first" };
+  const late = {
+    type: "assistant",
+    message: { content: [{ type: "text", text: "late" }] },
+  };
+  const rows = [init, result, late, { ...result, result: "last" }];
+  expect(await replay(claudeAgent, rows)).toBe("last");
+  expect(await replay(claudeAgent, rows, { onSaid })).toBe("last");
+  expect(onSaid).not.toHaveBeenCalled();
+});
+
+it("accepts a successful result without text", async () => {
+  expect(
+    await replay(claudeAgent, [init, { type: "result", is_error: false }]),
+  ).toBe("");
+});
