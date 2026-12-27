@@ -311,6 +311,6 @@ Some texts are not only read. Leave their form alone:
 - Keys ending in `words…` in `settingsWindow` are search words for the settings
   window: a list with commas, lower case. Write what a Russian reader would
   type, English words included, not a translation of the list.
-- `dates.json` is done. Its short forms are used by the code that reads and
+- `messages-ru/dates.json` is done. Its short forms are used by the code that reads and
   writes dates, so a change there needs `packages/core/test/russian.test.ts`.
 - `login.emailPlaceholder` is an example address and stays Latin.
