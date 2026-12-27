@@ -525,6 +525,7 @@ zack line --agent codex --allow-broader-permissions --own-setup
 ```
 
 - Off by default. The switch applies only to messages from your current private Telegram link, including its topics. Messages from the app, older servers without a private chat marker and background chores keep their usual limits. Custom programs cannot use this switch.
+- With this switch on, closed Claude Code turns cannot write `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md` in the work folder or below it. Closed Codex turns get read-only rules for those names at the work folder root. Codex 0.180.0 can still create them in subfolders. Check instructions before trusting a folder, especially if you previously worked there with the switch off.
 - Claude Code reads user, project and local settings, including skills, plugins, hooks, MCP servers and CLAUDE.md. Its permissions apply. Override them with `--permission-mode manual` (also called `default`), `acceptEdits`, `plan`, `dontAsk`, `auto` or `bypassPermissions`. The last mode bypasses permission checks. Requests for human approval are refused.
 - Codex uses its own configuration, rules and sandbox. Its normal project trust and hook checks still apply. Approvals that need a human are refused. Keep `--allow-broader-permissions` for Codex.
 - The listener sends generic tool names without arguments or spoken previews. Open Telegram for the reply. Other readers see a notice.

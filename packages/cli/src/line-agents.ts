@@ -404,6 +404,13 @@ function show(input: RunInput, steps: Step[]) {
 type Row = Record<string, any>;
 
 const claudeFiles = ["Read", "Glob", "Grep", "Edit", "Write"];
+// A closed turn must not leave instructions for a later personal turn.
+const instructionFiles = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "AGENTS.md",
+  "AGENTS.override.md",
+];
 export function claudeTools(web?: WebServer) {
   // A server for reading pages takes the place of WebFetch; search stays.
   return [...claudeFiles, "WebSearch", ...(web ? [] : ["WebFetch"])];
@@ -424,6 +431,7 @@ export function claudeArgs(
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
   markdown = false,
+  protectInstructions = false,
 ) {
   const { web, model } = options;
   const mcpServers = {
@@ -461,6 +469,12 @@ export function claudeArgs(
         "dontAsk",
         "--tools",
         claudeTools(web).join(","),
+        ...(protectInstructions
+          ? [
+              "--disallowedTools",
+              instructionFiles.map((name) => `Edit(./**/${name})`).join(","),
+            ]
+          : []),
         "--allowedTools",
         [
           "Read(./**)",
@@ -585,6 +599,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       bridge,
       input.session,
       input.markdown,
+      options.ownSetup,
     );
     // Disabling slash commands would also remove personal skills.
     const literal = (text: string) =>
@@ -808,6 +823,7 @@ export function codexArgs(
   images: readonly string[] = [],
   markdown = false,
   settings: string[] = [],
+  protectInstructions = false,
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -817,6 +833,12 @@ export function codexArgs(
     "apps browser_use browser_use_external computer_use in_app_browser hooks " +
     "image_generation multi_agent plugins remote_plugin memories view_image"
   ).split(" ");
+  // Codex accepts read-only exceptions for exact paths, including absent files.
+  const protectedPaths = protectInstructions
+    ? instructionFiles
+        .map((name) => `,${JSON.stringify(join(options.folder, name))}="read"`)
+        .join("")
+    : "";
   return [
     "exec",
     ...(options.ownSetup ? [] : ["--web-search", "live"]),
@@ -841,7 +863,7 @@ export function codexArgs(
           ...set("default_permissions", "line"),
           ...set("permissions.line.extends", ":workspace"),
           "-c",
-          'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
+          `permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"${protectedPaths}}`,
           ...set("permissions.line.network.enabled", false),
           // Its shell gets no API key: by itself Codex would pass them on.
           ...set("shell_environment_policy.inherit", "core"),
@@ -902,6 +924,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
         input.files?.images,
         input.markdown,
         settings,
+        options.ownSetup,
       ),
       {
         cwd: input.cwd ?? options.folder,

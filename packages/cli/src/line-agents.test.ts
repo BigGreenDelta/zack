@@ -787,6 +787,11 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"Ready"}));`,
       expect(args).toContain("--strict-mcp-config");
       expect(args).toContain("--disable-slash-commands");
       expect(env.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBe("1");
+      if (ownSetup)
+        expect(args[args.indexOf("--disallowedTools") + 1]).toBe(
+          "Edit(./**/CLAUDE.md),Edit(./**/CLAUDE.local.md),Edit(./**/AGENTS.md),Edit(./**/AGENTS.override.md)",
+        );
+      else expect(args).not.toContain("--disallowedTools");
     }
   }
 });
@@ -843,9 +848,11 @@ console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",tex
     { mode: 0o755 },
   );
   const agent = await codexAgent({ folder, program: shim, ownSetup: true });
+  const project = join(home, "selected");
   for (const privateChat of [false, true]) {
     await agent.run({
       privateChat,
+      project,
       prompt: "test",
       env: {},
       session: { id: crypto.randomUUID(), started: true },
@@ -868,6 +875,13 @@ console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",tex
       );
       expect(args).toContain("--ignore-user-config");
       expect(args).toContain("--ignore-rules");
+      for (const name of [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+      ])
+        expect(all).toContain(`${JSON.stringify(join(project, name))}="read"`);
     }
   }
 });
