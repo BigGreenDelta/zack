@@ -385,8 +385,7 @@ async function stream(
   let pending = false;
   let wake: (() => void) | undefined;
   const unsubscribe = deps.bus?.subscribe((event) => {
-    if (event.entity === "actor" && (event.id === me || shown.aliases?.length))
-      changed = true;
+    if (event.entity === "actor") changed = true;
     else if (event.op !== "relay.message") return;
     pending = true;
     wake?.();

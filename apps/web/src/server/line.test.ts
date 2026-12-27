@@ -1085,3 +1085,16 @@ it("keeps an open stream and its unconfirmed messages through a rename", async (
   expect(again.texts()).toEqual(["before", "after"]);
   await again.close();
 });
+
+it("refreshes an open agent stream when its owner changes handle", async () => {
+  await op("mia", "actor.update", { handle: "desk", newHandle: "robin" });
+  const desk = await agentStream("desk");
+  try {
+    expect(desk.of("ready")[0].agent.handle).toBe("robin-mia");
+    await op("ada", "actor.update", { handle: "mia", newHandle: "ivy" });
+    await desk.until(() => desk.of("ready").length === 2);
+    expect(desk.of("ready")[1].agent.handle).toBe("robin-ivy");
+  } finally {
+    await desk.close();
+  }
+});
