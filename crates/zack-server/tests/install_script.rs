@@ -279,3 +279,118 @@ fn nothing_is_installed_without_a_valid_signature_and_checksum() {
         }
     }
 }
+/// The second of two installs says so. Without a lock it put its app inside the other one.
+#[test]
+fn two_installs_at_once_leave_one_whole_app() {
+    let lab = Lab::new("Darwin");
+    program(&lab.dir.join("bin/openssl"), "exit 1");
+    lab.ok(&[], &[]);
+    lab.log();
+    // Stops the first install where the old app is away and the new one is not there yet.
+    let (there, go) = (lab.dir.join("there"), lab.dir.join("go"));
+    program(
+        &lab.dir.join("bin/mv"),
+        &format!(
+            "/bin/mv \"$@\" || exit 1\ncase $2 in */old.app) if mkdir '{}' 2>/dev/null; then n=0; while [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done; fi;; esac",
+            there.display(),
+            go.display()
+        ),
+    );
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| lab.run(&[], &[]));
+        while !there.exists() {
+            assert!(!first.is_finished(), "the first install ended early");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let second = lab.run(&[], &[]);
+        fs::write(&go, "").unwrap();
+        let first = first.join().unwrap();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let why = String::from_utf8_lossy(&second.stderr);
+        assert!(
+            !second.status.success() && why.contains("another install is running"),
+            "{why}"
+        );
+    });
+    let whole = "apps/Zack.app/Contents/Info.plist\napps/Zack.app/Contents/MacOS/zack-app\napps/Zack.app/Contents/Resources/bin/zack\n";
+    assert!(lab.left().starts_with(whole), "{}", lab.left());
+    assert!(!lab.left().contains(".zack-"), "{}", lab.left());
+    assert!(!lab.dir.join("apps/Zack.app/Zack.app").exists());
+
+    // An install that died half way blocks nobody, and the app it had put aside comes back.
+    let apps = lab.dir.join("apps");
+    let mut dead = Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    let aside = apps.join(format!(".zack-new.{}", dead.id()));
+    fs::create_dir(&aside).unwrap();
+    fs::rename(apps.join("Zack.app"), aside.join("old.app")).unwrap();
+    std::os::unix::fs::symlink(dead.id().to_string(), apps.join(".zack-install.lock")).unwrap();
+    lab.ok(&[], &[]);
+    assert!(lab.left().starts_with(whole), "{}", lab.left());
+    assert!(!lab.left().contains(".zack-"), "{}", lab.left());
+    // Neither does one whose number now belongs to another program.
+    let lock = apps.join(".zack-install.lock");
+    std::os::unix::fs::symlink(std::process::id().to_string(), &lock).unwrap();
+    assert!(!lab.run(&[], &[]).status.success());
+    sh(&apps, "touch -h -d '31 minutes ago' .zack-install.lock");
+    lab.ok(&[], &[]);
+    assert!(!lab.left().contains(".zack-"), "{}", lab.left());
+}
+#[test]
+fn what_cannot_be_written_is_named_and_stops_nothing_else() {
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    // A read-only shell profile. The install goes on without it.
+    let lab = Lab::new("Linux");
+    let home = lab.dir.join("home");
+    let profile = home.join(".profile");
+    fs::write(&profile, "umask 077\n").unwrap();
+    mode(&profile, 0o444).unwrap();
+    let text = lab.ok(&[], &SCREEN);
+    assert!(
+        text.contains(&format!("{} cannot be written", profile.display())),
+        "{text}"
+    );
+    assert!(lab.log().contains(&CONNECT.to_string()));
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "umask 077\n");
+
+    // It became read-only later. All the rest goes, and the script says what is left.
+    mode(&profile, 0o644).unwrap();
+    lab.ok(&[], &SCREEN);
+    mode(&profile, 0o444).unwrap();
+    let out = lab.run(&["--uninstall"], &SCREEN);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{why}");
+    assert!(why.contains(&profile.display().to_string()), "{why}");
+    assert_eq!(lab.left(), "home/.profile\n");
+    // Once it can be written, the same command finishes.
+    mode(&profile, 0o644).unwrap();
+    lab.ok(&["--uninstall"], &SCREEN);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "umask 077\n");
+
+    // An app in a folder of somebody else stays whole. The one in the home folder goes.
+    let lab = Lab::new("Darwin");
+    program(&lab.dir.join("bin/openssl"), "exit 1");
+    lab.ok(&[], &[]);
+    let (apps, own) = (lab.dir.join("apps"), lab.dir.join("home/Applications"));
+    fs::create_dir(&own).unwrap();
+    sh(&lab.dir, "cp -R apps/Zack.app home/Applications/Zack.app");
+    mode(&apps, 0o555).unwrap();
+    let out = lab.run(&["--uninstall"], &[]);
+    let left = lab.left();
+    mode(&apps, 0o755).unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    let app = apps.join("Zack.app");
+    assert!(
+        !out.status.success() && why.contains(&app.display().to_string()),
+        "{why}"
+    );
+    assert_eq!(left.lines().count(), 3, "{left}");
+    assert!(
+        left.lines().all(|l| l.starts_with("apps/Zack.app/")),
+        "{left}"
+    );
+}
