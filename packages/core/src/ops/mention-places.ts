@@ -130,6 +130,7 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
             values,
             undefined,
             row.updatedAt,
+            true, // A rename does not review or revive the page.
           ),
       });
     const p = s.playbook;

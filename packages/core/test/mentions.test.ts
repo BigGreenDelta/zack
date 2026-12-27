@@ -246,6 +246,37 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
   expect(await messages()).toEqual(sent);
 });
 
+it("keeps a faded page marked for review after replacement and undo", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "kite", "glider");
+  const doc = await callOp(ctx, "doc.create", {
+    slug: "old-page",
+    title: "Old page",
+    bodyMd: "Ask @kite",
+  });
+  const where = eq(s.doc.id, doc.id);
+  await test.db
+    .update(s.doc)
+    .set({
+      fadedAt: "2025-02-03T00:00:00Z",
+      staleFlaggedAt: "2025-01-02T00:00:00Z",
+    })
+    .where(where);
+  const read = () =>
+    test.db.query.doc.findFirst({
+      columns: { bodyMd: true, fadedAt: true, staleFlaggedAt: true },
+      where,
+    });
+  const before = await read();
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(await read()).toEqual({ ...before, bodyMd: "Ask @glider-anna" });
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  expect(await read()).toEqual(before);
+  expect(await callOp(ctx, "doc.list", {})).not.toContainEqual(
+    expect.objectContaining({ slug: "old-page" }),
+  );
+});
+
 it("covers notes, routine templates, both playbooks, rules and shared drafts", async () => {
   const ctx = as(),
     project = "garden";

@@ -1205,6 +1205,7 @@ export async function updateDoc(
   values: Partial<typeof s.doc.$inferInsert>,
   reason?: string,
   expectedUpdatedAt?: string,
+  preserveReviewFlags = false,
 ) {
   guardAgentPage(ctx.actor, doc, values);
   // An emptied Stand or agent note is no text at all, like a task's body.
@@ -1276,7 +1277,9 @@ export async function updateDoc(
     ...(changes.agentNotes !== undefined
       ? { agentNotesUpdatedAt: now, agentNotesUpdatedBy: ctx.actor.id }
       : {}),
-    ...(ctx.actor.kind === "human" && changes.archivedAt === undefined
+    ...(!preserveReviewFlags &&
+    ctx.actor.kind === "human" &&
+    changes.archivedAt === undefined
       ? { staleFlaggedAt: null, fadedAt: null }
       : {}),
     updatedBy: ctx.actor.id,
