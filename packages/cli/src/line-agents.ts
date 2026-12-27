@@ -552,6 +552,7 @@ export function execAgent(command: string, folder: string): LineAgent {
   return {
     name: "The program",
     async run(input) {
+      if (input.files) throw new AgentFailed("listener.programFailed");
       let answer = "";
       let tooLong = false;
       await input.onSession(input.session.id);

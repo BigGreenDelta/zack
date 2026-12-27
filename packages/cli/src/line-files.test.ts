@@ -1,0 +1,370 @@
+import { randomUUID } from "node:crypto";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { maxFileSize } from "@zack/core/file-limit";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as homeFs from "./home-fs.ts";
+import { type FileTurn, type LineFiles, openLineFiles } from "./line-files.ts";
+
+let base: string;
+let folder: string;
+let home: string;
+let files: LineFiles;
+let turn: FileTurn;
+let manifest: string;
+const input = {
+  name: "draft.txt",
+  mime: "text/plain",
+  size: 1,
+  caption: "",
+  forwarded: false,
+};
+const one = Buffer.from("x");
+const select = (path: string) => writeFile(manifest, JSON.stringify({ path }));
+const refused = "Cannot use this file.";
+
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), "workspace-"));
+  folder = join(base, "work");
+  home = join(base, "state");
+  await Promise.all([mkdir(folder), mkdir(home, { mode: 0o700 })]);
+  files = await openLineFiles(folder, home);
+  turn = await files.start();
+  manifest = join(folder, turn.files.manifest);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(base, { recursive: true, force: true });
+});
+
+it("keeps ordered private inputs and never uses supplied names as paths", async () => {
+  for (const name of [
+    "c:\\docs/../--image\u0000\u202e.PDF",
+    "/a/bad.jpg",
+    ".\r\n",
+    "🐈".repeat(121),
+  ])
+    await turn.add({ ...input, name, mime: "image/jpeg" }, one);
+  expect(turn.files.images).toEqual([]);
+  expect(turn.files.inputs.map((entry) => entry.name)).toEqual([
+    "--image.PDF",
+    "bad.jpg",
+    "file",
+    "🐈".repeat(120),
+  ]);
+  expect(turn.files.inputs.map((entry) => entry.path.split("/").pop())).toEqual(
+    ["01.pdf", "02.bin", "03.bin", "04.bin"],
+  );
+  for (const { path } of turn.files.inputs) {
+    const target = join(folder, path);
+    expect(await readFile(target)).toEqual(one);
+    expect((await stat(target)).mode & 0o777).toBe(0o600);
+    expect((await stat(dirname(target))).mode & 0o777).toBe(0o700);
+  }
+  expect((await stat(dirname(manifest))).mode & 0o777).toBe(0o700);
+  await turn.close();
+  expect(await readdir(folder)).toEqual([]);
+});
+
+it("bounds input lengths and part counts before adding to the prompt", async () => {
+  const limit = 20 * 1024 * 1024;
+  for (const [size, data] of [
+    [0, Buffer.alloc(0)],
+    [2, one],
+    [limit + 1, Buffer.alloc(limit + 1)],
+  ] as const)
+    await expect(turn.add({ ...input, size }, data)).rejects.toThrow(refused);
+  expect(turn.files.inputs).toHaveLength(0);
+  await turn.add({ ...input, size: limit }, Buffer.alloc(limit));
+  for (let i = 1; i < 10; i++) await turn.add(input, one);
+  await expect(turn.add(input, one)).rejects.toThrow(refused);
+  expect(turn.files.inputs).toHaveLength(10);
+});
+
+it("refuses to follow a replaced inbox or overwrite a staged temporary file", async () => {
+  const inbox = join(dirname(manifest), "in");
+  const temp = join(inbox, "01.txt.tmp");
+  await writeFile(temp, "other");
+  await expect(turn.add(input, one)).rejects.toThrow(refused);
+  expect(await readFile(temp, "utf8")).toBe("other");
+  await rename(inbox, join(folder, "kept"));
+  await symlink(home, inbox, "junction");
+  await expect(turn.add(input, one)).rejects.toThrow(refused);
+  expect(await readdir(home)).toHaveLength(1);
+  expect(turn.files.inputs).toEqual([]);
+});
+
+it("only an explicit single path can request a snapshot", async () => {
+  const path = "private-name.txt";
+  await writeFile(join(folder, path), one);
+  expect(await turn.snapshot()).toBeUndefined();
+  for (const text of [
+    "",
+    "a".repeat(4097),
+    "bad json",
+    "null",
+    "[]",
+    "{}",
+    '{"path":1}',
+    JSON.stringify({ path, recipient: "other" }),
+    JSON.stringify({ path, other: path }),
+    '{"path":"no","path":"private-name.txt"}',
+    '{"path":"private-name.txt","p\\u0061th":"private-name.txt"}',
+  ]) {
+    await writeFile(manifest, text);
+    await expect(turn.snapshot()).rejects.toThrow(new Error(refused));
+  }
+  expect(await readdir(home)).toHaveLength(1);
+});
+
+it("rejects ambiguous, absolute, alternate stream and device paths", async () => {
+  await writeFile(join(folder, "safe"), one);
+  await mkdir(join(folder, "here"));
+  for (const path of [
+    "",
+    ".",
+    "..",
+    "here/../safe",
+    "./safe",
+    "here//safe",
+    "../safe",
+    join(folder, "safe"),
+    "\\\\server\\share",
+    "//server/share",
+    "C:\\data",
+    "Z:/data",
+    "d:safe",
+    "\\\\?\\C:\\data",
+    "here\\..\\safe",
+    "safe:stream",
+    "here:a",
+    "CON",
+    "nul.txt",
+    "LPT1",
+    "COM¹.ico",
+    "safe.",
+    "safe ",
+    "a\u0000b",
+    "safe\n",
+  ]) {
+    // A number of these are ordinary filenames on Unix.
+    if (path && !/[\\/\0]/.test(path) && ![".", ".."].includes(path))
+      await writeFile(join(folder, path), one);
+    await select(path);
+    await expect(turn.snapshot()).rejects.toThrow(refused);
+  }
+  expect(await readdir(home)).toHaveLength(1);
+});
+
+it("refuses links inside and outside the work folder, including the manifest", async () => {
+  const outside = join(home, "data");
+  const file = join(folder, "inside");
+  await writeFile(outside, one);
+  await writeFile(file, one);
+  await symlink(home, join(folder, "jump"), "junction");
+  await symlink(outside, join(folder, "link"));
+  await symlink(file, join(folder, "alias"));
+  await link(outside, join(folder, "hard"));
+  await mkdir(join(folder, "sub"));
+  await symlink(join(folder, "sub"), join(folder, "other"), "dir");
+  await writeFile(join(folder, "sub", "data"), one);
+  for (const path of [
+    "jump/data",
+    "link",
+    "alias",
+    "hard",
+    "sub",
+    "other/data",
+  ]) {
+    await select(path);
+    await expect(turn.snapshot()).rejects.toThrow(refused);
+  }
+  await select("inside");
+  const copy = join(folder, "copy");
+  await link(manifest, copy);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await unlink(manifest);
+  await symlink(copy, manifest);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await unlink(manifest);
+  await mkdir(manifest);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+});
+
+it.each(["manifest", "selected file", "directory"])(
+  "refuses a swapped %s between inspection and open",
+  async (which) => {
+    await mkdir(join(folder, "sub"));
+    const path = join(folder, "sub", "answer");
+    await writeFile(path, "original");
+    await select("sub/answer");
+    await writeFile(join(home, "answer"), "other");
+    const original = homeFs.open;
+    let swapped = false;
+    const leaf =
+      which === "manifest"
+        ? "send.json"
+        : which === "directory"
+          ? "sub"
+          : "answer";
+    vi.spyOn(homeFs, "open").mockImplementation(async (target, flags, mode) => {
+      if (!swapped && String(target).endsWith(`/${leaf}`)) {
+        swapped = true;
+        const victim =
+          which === "manifest"
+            ? manifest
+            : which === "directory"
+              ? dirname(path)
+              : path;
+        await rename(victim, join(folder, "original"));
+        if (which === "directory") await symlink(home, victim, "junction");
+        else
+          await writeFile(
+            victim,
+            which === "manifest" ? '{"path":"sub/answer"}' : "changed!",
+          );
+      }
+      return original(target, flags, mode);
+    });
+    await expect(turn.snapshot()).rejects.toThrow(refused);
+    expect(swapped).toBe(true);
+    expect(await readdir(home)).toHaveLength(2);
+  },
+);
+
+it("refuses a changed file during a handle read", async () => {
+  const path = join(folder, "answer");
+  await writeFile(path, "yes");
+  await select("answer");
+  const original = homeFs.open;
+  let changed = false;
+  vi.spyOn(homeFs, "open").mockImplementation(async (target, flags, mode) => {
+    const handle = await original(target, flags, mode);
+    if (String(target).endsWith("/answer")) {
+      const read = handle.read.bind(handle);
+      handle.read = (async (...args: Parameters<typeof read>) => {
+        await writeFile(path, "different");
+        changed = true;
+        return read(...args);
+      }) as typeof handle.read;
+    }
+    return handle;
+  });
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  expect(changed).toBe(true);
+  expect(await readdir(home)).toHaveLength(1);
+});
+
+it("accepts up to 50 MiB and refuses empty or oversized files", async () => {
+  const path = join(folder, "file");
+  await writeFile(path, "");
+  await select("file");
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await truncate(path, maxFileSize + 1);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await truncate(path, maxFileSize);
+  expect((await turn.snapshot())?.size).toBe(maxFileSize);
+}, 30_000);
+
+it("retries only from private state and sweeps abandoned turns and copies", async () => {
+  await mkdir(join(folder, "reports"));
+  const path = join(folder, "reports", "result\u202e.pdf");
+  await writeFile(path, one);
+  await select("reports/result\u202e.pdf");
+  const copy = (await turn.snapshot()) ?? expect.fail();
+  expect(copy).toMatchObject({
+    name: "result.pdf",
+    mime: "application/pdf",
+    size: 1,
+    kind: "document",
+  });
+  const spool = join(home, `file-${copy.key}`);
+  expect((await stat(spool)).mode & 0o777).toBe(0o600);
+  await writeFile(path, "edited");
+  const extra = await files.start();
+  await writeFile(
+    join(folder, extra.files.manifest),
+    JSON.stringify({ path: "reports/result\u202e.pdf" }),
+  );
+  const abandoned = (await extra.snapshot()) ?? expect.fail();
+  const other = `turn-${randomUUID()}`;
+  await mkdir(join(folder, other));
+  await symlink(
+    join(folder, "reports"),
+    join(dirname(manifest), "link"),
+    "dir",
+  );
+  const restarted = await openLineFiles(folder, home);
+  await restarted.sweep(new Set([copy.key]));
+  expect((await readdir(folder)).sort()).toEqual(["reports", other]);
+  expect(await restarted.read(copy)).toEqual(one);
+  await expect(restarted.read(abandoned)).rejects.toThrow(refused);
+  await expect(restarted.read({ ...copy, key: "../reports" })).rejects.toThrow(
+    refused,
+  );
+  await expect(restarted.remove("../reports")).rejects.toThrow(refused);
+  await expect(
+    restarted.read({ ...copy, expiresAt: new Date(0).toISOString() }),
+  ).rejects.toThrow(refused);
+  expect(await readFile(path, "utf8")).toBe("edited");
+  await utimes(spool, 0, 0);
+  await restarted.sweep(new Set([copy.key]));
+  expect(await readdir(home)).toEqual([]);
+  await restarted.remove(copy.key);
+});
+
+it("uses the JPEG frame and scan, even for a document with the wrong extension", async () => {
+  // A one pixel greyscale frame with one quantization and two Huffman tables.
+  const header = `ffd8ffdb004300${"01".repeat(64)}ffc0000b080001000101011100`;
+  const table = `01${"00".repeat(16)}`;
+  const scan = `ffc4002600${table}10${table}ffda0008010100003f003f`;
+  for (const body of [header, header + scan]) {
+    const data = Buffer.from(`${body}ffd9`, "hex");
+    await turn.add({ ...input, size: data.length }, data);
+  }
+  expect(turn.files.images).toEqual([turn.files.inputs[1].path]);
+  expect(turn.files.images[0]).toMatch(/02\.jpg$/);
+  await select(turn.files.images[0]);
+  const photo = (await turn.snapshot()) ?? expect.fail();
+  expect(photo).toMatchObject({ kind: "photo", mime: "image/jpeg" });
+  await files.remove(photo.key);
+  await expect(files.read(photo)).rejects.toThrow(refused);
+});
+
+it("leaves a replacement directory alone at cleanup", async () => {
+  const path = dirname(manifest);
+  await rename(path, join(folder, "saved"));
+  await mkdir(path);
+  await writeFile(manifest, one);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await turn.close();
+  expect(await readFile(manifest)).toEqual(one);
+});
+
+it("rejects overlapping, linked and replaced roots", async () => {
+  await expect(openLineFiles(base, home)).rejects.toThrow(refused);
+  await expect(openLineFiles(home, home)).rejects.toThrow(refused);
+  await expect(openLineFiles(join(folder, ".."), folder)).rejects.toThrow(
+    refused,
+  );
+  await rename(folder, join(base, "saved"));
+  await symlink(home, folder, "junction");
+  await expect(openLineFiles(folder, home)).rejects.toThrow(refused);
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  await expect(files.start()).rejects.toThrow(refused);
+});

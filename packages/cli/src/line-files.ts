@@ -84,19 +84,30 @@ function raster(bytes: Buffer) {
     bytes.readUInt32BE(16) &&
     bytes.readUInt32BE(20) &&
     bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex"))
-  )
-    return "png";
+  ) {
+    for (let i = 33; i + 12 < bytes.length; ) {
+      const size = bytes.readUInt32BE(i);
+      if (i + 12 + size > bytes.length - 12) break;
+      if (size && bytes.toString("latin1", i + 4, i + 8) === "IDAT")
+        return "png";
+      i += 12 + size;
+    }
+  }
   if (
     bytes.length > 4 &&
     bytes.readUInt16BE(0) === 0xffd8 &&
     bytes.readUInt16BE(bytes.length - 2) === 0xffd9
   ) {
     // Look for a frame with dimensions before the first scan.
+    let frame = false;
     for (let i = 2; i + 4 < bytes.length && bytes[i] === 0xff; ) {
       const marker = bytes[i + 1];
-      if (marker === 0xda) break;
       const length = bytes.readUInt16BE(i + 2);
       if (length < 2 || i + length + 2 > bytes.length) break;
+      if (marker === 0xda) {
+        if (frame && length >= 8 && i + length + 4 < bytes.length) return "jpg";
+        break;
+      }
       if (
         marker >= 0xc0 &&
         marker <= 0xc2 &&
@@ -104,7 +115,7 @@ function raster(bytes: Buffer) {
         bytes.readUInt16BE(i + 5) &&
         bytes.readUInt16BE(i + 7)
       )
-        return "jpg";
+        frame = true;
       i += 2 + length;
     }
   }
