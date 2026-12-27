@@ -71,7 +71,7 @@
   "webProjects.moveHidden": "Родительский проект скрыт.",
   "webProjects.moved": "Проект {name} перемещён",
   "webProjects.healthOnTrack": "По плану",
-  "webProjects.healthAtRisk": "Под угрозой",
+  "webProjects.healthAtRisk": "Риск",
   "webProjects.healthOffTrack": "Срывается",
   "webProjects.healthAuto": "Автоматически",
   "webProjects.healthAutoHint": "По заблокированным и просроченным задачам",
