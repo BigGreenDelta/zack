@@ -89,8 +89,12 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                 ))
                 .child(quiet(t, "Cancel", Act::SignInCancel)),
         ),
-        Step::Agents(found) => (
-            words(t, "Connecting your agents", ""),
+        Step::Agents(found, note) => (
+            words(
+                t,
+                "Connecting your agents",
+                note.as_deref().unwrap_or_default(),
+            ),
             col().gap(6.0).min_h(132.0).children(found.iter().map(|a| {
                 row()
                     .w(WIDTH)

@@ -514,6 +514,12 @@ fn every_step_of_the_sign_in_names_the_way_on() {
     ui.words("Try again");
     ui.words("Use another server");
 
+    // Agents that acted for somebody else change hands in sight.
+    let note = "Your agents act for you now, no longer for Mara.";
+    let ui = show(Step::Agents(vec![], Some(note.into())), None);
+    ui.words("Connecting your agents");
+    ui.words(note);
+
     // Somebody who had a workspace here gets no sample.
     let ui = show(Step::Ready, Some("profile.json: broken"));
     ui.words("Sign in again");

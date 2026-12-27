@@ -50,18 +50,19 @@ fn approve() -> Step {
         code: "K7Q4-M2XD".into(),
     }
 }
-fn agents() -> Step {
+fn agents(note: Option<&str>) -> Step {
     let agent = |name: &str, text: &str| Agent {
         name: name.into(),
         text: text.into(),
         ok: true,
     };
-    Step::Agents(vec![
+    let found = vec![
         agent("Claude Code", "connected, 13 old entries removed"),
         agent("Codex", "connected, 7 old entries removed"),
         agent("Cursor", "already connected"),
         agent("OpenCode", "connected"),
-    ])
+    ];
+    Step::Agents(found, note.map(String::from))
 }
 
 type Scene = (&'static str, fn(&mut State));
@@ -120,7 +121,11 @@ pub static SCENES: &[Scene] = &[
         s.freeze();
     }),
     ("welcome-approve", |s| welcome(s, approve())),
-    ("welcome-agents", |s| welcome(s, agents())),
+    ("welcome-agents", |s| welcome(s, agents(None))),
+    ("welcome-agents-switched", |s| {
+        let note = "Your agents act for you now, no longer for Mara.";
+        welcome(s, agents(Some(note)));
+    }),
     ("welcome-failed", |s| {
         let why = "The code expired before it was approved.";
         welcome(s, Step::Failed(why.into()));

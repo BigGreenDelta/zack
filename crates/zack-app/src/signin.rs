@@ -51,13 +51,14 @@ pub enum Step {
         link: String,
         code: String,
     },
-    /// Signed in. The agent clients found so far.
-    Agents(Vec<Agent>),
+    /// Signed in. The agent clients found so far, and whose agents they were before.
+    Agents(Vec<Agent>, Option<String>),
     Failed(String),
 }
 pub enum News {
     Step(Step),
-    Done(Box<Login>, Vec<Agent>),
+    /// The third is a sentence for the person, when the agents acted for somebody else before.
+    Done(Box<Login>, Vec<Agent>, Option<String>),
 }
 /// A sign-in on its way. Dropping it cancels.
 pub struct Handle {
@@ -153,7 +154,7 @@ impl Agents {
         let mut child = Command::new(cli)
             .args(["connect", "--json", "--url", &options.origin])
             .env("ZACK_HOME", &options.root)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -170,6 +171,12 @@ impl Agents {
             }
         });
         Some(Self { child, lines })
+    }
+    /// The command compares this person with the one that its agents act for.
+    fn tell(&mut self, person: &str) {
+        if let Some(mut input) = self.child.stdin.take() {
+            let _ = writeln!(input, "{}", json!({ "person": person }));
+        }
     }
     async fn next(&mut self, limit: Wait) -> Option<Value> {
         tokio::time::timeout(limit, self.lines.recv()).await.ok()?
@@ -191,7 +198,8 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let with = first
         .as_ref()
         .and_then(|e| e["device_code"].as_str().map(str::to_owned));
-    let connected = first.as_ref().is_some_and(|e| e["event"] == "signed_in");
+    // For whom the agents act until now, when they already have a sign-in.
+    let before = first.filter(|e| e.get("person").is_some());
 
     let key = SigningKey::from_bytes(&random());
     let verifier = URL_SAFE_NO_PAD.encode(random());
@@ -277,11 +285,25 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     save(&path, &profile).map_err(saved)?;
     let login = Login::from_profile(&path)?;
 
+    let person = login.profile.as_ref().map(|p| p.actor_id.to_string());
+    let person = person.unwrap_or_default();
+    let mixed = before.filter(|e| e["person"] != *person);
+    let whose = |e: &Value, k: &str| match e[k].as_str() {
+        Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
+        _ => "somebody else".to_owned(),
+    };
+    // Until the command says that it changed them.
+    let mut note = mixed.as_ref().map(|e| {
+        let name = whose(e, "name");
+        format!("The agents here still act for {name}. Run zack connect --switch")
+    });
     let mut found = vec![];
     if let Some(agents) = &mut agents {
-        tell(News::Step(Step::Agents(vec![])));
+        let mut line = None;
+        agents.tell(&person);
+        tell(News::Step(Step::Agents(vec![], None)));
         // The command says when it is done. If it hangs, the workspace opens anyway.
-        let limit = tokio::time::Instant::now() + options.second * if connected { 20 } else { 40 };
+        let limit = tokio::time::Instant::now() + options.second * 40;
         while let Ok(Some(event)) = tokio::time::timeout_at(limit, agents.lines.recv()).await {
             match event["event"].as_str() {
                 Some("client") => {
@@ -291,14 +313,22 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
                         text: word("text"),
                         ok: event["ok"] == true,
                     });
-                    tell(News::Step(Step::Agents(found.clone())));
+                    tell(News::Step(Step::Agents(found.clone(), line.clone())));
+                }
+                Some("switched") => {
+                    let name = whose(&event, "before");
+                    line = Some(format!(
+                        "Your agents act for you now, no longer for {name}."
+                    ));
+                    note = line.clone();
+                    tell(News::Step(Step::Agents(vec![], line.clone())));
                 }
                 Some("done") => break,
                 _ => {}
             }
         }
     }
-    tell(News::Done(login.into(), found));
+    tell(News::Done(login.into(), found, note));
     Ok(())
 }
 fn refused(code: &str) -> String {
@@ -424,6 +454,18 @@ fn save(path: &Path, value: &Value) -> std::io::Result<()> {
     written
 }
 
+/// Opens a file for its owner only, also when an earlier version made it for everybody.
+fn private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(file)
+}
+
 /// The server replays a lost refresh reply for 30 s. Showing the old token later would end the
 /// whole sign-in, so an open question older than this counts as the end.
 const REPLAY: i64 = 24;
@@ -448,7 +490,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
         return;
     }
     // A second window must not spend the same token.
-    let Ok(lock) = std::fs::File::create(path.with_file_name("profile.lock")) else {
+    let Ok(lock) = private(&path.with_file_name("profile.lock")) else {
         return;
     };
     if lock.try_lock().is_err() {

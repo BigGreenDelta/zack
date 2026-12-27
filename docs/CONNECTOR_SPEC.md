@@ -28,10 +28,10 @@ Require HTTPS outside loopback, trusted configured public origin, explicit allow
 ```sh
 zack connect      # sign in, set up every agent client, repair
 zack doctor       # repair without ever asking for a sign-in
-zack disconnect   # end the sign-ins of this computer and take every entry back
+zack disconnect   # end the sign-ins of this computer and take every entry back, byte for byte
 ```
 
-`--url` defaults to the server of the current profile, else to the server that `install.sh` came from (the file `server` in the Zack root), else to `ZACK_DEFAULT_ORIGIN` of the release build. A build from source has none and asks for the address, as the app does on its first screen. `--switch` signs in as somebody else. `--json` prints one event per line (`waiting`, `signed_in`, `client`, `problem`, `done`) for the desktop app.
+`--url` defaults to the server of the current profile, else to the server that `install.sh` came from (the file `server` in the Zack root), else to `ZACK_DEFAULT_ORIGIN` of the release build. A build from source has none and asks for the address, as the app does on its first screen. `--switch` signs in as somebody else. `--json` prints one event per line (`waiting`, `signed_in`, `switched`, `client`, `problem`, `done`) for the desktop app. When the agents already have a sign-in, `waiting` names the person behind them, and the app answers on stdin with `{"person":"<id>"}` of the one who signed in. The same person keeps everything. For another one the approval of the app also gives the agents a new sign-in, the old one is revoked, and the app says so.
 
 **One approval, two sign-ins.** The person's sign-in and the agents' sign-in stay separate connections, because only a person may decide. A `zack-app` device request can name the agents' request with `with=<device_code>`. The server answers `"linked": true`, shows both on one page and decides both in one transaction. The app stores its own sign-in in `app/profile.json` below the Zack root, mode 0600, and renews it itself. It never opens a profile of an agent. At a local screen with the app installed `zack connect` asks for both the same way.
 

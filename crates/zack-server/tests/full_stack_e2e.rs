@@ -193,19 +193,22 @@ impl Stack {
         };
         stack.get("/api/health").await.is(200);
         // The first person of an empty development workspace becomes its owner.
-        let ask = json!({ "email": OWNER }).to_string();
-        let sent = stack.post("/api/auth/email", JSON, ask).await.is(200);
-        let code = seen(&stack.log, "the sign-in code", |log| {
-            after(log, &format!("Sign-in code for {OWNER}: "))
+        stack.cookie = stack.session(OWNER).await;
+        stack
+    }
+    /// A new browser session of the person with this address.
+    async fn session(&self, email: &str) -> String {
+        let ask = json!({ "email": email }).to_string();
+        let sent = self.post("/api/auth/email", JSON, ask).await.is(200);
+        let code = seen(&self.log, "the sign-in code", |log| {
+            after(log, &format!("Sign-in code for {email}: "))
         })
         .await;
         let answer = json!({ "challenge_id": sent.json()["challenge_id"], "code": code });
-        let done = stack
+        let done = self
             .post("/api/auth/verify", JSON, answer.to_string())
-            .await
-            .is(200);
-        stack.cookie = done.cookie;
-        stack
+            .await;
+        done.is(200).cookie
     }
     async fn send(&self, request: reqwest::RequestBuilder) -> Res {
         let reply = request.send().await.unwrap();
@@ -886,13 +889,16 @@ async fn the_desktop_replica_hydrates_and_follows() {
     assert!(!bytes.windows(canary.len()).any(|w| w == canary));
 }
 
-/// The button on the first screen of the app: one approval in the browser, then the person is
-/// signed in and the agents on this computer are connected, each with a sign-in of their own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_approval_opens_the_app_and_connects_the_agents() {
-    use zack_app::{signin, sync};
-    let stack = Stack::new().await;
-    let home = Temp::new();
+/// Presses the button on the first screen of the app and approves in the browser, once.
+async fn app_sign_in(
+    stack: &Stack,
+    home: &Temp,
+) -> (
+    zack_app::sync::Login,
+    Vec<zack_app::signin::Agent>,
+    Option<String>,
+) {
+    use zack_app::signin;
     fs::create_dir_all(home.0.join(".claude")).unwrap();
     fs::create_dir_all(home.0.join(".codex")).unwrap();
     let root = home.0.join("zack");
@@ -907,17 +913,16 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     );
     fs::write(&cli, script).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-
     let options = signin::Options {
         origin: stack.origin.clone(),
-        root: root.clone(),
+        root,
         cli: Some(cli),
         second: Duration::from_secs(1),
     };
     let handle = signin::start(options, || {}).unwrap();
     let until = Instant::now() + Duration::from_secs(60);
     let mut approved = 0;
-    let (login, agents) = 'done: loop {
+    loop {
         for news in handle.drain() {
             match news {
                 signin::News::Step(signin::Step::Approve { link, code }) => {
@@ -928,13 +933,124 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
                 }
                 signin::News::Step(signin::Step::Failed(why)) => panic!("{why}"),
                 signin::News::Step(_) => {}
-                signin::News::Done(login, agents) => break 'done (*login, agents),
+                signin::News::Done(login, agents, note) => {
+                    assert_eq!(approved, 1);
+                    return (*login, agents, note);
+                }
             }
         }
         assert!(Instant::now() < until, "the sign-in did not finish");
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The app and the agents on one computer never act for two people without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_person_in_the_app_takes_the_agents_along() {
+    let mut stack = Stack::new().await;
+    let home = Temp::new();
+    let root = home.0.join("zack");
+    let profile = || -> Value {
+        let id = fs::read_to_string(root.join("default-profile")).unwrap();
+        let path = root.join("profiles").join(id.trim()).join("profile.json");
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     };
-    assert_eq!(approved, 1);
+    let owner = async |agent: &Value| -> Id {
+        sqlx::query_scalar("SELECT owner_id FROM actors WHERE workspace_id=$1 AND id=$2")
+            .bind(stack.ws)
+            .bind(text(&agent["actor_id"]).parse::<Id>().unwrap())
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap()
+    };
+    let alive = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND client_id='zack-cli' AND revoked_at IS NULL";
+    let (first, _, note) = app_sign_in(&stack, &home).await;
+    assert_eq!(note, None);
+    let first = first.profile.unwrap().actor_id;
+    let before = profile();
+    assert_eq!(owner(&before).await, first);
+
+    // The same person again: the agents keep the sign-in they have.
+    let (_, agents, note) = app_sign_in(&stack, &home).await;
+    assert_eq!(note, None);
+    assert!(
+        agents.iter().all(|a| a.text == "already connected"),
+        "{agents:?}"
+    );
+    assert_eq!(profile()["connection_id"], before["connection_id"]);
+    assert_eq!(stack.count(alive).await, 1);
+
+    // Somebody else, with the one approval that the app needs anyway.
+    let person: Id = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,name,handle,kind,role,verified_email)
+         VALUES($1,'noor','noor','human','member','noor@example.test') RETURNING id",
+    )
+    .bind(stack.ws)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    let name: String = sqlx::query_scalar("SELECT name FROM actors WHERE id=$1")
+        .bind(first)
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    let session = stack.session("noor@example.test").await;
+    let theirs = std::mem::replace(&mut stack.cookie, session);
+    let (second, agents, note) = app_sign_in(&stack, &home).await;
+    assert_eq!(second.profile.unwrap().actor_id, person);
+    assert_eq!(
+        note.as_deref(),
+        Some(&*format!(
+            "Your agents act for you now, no longer for {name}."
+        ))
+    );
+    assert!(
+        agents.iter().all(|a| a.ok && a.text == "connected"),
+        "{agents:?}"
+    );
+    let now = profile();
+    let owned: Id = sqlx::query_scalar("SELECT owner_id FROM actors WHERE id=$1")
+        .bind(text(&now["actor_id"]).parse::<Id>().unwrap())
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    assert_eq!(owned, person);
+    for file in [".claude.json", ".codex/config.toml"] {
+        let entry = fs::read_to_string(home.0.join(file)).unwrap();
+        assert!(entry.contains(text(&now["profile_id"])), "{entry}");
+        assert!(!entry.contains(text(&before["profile_id"])), "{entry}");
+    }
+    // The earlier sign-in of the agents has ended, here and on the server.
+    let old = root.join("profiles").join(text(&before["profile_id"]));
+    let old: Value = serde_json::from_slice(&fs::read(old.join("profile.json")).unwrap()).unwrap();
+    assert_eq!(old["refresh_token"], "");
+    let ended: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM connections WHERE id=$1")
+            .bind(text(&before["connection_id"]).parse::<Id>().unwrap())
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    assert!(ended);
+    assert_eq!(stack.count(alive).await, 1);
+
+    // The first person comes back and gets the agents back.
+    stack.cookie = theirs;
+    let (_, _, note) = app_sign_in(&stack, &home).await;
+    assert!(note.unwrap().ends_with("no longer for noor."));
+    assert_eq!(profile()["profile_id"], before["profile_id"]);
+    assert_eq!(stack.count(alive).await, 1);
+}
+
+/// The button on the first screen of the app: one approval in the browser, then the person is
+/// signed in and the agents on this computer are connected, each with a sign-in of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_approval_opens_the_app_and_connects_the_agents() {
+    use zack_app::{signin, sync};
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let root = home.0.join("zack");
+    let (login, agents, note) = app_sign_in(&stack, &home).await;
+    assert_eq!(note, None);
     let named: Vec<_> = agents.iter().map(|a| (&*a.name, &*a.text, a.ok)).collect();
     assert_eq!(
         named,
@@ -991,7 +1107,13 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     signin::renew(&http, &file, None).await;
     signin::renew(&http, &file, Some("another token")).await;
     assert_eq!(read()["refresh_token"], first);
+    // An earlier version left the lock readable for everybody.
+    let lock = file.with_file_name("profile.lock");
+    fs::write(&lock, "").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
     signin::renew(&http, &file, Some(&login.token)).await;
+    assert_eq!(mode(&lock), 0o600);
+    fs::remove_file(&lock).unwrap();
     let renewed = read();
     assert!(renewed["refresh_token"] != first && renewed["refresh_token"] != "");
     decide(text(&renewed["access_token"])).await.is(200);
@@ -1011,6 +1133,7 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     stack.send(request).await.is(200);
     signin::renew(&http, &file, Some(text(&renewed["access_token"]))).await;
     assert_eq!(read()["refresh_token"], "");
+    assert_eq!(mode(&lock), 0o600, "a new one too");
 }
 
 #[tokio::test]

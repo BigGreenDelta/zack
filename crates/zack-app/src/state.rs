@@ -1160,7 +1160,7 @@ impl State {
                         w.step = step;
                     }
                 }
-                signin::News::Done(login, agents) => self.signed_in(*login, &agents),
+                signin::News::Done(login, agents, note) => self.signed_in(*login, &agents, note),
             }
         }
         for n in news {
@@ -1328,7 +1328,7 @@ impl State {
         });
     }
     /// The browser approved. The workspace takes the place of whatever was on screen.
-    fn signed_in(&mut self, login: sync::Login, agents: &[signin::Agent]) {
+    fn signed_in(&mut self, login: sync::Login, agents: &[signin::Agent], note: Option<String>) {
         let handle = match crate::app::open(login) {
             Ok(handle) => handle,
             Err(why) => {
@@ -1347,12 +1347,15 @@ impl State {
             of.map(|a| a.name.as_str()).collect()
         };
         let (good, bad) = (names(true), names(false));
-        if !bad.is_empty() {
-            let text = format!(
+        let bad = (!bad.is_empty()).then(|| {
+            format!(
                 "{} needs a look. Run zack doctor in a terminal.",
                 bad.join(", ")
-            );
-            self.say(text, ToastAct::None);
+            )
+        });
+        let lines: Vec<String> = note.into_iter().chain(bad).collect();
+        if !lines.is_empty() {
+            self.say(lines.join(" "), ToastAct::None);
         } else if !good.is_empty() {
             // More names than this do not fit in one line.
             let what = match good.len() {

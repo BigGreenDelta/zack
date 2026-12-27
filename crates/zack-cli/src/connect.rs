@@ -95,6 +95,15 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         }
         known => known?,
     };
+    let mut switched = None;
+    let known = match known {
+        Some(old) if options.json && options.mode == Mode::Connect => {
+            let (id, before) = same_person(store, &origin, &options, old).await?;
+            switched = before;
+            Some(id)
+        }
+        known => known,
+    };
     let id = match known {
         Some(id) => id,
         None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
@@ -110,6 +119,12 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         json!({"event":"signed_in","origin":origin,"name":name}),
         format!("\nConnected to {origin} as {name}"),
     )?;
+    if let Some(Before { person, problem }) = switched {
+        commands::print_line(&json!({"event":"switched","before":person}).to_string())?;
+        if let Some(text) = problem {
+            commands::print_line(&json!({"event":"problem","text":text}).to_string())?;
+        }
+    }
 
     let launch = Launch::new(&options.exe, &id, options.code)?;
     let (lines, runner) = {
@@ -162,6 +177,78 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         return Ok(());
     }
     commands::prime(&client, commands::Since::Last, None).await
+}
+
+/// For whom the agents of this computer acted until now.
+struct Before {
+    person: Option<String>,
+    problem: Option<String>,
+}
+/// The app signs a person in while the agents here already have a sign-in. It says who that is on
+/// stdin. For the same person nothing changes. For another one the approval that the app just got
+/// covers the agents too: they get a new sign-in, and the old one ends.
+async fn same_person(
+    store: &Store,
+    origin: &str,
+    options: &Options,
+    old: String,
+) -> Result<(String, Option<Before>)> {
+    let client = Client::open(store.clone(), &old)?;
+    let agent = directory(&client, client.profile().actor_id).await;
+    // Without an answer nobody knows, and that counts as another person.
+    let person = agent.as_ref().and_then(|a| a["owner"].as_str());
+    let person = person.and_then(|id| id.parse::<Id>().ok());
+    let name = match person {
+        Some(id) => directory(&client, id).await,
+        None => None,
+    };
+    let name = name.and_then(|p| p["name"].as_str().map(str::to_owned));
+    let label = options.label.clone().unwrap_or_else(device_label);
+    let request = match ask(origin, CLIENT_ID, label, None, options.second).await {
+        Ok(request) => request,
+        Err(e) => {
+            // The app still learns whose agents these are, and says so.
+            let event = json!({"event":"problem","text":e.to_string(),"person":person,"name":name});
+            commands::print_line(&event.to_string())?;
+            return Ok((old, None));
+        }
+    };
+    let event = json!({"event":"waiting","origin":origin,"device_code":request.device.device_code,
+        "person":person,"name":name});
+    commands::print_line(&event.to_string())?;
+    let told = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        let input = std::io::stdin();
+        if !input.is_terminal() {
+            let _ = input.read_line(&mut line);
+        }
+        serde_json::from_str::<Value>(&line).ok()?["person"]
+            .as_str()?
+            .parse::<Id>()
+            .ok()
+    });
+    match told.await.ok().flatten() {
+        None => return Ok((old, None)),
+        now if now == person => return Ok((old, None)),
+        Some(_) => {}
+    }
+    let token = decided(origin, &request, Duration::ZERO, options.second).await?;
+    let id = keep(store, origin, &request, token).await?;
+    if id == old {
+        return Ok((id, None));
+    }
+    daemon::remove_service(&old, &options.homes);
+    daemon::stop(store, &old).await;
+    let ended = revoke(&store.load(&old)?).await;
+    store.update(&old, Profile::clear_credentials).await?;
+    let problem = ended.err().map(|e| {
+        format!("{origin} still lists the earlier sign-in of the agents. It can be revoked in the app under Agents & Vault. {e}")
+    });
+    let before = Before {
+        person: name,
+        problem,
+    };
+    Ok((id, Some(before)))
 }
 
 /// Where a new installation signs in: the server it was installed from, else the one that a
@@ -324,7 +411,11 @@ fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
 }
 /// A profile that still authenticates. Only a definitive sign-out leads to a new sign-in.
 async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
-    for id in signed_in(store, origin)? {
+    let mut found = signed_in(store, origin)?;
+    // The one that the agents use now comes first.
+    let current = store.select(None).ok();
+    found.sort_by_key(|id| Some(id) != current.as_ref());
+    for id in found {
         let client = Client::open(store.clone(), &id)?;
         match client.call_op("prime", &json!({}), None).await {
             Ok(_) => return Ok(Some(id)),
@@ -335,14 +426,16 @@ async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
     }
     Ok(None)
 }
+async fn directory(client: &Client, actor: Id) -> Option<Value> {
+    let input = json!({"actor":actor});
+    let reply = client.call_op("directory", &input, None).await.ok()?;
+    reply.data()["items"].get(0).cloned()
+}
 async fn actor_name(client: &Client) -> String {
     let actor = client.profile().actor_id;
-    let reply = client
-        .call_op("directory", &json!({"actor":actor}), None)
-        .await;
-    reply
-        .ok()
-        .and_then(|r| Some(r.data()["items"].get(0)?["name"].as_str()?.to_owned()))
+    let found = directory(client, actor).await;
+    found
+        .and_then(|a| Some(a["name"].as_str()?.to_owned()))
         .unwrap_or_else(|| actor.to_string())
 }
 fn device_label() -> String {
