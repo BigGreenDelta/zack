@@ -49,18 +49,18 @@ const chat = {
   at: "2026-06-01 10:00:00+00",
 };
 
-it("shows the pages while the saved chats are still on their way", () => {
+it("shows the pages first, and the saved chats below them once they are there", () => {
   const client = new QueryClient();
   client.setQueryData(shellQueries.me.queryKey, {
     id: "1",
     handle: "ada",
     role: "owner",
   } as never);
+  const key = (part: "records" | "saved") =>
+    opQuery("palette.search", { query: "kiln", limit: 6, part }).queryKey;
+  const savedKey = key("saved");
   const answer = (part: "records" | "saved", data: object) =>
-    client.setQueryData(
-      opQuery("palette.search", { query: "kiln", limit: 6, part }).queryKey,
-      { ...records, ...data } as never,
-    );
+    client.setQueryData(key(part), { ...records, ...data } as never);
   const html = () =>
     renderToStaticMarkup(
       <LanguageProvider language="en">
@@ -69,6 +69,10 @@ it("shows the pages while the saved chats are still on their way", () => {
         </QueryClientProvider>
       </LanguageProvider>,
     );
+  // Chats alone are not shown: the first of them would be what Enter opens.
+  answer("saved", { docs: [], saved: [chat] });
+  expect(html()).not.toContain("Chat about the kiln");
+  client.removeQueries({ queryKey: savedKey });
   answer("records", {});
   expect(html()).toContain("Page about the kiln");
   expect(html()).not.toContain("Chat about the kiln");

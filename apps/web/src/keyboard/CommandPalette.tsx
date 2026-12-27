@@ -217,13 +217,18 @@ export function Palette({ close }: { close: () => void }) {
   });
   const results =
     deferred.length > 0 && searchQuery.data ? searchQuery.data : undefined;
-  // Ours: saved chats come on their own, so nothing above them waits.
+  // Ours: saved chats come on their own, so nothing above them waits, and
+  // after the rest, so none of them is selected before a page is there.
+  const older = searchQuery.isPlaceholderData;
   const savedQuery = useQuery({
     ...opQuery("palette.search", { ...searchInput, part: "saved" }),
-    enabled: deferred.length > 0,
+    enabled: !!results && !older,
     placeholderData: (previous) => previous,
   });
-  const savedHits = deferred.length > 0 ? savedQuery.data?.saved : undefined;
+  const savedHits =
+    results && (older || !savedQuery.isPlaceholderData)
+      ? savedQuery.data?.saved
+      : undefined;
   const seeking = searchQuery.isFetching || savedQuery.isFetching;
 
   // Date actions always use the current input, even while search is deferred.
