@@ -773,7 +773,7 @@ export async function finishModelWork(
       if (fallback) await upkeepTask(base, doc, ...fallback);
       return "failed";
     }
-    const ai = author ?? (await ensureAiActor(tx, audit));
+    const ai = await ensureAiActor(tx, audit);
     try {
       return await tx.transaction(async (inner) => {
         const run = {
@@ -781,7 +781,7 @@ export async function finishModelWork(
           db: inner,
           actor: ai,
           audit: new Audit(inner, {
-            actorId: ai.id,
+            actorId: author?.id ?? ai.id,
             via: "system",
             op: "doc.upkeep",
             at,

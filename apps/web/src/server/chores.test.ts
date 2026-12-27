@@ -505,7 +505,11 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   }
   const suggestions = await database.db.select().from(s.docSuggestion);
   expect(suggestions).toHaveLength(2);
-  expect(suggestions.every((r) => r.authorId === first.id)).toBe(true);
+  const [ai] = await database.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.handle, "zack-ki"));
+  expect(suggestions.every((r) => r.authorId === ai.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });
 
@@ -605,4 +609,49 @@ it("lets a manual run replace waiting checks but protects active leases", async 
   expect(await db.select().from(chore)).toMatchObject([
     { state: "failed", request: null },
   ]);
+});
+
+it("credits the listener in history without using its correction as evidence", async () => {
+  const { db } = database;
+  await pick(first, 0);
+  await next(first);
+  await night();
+  const lease = await next(first);
+  const { ref } = JSON.parse(lease.data.prompt.split("\n")[1]).sources[0];
+  const reason = "Invented explanation for opening hours";
+  expect(
+    (
+      await answer(first, lease.data.id, {
+        ...supported,
+        verdict: "corrected",
+        reason,
+        ref,
+        quote: "Open Tuesday.",
+        passage: "Monday",
+        replacement: "Tuesday",
+      })
+    ).data.state,
+  ).toBe("done");
+  const [suggestion] = await db.select().from(s.docSuggestion);
+  const events = await db
+    .select()
+    .from(s.event)
+    .where(eq(s.event.op, "doc.upkeep"));
+  expect(
+    events.some(
+      (e) =>
+        e.actorId === first.id && e.changes.some((c) => c.id === suggestion.id),
+    ),
+  ).toBe(true);
+  await callOp(ctx(owner), "suggestion.apply", { id: suggestion.id });
+  const { factSources } = await import(
+    "../../../../packages/core/src/ops/memory"
+  );
+  const [doc] = await db
+    .select()
+    .from(s.doc)
+    .where(eq(s.doc.slug, "confidential"));
+  expect(JSON.stringify(await factSources(ctx(owner), doc))).not.toContain(
+    reason,
+  );
 });
