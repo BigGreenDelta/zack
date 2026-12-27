@@ -59,11 +59,20 @@ export const secretProblem = (text: string, one: Secret) =>
           ? ".passage must be only the secret itself."
           : undefined;
 
+/** Values the server wrote itself: a day, an id or where a chat came from. A
+ * code like 2026 inside one of them is not the secret. */
+const own =
+  /^(\d{4}-\d\d-\d\d([T ][\d:.]+(Z|[+-][\d:]+)?)?|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}|fast-save)$/;
+
 /** Works on the values, so what JSON writes around them stays whole. Names of
  * fields and numbers are the saver's own words only inside `meta`. */
 function hideIn<T>(value: T, secrets: Secret[], meta?: boolean): T;
 function hideIn(value: unknown, secrets: Secret[], meta = false): unknown {
-  if (typeof value === "string") return hide(value, secrets);
+  if (typeof value === "string")
+    return hide(
+      value,
+      own.test(value) ? secrets.filter((x) => x.passage === value) : secrets,
+    );
   if (typeof value === "number" && meta) {
     const text = hide(String(value), secrets);
     return text === String(value) ? value : text;
@@ -74,7 +83,10 @@ function hideIn(value: unknown, secrets: Secret[], meta = false): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       meta ? hide(key, secrets) : key,
-      hideIn(item, secrets, meta || key === "meta"),
+      // How far the source had come is no word of its saver either.
+      !meta && key === "status"
+        ? item
+        : hideIn(item, secrets, meta || key === "meta"),
     ]),
   );
 }
