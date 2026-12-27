@@ -14,6 +14,13 @@ import {
   ownAgents,
 } from "./line.ts";
 import {
+  type ApprovalAnswer,
+  approvalAnswer,
+  approvalText,
+  type LineApproval,
+  lineApproval,
+} from "./line-approval.ts";
+import {
   type ListenerAsk,
   type ListenerReply,
   listenerAsk,
@@ -58,6 +65,7 @@ export const agentEventInput = z.union([
         }),
       )
       .max(8),
+    approvals: z.array(lineApproval).max(8).optional(),
   }),
   z.object({
     kind: z.literal("live"),
@@ -84,10 +92,14 @@ const recipient = z.object({
 });
 export const botEventInput = z.union([
   recipient.extend({ kind: z.literal("stop"), run: z.string() }),
+  recipient.extend(approvalAnswer.shape),
   recipient.and(listenerAsk),
 ]);
 export type BotEvent = z.output<typeof botEventInput>;
-export type ListenerEvent = { kind: "stop"; run: string } | ListenerAsk;
+export type ListenerEvent =
+  | { kind: "stop"; run: string }
+  | ApprovalAnswer
+  | ListenerAsk;
 type Reply = ListenerReply & { ask: string };
 type Pending = {
   forward?: Forward;
@@ -96,7 +108,11 @@ type Pending = {
   what: ListenerAsk["what"];
   until: number;
 };
-export type EventResult = { sent: boolean };
+export type EventResult = {
+  sent: boolean;
+  /** The connected bot cannot show the calls that wait. */
+  approvals?: false;
+};
 
 type Destination = {
   chat: Chat;
@@ -114,6 +130,7 @@ export type LineState = Destination & {
     startedAt: string;
     taken?: string[];
   }[];
+  approvals?: LineApproval[];
 };
 export type LineSteps = Destination & {
   run: string;
@@ -127,8 +144,10 @@ export type AgentFeed = {
   recent: number[];
   live?: Map<string, number>;
   asks?: Map<string, Pending>;
+  /** The first answer to each call that still waits. */
+  answered?: Map<string, string>;
   seq: number;
-  state?: Pick<LineState, "linkId" | "program" | "caps" | "choices" | "runs">;
+  state?: Omit<LineState, "chat" | "agent">;
   valid: () => Promise<boolean>;
   stop: (event: ListenerEvent, linkId?: string) => boolean;
 };
@@ -258,14 +277,43 @@ export async function agentEvent(
   if (feed.live)
     for (const id of feed.live.keys())
       if (!runs.some((run) => run.id === id)) feed.live.delete(id);
+  for (const id of feed.answered?.keys() ?? [])
+    if (!input.approvals?.some((approval) => approval.id === id))
+      feed.answered?.delete(id);
   feed.state = {
     linkId: one.link.id,
     program,
     caps,
     choices: input.choices,
     runs,
+    approvals: input.approvals?.flatMap((approval) => {
+      const about = rows.get(approval.run.toLowerCase());
+      return about &&
+        runs.some(({ id }) => id === about.id) &&
+        !feed.answered?.has(approval.id)
+        ? [{ ...scrubApproval(approval), run: about.id }]
+        : [];
+    }),
   };
-  return { sent: (await lineOpen.bot?.forward?.(feed)) ?? false };
+  const { bot } = lineOpen;
+  return {
+    sent: (await bot?.forward?.(feed)) ?? false,
+    ...(input.approvals?.length &&
+      bot &&
+      !bot.approvals && { approvals: false }),
+  };
+}
+
+function scrubApproval(approval: LineApproval): LineApproval {
+  const text = scrubSecrets(approval.text)
+    .slice(0, approvalText)
+    .replace(/\p{Cs}/gu, "");
+  return {
+    ...approval,
+    tool: scrubSecrets(approval.tool).slice(0, 128),
+    text,
+    ...(text !== approval.text && { partial: true }),
+  };
 }
 
 /** Called inside the bot's ordered stream, including on a reconnect. */
@@ -298,12 +346,39 @@ export async function forBot(
   };
   if (steps && "text" in steps)
     return { name: "live", data: { ...destination, ...steps } };
-  return steps
-    ? { name: "steps", data: { ...destination, ...steps } satisfies LineSteps }
-    : { name: "state", data: { ...destination, ...state } satisfies LineState };
+  if (steps)
+    return {
+      name: "steps",
+      data: { ...destination, ...steps } satisfies LineSteps,
+    };
+  const data: LineState = { ...destination, ...state };
+  if (!lineOpen.bot?.approvals) delete data.approvals;
+  return { name: "state", data };
 }
 
 const unknown = () => new LineError("unknown", "Message not found.");
+
+/** The first answer counts. The same one again only repeats its receipt. */
+function answerApproval(
+  feed: AgentFeed,
+  { id, answer, linkId }: ApprovalAnswer & { linkId: string },
+) {
+  const { state } = feed;
+  if (state?.linkId !== linkId) return false;
+  const before = feed.answered?.get(id);
+  if (before !== undefined) return before === answer;
+  if (
+    !state.approvals?.some((approval) => approval.id === id) ||
+    !feed.stop({ kind: "approve", id, answer }, linkId)
+  )
+    return false;
+  feed.answered ??= new Map<string, string>();
+  feed.answered.set(id, answer);
+  // A bot that comes back must not offer it again. A new object here would
+  // drop a state that is on its way.
+  state.approvals = state.approvals.filter((approval) => approval.id !== id);
+  return true;
+}
 
 export async function botEvent(
   ctx: LineContext,
@@ -336,6 +411,8 @@ export async function botEvent(
     return {
       sent: current(feed) && feed.stop({ kind: "stop", run: about.id }),
     };
+  if (input.kind === "approve")
+    return { sent: current(feed) && answerApproval(feed, input) };
   if (
     input.kind !== "ask" ||
     !current(feed) ||

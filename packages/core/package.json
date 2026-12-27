@@ -31,6 +31,7 @@
     "./agent-name": "./src/agent-name.ts",
     "./agent-rules": "./src/agent-rules.ts",
     "./rules": "./src/rules.ts",
+    "./line-approval": "./src/line-approval.ts",
     "./line-ask": "./src/line-ask.ts",
     "./line-draft": "./src/line-draft.ts",
     "./line-work-step": "./src/line-work-step.ts",

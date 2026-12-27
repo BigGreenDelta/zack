@@ -168,7 +168,8 @@ async function body<T extends z.ZodType>(
   if (
     event &&
     Buffer.byteLength(text) > 16 * 1024 &&
-    (value as { kind?: unknown } | null)?.kind !== "reply"
+    (value as { kind?: unknown } | null)?.kind !== "reply" &&
+    !(value as { approvals?: unknown } | null)?.approvals
   )
     throw new LineError("input", "Event too large.");
   return shape.parse(value);
@@ -741,6 +742,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       events: wantsEvents(request),
       prompts: wantsEvents(request) && query.get("prompts") === "1",
       live: wantsEvents(request) && query.get("live") === "1",
+      approvals: wantsEvents(request) && query.get("approvals") === "1",
       files: files && enabled,
       close: () => stream.close(),
     };
@@ -757,6 +759,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
         ...(mine.live && { live: 1 }),
+        ...(mine.approvals && { approvals: 1 }),
         ...(mine.prompts && { prompts: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
@@ -826,6 +829,7 @@ async function agentStream(
   const events = files && wantsEvents(request);
   const prompts = events && query.get("prompts") === "1";
   const live = events && query.get("live") === "1";
+  const approvals = events && query.get("approvals") === "1";
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
@@ -918,6 +922,7 @@ async function agentStream(
         ...(events && {
           events: 1,
           ...(live && { live: 1 }),
+          ...(approvals && { approvals: 1 }),
           ...(prompts && { prompts: 1 }),
           question: 1,
           used: 1,
