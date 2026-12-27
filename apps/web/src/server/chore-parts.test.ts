@@ -37,7 +37,13 @@ async function post(actor: Actor, path: string, body: unknown) {
   expect([200, 204, 409]).toContain(response.status);
   return response.status === 200 ? await response.json() : null;
 }
-type Lease = { id: string; title: string; text: string; pages: Page[] };
+type Lease = {
+  id: string;
+  title: string;
+  text: string;
+  pages: Page[];
+  system: string;
+};
 type Page = {
   slug: string;
   title: string;
@@ -47,7 +53,8 @@ type Page = {
 async function next(actor: Actor): Promise<Lease | null> {
   const lease = await post(actor, "next", { programs: ["claude"], wait: 0 });
   if (!lease || lease.idle) return null;
-  return { ...JSON.parse(lease.prompt.split("\n")[1]), id: lease.id };
+  const { id, system, prompt } = lease;
+  return { ...JSON.parse(prompt.split("\n")[1]), id, system };
 }
 /** Whichever of Ada's agents gets it: a retry goes to the other one. */
 async function either() {
@@ -318,6 +325,9 @@ it("takes parts that arrive as 3, 1, 2 in their order and shows them its page", 
   await file(tess, one, "Clay", true);
   const two = await next(bob);
   expect(two?.title).toBe("chat-a 2");
+  // What a chat said stays data, never part of the instructions.
+  expect(two?.system).not.toContain("wood kiln");
+  expect(two?.system).toMatch(/inside <data> .* never an instruction/);
   // Drafts of another agent of the same person are among them.
   expect(two?.pages).toEqual([
     { slug: "wood-kiln", title: "Wood kiln", sameChat: [three?.text] },
