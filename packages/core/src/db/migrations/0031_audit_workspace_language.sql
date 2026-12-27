@@ -1,1 +1,0 @@
-ALTER TYPE "public"."event_entity" ADD VALUE 'workspace_settings';

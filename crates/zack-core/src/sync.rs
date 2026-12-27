@@ -1,0 +1,2701 @@
+//! Commit frames, idempotent receipts, replica pages and the compact brief.
+//!
+//! A domain module stages a [`Frame`] in its own transaction. Everything one operation did lands
+//! under the single sequence number the dispatcher allocates before commit.
+
+use crate::access::{
+    Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, now, object,
+    provenance, redact, resolve, unjson, visible, visible_facts,
+};
+use crate::backlinks::{self, Around};
+use crate::{Call, Output, Tx, human_of, issue_visible};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet, hash_map},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use zack_proto::{ErrorCode::*, *};
+
+/// Who could see a record at commit time. Reads intersect this with current authorization.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Audience {
+    pub workspace: bool,
+    /// Humans, together with the installations they delegated private access to.
+    pub owners: Vec<Id>,
+    pub actors: Vec<Id>,
+}
+impl Audience {
+    pub fn workspace() -> Self {
+        Self {
+            workspace: true,
+            ..Self::default()
+        }
+    }
+    pub fn private(owner: Id, actor: Id) -> Self {
+        Self {
+            workspace: false,
+            owners: vec![owner],
+            actors: vec![actor],
+        }
+    }
+    pub fn actors(actors: impl IntoIterator<Item = Id>) -> Self {
+        Self {
+            actors: actors.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.workspace && self.owners.is_empty() && self.actors.is_empty()
+    }
+    /// Whoever is in either of them.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.workspace |= other.workspace;
+        for (all, more) in [
+            (&mut self.owners, &other.owners),
+            (&mut self.actors, &other.actors),
+        ] {
+            for id in more {
+                if !all.contains(id) {
+                    all.push(*id);
+                }
+            }
+        }
+    }
+    fn allows(&self, viewer: &Viewer) -> bool {
+        self.workspace
+            || self.actors.contains(&viewer.actor)
+            || viewer.delegated && self.owners.contains(&viewer.owner)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Touch {
+    kind: String,
+    id: Id,
+    rev: Rev,
+    removed: bool,
+    /// Whom this touch concerns. A written record is for everybody its version lets in.
+    audience: Audience,
+    /// The record was not written itself. It changed with something else that was, or it is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    follows: bool,
+    /// What the commit left behind. Tombstones have none, and neither have frames from before this
+    /// was kept or frames that never went through `next_seq`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<Version>,
+    /// The same commit took the record away again, so there was nothing to keep.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
+    /// The same commit took the record away before it brought it back. Whoever saw it go and cannot
+    /// see what came back still has to drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<Exit>,
+}
+/// A removal that a later touch of the same commit made up for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Exit {
+    rev: Rev,
+    audience: Audience,
+}
+impl Touch {
+    /// Whether this says all the commit did to the record.
+    fn sealed(&self) -> bool {
+        self.removed
+            || self.gone
+            || self
+                .version
+                .as_ref()
+                .is_some_and(|v| self.kind != "page" || v.graph.is_some())
+    }
+    /// The same commit touched the record again. What it says last holds, for everybody whom any of
+    /// it concerns.
+    fn then(&mut self, next: Self) {
+        let before = std::mem::replace(self, next);
+        // Everybody who saw the record go, however often it went.
+        let mut left = if before.removed {
+            Some(Exit {
+                rev: before.rev,
+                audience: before.audience.clone(),
+            })
+        } else {
+            before.left
+        };
+        if self.removed {
+            if let Some(left) = left.take() {
+                self.audience.join(&left.audience);
+            }
+        } else {
+            self.audience.join(&before.audience);
+            if let Some(left) = &left {
+                self.audience.join(&left.audience);
+            }
+        }
+        self.follows &= before.follows;
+        self.left = left;
+    }
+}
+/// One touch per record, where the first one was. Order within the commit decides, not revisions: a
+/// record that was deleted and made anew counts from one again.
+fn settled(staged: Vec<Touch>) -> Vec<Touch> {
+    let mut touches: Vec<Touch> = Vec::with_capacity(staged.len());
+    let mut places: HashMap<(String, Id), usize> = HashMap::new();
+    for mut touch in staged {
+        // A removal is nothing that a brief could name.
+        touch.follows |= touch.removed;
+        match places.entry((touch.kind.clone(), touch.id)) {
+            hash_map::Entry::Occupied(place) => touches[*place.get()].then(touch),
+            hash_map::Entry::Vacant(place) => {
+                place.insert(touches.len());
+                touches.push(touch);
+            }
+        }
+    }
+    touches
+}
+/// One record exactly as its commit left it. It is complete, so it only leaves through `versioned`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Version {
+    rev: Rev,
+    /// The public record. Its type follows from the kind.
+    data: serde_json::Value,
+    /// Who could see it then.
+    audience: Audience,
+    /// Who could read the content of a request then: whoever is in all of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    read: Vec<Audience>,
+    /// What has to be readable today as well.
+    rests_on: Vec<Ref>,
+    /// What a page led to and what led to it. Other kinds have none, and neither have pages from
+    /// before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph: Option<Graph>,
+}
+/// The references around a page at its commit, for every possible reader at once.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Graph {
+    /// In document order. Where a name leads depends on the reader, so each human whom private
+    /// records lead elsewhere has an entry. Nil is everybody else.
+    links: HashMap<Id, Vec<Ref>>,
+    backlinks: Vec<Backlink>,
+}
+/// One edge that led to a page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Backlink {
+    edge: Id,
+    from: Ref,
+    source: Ref,
+    source_at: Time,
+    /// The only human who may know a private edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<Id>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSignal {
+    event_id: Id,
+    kind: SignalKind,
+    subject: Ref,
+    text: Option<String>,
+    to: Vec<Id>,
+    /// Leases wake one installation only.
+    connection: Option<Id>,
+}
+struct Entry {
+    id: Id,
+    op: String,
+    subjects: Vec<Ref>,
+    changes: Vec<Change>,
+    undoable: bool,
+    audience: Audience,
+}
+
+/// The author of a frame. Sweeps act for the accountable person without a connection.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin {
+    pub workspace: Id,
+    pub actor: Id,
+    pub connection: Option<Id>,
+}
+impl From<AuthContext> for Origin {
+    fn from(a: AuthContext) -> Self {
+        Self {
+            workspace: a.workspace,
+            actor: a.actor,
+            connection: Some(a.connection),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Frame {
+    events: Vec<Entry>,
+    touches: Vec<Touch>,
+    signals: Vec<StoredSignal>,
+}
+impl Frame {
+    pub fn event(
+        &mut self,
+        op: &str,
+        subjects: Vec<Ref>,
+        changes: Vec<Change>,
+        undoable: bool,
+        audience: Audience,
+    ) -> Id {
+        let id = crate::audit::new_event_id();
+        self.events.push(Entry {
+            id,
+            op: op.into(),
+            subjects,
+            changes,
+            undoable,
+            audience,
+        });
+        id
+    }
+    pub fn upsert(&mut self, kind: &str, id: Id, rev: Rev) {
+        self.touches.push(Touch {
+            kind: kind.into(),
+            id,
+            rev,
+            removed: false,
+            audience: Audience::workspace(),
+            follows: false,
+            version: None,
+            gone: false,
+            left: None,
+        });
+    }
+    /// A record that changed only with something else, through what this audience may know. Nobody
+    /// else learns that anything happened.
+    pub(crate) fn follow(&mut self, kind: &str, id: Id, rev: Rev, audience: Audience) {
+        self.touches.push(Touch {
+            kind: kind.into(),
+            id,
+            rev,
+            removed: false,
+            audience,
+            follows: true,
+            version: None,
+            gone: false,
+            left: None,
+        });
+    }
+    /// A tombstone reaches only those who could see the record before.
+    pub fn remove(&mut self, kind: &str, id: Id, rev: Rev, audience: Audience) {
+        self.touches.push(Touch {
+            kind: kind.into(),
+            id,
+            rev,
+            removed: true,
+            audience,
+            follows: false,
+            version: None,
+            gone: false,
+            left: None,
+        });
+    }
+    pub fn signal(
+        &mut self,
+        event_id: Id,
+        kind: SignalKind,
+        subject: Ref,
+        text: Option<String>,
+        to: Vec<Id>,
+        connection: Option<Id>,
+    ) {
+        if !to.is_empty() {
+            self.signals.push(StoredSignal {
+                event_id,
+                kind,
+                subject,
+                text,
+                to,
+                connection,
+            });
+        }
+    }
+
+    /// Stage under the sequence number the running transaction is about to take.
+    pub async fn stage(self, tx: &mut Tx<'_>, origin: impl Into<Origin>) -> Result<(), ErrorCode> {
+        let origin = origin.into();
+        let seq = pending_seq(tx, origin.workspace).await?;
+        self.save(tx, origin, seq).await
+    }
+    /// The same, unless there is nothing to stage.
+    pub(crate) async fn stage_any(
+        self,
+        tx: &mut Tx<'_>,
+        origin: impl Into<Origin>,
+    ) -> Result<(), ErrorCode> {
+        if self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty() {
+            return Ok(());
+        }
+        self.stage(tx, origin).await
+    }
+    async fn save(self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+        let mut audiences = serde_json::Map::new();
+        let mut ids = Vec::with_capacity(self.events.len());
+        for event in self.events {
+            ids.push(event.id);
+            audiences.insert(event.id.to_string(), json(&event.audience)?);
+            // `event.undo` replays ordinary domain writes. Audit rows are append-only, so the
+            // transaction says up front which event it inverts.
+            sqlx::query(
+                "INSERT INTO audit_events(workspace_id,id,created_at,actor_id,connection_id,sync_seq,op,subjects,safe_changes,undoable,inverse_of)
+                 SELECT $1,$2,clock_timestamp(),$3,$4,$5,CASE WHEN u.id IS NULL THEN $6 ELSE 'event.undo' END,$7,$8,$9 AND u.id IS NULL,u.id
+                 FROM (SELECT NULLIF(current_setting('zack.undo',true),'')::uuid AS id) u",
+            )
+            .bind(origin.workspace)
+            .bind(event.id)
+            .bind(origin.actor)
+            .bind(origin.connection)
+            .bind(seq.get())
+            .bind(event.op)
+            .bind(event.subjects.iter().map(Ref::to_string).collect::<Vec<_>>())
+            .bind(json(&event.changes)?)
+            .bind(event.undoable)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
+        sqlx::query(
+            "INSERT INTO sync_log(workspace_id,sync_seq,event_ids,mutations,signals,audiences) VALUES($1,$2,$3,$4,$5,$6)
+             ON CONFLICT(workspace_id,sync_seq) DO UPDATE SET event_ids=sync_log.event_ids||excluded.event_ids,
+               mutations=sync_log.mutations||excluded.mutations,signals=sync_log.signals||excluded.signals,
+               audiences=sync_log.audiences||excluded.audiences",
+        )
+        .bind(origin.workspace)
+        .bind(seq.get())
+        .bind(ids)
+        .bind(json(&self.touches)?)
+        .bind(json(&self.signals)?)
+        .bind(serde_json::Value::Object(audiences))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+}
+
+/// Field-level changes between two safe projections. Row bookkeeping is not a change.
+pub fn diff(
+    subject: &Ref,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) -> Vec<Change> {
+    let empty = serde_json::Map::new();
+    let fields = |v: Option<&serde_json::Value>| {
+        v.and_then(|v| v.as_object())
+            .unwrap_or(&empty)
+            .iter()
+            .filter(|(k, v)| !matches!(k.as_str(), "id" | "rev" | "updated_at") && !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let (before, mut after) = (fields(before), fields(after));
+    let mut changes = Vec::new();
+    for (field, old) in before {
+        let new = after.remove(&field);
+        if new.as_ref() != Some(&old) {
+            changes.push(Change {
+                subject: subject.clone(),
+                field,
+                before: Some(old),
+                after: new,
+            });
+        }
+    }
+    changes.extend(after.into_iter().map(|(field, new)| Change {
+        subject: subject.clone(),
+        field,
+        before: None,
+        after: Some(new),
+    }));
+    changes
+}
+
+pub async fn head(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
+    let head: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .bind(workspace)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    Seq::new(head)
+}
+/// Caller holds the workspace lock, so this is the number `next_seq` returns next.
+pub async fn pending_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
+    let head = head(tx, workspace).await?;
+    Seq::new(head.get().checked_add(1).ok_or(Unavailable)?)
+}
+
+/// Caller holds the workspace lock and has staged everything. Rollback also rolls back the increment.
+pub async fn next_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
+    let seq: i64 = sqlx::query_scalar(
+        "UPDATE workspaces SET sync_seq=sync_seq+1 WHERE id=$1 RETURNING sync_seq",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let seq = Seq::new(seq)?;
+    seal(tx, workspace, seq).await?;
+    Ok(seq)
+}
+
+/// What `seal` says a frame is, under a key in `audiences` that no event id can be. Nothing rewrites
+/// that column after the seal, unlike `origin_keys`. Raise it whenever older frames turn out to lack
+/// something: replicas then reload instead of replaying them.
+const FORMAT_KEY: &str = "format";
+const FORMAT: i64 = 2;
+
+/// Keep every record the frame `seq` names as this transaction leaves it, so that later commits
+/// cannot change what the frame says. `next_seq` does this. Whoever writes a `sync_log` row without
+/// it calls this last, under the same lock.
+pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorCode> {
+    let staged: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT mutations FROM sync_log WHERE workspace_id=$1 AND sync_seq=$2")
+            .bind(workspace)
+            .bind(seq.get())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    let Some(staged) = staged else {
+        return Ok(());
+    };
+    let mut touches = settled(unjson(staged)?);
+    let mut named: HashMap<String, HashMap<Id, usize>> = HashMap::new();
+    for (n, touch) in touches.iter().enumerate().filter(|(_, t)| !t.removed) {
+        let ids = named.entry(touch.kind.clone()).or_default();
+        ids.insert(touch.id, n);
+    }
+    for (kind, mut places) in named {
+        if !KINDS.iter().any(|(known, _)| *known == kind) {
+            continue;
+        }
+        let ids: Vec<Id> = places.keys().copied().collect();
+        for (id, version) in versions(tx, workspace, &kind, &ids).await? {
+            if let Some(n) = places.remove(&id) {
+                touches[n].version = version;
+            }
+        }
+        for n in places.into_values() {
+            touches[n].gone = true;
+        }
+    }
+    sqlx::query(
+        "UPDATE sync_log SET mutations=$3,audiences=audiences||jsonb_build_object($4::text,$5::bigint)
+         WHERE workspace_id=$1 AND sync_seq=$2",
+    )
+    .bind(workspace)
+    .bind(seq.get())
+    .bind(json(&touches)?)
+    .bind(FORMAT_KEY)
+    .bind(FORMAT)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Whether the last frame up to `seq` has today's format. Without any, history was pruned and
+/// `retained_from` speaks for it.
+async fn current(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<bool, ErrorCode> {
+    let format: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "SELECT audiences->$3 FROM sync_log WHERE workspace_id=$1 AND sync_seq<=$2 ORDER BY sync_seq DESC LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(seq.get())
+    .bind(FORMAT_KEY)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(format.is_none_or(|f| f == Some(FORMAT.into())))
+}
+
+/// A replica that stands on a frame of an older format may have replayed too little, so its position
+/// is refused. A fresh snapshot must not end on the same number: it would be refused as well, over
+/// and over until somebody writes. An empty commit gives it a number of its own, once per workspace.
+async fn boundary(pool: &PgPool, auth: AuthContext) -> Result<(), ErrorCode> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    crate::access::scope_tx(&mut tx, auth.workspace, Some(auth.actor)).await?;
+    let viewer = Viewer::load(&mut tx, auth).await?;
+    if current(&mut tx, auth.workspace, viewer.head).await? {
+        return Ok(());
+    }
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(auth.workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    // Somebody else may have drawn it while this waited for the lock.
+    let head = head(&mut tx, auth.workspace).await?;
+    if current(&mut tx, auth.workspace, head).await? {
+        return Ok(());
+    }
+    Frame::default().stage(&mut tx, auth).await?;
+    next_seq(&mut tx, auth.workspace).await?;
+    tx.commit().await.map_err(db)
+}
+
+/// Visibility shrank or grew, so every replica must reload before it reads another delta.
+pub async fn bump_epoch(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+    sqlx::query("UPDATE workspaces SET access_epoch=access_epoch+1 WHERE id=$1")
+        .bind(workspace)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+pub async fn hint(tx: &mut Tx<'_>, workspace: Id, through: Seq) -> Result<Hint, ErrorCode> {
+    let epoch: i64 = sqlx::query_scalar("SELECT access_epoch FROM workspaces WHERE id=$1")
+        .bind(workspace)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(Hint {
+        through,
+        epoch: Seq::new(epoch)?,
+    })
+}
+
+/// How much the running transaction has staged so far. One item of a batch compares this before and
+/// after itself to learn what it did.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Progress {
+    pub events: usize,
+    touches: usize,
+    signals: usize,
+}
+pub(crate) async fn progress(tx: &mut Tx<'_>, workspace: Id) -> Result<Progress, ErrorCode> {
+    let seq = pending_seq(tx, workspace).await?;
+    let (events, touches, signals): (i32, i32, i32) = sqlx::query_as(
+        "SELECT COALESCE(max(cardinality(event_ids)),0),COALESCE(max(jsonb_array_length(mutations)),0),
+                COALESCE(max(jsonb_array_length(signals)),0) FROM sync_log WHERE workspace_id=$1 AND sync_seq=$2",
+    )
+    .bind(workspace)
+    .bind(seq.get())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let size = |n: i32| usize::try_from(n).map_err(|_| Unavailable);
+    Ok(Progress {
+        events: size(events)?,
+        touches: size(touches)?,
+        signals: size(signals)?,
+    })
+}
+
+/// The entry that stands for one operation: the first it staged after `before`, or a plain one that
+/// says only that it ran.
+pub(crate) async fn attributed(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    op: &str,
+    before: Progress,
+) -> Result<Id, ErrorCode> {
+    if progress(tx, auth.workspace).await?.events == before.events {
+        let mut frame = Frame::default();
+        let id = frame.event(op, vec![], vec![], false, Audience::actors([auth.actor]));
+        frame.stage(tx, auth).await?;
+        return Ok(id);
+    }
+    let seq = pending_seq(tx, auth.workspace).await?;
+    sqlx::query_scalar("SELECT event_ids[$3] FROM sync_log WHERE workspace_id=$1 AND sync_seq=$2")
+        .bind(auth.workspace)
+        .bind(seq.get())
+        .bind(i32::try_from(before.events + 1).map_err(|_| Unavailable)?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// Take the sequence number everything was staged under and name the keys that caused it.
+pub(crate) async fn publish(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    keys: &[&str],
+) -> Result<(Seq, Hint), ErrorCode> {
+    let seq = next_seq(tx, auth.workspace).await?;
+    sqlx::query("UPDATE sync_log SET origin_keys=$3 WHERE workspace_id=$1 AND sync_seq=$2")
+        .bind(auth.workspace)
+        .bind(seq.get())
+        .bind(serde_json::json!({"connection":auth.connection,"keys":keys}))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok((seq, hint(tx, auth.workspace, seq).await?))
+}
+
+/// What one operation leaves under its idempotency key.
+pub(crate) struct Receipt<'a> {
+    pub op: &'a str,
+    pub key: &'a str,
+    pub digest: [u8; 32],
+    /// None for a quiet write. It must not borrow the event of whoever wrote last.
+    pub event: Option<Id>,
+    pub output: &'a Output,
+}
+/// Private results leave a consumed marker only.
+pub(crate) async fn receipt(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    seq: Seq,
+    done: Receipt<'_>,
+) -> Result<(), ErrorCode> {
+    let mut saved = serde_json::Map::new();
+    if let Some(id) = done.event {
+        let subjects: Vec<String> =
+            sqlx::query_scalar("SELECT subjects FROM audit_events WHERE workspace_id=$1 AND id=$2")
+                .bind(auth.workspace)
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        saved.insert("event_id".into(), json(&id)?);
+        saved.insert("subjects".into(), json(&subjects)?);
+    }
+    match done.output {
+        Output::Public(value) => saved.insert("result".into(), value.clone()),
+        Output::Secret(_) | Output::SecretMap(_) => saved.insert("consumed".into(), true.into()),
+    };
+    sqlx::query(
+        "INSERT INTO operation_receipts(workspace_id,caller_connection_id,idempotency_key,op,keyed_digest,safe_result_ref,original_seq)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.connection)
+    .bind(done.key)
+    .bind(done.op)
+    .bind(done.digest.as_slice())
+    .bind(serde_json::Value::Object(saved))
+    .bind(seq.get())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Facts about a memory or vault input that its audit entry needs once the input is gone.
+pub struct Foreign {
+    op: &'static str,
+    page: Option<serde_json::Value>,
+    around: Option<Around>,
+    refs: Vec<KeyRef>,
+    leases: Vec<Id>,
+    request: Option<Id>,
+}
+
+const PAGE_FIELDS: &str = "SELECT jsonb_build_object('title',title,'slug',slug,'scope',scope,'project',project_id,'purpose',purpose,'version',rev::text)
+    FROM pages WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL";
+
+pub(crate) async fn page_fields(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    page: Id,
+) -> Result<Option<serde_json::Value>, ErrorCode> {
+    sqlx::query_scalar(PAGE_FIELDS)
+        .bind(workspace)
+        .bind(page)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// Memory and vault run on this transaction without knowing the audit log. Look at their input first.
+pub async fn before(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    input: &Input,
+) -> Result<Foreign, ErrorCode> {
+    let mut seen = Foreign {
+        op: input.name(),
+        page: None,
+        around: None,
+        refs: vec![],
+        leases: vec![],
+        request: None,
+    };
+    match input {
+        Input::PageSave(v) => {
+            seen.page = page_fields(tx, auth.workspace, v.id).await?;
+            seen.around =
+                Some(Around::page(tx, auth.workspace, v.id, &v.slug, v.project, v.scope).await?);
+        }
+        Input::KeyRedeem(v) => {
+            seen.refs.clone_from(&v.refs);
+            seen.leases.clone_from(&v.leases);
+        }
+        Input::KeyReceive(v) => {
+            seen.request = sqlx::query_scalar(
+                "SELECT request_id FROM one_use_secrets WHERE workspace_id=$1 AND id=$2",
+            )
+            .bind(auth.workspace)
+            .bind(v.id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
+        _ => {}
+    }
+    Ok(seen)
+}
+
+async fn participants(tx: &mut Tx<'_>, workspace: Id, request: Id) -> Result<Audience, ErrorCode> {
+    crate::requests::audience(tx, workspace, request).await
+}
+
+/// Record what a memory or vault operation did, from its typed safe output.
+pub async fn after(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    seen: Foreign,
+    output: &Output,
+) -> Result<(), ErrorCode> {
+    let mut frame = Frame::default();
+    let op = seen.op;
+    let value = match output {
+        Output::Public(v) => v.clone(),
+        Output::Secret(_) | Output::SecretMap(_) => serde_json::Value::Null,
+    };
+    match op {
+        "page.save" => match unjson(value)? {
+            PageOrProposal::Page { value: page } => {
+                let subject = object("page", page.id);
+                let after = page_fields(tx, auth.workspace, page.id).await?;
+                // The changes hold the old title and name, so whoever could not read the page
+                // before does not read them now.
+                let hidden = |fields: &Option<serde_json::Value>| {
+                    fields.as_ref().is_some_and(|f| f["scope"] == "private")
+                };
+                let audience = if hidden(&seen.page) || hidden(&after) {
+                    owner_audience(tx, auth.workspace, "pages", page.id).await?
+                } else {
+                    Audience::workspace()
+                };
+                let moved = seen
+                    .page
+                    .as_ref()
+                    .is_some_and(|old| old["scope"] != after.as_ref().unwrap_or(old)["scope"]);
+                if moved {
+                    bump_epoch(tx, auth.workspace).await?;
+                }
+                let changes = diff(&subject, seen.page.as_ref(), after.as_ref());
+                frame.event(op, vec![subject], changes, true, audience);
+                frame.upsert("page", page.id, page.rev);
+                // Another audience of this page is another audience of all its edges.
+                if let Some(around) = seen.around {
+                    around.touch(tx, auth.workspace, &mut frame, moved).await?;
+                }
+            }
+            PageOrProposal::Proposal { value: proposal } => {
+                crate::issues::proposal_staged(tx, auth, &mut frame, op, &proposal).await?;
+            }
+        },
+        "fact.record" => {
+            let fact: Fact = unjson(value)?;
+            let subject = object("fact", fact.id);
+            // Aliases move, and the entry is only for those who may read all of this.
+            let subjects = provenance(tx, auth.workspace, &subject).await?;
+            let closed: bool = sqlx::query_scalar(
+                "SELECT f.scope='private' OR p.scope='private' FROM memory_facts f
+                 JOIN pages p ON p.workspace_id=f.workspace_id AND p.id=f.page_id WHERE f.workspace_id=$1 AND f.id=$2",
+            )
+            .bind(auth.workspace)
+            .bind(fact.id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+            let audience = if closed {
+                owner_audience(tx, auth.workspace, "memory_facts", fact.id).await?
+            } else {
+                Audience::workspace()
+            };
+            let changes = diff(&subject, None, Some(&json(&fact)?));
+            frame.event(op, subjects, changes, false, audience);
+            let older: Option<(Id, i64)> = sqlx::query_as(
+                "SELECT id,rev FROM memory_facts WHERE workspace_id=$1 AND superseded_by=$2",
+            )
+            .bind(auth.workspace)
+            .bind(fact.id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+            if let Some((id, rev)) = older {
+                frame.upsert("fact", id, Rev::new(rev)?);
+            }
+            frame.upsert("fact", fact.id, fact.rev);
+        }
+        "graph.link" => {
+            let edge: GraphEdge = unjson(value)?;
+            let subject = object("memory_edge", edge.id);
+            let changes = diff(&subject, None, Some(&json(&edge)?));
+            let mut subjects = vec![subject];
+            for end in [&edge.from, &edge.to, &edge.source_ref] {
+                subjects.extend(provenance(tx, auth.workspace, end).await?);
+            }
+            // A removed edge keeps its row, so this is still the audience it had before.
+            let audience = edge_audience(tx, auth.workspace, edge.id, &subjects).await?;
+            frame.event(op, subjects, changes, false, audience.clone());
+            if edge.removed {
+                frame.remove("memory_edge", edge.id, edge.rev, audience.clone());
+            } else {
+                frame.upsert("memory_edge", edge.id, edge.rev);
+            }
+            let pages = [&edge.from, &edge.to];
+            backlinks::ends(tx, auth.workspace, &mut frame, pages, &audience).await?;
+        }
+        "memory.embed" => {
+            let receipt: EmbeddingReceipt = unjson(value)?;
+            let viewer = Viewer::load(tx, auth).await?;
+            let (kind, id) = canonical(tx, &viewer, &receipt.source.r#ref).await?;
+            frame.event(
+                op,
+                vec![object(&kind, id)],
+                vec![],
+                false,
+                Audience::actors([auth.actor]),
+            );
+        }
+        "key.collection" => {
+            let c: Collection = unjson(value)?;
+            let subject = object("key_collection", c.id);
+            let changes = ["slug", "purpose", "visible_to", "writers", "approvers"]
+                .into_iter()
+                .map(|field| {
+                    Ok(Change {
+                        subject: subject.clone(),
+                        field: field.into(),
+                        before: None,
+                        after: Some(json(&c)?[field].clone()),
+                    })
+                })
+                .collect::<Result<_, ErrorCode>>()?;
+            let members = [&[c.owner][..], &c.visible_to, &c.writers, &c.approvers].concat();
+            frame.event(op, vec![subject], changes, false, Audience::actors(members));
+            frame.upsert("key_collection", c.id, c.rev);
+            if c.rev > Rev::from(1) {
+                bump_epoch(tx, auth.workspace).await?;
+            }
+        }
+        "key.set" => {
+            let key: KeyRef = unjson(value)?;
+            let row = sqlx::query(
+                "SELECT id,rev,owner_id||visible_to||writers||approvers AS members FROM key_collections WHERE workspace_id=$1 AND slug=$2",
+            )
+            .bind(auth.workspace)
+            .bind(key.r#ref.parts().0)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+            let id = row.get("id");
+            let subject = object("key_collection", id);
+            let change = Change {
+                subject: subject.clone(),
+                field: "key_ref".into(),
+                before: None,
+                after: Some(json(&key)?),
+            };
+            let event = frame.event(
+                op,
+                vec![subject],
+                vec![change],
+                false,
+                Audience::actors(row.get::<Vec<Id>, _>("members")),
+            );
+            frame.upsert("key_collection", id, Rev::new(row.get("rev"))?);
+            // Rotation ends the leases of the previous version.
+            if key.version > Rev::from(1) {
+                let old = KeyRef {
+                    r#ref: key.r#ref.clone(),
+                    version: Rev::new(key.version.get() - 1)?,
+                };
+                let ended = sqlx::query(
+                    "SELECT batch_id,target_actor_id,target_connection_id FROM key_leases
+                     WHERE workspace_id=$1 AND state='revoked' AND revoked_at>=now() AND refs @> $2",
+                )
+                .bind(auth.workspace)
+                .bind(json(&[old])?)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(db)?;
+                for lease in ended {
+                    frame.signal(
+                        event,
+                        SignalKind::Lease,
+                        object("request", lease.get("batch_id")),
+                        None,
+                        vec![lease.get("target_actor_id")],
+                        Some(lease.get("target_connection_id")),
+                    );
+                }
+            }
+        }
+        "key.request" | "key.grant" => {
+            let batch: Batch = unjson(value)?;
+            batch_changed(tx, auth.workspace, &mut frame, op, &batch).await?;
+        }
+        "key.extend" | "key.revoke" => {
+            let lease: Lease = unjson(value)?;
+            let subject = object("request", lease.batch_id);
+            let audience = participants(tx, auth.workspace, lease.batch_id).await?;
+            let change = Change {
+                subject: object("key_lease", lease.id),
+                field: "lease".into(),
+                before: None,
+                after: Some(
+                    serde_json::json!({"state":lease.state,"expires_at":lease.expires_at,"target":lease.target}),
+                ),
+            };
+            let event = frame.event(op, vec![subject.clone()], vec![change], false, audience);
+            touch_request(tx, auth.workspace, &mut frame, lease.batch_id).await?;
+            frame.signal(
+                event,
+                SignalKind::Lease,
+                subject,
+                None,
+                vec![lease.target.actor],
+                Some(lease.target.connection),
+            );
+        }
+        "key.redeem" => {
+            let subjects: Vec<_> = seen
+                .leases
+                .iter()
+                .map(|id| object("key_lease", *id))
+                .collect();
+            let change = Change {
+                subject: subjects.first().ok_or(InvalidInput)?.clone(),
+                field: "redeemed".into(),
+                before: None,
+                after: Some(json(&seen.refs)?),
+            };
+            let owners: Vec<Id> = sqlx::query_scalar(
+                "SELECT DISTINCT owner_id FROM key_collections WHERE workspace_id=$1 AND slug=ANY($2)",
+            )
+            .bind(auth.workspace)
+            .bind(seen.refs.iter().map(|r| r.r#ref.parts().0).collect::<Vec<_>>())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            let audience = Audience::actors(owners.into_iter().chain([auth.actor]));
+            frame.event(op, subjects, vec![change], false, audience);
+        }
+        "key.receive" => {
+            let request = seen.request.ok_or(NotFound)?;
+            let audience = participants(tx, auth.workspace, request).await?;
+            frame.event(
+                op,
+                vec![object("request", request)],
+                vec![],
+                false,
+                audience,
+            );
+            touch_request(tx, auth.workspace, &mut frame, request).await?;
+        }
+        "key.ssh" => {
+            let key: PublicKey = unjson(value)?;
+            let subject = object("actor", key.actor);
+            let change = Change {
+                subject: subject.clone(),
+                field: "ssh_key".into(),
+                before: None,
+                after: Some(
+                    serde_json::json!({"fingerprint":key.fingerprint,"verified":key.verified}),
+                ),
+            };
+            frame.event(
+                op,
+                vec![subject],
+                vec![change],
+                false,
+                Audience::workspace(),
+            );
+            frame.upsert("actor", key.actor, key.rev);
+        }
+        _ => return Ok(()),
+    }
+    frame.stage(tx, auth).await
+}
+
+async fn touch_request(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    id: Id,
+) -> Result<(), ErrorCode> {
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM requests WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    frame.upsert("request", id, Rev::new(rev)?);
+    Ok(())
+}
+
+/// Shared by `key.request`, `key.grant` and a handoff that releases its linked batch.
+pub(crate) async fn batch_changed(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    op: &str,
+    batch: &Batch,
+) -> Result<(), ErrorCode> {
+    let subject = object("request", batch.id);
+    let (requester, approver): (Id, Id) = sqlx::query_as(
+        "SELECT requester_id,target_id FROM requests WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(batch.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let change = Change {
+        subject: subject.clone(),
+        field: "access".into(),
+        before: None,
+        after: Some(
+            serde_json::json!({"state":batch.state,"refs":batch.refs,"minutes":batch.minutes,"target":batch.target}),
+        ),
+    };
+    let audience = participants(tx, workspace, batch.id).await?;
+    let event = frame.event(op, vec![subject.clone()], vec![change], false, audience);
+    frame.upsert("request", batch.id, batch.rev);
+    if batch.state == BatchState::Pending {
+        frame.signal(
+            event,
+            SignalKind::Approval,
+            subject,
+            None,
+            vec![approver],
+            None,
+        );
+        return Ok(());
+    }
+    if batch.state == BatchState::Approved {
+        frame.signal(
+            event,
+            SignalKind::Lease,
+            subject.clone(),
+            None,
+            vec![batch.target.actor],
+            Some(batch.target.connection),
+        );
+    }
+    frame.signal(
+        event,
+        SignalKind::Outcome,
+        subject,
+        None,
+        vec![requester],
+        None,
+    );
+    Ok(())
+}
+
+/// The audience of a private page or fact: the human it belongs to.
+async fn owner_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    table: &str,
+    id: Id,
+) -> Result<Audience, ErrorCode> {
+    let owner = sqlx::query_scalar(&format!(
+        "SELECT owner_id FROM {table} WHERE workspace_id=$1 AND id=$2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(Audience::private(
+        accountable(tx, workspace, owner).await?,
+        owner,
+    ))
+}
+pub(crate) async fn page_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    page: Id,
+) -> Result<Audience, ErrorCode> {
+    let shared: bool =
+        sqlx::query_scalar("SELECT scope='workspace' FROM pages WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace)
+            .bind(page)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+    if shared {
+        Ok(Audience::workspace())
+    } else {
+        owner_audience(tx, workspace, "pages", page).await
+    }
+}
+/// Who may read everything these references rest on.
+pub(crate) async fn audience_of(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    refs: &[Ref],
+) -> Result<Audience, ErrorCode> {
+    let mut rests_on = vec![];
+    for r in refs {
+        rests_on.extend(provenance(tx, workspace, r).await?);
+    }
+    edge_audience(tx, workspace, Id::nil(), &rests_on).await
+}
+/// Who may know an edge: everybody who may read the edge itself, both ends and its source.
+/// `rests_on` names all of these with their own sources.
+pub(crate) async fn edge_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    edge: Id,
+    rests_on: &[Ref],
+) -> Result<Audience, ErrorCode> {
+    let of = |wanted: &str| -> Vec<Id> {
+        rests_on
+            .iter()
+            .filter_map(|r| match r {
+                Ref::Object { kind, id } if kind == wanted => Some(*id),
+                _ => None,
+            })
+            .collect()
+    };
+    let owners: Vec<Id> = sqlx::query_scalar(concat!(
+        "SELECT owner_id FROM memory_edges WHERE workspace_id=$1 AND id=$2 AND scope='private'
+         UNION SELECT owner_id FROM pages WHERE workspace_id=$1 AND id=ANY($3) AND scope='private'
+         UNION SELECT owner_id FROM memory_facts WHERE workspace_id=$1 AND id=ANY($4) AND scope='private'
+         UNION SELECT ",
+        human_of!("i.workspace_id", "i.creator_id"),
+        " FROM issues i WHERE i.workspace_id=$1 AND i.scope='private' AND (i.id=ANY($5)
+             OR i.id IN (SELECT issue_id FROM comments WHERE workspace_id=$1 AND id=ANY($6)))"
+    ))
+    .bind(workspace)
+    .bind(edge)
+    .bind(of("page"))
+    .bind(of("fact"))
+    .bind(of("issue"))
+    .bind(of("comment"))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(match owners[..] {
+        [] => Audience::workspace(),
+        [owner] => Audience::private(owner, owner),
+        _ => Audience::default(),
+    })
+}
+
+// ---- Replica ----
+
+/// Snapshot order. A kind only refers to rows of earlier kinds, apart from issue parents.
+const KINDS: &[(&str, &str)] = &[
+    ("actor", "actors"),
+    ("agent_session", "agent_sessions"),
+    ("label", "labels"),
+    ("project", "projects"),
+    ("milestone", "milestones"),
+    ("cycle", "cycles"),
+    ("saved_view", "saved_views"),
+    ("issue", "issues"),
+    ("issue_relation", "issue_relations"),
+    ("comment", "comments"),
+    ("pr_link", "pr_links"),
+    ("proposal", "proposals"),
+    ("request", "requests"),
+    ("page", "pages"),
+    ("fact", "memory_facts"),
+    ("memory_edge", "memory_edges"),
+    ("key_collection", "key_collections"),
+    ("connector", "connectors"),
+];
+
+/// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
+async fn rows(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    kind: &str,
+    ids: &[Id],
+) -> Result<Vec<ReplicaRow>, ErrorCode> {
+    let mut out = Vec::with_capacity(ids.len());
+    let mut push = |id, rev, data| {
+        out.push(ReplicaRow {
+            kind: kind.into(),
+            id,
+            rev,
+            data,
+        })
+    };
+    macro_rules! each {
+        ($items:expr,$variant:ident) => {
+            for item in $items {
+                push(item.id, item.rev, PublicDto::$variant(Box::new(item)));
+            }
+        };
+    }
+    match kind {
+        // Presence changes without the actor, so it travels only as `agent_session` rows.
+        "actor" => each!(
+            crate::auth::actors(tx, viewer, ids)
+                .await?
+                .into_iter()
+                .map(|a| ActorDetail {
+                    sessions: vec![],
+                    ..a
+                }),
+            ActorDetail
+        ),
+        "agent_session" => each!(
+            crate::auth::sessions(tx, viewer, Some(ids), None).await?,
+            AgentSession
+        ),
+        "label" => each!(
+            crate::projects::labels(tx, viewer.workspace, ids).await?,
+            Label
+        ),
+        "project" => each!(
+            crate::projects::projects(tx, viewer.workspace, ids).await?,
+            Project
+        ),
+        "milestone" => each!(
+            crate::projects::milestones(tx, viewer.workspace, ids, &[]).await?,
+            Milestone
+        ),
+        "cycle" => each!(
+            crate::projects::cycles(tx, viewer.workspace, ids, &[]).await?,
+            Cycle
+        ),
+        "saved_view" => each!(crate::projects::views(tx, viewer, ids).await?, View),
+        "issue" => each!(crate::issues::issues(tx, viewer, ids).await?, Issue),
+        "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
+        "issue_relation" => {
+            for (id, edge) in crate::issues::relations(tx, viewer, ids).await? {
+                push(id, Rev::from(1), PublicDto::Edge(Box::new(edge)));
+            }
+        }
+        "pr_link" => {
+            for (id, rev, link) in crate::issues::pr_links(tx, viewer, ids).await? {
+                push(id, rev, PublicDto::PrLink(Box::new(link)));
+            }
+        }
+        "proposal" => each!(crate::issues::proposals(tx, viewer, ids).await?, Proposal),
+        "request" => each!(crate::requests::requests(tx, viewer, ids).await?, Request),
+        "connector" => each!(
+            crate::connectors::connectors(tx, viewer.workspace, ids).await?,
+            Connector
+        ),
+        "page" => {
+            for id in ids {
+                if !visible(tx, viewer, kind, *id).await? {
+                    continue;
+                }
+                let input = PageGetInput {
+                    r#ref: object("page", *id),
+                    version: None,
+                };
+                match zack_memory::pages::get(tx, auth_of(viewer), input).await {
+                    Ok(page) => push(page.id, page.rev, PublicDto::Page(Box::new(page))),
+                    Err(NotFound) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        "fact" => {
+            let found = facts(tx, viewer.workspace, ids).await?;
+            let named: Vec<Id> = found
+                .iter()
+                .flat_map(|f| [Some(f.id), f.superseded_by])
+                .flatten()
+                .collect();
+            let open = visible_facts(tx, viewer, &named).await?;
+            for mut fact in found.into_iter().filter(|f| open.contains(&f.id)) {
+                // A hidden successor stays unnamed. The end of validity is no secret.
+                fact.superseded_by = fact.superseded_by.filter(|id| open.contains(id));
+                push(fact.id, fact.rev, PublicDto::Fact(Box::new(fact)));
+            }
+        }
+        "memory_edge" => {
+            for edge in edges(tx, viewer.workspace, ids, Some(viewer.reader())).await? {
+                if resolve(tx, viewer, &edge.from).await.is_ok()
+                    && resolve(tx, viewer, &edge.to).await.is_ok()
+                    && resolve(tx, viewer, &edge.source_ref).await.is_ok()
+                {
+                    push(edge.id, edge.rev, PublicDto::GraphEdge(Box::new(edge)));
+                }
+            }
+        }
+        "key_collection" => each!(
+            collections(tx, viewer.workspace, ids, Some(viewer.actor)).await?,
+            Collection
+        ),
+        _ => return Err(Unavailable),
+    }
+    Ok(out)
+}
+
+async fn facts(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<Vec<Fact>, ErrorCode> {
+    use crate::access::Get;
+    sqlx::query(
+        "SELECT id,rev,page_id,kind,text,source_ref,author_id,valid_from,valid_until,superseded_by
+         FROM memory_facts WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL ORDER BY id",
+    )
+    .bind(workspace)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .iter()
+    .map(|row| {
+        Ok(Fact {
+            id: row.get("id"),
+            rev: row.rev_of("rev")?,
+            page: row.get("page_id"),
+            kind: row.code("kind")?,
+            text: row.get("text"),
+            source_ref: row.get::<&str, _>("source_ref").parse()?,
+            author: row.get("author_id"),
+            valid_from: row.get("valid_from"),
+            valid_until: row.get("valid_until"),
+            superseded_by: row.get("superseded_by"),
+        })
+    })
+    .collect()
+}
+/// Shared edges and those of one reader, or all of them.
+async fn edges(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    ids: &[Id],
+    reader: Option<Id>,
+) -> Result<Vec<GraphEdge>, ErrorCode> {
+    use crate::access::Get;
+    sqlx::query(
+        "SELECT e.id,e.rev,e.predicate,e.source_ref,f.kind AS from_kind,f.object_id AS from_object,
+                t.kind AS to_kind,t.object_id AS to_object
+         FROM memory_edges e
+         JOIN memory_entities f ON f.workspace_id=e.workspace_id AND f.id=e.from_id
+         JOIN memory_entities t ON t.workspace_id=e.workspace_id AND t.id=e.to_id
+         WHERE e.workspace_id=$1 AND e.id=ANY($2) AND e.archived_at IS NULL
+           AND ($3::uuid IS NULL OR e.scope='workspace' OR e.owner_id=$3) ORDER BY e.id",
+    )
+    .bind(workspace)
+    .bind(ids)
+    .bind(reader)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .iter()
+    .map(|row| {
+        Ok(GraphEdge {
+            id: row.get("id"),
+            rev: row.rev_of("rev")?,
+            from: object(row.get("from_kind"), row.get("from_object")),
+            to: object(row.get("to_kind"), row.get("to_object")),
+            predicate: row.get("predicate"),
+            source_ref: row.get::<&str, _>("source_ref").parse()?,
+            removed: false,
+        })
+    })
+    .collect()
+}
+/// Names and versions of keys, never a value. Those of one member, or all of them.
+async fn collections(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    ids: &[Id],
+    member: Option<Id>,
+) -> Result<Vec<Collection>, ErrorCode> {
+    use crate::access::Get;
+    sqlx::query(
+        "SELECT c.*,COALESCE((SELECT jsonb_agg(jsonb_build_object('key_ref',jsonb_build_object('ref',c.slug||'/'||s.name,
+                  'version',s.current_version::text),'updated_at',s.updated_at) ORDER BY s.name)
+                FROM secrets s WHERE s.workspace_id=c.workspace_id AND s.collection_id=c.id AND s.archived_at IS NULL),'[]') AS keys
+         FROM key_collections c WHERE c.workspace_id=$1 AND c.id=ANY($2) AND c.archived_at IS NULL
+           AND ($3::uuid IS NULL OR $3=ANY(c.owner_id||c.visible_to||c.writers||c.approvers)) ORDER BY c.id",
+    )
+    .bind(workspace)
+    .bind(ids)
+    .bind(member)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .iter()
+    .map(|row| {
+        Ok(Collection {
+            id: row.get("id"),
+            rev: row.rev_of("rev")?,
+            slug: row.get("slug"),
+            purpose: row.get("purpose"),
+            owner: row.get("owner_id"),
+            visible_to: row.get("visible_to"),
+            writers: row.get("writers"),
+            approvers: row.get("approvers"),
+            keys: row.document("keys")?.unwrap_or_default(),
+            // Leases are live access state. They come from key.list, never from a replica.
+            leases: vec![],
+        })
+    })
+    .collect()
+}
+
+/// The record of a kind. `PublicDto` alone cannot tell two kinds with the same fields apart.
+fn decoded(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
+    Ok(match kind {
+        "actor" => PublicDto::ActorDetail(unjson(data)?),
+        "agent_session" => PublicDto::AgentSession(unjson(data)?),
+        "label" => PublicDto::Label(unjson(data)?),
+        "project" => PublicDto::Project(unjson(data)?),
+        "milestone" => PublicDto::Milestone(unjson(data)?),
+        "cycle" => PublicDto::Cycle(unjson(data)?),
+        "saved_view" => PublicDto::View(unjson(data)?),
+        "issue" => PublicDto::Issue(unjson(data)?),
+        "issue_relation" => PublicDto::Edge(unjson(data)?),
+        "comment" => PublicDto::Comment(unjson(data)?),
+        "pr_link" => PublicDto::PrLink(unjson(data)?),
+        "proposal" => PublicDto::Proposal(unjson(data)?),
+        "request" => PublicDto::Request(unjson(data)?),
+        "page" => PublicDto::Page(unjson(data)?),
+        "fact" => PublicDto::Fact(unjson(data)?),
+        "memory_edge" => PublicDto::GraphEdge(unjson(data)?),
+        "key_collection" => PublicDto::Collection(unjson(data)?),
+        "connector" => PublicDto::Connector(unjson(data)?),
+        _ => return Err(Unavailable),
+    })
+}
+
+/// The references around these pages as the running transaction leaves them.
+async fn graphs(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    pages: &[(Id, String)],
+) -> Result<HashMap<Id, Graph>, ErrorCode> {
+    let ids: Vec<Id> = pages.iter().map(|(id, _)| *id).collect();
+    let mut found: HashMap<Id, Graph> = ids.iter().map(|id| (*id, Graph::default())).collect();
+    // What touches or cites an archived page is gone with it, as in the memory crate.
+    let edges = sqlx::query(
+        "SELECT t.object_id AS page,e.id,f.kind,f.object_id,e.source_ref,e.source_at,e.owner_id
+         FROM memory_edges e
+         JOIN memory_entities f ON f.workspace_id=e.workspace_id AND f.id=e.from_id
+         JOIN memory_entities t ON t.workspace_id=e.workspace_id AND t.id=e.to_id
+         WHERE e.workspace_id=$1 AND t.kind='page' AND t.object_id=ANY($2) AND e.archived_at IS NULL AND f.id<>t.id
+           AND NOT EXISTS(SELECT FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NOT NULL
+             AND (p.id=f.object_id OR 'page:'||p.id=e.source_ref)) ORDER BY e.id",
+    )
+    .bind(workspace)
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in edges {
+        // A source that names nothing cannot be checked for access, so its edge stays out.
+        let Ok(source) = row.get::<&str, _>("source_ref").parse() else {
+            continue;
+        };
+        let backlink = Backlink {
+            edge: row.get("id"),
+            from: object(row.get("kind"), row.get("object_id")),
+            source,
+            source_at: row.get("source_at"),
+            owner: row.get("owner_id"),
+        };
+        if let Some(graph) = found.get_mut(&row.get("page")) {
+            graph.backlinks.push(backlink);
+        }
+    }
+    for (id, markdown) in pages {
+        if !markdown.contains("[[") {
+            continue;
+        }
+        if let Some(graph) = found.get_mut(id) {
+            graph.links = links(tx, workspace, *id, markdown).await?;
+        }
+    }
+    Ok(found)
+}
+/// What a page leads to in document order, for every human who may see something of their own there.
+/// Nil is everybody else.
+pub(crate) async fn links(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    page: Id,
+    markdown: &str,
+) -> Result<HashMap<Id, Vec<Ref>>, ErrorCode> {
+    let mut found = HashMap::new();
+    // Whoever owns nothing private that the text may name sees what everybody sees.
+    let readers: Vec<Id> = sqlx::query_scalar(concat!(
+        "SELECT DISTINCT ",
+        human_of!("o.workspace_id", "o.id"),
+        " FROM (SELECT a.workspace_id,a.owner_id AS id FROM page_aliases a
+             WHERE a.workspace_id=$1 AND a.scope='private' AND strpos($3,a.slug)>0
+           UNION SELECT p.workspace_id,p.owner_id FROM pages p
+             WHERE p.workspace_id=$1 AND p.scope='private' AND (p.id=$2 OR EXISTS(SELECT FROM page_aliases a
+               WHERE a.workspace_id=$1 AND a.page_id=p.id AND strpos($3,a.slug)>0))
+           UNION SELECT i.workspace_id,i.creator_id FROM issues i
+             WHERE i.workspace_id=$1 AND i.scope='private' AND strpos($3,'-'||i.number)>0) o"
+    ))
+    .bind(workspace)
+    .bind(page)
+    .bind(markdown)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for reader in readers.into_iter().chain([Id::nil()]) {
+        // A person needs no installation to read what is theirs. Nil is nobody.
+        let auth = AuthContext {
+            workspace,
+            actor: reader,
+            connection: Id::nil(),
+            private: false,
+        };
+        let input = PageGetInput {
+            r#ref: object("page", page),
+            version: None,
+        };
+        match zack_memory::pages::get(tx, auth, input).await {
+            Ok(page) => found.insert(reader, page.links),
+            Err(NotFound) => continue,
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(found)
+}
+impl Graph {
+    /// Links and backlinks of that commit for one reader, without what is closed to them today.
+    async fn read(
+        self,
+        tx: &mut Tx<'_>,
+        viewer: &Viewer,
+    ) -> Result<(Vec<Ref>, Vec<Ref>), ErrorCode> {
+        let reader = viewer.reader();
+        let Self {
+            mut links,
+            mut backlinks,
+        } = self;
+        let mut links = links
+            .remove(&reader)
+            .or_else(|| links.remove(&Id::nil()))
+            .unwrap_or_default();
+        backlinks.retain(|b| b.owner.is_none_or(|o| o == reader));
+        let edges: Vec<Id> = backlinks.iter().map(|b| b.edge).collect();
+        let withdrawn: HashSet<Id> = sqlx::query_scalar(
+            "SELECT id FROM memory_edges WHERE workspace_id=$1 AND id=ANY($2) AND scope='private' AND owner_id<>$3",
+        )
+        .bind(viewer.workspace)
+        .bind(edges)
+        .bind(reader)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .collect();
+        let named = backlinks.iter().flat_map(|b| [&b.from, &b.source]);
+        let closed = concealed_among(tx, viewer, links.iter().chain(named)).await?;
+        links.retain(|r| !closed.contains(r));
+        // The order of the memory crate: distinct sources, then the newest one, then the id.
+        let mut from: HashMap<Ref, (HashSet<Ref>, Time)> = HashMap::new();
+        for b in backlinks {
+            if withdrawn.contains(&b.edge) || closed.contains(&b.from) || closed.contains(&b.source)
+            {
+                continue;
+            }
+            let (sources, newest) = from
+                .entry(b.from)
+                .or_insert_with(|| (HashSet::new(), b.source_at));
+            sources.insert(b.source);
+            *newest = b.source_at.max(*newest);
+        }
+        let mut from: Vec<_> = from.into_iter().collect();
+        from.sort_by_key(|(r, (sources, newest))| {
+            let id = match r {
+                Ref::Object { id, .. } => *id,
+                _ => Id::nil(),
+            };
+            (Reverse((sources.len(), *newest)), id)
+        });
+        Ok((links, from.into_iter().map(|(r, _)| r).collect()))
+    }
+}
+
+/// These records as the running transaction leaves them, for every possible reader at once.
+/// Records that are gone again are absent. One that could not be read back has no version.
+async fn versions(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    kind: &str,
+    ids: &[Id],
+) -> Result<Vec<(Id, Option<Version>)>, ErrorCode> {
+    /// Who could see a record: everybody who could read all it rests on, or its own circle.
+    enum Seen {
+        Sources(Vec<Ref>),
+        By(Audience),
+    }
+    let own = |id| Seen::Sources(vec![object(kind, id)]);
+    let everyone = || Seen::By(Audience::workspace());
+    // Actors and sessions are loaded for a viewer. This one is nobody.
+    let nobody = Viewer {
+        workspace,
+        actor: Id::nil(),
+        connection: Id::nil(),
+        human: false,
+        owner: Id::nil(),
+        admin: false,
+        delegated: false,
+        capabilities: vec![],
+        policy: serde_json::Value::Null,
+        head: Seq::ZERO,
+        epoch: Seq::ZERO,
+        retained_from: Seq::ZERO,
+    };
+    let mut found: Vec<(Id, Rev, PublicDto, Seen, Vec<Audience>)> = vec![];
+    let mut around = HashMap::new();
+    macro_rules! each {
+        ($items:expr,$variant:ident,$seen:expr) => {
+            for item in $items {
+                let seen = $seen(&item);
+                let (id, rev) = (item.id, item.rev);
+                found.push((id, rev, PublicDto::$variant(Box::new(item)), seen, vec![]));
+            }
+        };
+    }
+    match kind {
+        "actor" => {
+            let actors = crate::auth::actors(tx, &nobody, ids).await?;
+            let actors = actors.into_iter().map(|a| ActorDetail {
+                sessions: vec![],
+                ..a
+            });
+            each!(actors, ActorDetail, |_: &_| everyone());
+        }
+        "agent_session" => {
+            let issues: HashMap<Id, Option<Id>> = sqlx::query_as(
+                "SELECT id,issue_id FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
+            )
+            .bind(workspace)
+            .bind(ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .collect();
+            let sessions = crate::auth::sessions(tx, &nobody, Some(ids), None).await?;
+            let sessions = sessions.into_iter().map(|s| AgentSession {
+                issue: issues.get(&s.id).copied().flatten(),
+                ..s
+            });
+            each!(sessions, AgentSession, |_: &_| everyone());
+        }
+        "label" => each!(
+            crate::projects::labels(tx, workspace, ids).await?,
+            Label,
+            |_: &_| everyone()
+        ),
+        "project" => each!(
+            crate::projects::projects(tx, workspace, ids).await?,
+            Project,
+            |_: &_| everyone()
+        ),
+        "milestone" => each!(
+            crate::projects::milestones(tx, workspace, ids, &[]).await?,
+            Milestone,
+            |_: &_| everyone()
+        ),
+        "cycle" => each!(
+            crate::projects::cycles(tx, workspace, ids, &[]).await?,
+            Cycle,
+            |_: &_| everyone()
+        ),
+        "connector" => each!(
+            crate::connectors::connectors(tx, workspace, ids).await?,
+            Connector,
+            |_: &_| everyone()
+        ),
+        "saved_view" => each!(
+            crate::projects::stored_views(tx, workspace, ids).await?,
+            View,
+            |v: &View| Seen::By(match v.visibility {
+                Scope::Workspace => Audience::workspace(),
+                Scope::Private => Audience::private(v.owner, v.owner),
+            })
+        ),
+        "issue" => each!(
+            crate::issues::stored_issues(tx, workspace, ids).await?,
+            Issue,
+            |i: &Issue| own(i.id)
+        ),
+        "comment" => each!(
+            crate::issues::stored_comments(tx, workspace, ids).await?,
+            Comment,
+            |c: &Comment| own(c.id)
+        ),
+        "fact" => each!(facts(tx, workspace, ids).await?, Fact, |f: &Fact| own(f.id)),
+        "memory_edge" => each!(
+            edges(tx, workspace, ids, None).await?,
+            GraphEdge,
+            |e: &GraphEdge| Seen::Sources(vec![e.from.clone(), e.to.clone(), e.source_ref.clone()])
+        ),
+        "key_collection" => each!(
+            collections(tx, workspace, ids, None).await?,
+            Collection,
+            |c: &Collection| Seen::By(Audience::actors(
+                [&[c.owner][..], &c.visible_to, &c.writers, &c.approvers].concat()
+            ))
+        ),
+        "issue_relation" => {
+            for (id, edge) in crate::issues::stored_relations(tx, workspace, ids).await? {
+                let ends = vec![object("issue", edge.from), object("issue", edge.to)];
+                let data = PublicDto::Edge(Box::new(edge));
+                found.push((id, Rev::from(1), data, Seen::Sources(ends), vec![]));
+            }
+        }
+        "pr_link" => {
+            for (id, rev, link, issue) in crate::issues::stored_pr_links(tx, workspace, ids).await?
+            {
+                let issue = vec![object("issue", issue)];
+                let data = PublicDto::PrLink(Box::new(link));
+                found.push((id, rev, data, Seen::Sources(issue), vec![]));
+            }
+        }
+        "proposal" => {
+            for p in crate::issues::stored_proposals(tx, workspace, ids).await? {
+                let audience = Audience {
+                    workspace: false,
+                    owners: vec![p.reviewer, accountable(tx, workspace, p.author).await?],
+                    actors: vec![p.author, p.reviewer],
+                };
+                let (id, rev) = (p.id, p.rev);
+                let data = PublicDto::Proposal(Box::new(p));
+                found.push((id, rev, data, Seen::By(audience), vec![]));
+            }
+        }
+        "request" => {
+            for v in crate::requests::versions(tx, workspace, ids).await? {
+                let (id, rev) = (v.request.id, v.request.rev);
+                let data = PublicDto::Request(Box::new(v.request));
+                found.push((id, rev, data, Seen::By(v.known), v.read));
+            }
+        }
+        "page" => {
+            use crate::access::Get;
+            let pages = sqlx::query(
+                "SELECT * FROM pages WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL",
+            )
+            .bind(workspace)
+            .bind(ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            let texts: Vec<(Id, String)> = pages
+                .iter()
+                .map(|row| (row.get("id"), row.get("markdown")))
+                .collect();
+            around = graphs(tx, workspace, &texts).await?;
+            for row in pages {
+                let page = Page {
+                    id: row.get("id"),
+                    rev: row.rev_of("rev")?,
+                    slug: row.get("slug"),
+                    title: row.get("title"),
+                    markdown: row.get("markdown"),
+                    project: row.get("project_id"),
+                    purpose: row.code("purpose")?,
+                    scope: row.code("scope")?,
+                    author: row.get("author_id"),
+                    updated_at: row.get("updated_at"),
+                    // They depend on the reader, so `versioned` fills them in from the graph.
+                    links: vec![],
+                    backlinks: vec![],
+                };
+                let (id, rev) = (page.id, page.rev);
+                found.push((id, rev, PublicDto::Page(Box::new(page)), own(id), vec![]));
+            }
+        }
+        _ => {}
+    }
+    let mut out = Vec::with_capacity(found.len());
+    for (id, rev, dto, seen, read) in found {
+        let data = json(&dto)?;
+        // A record that could not be read back would block its frame for good. Without it the frame
+        // counts as incomplete, and replicas reload past it.
+        if !decoded(kind, data.clone()).is_ok_and(|d| d == dto) {
+            out.push((id, None));
+            continue;
+        }
+        let (audience, rests_on) = match seen {
+            Seen::By(audience) => (audience, vec![]),
+            Seen::Sources(refs) if kind == "memory_edge" => {
+                let mut all = vec![];
+                for r in &refs {
+                    all.extend(provenance(tx, workspace, r).await?);
+                }
+                (edge_audience(tx, workspace, id, &all).await?, refs)
+            }
+            Seen::Sources(refs) => (audience_of(tx, workspace, &refs).await?, refs),
+        };
+        let version = Version {
+            rev,
+            data,
+            audience,
+            read,
+            rests_on,
+            graph: around.remove(&id),
+        };
+        out.push((id, Some(version)));
+    }
+    Ok(out)
+}
+
+/// What a commit left of one record, for a reader who could see it then and still can. A record that
+/// was archived or deleted since is no secret: the frame that did it says so.
+async fn versioned(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    kind: String,
+    id: Id,
+    version: Version,
+) -> Result<Option<ReplicaRow>, ErrorCode> {
+    if !version.audience.allows(viewer) {
+        return Ok(None);
+    }
+    for source in &version.rests_on {
+        if concealed(tx, viewer, source).await? {
+            return Ok(None);
+        }
+    }
+    let mut data = decoded(&kind, version.data)?;
+    match &mut data {
+        PublicDto::View(_) => {
+            let withdrawn: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM saved_views WHERE workspace_id=$1 AND id=$2
+                   AND NOT (visibility='workspace' OR owner_id=$3 OR ($5 AND owner_id=$4)))",
+            )
+            .bind(viewer.workspace)
+            .bind(id)
+            .bind(viewer.actor)
+            .bind(viewer.owner)
+            .bind(viewer.delegated)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+            if withdrawn {
+                return Ok(None);
+            }
+        }
+        // These are never archived, and who takes part in them changes.
+        PublicDto::Collection(_) | PublicDto::Proposal(_) | PublicDto::Request(_)
+            if !visible(tx, viewer, &kind, id).await? =>
+        {
+            return Ok(None);
+        }
+        PublicDto::Proposal(p) => crate::issues::redact_proposal(tx, viewer, p).await?,
+        PublicDto::Request(r) => {
+            let read = version.read.iter().all(|a| a.allows(viewer));
+            **r = crate::requests::versioned(tx, viewer, (**r).clone(), read).await?;
+        }
+        PublicDto::Comment(c) => redact(tx, viewer, &mut c.evidence).await?,
+        PublicDto::Fact(f) => {
+            // A hidden successor stays unnamed. The end of validity is no secret.
+            if let Some(next) = f.superseded_by
+                && concealed(tx, viewer, &object("fact", next)).await?
+            {
+                f.superseded_by = None;
+            }
+        }
+        PublicDto::AgentSession(s) => {
+            let live = crate::auth::sessions(tx, viewer, Some(&[id]), None).await?;
+            let Some(now) = live.into_iter().next() else {
+                return Ok(None);
+            };
+            // Heartbeats and acknowledgments move presence without a commit or a revision.
+            if now.rev == s.rev {
+                **s = now;
+            } else if let Some(issue) = s.issue
+                && !visible(tx, viewer, "issue", issue).await?
+            {
+                s.issue = None;
+            }
+        }
+        PublicDto::Page(page) => {
+            // Never what leads here now: that belongs to the commits that wrote it.
+            let graph = version.graph.unwrap_or_default();
+            (page.links, page.backlinks) = graph.read(tx, viewer).await?;
+        }
+        _ => {}
+    }
+    Ok(Some(ReplicaRow {
+        kind,
+        id,
+        rev: version.rev,
+        data,
+    }))
+}
+
+fn auth_of(viewer: &Viewer) -> AuthContext {
+    AuthContext {
+        workspace: viewer.workspace,
+        actor: viewer.actor,
+        connection: viewer.connection,
+        private: false,
+    }
+}
+
+struct LogRow {
+    seq: Seq,
+    event_ids: Vec<Id>,
+    origin: serde_json::Value,
+    touches: Vec<Touch>,
+    signals: Vec<StoredSignal>,
+    audiences: serde_json::Map<String, serde_json::Value>,
+}
+/// Commits in order. Whoever needs only the names of what they touched leaves the `records` out.
+async fn log(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    after: Seq,
+    through: Seq,
+    limit: i64,
+    records: bool,
+) -> Result<Vec<LogRow>, ErrorCode> {
+    sqlx::query(
+        "SELECT sync_seq,event_ids,origin_keys,signals,audiences,CASE WHEN $5 THEN mutations ELSE
+           (SELECT COALESCE(jsonb_agg(m-'version' ORDER BY n),'[]') FROM jsonb_array_elements(mutations) WITH ORDINALITY x(m,n))
+           END AS mutations FROM sync_log
+         WHERE workspace_id=$1 AND sync_seq>$2 AND sync_seq<=$3 ORDER BY sync_seq LIMIT $4",
+    )
+    .bind(workspace)
+    .bind(after.get())
+    .bind(through.get())
+    .bind(limit)
+    .bind(records)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .map(|row| {
+        Ok(LogRow {
+            seq: Seq::new(row.get("sync_seq"))?,
+            event_ids: row.get("event_ids"),
+            origin: row.get("origin_keys"),
+            touches: unjson(row.get("mutations"))?,
+            signals: unjson(row.get("signals"))?,
+            audiences: unjson(row.get("audiences"))?,
+        })
+    })
+    .collect()
+}
+
+/// Signals of one commit addressed to this installation. Outcomes are read back with today's rights.
+async fn project_signals(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    seq: Seq,
+    stored: Vec<StoredSignal>,
+    only: Option<Id>,
+) -> Result<Vec<Signal>, ErrorCode> {
+    let mut out = vec![];
+    for (ordinal, signal) in stored.into_iter().enumerate() {
+        if !signal.to.contains(&viewer.actor)
+            || signal.connection.is_some_and(|c| c != viewer.connection)
+        {
+            continue;
+        }
+        let Ref::Object { kind, id } = &signal.subject else {
+            continue;
+        };
+        if only.is_some_and(|o| o != *id) {
+            continue;
+        }
+        let lease_target = signal.connection.is_some();
+        if !lease_target && !visible(tx, viewer, kind, *id).await? {
+            continue;
+        }
+        let outcome = if kind == "request"
+            && matches!(
+                signal.kind,
+                SignalKind::Answer | SignalKind::Outcome | SignalKind::Lease
+            ) {
+            crate::requests::outcome(tx, viewer, *id).await?
+        } else {
+            None
+        };
+        // A reply is part of the request, so it needs the same rights as the rest of it.
+        let text = match signal.text {
+            Some(_) if kind == "request" && !crate::requests::open_to(tx, viewer, *id).await? => {
+                None
+            }
+            text => text,
+        };
+        out.push(Signal {
+            seq,
+            ordinal: u32::try_from(ordinal).map_err(|_| Unavailable)?,
+            event_id: signal.event_id,
+            kind: signal.kind,
+            subject: signal.subject,
+            text,
+            outcome,
+        });
+    }
+    Ok(out)
+}
+
+/// Addressed commit groups after `since`, for `request.wait`.
+pub(crate) async fn signals(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    since: Seq,
+    only: Option<Id>,
+    groups: usize,
+) -> Result<(Vec<Signal>, Seq, bool), ErrorCode> {
+    // The database narrows the scan to frames that name this actor at all.
+    let rows = sqlx::query(
+        "SELECT sync_seq,signals FROM sync_log WHERE workspace_id=$1 AND sync_seq>$2
+           AND signals @> jsonb_build_array(jsonb_build_object('to',jsonb_build_array($3::text))) ORDER BY sync_seq",
+    )
+    .bind(viewer.workspace)
+    .bind(since.get())
+    .bind(viewer.actor.to_string())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut items = vec![];
+    let mut found = 0;
+    let mut cursor = since;
+    for row in rows {
+        let seq = Seq::new(row.get("sync_seq"))?;
+        let group = project_signals(tx, viewer, seq, unjson(row.get("signals"))?, only).await?;
+        if !group.is_empty() {
+            if found == groups {
+                return Ok((items, cursor, true));
+            }
+            found += 1;
+            items.extend(group);
+        }
+        cursor = seq;
+    }
+    Ok((items, viewer.head.max(since), false))
+}
+
+/// Whether the commit has today's format and kept every record it wrote.
+fn sealed(row: &LogRow) -> bool {
+    row.audiences.get(FORMAT_KEY) == Some(&FORMAT.into()) && row.touches.iter().all(Touch::sealed)
+}
+
+/// One sealed commit, whole and exactly as it was, as far as this viewer could see it then and still
+/// can.
+async fn frame(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    row: LogRow,
+    readable: &HashSet<Id>,
+) -> Result<WireFrame, ErrorCode> {
+    let mut events = vec![];
+    for id in row.event_ids {
+        let audience: Audience = match row.audiences.get(&id.to_string()) {
+            Some(v) => unjson(v.clone())?,
+            None => continue,
+        };
+        // The audience of that day and today's rights, exactly as in the audit list.
+        if audience.allows(viewer) && readable.contains(&id) {
+            events.push(id);
+        }
+    }
+    let mut changes = vec![];
+    // Every record is here once, so nothing said about it can undo something else.
+    for touch in row.touches {
+        if !touch.audience.allows(viewer) {
+            continue;
+        }
+        if touch.removed {
+            changes.push(Delta::Remove {
+                kind: touch.kind,
+                id: touch.id,
+                rev: touch.rev,
+            });
+            continue;
+        }
+        let row = match touch.version {
+            Some(version) => versioned(tx, viewer, touch.kind.clone(), touch.id, version).await?,
+            None => None,
+        };
+        if let Some(row) = row {
+            changes.push(Delta::Upsert { row });
+        } else if let Some(left) = touch.left.filter(|l| l.audience.allows(viewer)) {
+            changes.push(Delta::Remove {
+                kind: touch.kind,
+                id: touch.id,
+                rev: left.rev,
+            });
+        }
+    }
+    let own = row.origin["connection"] == viewer.connection.to_string();
+    Ok(WireFrame {
+        seq: row.seq,
+        event_ids: events,
+        origin_keys: own
+            .then(|| unjson(row.origin["keys"].clone()))
+            .transpose()?,
+        changes,
+        signals: project_signals(tx, viewer, row.seq, row.signals, None).await?,
+    })
+}
+use zack_proto::Frame as WireFrame;
+
+/// How long a started listing may be continued.
+const PAGING: Duration = Duration::from_secs(15 * 60);
+/// Unfinished snapshots one connection may hold. A restarted client leaves its last one behind.
+const SNAPSHOTS_PER_CONNECTION: usize = 2;
+const SNAPSHOTS: usize = 64;
+const SNAPSHOT_ROWS: usize = 500_000;
+
+/// One authorized view of the workspace, frozen with its high-water mark until it was handed out.
+struct Snapshot {
+    connection: Id,
+    started: Instant,
+    high_water: Seq,
+    rows: Vec<ReplicaRow>,
+}
+static STORE: Mutex<Vec<(Id, Arc<Snapshot>)>> = Mutex::new(vec![]);
+
+fn keep(snapshot: Arc<Snapshot>) -> Id {
+    let id = Id::new_v4();
+    let connection = snapshot.connection;
+    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|(_, s)| s.started.elapsed() < PAGING);
+    store.push((id, snapshot));
+    // Oldest first. Whoever loses a snapshot starts over with a fresh one.
+    let mut own = store
+        .iter()
+        .filter(|(_, s)| s.connection == connection)
+        .count();
+    store.retain(|(_, s)| {
+        let extra = s.connection == connection && own > SNAPSHOTS_PER_CONNECTION;
+        own -= usize::from(extra);
+        !extra
+    });
+    let mut rows: usize = store.iter().map(|(_, s)| s.rows.len()).sum();
+    while store.len() > 1 && (store.len() > SNAPSHOTS || rows > SNAPSHOT_ROWS) {
+        rows -= store.remove(0).1.rows.len();
+    }
+    id
+}
+fn kept(id: Id, connection: Id) -> Option<Arc<Snapshot>> {
+    let store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    store
+        .iter()
+        .find(|(i, s)| *i == id && s.connection == connection && s.started.elapsed() < PAGING)
+        .map(|(_, s)| s.clone())
+}
+
+/// Where a listing continues. The client carries it, signed and unchanged.
+#[derive(Serialize, Deserialize)]
+struct Position {
+    /// The `since` that the next call has to repeat.
+    since: Seq,
+    high_water: Seq,
+    /// The frozen snapshot and the rows already sent. Deltas have none.
+    snapshot: Option<(Id, usize)>,
+    expires: Time,
+}
+/// Snapshots live in this process and so does the key. After a restart every client starts over.
+fn position_mac(viewer: &Viewer, payload: &[u8]) -> hmac::Hmac<sha2::Sha256> {
+    crate::auth::mac(
+        crate::auth::process_key(),
+        &[
+            b"sync.page",
+            viewer.workspace.as_bytes(),
+            viewer.actor.as_bytes(),
+            viewer.connection.as_bytes(),
+            &viewer.epoch.get().to_be_bytes(),
+            &[viewer.delegated.into()],
+            payload,
+        ],
+    )
+}
+impl Position {
+    fn write(&self, viewer: &Viewer) -> Result<String, ErrorCode> {
+        use hmac::Mac;
+        let payload = serde_json::to_vec(self).map_err(|_| Unavailable)?;
+        let tag = position_mac(viewer, &payload).finalize().into_bytes();
+        Ok(format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(payload),
+            URL_SAFE_NO_PAD.encode(tag)
+        ))
+    }
+    fn read(viewer: &Viewer, since: Seq, now: Time, cursor: &str) -> Option<Self> {
+        use hmac::Mac;
+        let (payload, tag) = cursor.split_once('.')?;
+        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
+        position_mac(viewer, &payload).verify_slice(&tag).ok()?;
+        let position: Self = serde_json::from_slice(&payload).ok()?;
+        let fits = position.since == since
+            && position.snapshot.is_some() == (since == Seq::ZERO)
+            && since <= position.high_water
+            && now < position.expires;
+        fits.then_some(position)
+    }
+}
+
+/// `GET /api/v1/sync`. Zero starts an authorized snapshot, anything later replays whole commits.
+///
+/// The first page freezes everything the caller may see at `high_water` and later pages hand out
+/// that copy, so a finished snapshot is exactly the workspace at that commit.
+pub async fn sync_page(
+    pool: &PgPool,
+    auth: AuthContext,
+    since: Seq,
+    epoch: Option<Seq>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Result<SyncPage, ErrorCode> {
+    let limit = match limit.unwrap_or(100) {
+        n @ 1..=500 => n as usize,
+        _ => return Err(InvalidInput),
+    };
+    if since == Seq::ZERO && cursor.is_none() {
+        boundary(pool, auth).await?;
+    }
+    let mut tx = pool.begin().await.map_err(db)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    crate::access::scope_tx(&mut tx, auth.workspace, Some(auth.actor)).await?;
+    let viewer = Viewer::load(&mut tx, auth).await?;
+    if epoch.is_some_and(|e| e != viewer.epoch) || (epoch.is_none() && since > Seq::ZERO) {
+        return Err(CursorExpired);
+    }
+    let time = now(&mut tx).await?;
+    let position = match cursor {
+        Some(cursor) => Some(Position::read(&viewer, since, time, cursor).ok_or(CursorExpired)?),
+        None => None,
+    };
+    let expires = match &position {
+        Some(p) => p.expires,
+        None => time + chrono::Duration::from_std(PAGING).map_err(|_| Unavailable)?,
+    };
+    let page = if since == Seq::ZERO {
+        let (held, start) = match position.as_ref().and_then(|p| p.snapshot) {
+            Some((id, start)) => {
+                let snapshot = kept(id, viewer.connection).ok_or(CursorExpired)?;
+                (Some((id, snapshot)), start)
+            }
+            None => (None, 0),
+        };
+        let (id, snapshot) = match held {
+            Some((id, snapshot)) => (Some(id), snapshot),
+            None => (
+                None,
+                Arc::new(Snapshot {
+                    connection: viewer.connection,
+                    started: Instant::now(),
+                    high_water: viewer.head,
+                    rows: everything(&mut tx, &viewer).await?,
+                }),
+            ),
+        };
+        let through = snapshot.high_water;
+        if through < viewer.retained_from {
+            return Err(CursorExpired);
+        }
+        let end = snapshot.rows.len().min(start + limit);
+        let more = end < snapshot.rows.len();
+        let mut objects = snapshot.rows[start.min(end)..end].to_vec();
+        if id.is_some() {
+            still_open(&mut tx, &viewer, &mut objects).await?;
+        }
+        let cursor = if more {
+            let id = id.unwrap_or_else(|| keep(snapshot));
+            let next = Position {
+                since,
+                high_water: through,
+                snapshot: Some((id, end)),
+                expires,
+            };
+            Some(next.write(&viewer)?)
+        } else {
+            None
+        };
+        SyncPage {
+            mode: SyncMode::Snapshot,
+            epoch: viewer.epoch,
+            through: if more { Seq::ZERO } else { through },
+            high_water: through,
+            more,
+            cursor,
+            objects: Some(objects),
+            frames: None,
+        }
+    } else {
+        let high_water = position.map_or(viewer.head, |p| p.high_water);
+        if since > viewer.head || high_water > viewer.head || since < viewer.retained_from {
+            return Err(CursorExpired);
+        }
+        // What the replica already holds must be whole, too.
+        if !current(&mut tx, auth.workspace, since).await? {
+            return Err(CursorExpired);
+        }
+        let mut found = log(
+            &mut tx,
+            auth.workspace,
+            since,
+            high_water,
+            limit as i64 + 1,
+            true,
+        )
+        .await?;
+        let more = found.len() > limit;
+        found.truncate(limit);
+        // History from before commits were kept whole cannot be replayed without losing effects.
+        if !found.iter().all(sealed) {
+            return Err(CursorExpired);
+        }
+        let through = if more {
+            found.last().ok_or(Unavailable)?.seq
+        } else {
+            high_water.max(since)
+        };
+        let events: Vec<Id> = found
+            .iter()
+            .flat_map(|r| r.event_ids.iter().copied())
+            .collect();
+        let readable = crate::audit::readable(&mut tx, &viewer, &events).await?;
+        let mut frames = vec![];
+        for row in found {
+            let frame = frame(&mut tx, &viewer, row, &readable).await?;
+            if frame.origin_keys.is_some()
+                || !(frame.event_ids.is_empty()
+                    && frame.changes.is_empty()
+                    && frame.signals.is_empty())
+            {
+                frames.push(frame);
+            }
+        }
+        let next = Position {
+            since: through,
+            high_water,
+            snapshot: None,
+            expires,
+        };
+        SyncPage {
+            mode: SyncMode::Delta,
+            epoch: viewer.epoch,
+            through,
+            high_water,
+            more,
+            cursor: more.then(|| next.write(&viewer)).transpose()?,
+            objects: None,
+            frames: Some(frames),
+        }
+    };
+    tx.commit().await.map_err(db)?;
+    Ok(page)
+}
+
+/// Everything this viewer may see, in replica order, from one consistent read.
+async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>, ErrorCode> {
+    let mut out = vec![];
+    for (name, table) in KINDS {
+        let archived = match *name {
+            // An archived project is still a project. Its rows carry the flag.
+            "issue_relation" | "project" => "",
+            _ => "AND archived_at IS NULL",
+        };
+        let ids: Vec<Id> = sqlx::query_scalar(&format!(
+            "SELECT id FROM {table} WHERE workspace_id=$1 {archived} ORDER BY id"
+        ))
+        .bind(viewer.workspace)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for ids in ids.chunks(500) {
+            out.extend(rows(tx, viewer, name, ids).await?);
+        }
+    }
+    Ok(out)
+}
+
+/// Most losses of access reset the whole replica. A request can also close to a reader by being
+/// claimed or by losing its tag, so frozen requests are looked at again.
+async fn still_open(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    objects: &mut Vec<ReplicaRow>,
+) -> Result<(), ErrorCode> {
+    let mut kept = Vec::with_capacity(objects.len());
+    for row in objects.drain(..) {
+        let open = match &row.data {
+            PublicDto::Request(r) => {
+                visible(tx, viewer, "request", r.id).await?
+                    && (matches!(r.body, RequestBody::Restricted { .. })
+                        || crate::requests::open_to(tx, viewer, r.id).await?)
+            }
+            _ => true,
+        };
+        if open {
+            kept.push(row);
+        }
+    }
+    *objects = kept;
+    Ok(())
+}
+
+// ---- Brief ----
+
+/// The complete JSON of a brief stays strictly below this many UTF-8 bytes.
+pub const BRIEF_BYTES: usize = 1_500;
+const BRIEF_PREVIEW: i64 = 8;
+
+pub async fn prime(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: PrimeInput,
+) -> Result<PrimeOutput, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    if input
+        .since
+        .is_some_and(|s| s > viewer.head || s > Seq::ZERO && s < viewer.retained_from)
+    {
+        return Err(CursorExpired);
+    }
+    let mut open: Vec<Id> = sqlx::query_scalar(concat!(
+        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL
+           AND i.status NOT IN ('done','canceled') AND ($5::uuid IS NULL OR i.project_id=$5) AND ",
+        issue_visible!(),
+        " ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
+            array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT $6"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(input.project)
+    .bind(BRIEF_PREVIEW + 1)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut unread = crate::requests::unread(tx, &viewer, input.session_id).await?;
+    let mut more = false;
+    for list in [&mut open, &mut unread] {
+        if list.len() > BRIEF_PREVIEW as usize {
+            list.truncate(BRIEF_PREVIEW as usize);
+            more = true;
+        }
+    }
+    let mut brief = Brief {
+        actor: viewer.actor,
+        through: viewer.head,
+        open,
+        unread,
+        changes: vec![],
+        more,
+    };
+    // Without a cursor there is nothing to compare with. The head becomes the first cursor.
+    let Some(since) = input.since else {
+        return Ok(brief);
+    };
+    let size = |b: &Brief| {
+        serde_json::to_vec(b)
+            .map(|v| v.len())
+            .map_err(|_| Unavailable)
+    };
+    // A longer cursor or a flipped flag may not push a full page over the line.
+    let room = BRIEF_BYTES - 32;
+    brief.through = since;
+    'scan: loop {
+        let batch = log(tx, viewer.workspace, brief.through, viewer.head, 100, false).await?;
+        if batch.is_empty() {
+            brief.through = viewer.head;
+            break;
+        }
+        for row in batch {
+            let mut fresh = vec![];
+            // A brief names what was written, and not everything that changed with it.
+            let written = row.touches.into_iter().filter(|t| !t.removed && !t.follows);
+            for touch in written {
+                let reference = object(&touch.kind, touch.id);
+                if !brief.changes.contains(&reference)
+                    && !fresh.contains(&reference)
+                    && visible(tx, &viewer, &touch.kind, touch.id).await?
+                    && in_project(tx, &viewer, input.project, &touch.kind, touch.id).await?
+                {
+                    fresh.push(reference);
+                }
+            }
+            let kept = brief.changes.len();
+            brief.changes.extend(fresh);
+            if size(&brief)? >= room {
+                brief.more = true;
+                if kept > 0 {
+                    brief.changes.truncate(kept);
+                    break 'scan;
+                }
+                // One oversized commit still has to move the cursor.
+                while size(&brief)? >= room {
+                    brief.changes.pop();
+                }
+                brief.through = row.seq;
+                break 'scan;
+            }
+            brief.through = row.seq;
+        }
+    }
+    Ok(brief)
+}
+
+async fn in_project(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    project: Option<Id>,
+    kind: &str,
+    id: Id,
+) -> Result<bool, ErrorCode> {
+    let Some(project) = project else {
+        return Ok(true);
+    };
+    let sql = match kind {
+        "project" => return Ok(id == project),
+        "issue" => "SELECT EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
+        "comment" => {
+            "SELECT EXISTS(SELECT FROM comments c JOIN issues i ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
+              WHERE c.workspace_id=$1 AND c.id=$2 AND i.project_id=$3)"
+        }
+        "request" => {
+            "SELECT EXISTS(SELECT FROM requests r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
+              WHERE r.workspace_id=$1 AND r.id=$2 AND i.project_id=$3)"
+        }
+        "page" => "SELECT EXISTS(SELECT FROM pages WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
+        "milestone" => {
+            "SELECT EXISTS(SELECT FROM milestones WHERE workspace_id=$1 AND id=$2 AND project_id=$3)"
+        }
+        "cycle" => "SELECT EXISTS(SELECT FROM cycles WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
+        _ => return Ok(false),
+    };
+    sqlx::query_scalar(sql)
+        .bind(viewer.workspace)
+        .bind(id)
+        .bind(project)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+pub async fn ops(
+    _tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: OpsInput,
+) -> Result<OpsOutput, ErrorCode> {
+    let limit = crate::access::page_size(input.limit)? as usize;
+    let cursors = Cursor::new(call.auth, &("ops", &input.name, input.kind))?;
+    let skip = cursors.read::<usize>(input.cursor.as_deref())?.unwrap_or(0);
+    let found: Vec<OpSpec> = list_ops(input.name.as_deref(), input.kind, false)
+        .into_iter()
+        .map(compact)
+        .collect();
+    let total_count = u32::try_from(found.len()).map_err(|_| Unavailable)?;
+    let next = skip.saturating_add(limit);
+    Ok(List {
+        cursor: (next < found.len())
+            .then(|| cursors.write(&next))
+            .transpose()?,
+        items: found.into_iter().skip(skip).take(limit).collect(),
+        total_count,
+    })
+}
+
+/// The specification without what a caller cannot use. Inputs keep every rule. Results keep their
+/// shape and lose the bounds, because the server already checked them.
+///
+/// The limit is a tool result, where the text is escaped once more. A definition that is shorter in
+/// place than behind its references is therefore written out where it is used.
+pub fn compact(mut spec: OpSpec) -> OpSpec {
+    slim(&mut spec.output_schema);
+    let mut output = serde_json::Value::Object(std::mem::take(&mut spec.output_schema));
+    while unfold_one(&mut output) {}
+    if let serde_json::Value::Object(output) = output {
+        spec.output_schema = output;
+    }
+    spec
+}
+/// Replace the references to one definition when that saves bytes. A recursive one has to stay.
+fn unfold_one(schema: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    fn is_ref(value: &Value, target: &str) -> bool {
+        value
+            .as_object()
+            .is_some_and(|o| o.len() == 1 && o.get("$ref").is_some_and(|r| r == target))
+    }
+    fn uses(value: &Value, target: &str) -> usize {
+        match value {
+            _ if is_ref(value, target) => 1,
+            Value::Object(o) => o.values().map(|v| uses(v, target)).sum(),
+            Value::Array(a) => a.iter().map(|v| uses(v, target)).sum(),
+            _ => 0,
+        }
+    }
+    fn replace(value: &mut Value, target: &str, with: &Value) {
+        match value {
+            _ if is_ref(value, target) => *value = with.clone(),
+            Value::Object(o) => o.values_mut().for_each(|v| replace(v, target, with)),
+            Value::Array(a) => a.iter_mut().for_each(|v| replace(v, target, with)),
+            _ => {}
+        }
+    }
+    let Some(defs) = schema.get("$defs").and_then(Value::as_object) else {
+        return false;
+    };
+    let shorter = defs.iter().find_map(|(name, body)| {
+        let target = format!("#/$defs/{name}");
+        let count = uses(schema, &target);
+        let (inline, reference) = (
+            body.to_string().len(),
+            target.len() + r#"{"$ref":""}"#.len(),
+        );
+        let saves = count * inline <= count * reference + inline + name.len();
+        (saves && uses(body, &target) == 0).then(|| (name.clone(), target, body.clone()))
+    });
+    let Some((name, target, body)) = shorter else {
+        return false;
+    };
+    if let Some(defs) = schema.get_mut("$defs").and_then(Value::as_object_mut) {
+        defs.remove(&name);
+        if defs.is_empty()
+            && let Some(schema) = schema.as_object_mut()
+        {
+            schema.remove("$defs");
+        }
+    }
+    replace(schema, &target, &body);
+    true
+}
+fn slim(schema: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::Value;
+    schema.retain(|key, value| match key.as_str() {
+        "$schema" | "title" | "description" | "format" | "pattern" | "default" | "minLength"
+        | "maxLength" | "minItems" | "maxItems" | "uniqueItems" | "minimum" | "maximum" => false,
+        "additionalProperties" => value.is_object(),
+        _ => true,
+    });
+    for (key, value) in schema.iter_mut() {
+        match (key.as_str(), value) {
+            // Here the keys are names, not keywords.
+            ("properties" | "$defs" | "patternProperties", Value::Object(named)) => {
+                named
+                    .values_mut()
+                    .filter_map(Value::as_object_mut)
+                    .for_each(slim);
+            }
+            ("items" | "additionalProperties" | "not", Value::Object(inner)) => slim(inner),
+            ("anyOf" | "oneOf" | "allOf" | "prefixItems", Value::Array(inner)) => {
+                inner
+                    .iter_mut()
+                    .filter_map(Value::as_object_mut)
+                    .for_each(slim);
+            }
+            _ => {}
+        }
+    }
+}

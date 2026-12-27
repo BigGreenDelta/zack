@@ -1,0 +1,981 @@
+//! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
+use super::inspector::stand;
+use super::widgets::*;
+use crate::icons;
+use crate::model::*;
+use crate::state::*;
+use crate::theme::{Accent, Theme, Tokens};
+use rune::{
+    Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, secret_input, text_input,
+};
+
+const KEYS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "Everywhere",
+        &[
+            ("Search or run", "cmd"),
+            ("New issue", "C"),
+            ("Undo", "Z"),
+            ("Theme", "Shift V"),
+            ("Sidebar", "["),
+            ("Close", "Esc"),
+            ("Shortcuts", "?"),
+        ],
+    ),
+    (
+        "Go to, press G first",
+        &[
+            ("Inbox", "I"),
+            ("My Issues", "M"),
+            ("All Issues", "A"),
+            ("Projects", "P"),
+            ("Views", "V"),
+            ("Wiki & Memory", "W"),
+            ("Agents & Vault", "K"),
+        ],
+    ),
+    (
+        "Inbox",
+        &[
+            ("Answer", "1 2 3"),
+            ("Take the recommended one", "ret"),
+            ("Reply", "R"),
+            ("Snooze", "H"),
+            ("Dismiss", "E"),
+            ("Next, previous", "J K"),
+        ],
+    ),
+    (
+        "Issues",
+        &[
+            ("Peek", "Space"),
+            ("Open", "ret"),
+            ("Select", "X"),
+            ("Status", "S"),
+            ("Priority", "P"),
+            ("Assign", "A"),
+            ("Filter", "F"),
+            ("List or board", "V"),
+        ],
+    ),
+];
+
+fn close(s: &mut State) {
+    s.apply(Act::CloseOverlay);
+}
+/// Popovers opened by pointer grow in 120 ms. Keyboard opens are instant.
+fn grow(s: &State, e: El) -> El {
+    let small = Transition::asymmetric(
+        Transition::scale(0.97).combined(Transition::opacity()),
+        Transition::none(),
+    );
+    e.transition(if s.pointer { small } else { Transition::none() })
+}
+fn layer(size: (f32, f32), e: El) -> El {
+    el().key("layer")
+        .absolute(0.0, 0.0)
+        .size(size.0, size.1)
+        .raise()
+        .child(e)
+}
+/// Centered dialog over the scrim, 14 % from the top.
+fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
+    let t = &s.t;
+    // The clip sits inside the shell, so it never cuts the shell's top edge.
+    let body = col()
+        .key("dialog")
+        .w(w.min(size.0 - 32.0))
+        .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
+        .role("dialog")
+        .label(name.to_string())
+        .modal(true, close);
+    let scrim = col()
+        .absolute(0.0, 0.0)
+        .size(size.0, size.1)
+        .pt((size.1 * 0.14).round())
+        .items_center()
+        .fill(t.scrim)
+        .child(sheen(t, overlay(t, body)));
+    layer(size, scrim)
+}
+
+pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
+    Some(match s.ov.as_ref()? {
+        Overlay::Palette { sel } => palette(s, size, *sel),
+        Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
+        Overlay::Menu(m) => menu(s, m),
+        Overlay::Theme => theme(s),
+        Overlay::NewIssue => new_issue(s, size),
+        Overlay::NewProject => new_project(s, size),
+        Overlay::AddKey { col } => add_key(s, size, col),
+        Overlay::Keys => shortcuts(s, size),
+        Overlay::Connect => connect(s, size),
+        Overlay::Question { issue } => question(s, size, issue),
+    })
+}
+
+const LIST_PAD: f32 = 6.0;
+
+fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
+    let t = &s.t;
+    let input = text_input(&s.query, BODY.lh(22.0))
+        .key("palette-input")
+        .font(rune::TextStyle::new(15.0, 400.0).lh(22.0).tracking(-0.09))
+        .label("Search or run")
+        // The thin space keeps the caret off the first letter.
+        .placeholder("\u{2009}Search or run", t.ink3)
+        .color(t.ink)
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.query)
+        .on_input_change(|s: &mut State, _tx| s.ov = Some(Overlay::Palette { sel: 0 }));
+    let top = row()
+        .h(48.0)
+        .px(14.0)
+        .gap(10.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(ic(&icons::SEARCH, 16.0, t.ink3))
+        .child(input.grow(1.0).min_w(0.0))
+        .children(caps(t, "Esc"));
+    let mut n = 0;
+    let results = s.results();
+    // The list ends after a whole row, never inside one.
+    let room = (size.1 * 0.6).min(430.0);
+    let mut height = LIST_PAD;
+    for r in &results {
+        let next = height + if r.is_err() { 30.0 } else { 36.0 };
+        if next > room {
+            break;
+        }
+        height = next;
+    }
+    let rows = results.into_iter().map(|r| match r {
+        Err(title) => txt(title, META, t.ink3).px(10.0).pt(8.0).pb(4.0),
+        Ok(i) => {
+            let at = n;
+            n += 1;
+            let mut e = row().h(36.0).px(10.0).gap(10.0).items_center().radius(6.0);
+            if at == sel {
+                e = e.fill(t.selected);
+            }
+            e = e.children(glyph(s, &i.glyph));
+            if i.draft {
+                e = e.child(draft_badge(t));
+            } else if !i.number.is_empty() {
+                e = e.child(txt(&i.number, num(BODY), t.ink3));
+            }
+            e = e.child(cut(&i.text, BODY, t.ink).grow(1.0));
+            if at == sel && i.keys.is_empty() {
+                let verb = if i.number.is_empty() && !i.draft {
+                    "Run"
+                } else {
+                    "Open"
+                };
+                e = e
+                    .children(caps(t, "ret"))
+                    .child(txt(verb, META, t.ink2).ml(-4.0));
+            }
+            e.children(caps(t, i.keys))
+                .key(format!("pal-{at}"))
+                .role("option")
+                .checked(at == sel)
+                .label(if i.number.is_empty() {
+                    i.text.clone()
+                } else {
+                    format!("{} {}", i.number, i.text)
+                })
+                .on_hover_change(move |s: &mut State, over, _| {
+                    if over {
+                        s.ov = Some(Overlay::Palette { sel: at });
+                    }
+                })
+                .on_press(on(Act::PaletteRun(at)))
+        }
+    });
+    let list = col()
+        .key("palette-list")
+        .max_h(height)
+        .min_h(0.0)
+        .px(6.0)
+        .pt(LIST_PAD)
+        .scroll(ScrollSpec::default())
+        .role("listbox")
+        .label("Results")
+        .children(rows);
+    dialog(
+        s,
+        size,
+        "Search or run",
+        600.0,
+        col().pb(10.0).child(top).child(list),
+    )
+}
+
+fn foot(s: &State) -> El {
+    row()
+        .px(12.0)
+        .py(10.0)
+        .gap(4.0)
+        .items_center()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
+}
+
+fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
+    let t = &s.t;
+    let mut top = row()
+        .gap(8.0)
+        .items_center()
+        .child(issue_ring(t, i))
+        .child(number(t, i, BODY, t.ink3))
+        .child(txt(
+            i.st.name(),
+            MEDIUM,
+            status(t, i.st).map_or(t.ink2, |s| s.ink),
+        ))
+        .child(gap());
+    if let Some(p) = s.db.project(&i.project) {
+        top = top.child(bead(t, p.bead)).child(txt(&p.name, BODY, t.ink3));
+    }
+    let top = top.child(prio(t, i.prio)).child(badge(s, &i.who));
+    let mut body = pane("peek")
+        .shrink()
+        .px(20.0)
+        .pt(18.0)
+        .pb(20.0)
+        .child(top)
+        .child(para(&i.title, SECTION, t.ink).mt(8.0).role("heading"));
+    if let Some(x) = &i.stand {
+        body = body.child(stand(s, x, false).mt(16.0));
+    }
+    body = body.child(para(&i.desc, BODY, t.ink2).mt(14.0));
+    if let Some(a) = i.act.iter().find(|a| a.say) {
+        body = body.child(
+            row()
+                .mt(12.0)
+                .py(6.0)
+                .gap(10.0)
+                .items_start()
+                .child(row().h(20.0).items_center().child(badge(s, &a.who)))
+                .child(para(&a.text, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0)),
+        );
+    }
+    let bar = foot(s)
+        .py(8.0)
+        .children(caps(t, "J"))
+        .child(txt("Next", META, t.ink3).ml(2.0))
+        .child(el().w(8.0))
+        .children(caps(t, "K"))
+        .child(txt("Previous", META, t.ink3).ml(2.0))
+        .child(gap())
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Close",
+            "Space",
+            Act::CloseOverlay,
+        ))
+        .child(
+            button(
+                t,
+                Kind::Secondary,
+                None,
+                "Open",
+                "ret",
+                Act::Open(i.id.clone()),
+            )
+            .key("peek-open"),
+        );
+    dialog(
+        s,
+        size,
+        &format!("{} {}", i.number(), i.title),
+        560.0,
+        col().child(body).child(bar),
+    )
+}
+
+fn menu(s: &State, m: &Menu) -> El {
+    let t = &s.t;
+    let mut e = col()
+        .key("menu")
+        .min_w(200.0)
+        .max_w(300.0)
+        .padding(4.0)
+        .max_h(360.0)
+        .scroll(ScrollSpec::default());
+    if !m.title.is_empty() {
+        e = e.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
+    }
+    e = e.children(m.items.iter().enumerate().map(|(n, i)| {
+        let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
+        r = if n == m.sel {
+            r.fill(t.selected)
+        } else {
+            r.hover_fill(t.hover)
+        };
+        r = r
+            .children(glyph(s, &i.glyph))
+            .child(cut(&i.text, BODY, t.ink).grow(1.0));
+        if i.on {
+            r = r.child(ic(&icons::CHECK, 14.0, t.ink3));
+        } else if n < 9 {
+            r = r.child(txt((n + 1).to_string(), num(KEY), t.ink3));
+        }
+        r.key(format!("menu-{n}"))
+            .role("menuitem")
+            .checked(i.on)
+            .label(&*i.text)
+            .on_press(on(Act::MenuRun(n)))
+    }));
+    let e = overlay(t, e).role("menu").label(if m.title.is_empty() {
+        "Menu".into()
+    } else {
+        m.title.clone()
+    });
+    grow(
+        s,
+        e.modal(true, close)
+            .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
+    )
+}
+
+/// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
+/// Each tile is drawn from the tokens of the theme it stands for.
+fn theme(s: &State) -> El {
+    let t = &s.t;
+    let tile = |n: usize, th: Theme| {
+        let p = Tokens::new(th, t.accent_name);
+        let on_ = t.theme == th;
+        let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
+        let bg = match p.ground {
+            Some([a, b]) => row().gradient(a, b),
+            None => row().fill(p.canvas),
+        };
+        let pane = col()
+            .grow(1.0)
+            .px(5.0)
+            .py(5.0)
+            .gap(3.0)
+            .radius(3.0)
+            .fill(p.panel)
+            .border(1.0, p.line2)
+            .child(line(22.0, p.ink, 1.0))
+            .child(line(14.0, p.ink3, 1.0))
+            .child(
+                el().size(12.0, 5.0)
+                    .mt(1.0)
+                    .radius(2.0)
+                    .fill(p.accent.solid),
+            );
+        let preview = bg
+            .size(60.0, 36.0)
+            .radius(5.0)
+            .clip_rounded(5.0)
+            .py(4.0)
+            .pr(4.0)
+            .child(
+                col()
+                    .w(15.0)
+                    .px(4.0)
+                    .py(2.0)
+                    .gap(3.0)
+                    .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
+            )
+            .child(pane)
+            // The thumbnail's own edge, or a black theme vanishes in a black popover.
+            .child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(5.0)
+                    .border(1.0, t.line2)
+                    .inert(),
+            );
+        let mut e = row()
+            .h(46.0)
+            .pl(5.0)
+            .pr(5.0)
+            .gap(9.0)
+            .items_center()
+            .radius(8.0)
+            .child(preview)
+            .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
+            .child(cap(t, Cap::T(&(n + 1).to_string()), false));
+        e = if on_ {
+            e.fill(t.selected).border(1.5, t.accent.mark)
+        } else {
+            e.hover_fill(t.hover)
+        };
+        let e = e
+            .key(format!("theme-{}", th.id()))
+            .role("radio")
+            .checked(on_)
+            .label(th.name());
+        focusable(e.on_press(on(Act::Theme(th))), t)
+    };
+    let swatch = |a: Accent| {
+        let on_ = t.accent_name == a;
+        let mut c = el()
+            .size(16.0, 16.0)
+            .radius(8.0)
+            .items_center()
+            .justify_center()
+            .fill(a.reference());
+        if on_ {
+            c = c.child(ic(&icons::TICK, 10.0, t.on));
+        }
+        let e = row()
+            .h(28.0)
+            .w(0.0)
+            .grow(1.0)
+            .items_center()
+            .justify_center()
+            .radius(6.0)
+            .child(c);
+        let e = if on_ {
+            e.fill(t.selected)
+        } else {
+            e.hover_fill(t.hover)
+        };
+        let e = e
+            .key(format!("accent-{}", a.name().to_lowercase()))
+            .role("radio")
+            .checked(on_)
+            .label(a.name())
+            .on_hover_change(move |s: &mut State, over, _| {
+                if over {
+                    s.accent_over = Some(a);
+                } else if s.accent_over == Some(a) {
+                    s.accent_over = None;
+                }
+            });
+        focusable(e.on_press(on(Act::Accent(a))), t)
+    };
+    let named = s.accent_over.unwrap_or(t.accent_name);
+    let e = col()
+        .key("theme-popover")
+        .w(204.0)
+        .padding(7.0)
+        .role("dialog")
+        .label("Theme")
+        .child(
+            col().gap(2.0).role("radiogroup").label("Theme").children(
+                Theme::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, th)| tile(n, th)),
+            ),
+        )
+        .child(hair(t.line).my(7.0))
+        .child(
+            row()
+                .px(6.0)
+                .mb(4.0)
+                .child(txt("Accent", META, t.ink3))
+                .child(gap())
+                .child(txt(named.name(), META_M, t.ink)),
+        )
+        .child(
+            row()
+                .role("radiogroup")
+                .label("Accent")
+                .children(Accent::ALL.map(swatch)),
+        );
+    let e = sheen(t, overlay(t, e)).raise().modal(true, close);
+    grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
+}
+
+fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
+    let t = &s.t;
+    let e = row()
+        .h(26.0)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .border(1.0, t.line)
+        .hover_fill(t.hover);
+    let e = e
+        .child(g)
+        .child(txt(l, META_M, t.ink2))
+        .key(format!("new-{p:?}"))
+        .role("button")
+        .label(format!("{p:?}: {l}"));
+    focusable(e.on_press(on(Act::DraftMenu(p))), t)
+}
+fn title_input(
+    s: &State,
+    key: &'static str,
+    name: &'static str,
+    hint: &'static str,
+    done: Act,
+) -> El {
+    let t = &s.t;
+    text_input(&s.draft.title, SECTION)
+        .key(key)
+        .label(name)
+        .placeholder(hint, t.ink3)
+        .color(t.ink)
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.draft.title)
+        .on_submit(on(done))
+}
+fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El {
+    let t = &s.t;
+    text_input(&s.draft.desc, CONTEXT)
+        .key("new-details")
+        .label(name)
+        .placeholder(hint, t.ink3)
+        .color(t.ink)
+        .wrap()
+        .return_inserts_newline(true)
+        .min_h(22.0 * lines)
+        .mt(8.0)
+        .on_edit(|s: &mut State| &mut s.draft.desc)
+}
+fn new_issue(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let d = &s.draft;
+    let project = s.db.project(&d.project);
+    let props = row()
+        .mt(8.0)
+        .gap(6.0)
+        .child(prop(
+            s,
+            Prop::Project,
+            project_bead(s, &d.project),
+            project.map_or("No project", |p| &p.name),
+        ))
+        .child(prop(
+            s,
+            Prop::Priority,
+            prio(t, d.prio),
+            PRIORITY[d.prio as usize],
+        ))
+        .child(prop(s, Prop::Who, badge(s, &d.who), s.db.name(&d.who)));
+    let body = col()
+        .px(20.0)
+        .pt(18.0)
+        .pb(14.0)
+        .child(title_input(
+            s,
+            "new-title",
+            "Title",
+            "What needs to happen?",
+            Act::Create,
+        ))
+        .child(details(s, "Details", "Details", 3.0))
+        .child(props);
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
+        ))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Create issue",
+            "ret",
+            Act::Create,
+        ));
+    dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
+}
+fn new_project(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let d = &s.draft;
+    let date = if d.target.is_empty() {
+        "No date"
+    } else {
+        &d.target
+    };
+    let props = row()
+        .mt(8.0)
+        .gap(6.0)
+        .child(prop(s, Prop::Lead, badge(s, &d.lead), s.db.name(&d.lead)))
+        .child(prop(
+            s,
+            Prop::Target,
+            ic(&icons::CALENDAR, 14.0, t.ink3),
+            date,
+        ));
+    let body = col()
+        .px(20.0)
+        .pt(18.0)
+        .pb(14.0)
+        .child(title_input(
+            s,
+            "newp-title",
+            "Name",
+            "Project name",
+            Act::CreateProject,
+        ))
+        .child(details(s, "Goal", "What is true when it is done?", 2.0))
+        .child(props);
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
+        ))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Create project",
+            "ret",
+            Act::CreateProject,
+        ));
+    dialog(s, size, "New project", 560.0, col().child(body).child(bar))
+}
+fn question(s: &State, size: (f32, f32), issue: &str) -> El {
+    let t = &s.t;
+    let id = issue.to_string();
+    let input = text_input(&s.question, SECTION)
+        .key("question-input")
+        .label("Question")
+        .placeholder("What do you need to decide?", t.ink3)
+        .color(t.ink)
+        .wrap()
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.question)
+        .on_submit(on(Act::Ask(id.clone())));
+    let note = para(
+        format!("{issue} waits in your inbox until you answer."),
+        BODY,
+        t.ink3,
+    )
+    .mt(6.0);
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
+        ))
+        .child(button(t, Kind::Primary, None, "Ask", "ret", Act::Ask(id)));
+    let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
+    dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
+}
+
+/// One line for a terminal, with its Copy button.
+fn command(t: &Tokens, line: String, copy: Act) -> El {
+    row()
+        .h(36.0)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(8.0)
+        .items_center()
+        .radius(8.0)
+        .fill(t.recess)
+        .border(1.0, t.line)
+        .child(cut(line, MONO, t.ink).grow(1.0))
+        .child(button(t, Kind::Quiet, Some(&icons::COPY), "Copy", "", copy))
+}
+
+/// From the sample data to a real workspace. The CLI signs in, the next start finds its profile.
+fn connect(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let server = text_input(&s.server, BODY.lh(20.0))
+        .key("server")
+        .label("Server")
+        .placeholder(SERVER, t.ink3)
+        .color(t.ink)
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.server)
+        .on_submit(on(Act::CopyConnect));
+    let body = col()
+        .px(20.0)
+        .pt(18.0)
+        .pb(16.0)
+        .gap(8.0)
+        .child(txt("Connect a workspace", SECTION, t.ink).role("heading"))
+        .child(para(
+            "This is sample data. To see your own workspace, run this in a terminal and approve it in the browser.",
+            BODY,
+            t.ink2,
+        ))
+        .child(field(t, server, s.server.focused))
+        .child(command(t, s.connect_command(), Act::CopyConnect).key("connect-command"))
+        .child(para(
+            "Then open Zack again. It finds your workspace by itself.",
+            META,
+            t.ink3,
+        ));
+    let bar = foot(s).child(button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay));
+    dialog(
+        s,
+        size,
+        "Connect a workspace",
+        520.0,
+        col().child(body).child(bar),
+    )
+}
+
+/// The value goes from the field to the vault. It is never shown, logged or kept.
+fn add_key(s: &State, size: (f32, f32), now: &str) -> El {
+    let t = &s.t;
+    let parts =
+        s.db.vault
+            .iter()
+            .map(|c| {
+                (
+                    None,
+                    c.name.clone(),
+                    c.name == now,
+                    Act::KeyCollection(c.name.clone()),
+                )
+            })
+            .collect();
+    let cols = row().py(4.0).child(segment(t, "Collection", parts));
+    let command = command(t, s.key_command(), Act::CopyCommand);
+    let state = if s.bound {
+        "Verified device"
+    } else {
+        "Device not verified"
+    };
+    let top = row()
+        .gap(5.0)
+        .mb(4.0)
+        .items_center()
+        .child(txt("Add key", SECTION, t.ink).role("heading"))
+        .child(gap())
+        .child(ic(
+            if s.bound { &icons::LOCK } else { &icons::OFF },
+            12.0,
+            t.ink3,
+        ))
+        .child(txt(state, META, t.ink3));
+    let mut body = col().px(20.0).pt(18.0).pb(16.0).gap(8.0).child(top);
+    if s.bound {
+        let name = text_input(&s.key_name, MONO.lh(20.0))
+            .key("key-name")
+            .label("Name")
+            .placeholder("Name, for example MAIL_API_KEY", t.ink3)
+            .color(t.ink)
+            .autofocus()
+            .on_edit(|s: &mut State| &mut s.key_name)
+            .on_submit(|_: &mut State, tx| tx.focus("key-value", false));
+        let value = secret_input(&s.key_value, BODY)
+            .key("key-value")
+            .label("Value")
+            .placeholder("Value", t.ink3)
+            .color(t.ink)
+            .on_secret_edit(|s: &mut State| &mut s.key_value)
+            .on_submit(on(Act::SaveKey));
+        body = body
+            .child(field(t, name, s.key_name.focused))
+            .child(field(t, value, false))
+            .child(cols)
+            .child(para(
+                "Goes straight to the vault, signed by this device. Nobody can read it back here, agents ask you first.",
+                META,
+                t.ink3,
+            ))
+            .child(txt("Or type the value in a terminal:", META, t.ink3).mt(8.0));
+    } else {
+        body = body
+            .child(para(
+                "This window may not send key values. Run this in a connected terminal, it asks for the value there.",
+                BODY,
+                t.ink2,
+            ))
+            .child(cols);
+    }
+    let mut bar = foot(s).child(button(
+        t,
+        Kind::Quiet,
+        None,
+        if s.bound { "Cancel" } else { "Close" },
+        "",
+        Act::CloseOverlay,
+    ));
+    if s.bound {
+        bar = bar.child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Save key",
+            "ret",
+            Act::SaveKey,
+        ));
+    }
+    dialog(
+        s,
+        size,
+        "Add key",
+        440.0,
+        col().child(body.child(command)).child(bar),
+    )
+}
+
+fn shortcuts(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let group = |(title, rows): (&str, &[(&str, &str)])| {
+        col()
+            .w(0.0)
+            .grow(1.0)
+            .child(txt(title, MEDIUM, t.ink).mb(6.0))
+            .children(rows.iter().map(|(l, k)| {
+                row()
+                    .h(28.0)
+                    .gap(4.0)
+                    .items_center()
+                    .child(txt(*l, BODY, t.ink2).grow(1.0))
+                    .children(caps(t, k))
+            }))
+    };
+    let pair = |a: usize| {
+        row()
+            .gap(40.0)
+            .child(group(KEYS[a]))
+            .child(group(KEYS[a + 1]))
+    };
+    let body = pane("shortcuts")
+        .shrink()
+        .px(24.0)
+        .py(20.0)
+        .gap(20.0)
+        .child(pair(0))
+        .child(pair(2));
+    dialog(s, size, "Keyboard shortcuts", 680.0, body)
+}
+
+/// Who does what right now. People and agents, waiting ones first.
+pub fn team(s: &State) -> El {
+    let t = &s.t;
+    let d = &s.db;
+    let line = |who: &str, on_: &str, act: Option<Act>| {
+        let what = d
+            .issue(on_)
+            .map(|i| format!("{} {}", i.number(), i.title))
+            .unwrap_or_default();
+        let e = row()
+            .h(40.0)
+            .px(14.0)
+            .gap(10.0)
+            .items_center()
+            .child(badge(s, who))
+            .child(txt(d.name(who), MEDIUM, t.ink))
+            .child(cut(&what, num(BODY), t.ink3).grow(1.0));
+        match act {
+            Some(a) => {
+                let e = e
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(format!("{}, {what}", d.name(who)));
+                focusable(e.on_press(on(a)), t)
+            }
+            None => e,
+        }
+    };
+    let agents = |st: AgentState| {
+        d.agents
+            .iter()
+            .filter(|a| a.state == st)
+            .map(|a| {
+                let act = match st {
+                    _ if a.on.is_empty() => None,
+                    AgentState::Waiting => Some(Act::Answer(a.on.clone())),
+                    _ => Some(Act::Open(a.on.clone())),
+                };
+                line(&a.id, &a.on, act)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut working = agents(AgentState::Working);
+    working.extend(
+        d.who
+            .iter()
+            .filter(|w| w.human && w.id != d.me)
+            .filter_map(|w| {
+                let i = d
+                    .issues
+                    .iter()
+                    .find(|i| i.who == w.id && i.st == St::Working)?;
+                Some(line(&w.id, &i.id, Some(Act::Open(i.id.clone()))))
+            }),
+    );
+    let mut e = col()
+        .key("team")
+        .w(320.0)
+        .max_h(630.0)
+        .py(6.0)
+        .scroll(ScrollSpec::default())
+        .role("dialog")
+        .label("Team");
+    for (title, rows) in [
+        ("Waiting for you", agents(AgentState::Waiting)),
+        ("Working", working),
+        ("Handing off", agents(AgentState::HandingOff)),
+        ("Idle", agents(AgentState::Idle)),
+    ] {
+        if !rows.is_empty() {
+            e = e
+                .child(txt(title, META, t.ink3).px(14.0).pt(8.0).pb(4.0))
+                .children(rows);
+        }
+    }
+    let e = overlay(t, e)
+        .raise()
+        .modal(true, |s: &mut State| s.team = false);
+    grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
+}
+
+pub fn toast(s: &State) -> Option<El> {
+    let t = &s.t;
+    let x = s.toast.as_ref()?;
+    let mut e = row()
+        .h(44.0)
+        .max_w(520.0)
+        .pl(14.0)
+        .pr(6.0)
+        .gap(10.0)
+        .items_center();
+    e = e.child(cut(&x.text, MEDIUM, t.ink));
+    e = match &x.act {
+        ToastAct::None => e.pr(14.0),
+        ToastAct::Undo => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Undo",
+            "Z",
+            Act::Undo { sure: true },
+        )),
+        ToastAct::Vault => {
+            let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
+            e.pr(11.0).gap(12.0).child(open)
+        }
+        ToastAct::Retry(k) => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Retry",
+            "",
+            Act::Retry(k.clone()),
+        )),
+    };
+    // Above the comment field and the selection bar.
+    let lift = s.open.is_some() || (!s.sel.is_empty() && s.is_list() && !s.is_board());
+    let e = overlay(t, e)
+        .key("toast")
+        .role("status")
+        .label(&*x.text)
+        .paint_order(40);
+    let e = e.pin(None, None, Some(20.0), Some(if lift { 84.0 } else { 20.0 }));
+    let rise = Transition::asymmetric(
+        Transition::offset(0.0, 8.0).combined(Transition::opacity()),
+        Transition::none(),
+    );
+    Some(e.transition(if s.pointer { rise } else { Transition::none() }))
+}

@@ -1,288 +1,168 @@
-# Public variant of .github/workflows/desktop-release.yml. The export writes it
-# in place of the development repository's workflow.
-#
-# Every platform builds natively on GitHub-hosted runners, from nothing: no job
-# here restores a cache, because any job on main could have written it and these
-# builds are signed and shipped.
-#
-# A manual run builds and tests only, whatever ref it is started on. Only a
-# pushed desktop-v<version> tag on main publishes: the publish job is bound to
-# the desktop-release environment, so it waits for a required reviewer before it
-# starts, and only then gets the update signing key and a token that can write
-# releases. That approval is the gate. It always signs latest.json, so a missing
-# or wrong key fails the release before anything is published. Forks have no
-# secrets: their builds carry no update key and they cannot publish here.
-name: Desktop release
+name: Desktop release (v2)
 
+# A tag v2-desktop-<version> builds every platform and opens a DRAFT prerelease
+# on GitHub. A person publishes it. A manual run builds and stops there.
+#
+# This workflow never touches the v1 update channel: it uses no R2 credentials
+# and writes no latest.json. Files live only under their own v2-desktop-* tag.
+#
+# Per release: zack-v2-<version>-<target>.tar.gz or .zip (app, plus CLI on Unix),
+# zack-<target> (bare CLI, the name crates/zack-server/src/install.sh downloads),
+# SHA256SUMS, and SHA256SUMS.sig when ZACK_V2_RELEASE_PRIVATE_KEY is set.
 on:
-  workflow_dispatch:
   push:
-    tags: ["desktop-v*"]
+    tags: ["v2-desktop-*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-release-v2-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  # Optional repository variables, compiled into the app:
-  # ZACK_DEFAULT_URL      the HTTPS origin of a Zack server people sign in to
-  # ZACK_DOWNLOADS_URL    where latest.json and the archives are served, e.g.
-  #                       https://github.com/OWNER/REPO/releases/latest/download
-  # ZACK_UPDATE_PUBLIC_KEY  hex Ed25519 key that signs latest.json
-  ZACK_DEFAULT_URL: ${{ vars.ZACK_DEFAULT_URL }}
-  ZACK_DOWNLOADS_URL: ${{ vars.ZACK_DOWNLOADS_URL }}
-  ZACK_UPDATE_PUBLIC_KEY: ${{ vars.ZACK_UPDATE_PUBLIC_KEY }}
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  CARGO_BUILD_JOBS: "4"
-  RUST_TEST_THREADS: "4"
-  RUST_VERSION: "1.100.1"
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
-  verify-source:
+  version:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # to read the desktop-release environment's protection rules
     outputs:
-      publish: ${{ steps.source.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - id: source
-        name: Check the tag, its version and its place on main
+      - id: version
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/desktop-v* ]]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          version=$(jq -er '.version | strings | select(length > 0)' package.json)
-          if [ "$GITHUB_REF_NAME" != "desktop-v$version" ]; then
-            echo "The tag $GITHUB_REF_NAME does not match package.json version $version." >&2
-            exit 1
-          fi
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-      # Not the gate (the environment's required reviewers are); this stops a
-      # tag early when someone has removed those rules.
-      - name: Verify the release environment requires the maintainer
-        if: steps.source.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if ! gh api "repos/$GITHUB_REPOSITORY/environments/desktop-release" |
-            jq -e '[.protection_rules[] | select(.type == "required_reviewers") |
-              {prevent_self_review, reviewers: [.reviewers[] | {type, login: .reviewer.login}]}]
-              == [{prevent_self_review:false, reviewers:[{type:"User", login:"duozokker"}]}]' >/dev/null; then
-            echo "Configure duozokker as the sole reviewer and allow self-review on desktop-release." >&2
-            exit 1
-          fi
+          python3 - <<'PY'
+          import os, tomllib
+          version = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          ref, tag = os.environ["GITHUB_REF"], f"refs/tags/v2-desktop-{version}"
+          if ref.startswith("refs/tags/") and ref != tag:
+              raise SystemExit(f"{ref} does not match the workspace version. Expected {tag}.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+          PY
 
   build:
-    needs: verify-source
-    name: ${{ matrix.platform }}
+    needs: version
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux-x64
-            runner: ubuntu-24.04
-          - platform: windows-x64
-            runner: windows-2025
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build and test on Linux
-        if: runner.os == 'Linux'
-        working-directory: apps/desktop
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends dbus-x11 gnome-keyring
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/keyring-runtime.XXXXXX")"
-          export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/keyring-data.XXXXXX")"
-          dbus-run-session -- bash -euc '
-            printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
-            ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release
-          '
-          cargo +"$RUST_VERSION" build --locked --release
-          python3 scripts/package.py package linux-x64 dist target/release/zack-desktop
-      - name: Build on Windows
-        if: runner.os == 'Windows'
-        working-directory: apps/desktop
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install $env:RUST_VERSION --profile minimal
-          cargo "+$env:RUST_VERSION" build --locked --release
-          python scripts/package.py package windows-x64 dist target/release/zack-desktop.exe
-      # The publish job signs only builds that carry the key it signs for.
-      - name: Record the update key compiled into this build
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, cli: true }
+          - { target: aarch64-apple-darwin, os: macos-15, cli: true }
+          # Built on Apple silicon: the SDK there covers both architectures.
+          - { target: x86_64-apple-darwin, os: macos-15, cli: true }
+          # crates/zack-cli stops with compile_error! outside Unix. Set cli to
+          # true once it supports Windows.
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, cli: false }
+    defaults:
+      run:
         shell: bash
-        run: printf '%s\n' "$ZACK_UPDATE_PUBLIC_KEY" > apps/desktop/dist/update-public-key.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ${{ matrix.platform }}
-          path: apps/desktop/dist/
-          if-no-files-found: error
-          # A re-run replaces this run's earlier build, key file included.
-          overwrite: true
-
-  # Next to the build, not before it: on Windows each takes many minutes.
-  windows-test:
-    needs: verify-source
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Test on Windows
-        working-directory: apps/desktop
-        shell: pwsh
-        env:
-          ZACK_TEST_KEYRING: "1"
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install $env:RUST_VERSION --profile minimal
-          cargo "+$env:RUST_VERSION" test --locked --release
-
-  macos-slice:
-    needs: verify-source
-    name: macos ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-15
-    timeout-minutes: 60
     env:
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
       TARGET: ${{ matrix.target }}
+      NAME: zack-v2-${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
-      - name: Test on Apple silicon
-        if: matrix.target == 'aarch64-apple-darwin'
-        working-directory: apps/desktop
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+      - name: Install libraries Rune links to
+        if: runner.os == 'Linux'
         run: |
-          keychain="$RUNNER_TEMP/zack-test.keychain"
-          security create-keychain -p local-test "$keychain"
-          # A new keychain locks itself after five minutes, long before the
-          # build reaches the tests; a locked one asks on screen and waits.
-          security set-keychain-settings "$keychain"
-          security unlock-keychain -p local-test "$keychain"
-          security default-keychain -s "$keychain"
-          ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release --target "$TARGET"
-      - name: Build
-        working-directory: apps/desktop
-        run: cargo +"$RUST_VERSION" build --locked --release --target "$TARGET"
-      - name: Record what is compiled into this slice
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev
+      - name: Build the app
+        run: cargo build --locked --release --target "$TARGET" -p zack-app
+      - name: Build the CLI
+        if: matrix.cli
+        run: cargo build --locked --release --target "$TARGET" -p zack-cli
+      - name: Package
         run: |
-          mkdir slice
-          cp "apps/desktop/target/$TARGET/release/zack-desktop" slice/
-          printf '%s\n' "$ZACK_DEFAULT_URL" "$ZACK_DOWNLOADS_URL" "$ZACK_UPDATE_PUBLIC_KEY" > slice/compiled-in.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          mkdir -p "dist/$NAME"
+          out="target/$TARGET/release"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$out/zack-app.exe" "dist/$NAME/"
+            (cd dist && 7z a "$NAME.zip" "$NAME")
+          else
+            cp "$out/zack-app" "$out/zack" "dist/$NAME/"
+            tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+            cp "$out/zack" "dist/zack-$TARGET"
+          fi
+      - uses: actions/upload-artifact@v7
         with:
-          name: slice-${{ matrix.target }}
-          path: slice/
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/zack-${{ matrix.target }}
           if-no-files-found: error
-          overwrite: true
 
-  macos-universal:
-    needs: macos-slice
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: slice-*
-          path: slices
-      - name: Join and ad-hoc sign the universal app
-        run: |
-          # A re-run reuses earlier slices: both must carry today's settings.
-          printf '%s\n' "$ZACK_DEFAULT_URL" "$ZACK_DOWNLOADS_URL" "$ZACK_UPDATE_PUBLIC_KEY" > compiled-in.txt
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cmp compiled-in.txt "slices/slice-$target/compiled-in.txt" ||
-              { echo "The $target slice has other settings; re-run all jobs." >&2; exit 1; }
-          done
-          python3 apps/desktop/scripts/package.py package macos-universal apps/desktop/dist \
-            slices/slice-aarch64-apple-darwin/zack-desktop \
-            slices/slice-x86_64-apple-darwin/zack-desktop
-          printf '%s\n' "$ZACK_UPDATE_PUBLIC_KEY" > apps/desktop/dist/update-public-key.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: macos-universal
-          path: apps/desktop/dist/
-          if-no-files-found: error
-          overwrite: true
-
-  publish:
-    needs: [verify-source, build, windows-test, macos-universal]
-    if: >-
-      github.event_name == 'push' &&
-      startsWith(github.ref, 'refs/tags/desktop-v') &&
-      needs.verify-source.outputs.publish == 'true'
+  manifest:
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: desktop-release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: zack-v2-*
+          merge-multiple: true
+      - name: Write the SHA-256 manifest
+        working-directory: dist
+        run: |
+          files=(zack-*)
+          # Four archives and three bare CLIs.
+          test "${#files[@]}" = 7
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v2-desktop-')
+    needs: [version, manifest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@v8
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: artifacts
-      - name: Collect the archives and one latest.json
-        run: |
-          mkdir release
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          merged = None
-          key = os.environ["ZACK_UPDATE_PUBLIC_KEY"]
-          for part in sorted(pathlib.Path("artifacts").glob("*/latest.json")):
-              # A re-run reuses earlier builds: each must carry today's key.
-              built = (part.parent / "update-public-key.txt").read_text().strip()
-              if not key or built != key:
-                  raise SystemExit(f"{part.parent.name} was built with another update key; re-run all jobs.")
-              manifest = json.loads(part.read_text())
-              for item in manifest["platforms"].values():
-                  shutil.copy(part.parent / item["file"], "release")
-              if merged is None:
-                  merged = manifest
-              else:
-                  if manifest["version"] != merged["version"] or manifest["commit"] != merged["commit"]:
-                      raise SystemExit("The platform builds disagree on version or commit.")
-                  merged["platforms"].update(manifest["platforms"])
-          if merged is None or len(merged["platforms"]) != 3:
-              raise SystemExit("Expected archives for three platforms.")
-          pathlib.Path("release/latest.json").write_text(json.dumps(merged, indent=2) + "\n")
-          PY
-      # Always signed: a missing secret, or one that does not match the public
-      # key the builds carry, fails here, before anything is published.
-      - name: Sign latest.json
+          name: release-files
+          path: dist
+      # An Ed25519 key of its own, never the v1 update key.
+      - name: Sign the manifest
         env:
-          ZACK_UPDATE_PRIVATE_KEY: ${{ secrets.ZACK_UPDATE_PRIVATE_KEY }}
-        run: python3 apps/desktop/scripts/package.py sign release
-      - name: Publish to GitHub Releases
+          KEY: ${{ secrets.ZACK_V2_RELEASE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::ZACK_V2_RELEASE_PRIVATE_KEY is not set. install.sh rejects an unsigned release."
+            exit 0
+          fi
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/release.pem"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/release.pem"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" \
+            -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+      # `create` fails when the release exists, so no file is ever replaced.
+      - name: Open a draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            "$GITHUB_REF_NAME" release/* apps/desktop/THIRD_PARTY_NOTICES.txt
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --draft --prerelease --latest=false \
+            --title "Zack v2 desktop $VERSION" \
+            --notes "The app is not code-signed. Check downloads against SHA256SUMS."

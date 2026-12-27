@@ -1,15 +1,13 @@
-.env
-**/node_modules
-**/.output
-**/dist
+# Allowlist: only what the build reads. zack-server embeds docs/brand.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!migrations
+!docs/brand
 **/target
-apps/desktop
-apps/web/docs
-docs/*
-!docs/*.md
-!docs/integrations
-!docs/agents
-!docs/setup
-!docs/slack-manifest.yaml
-data
-import
+**/.env
+**/.env.*
+**/*.sqlite*
+**/*.db
+**/.tear-failures

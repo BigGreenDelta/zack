@@ -1,0 +1,546 @@
+//! What happened in the workspace, for those who may know, and taking it back.
+
+use crate::access::{
+    Cursor, Get, Viewer, concealed, db, json, object, page_size, resolve, total, unjson,
+};
+use crate::backlinks::Around;
+use crate::sync::{Audience, Frame, after, before};
+use crate::{Call, Output, Tx, index, issue_visible};
+use sqlx::{Row, postgres::PgRow};
+use zack_proto::{ErrorCode::*, *};
+
+pub fn new_event_id() -> Id {
+    uuid::Uuid::now_v7()
+}
+
+fn event(row: &PgRow) -> Result<Event, ErrorCode> {
+    Ok(Event {
+        id: row.get("id"),
+        seq: Seq::new(row.get("sync_seq"))?,
+        actor: row.get("actor_id"),
+        op: row.get("op"),
+        subjects: row
+            .get::<Vec<String>, _>("subjects")
+            .iter()
+            .map(|s| s.parse())
+            .collect::<Result<_, _>>()?,
+        at: row.get("created_at"),
+        changes: row.document("safe_changes")?.unwrap_or_default(),
+        undoable: row.get("open"),
+        inverse_of: row.get("inverse_of"),
+    })
+}
+
+/// The entry as this viewer may read it. A quoted source has its own rights, and they may have
+/// narrowed since, so evidence is checked again apart from the record that cites it.
+async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, ErrorCode> {
+    let mut entry = event(row)?;
+    let mut kept = Vec::with_capacity(entry.changes.len());
+    for change in entry.changes {
+        let mut open = true;
+        if change.field == "evidence" {
+            for proof in [&change.before, &change.after].into_iter().flatten() {
+                let proof: Proof = unjson(proof.clone())?;
+                open &= !concealed(tx, viewer, &proof.source_ref).await?;
+            }
+        }
+        if open {
+            kept.push(change);
+        }
+    }
+    entry.changes = kept;
+    Ok(entry)
+}
+
+/// The audience at commit time and today's rights both have to allow an entry. Alias `e`,
+/// binds $2 actor, $3 owning human, $4 delegated.
+macro_rules! readable {
+    () => {
+        concat!(
+            "SELECT e.*,e.undoable AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) AS open
+             FROM audit_events e LEFT JOIN sync_log l ON l.workspace_id=e.workspace_id AND l.sync_seq=e.sync_seq
+             CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
+             WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
+               ELSE (s.a->>'workspace')::boolean OR s.a->'actors' ? $2::text OR $4 AND s.a->'owners' ? $3::text END)
+             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN issues i ON i.workspace_id=e.workspace_id AND i.id=CASE
+                 WHEN x LIKE 'issue:%' THEN split_part(x,':',2)::uuid
+                 WHEN x LIKE 'comment:%' THEN (SELECT c.issue_id FROM comments c WHERE c.workspace_id=e.workspace_id AND c.id=split_part(x,':',2)::uuid) END
+               WHERE NOT ",
+            issue_visible!(),
+            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN pages p ON p.workspace_id=e.workspace_id AND p.id=CASE
+                 WHEN x LIKE 'page:%' THEN split_part(x,':',2)::uuid
+                 WHEN x LIKE 'fact:%' THEN (SELECT f.page_id FROM memory_facts f WHERE f.workspace_id=e.workspace_id AND f.id=split_part(x,':',2)::uuid) END
+               WHERE NOT ",
+            $crate::page_visible!(),
+            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN saved_views v ON v.workspace_id=e.workspace_id
+                 AND v.id=CASE WHEN x LIKE 'saved_view:%' THEN split_part(x,':',2)::uuid END
+               WHERE v.visibility<>'workspace' AND v.owner_id<>$2 AND NOT ($4 AND v.owner_id=$3))
+             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN requests r ON r.workspace_id=e.workspace_id
+                 AND r.id=CASE WHEN x LIKE 'request:%' THEN split_part(x,':',2)::uuid END
+               JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id WHERE NOT ",
+            issue_visible!(),
+            ")"
+        )
+    };
+}
+
+/// Those of the given entries this viewer may know about.
+pub(crate) async fn readable(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    ids: &[Id],
+) -> Result<std::collections::HashSet<Id>, ErrorCode> {
+    let rows = sqlx::query(concat!(
+        "SELECT id FROM (",
+        readable!(),
+        " AND e.id=ANY($5)) found"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(rows.iter().map(|r| r.get("id")).collect())
+}
+
+/// One entry, if this viewer may read it now.
+pub(crate) async fn entry(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Event, ErrorCode> {
+    let row = sqlx::query(concat!(readable!(), " AND e.id=$5"))
+        .bind(viewer.workspace)
+        .bind(viewer.actor)
+        .bind(viewer.owner)
+        .bind(viewer.delegated)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .ok_or(NotFound)?;
+    shown(tx, viewer, &row).await
+}
+
+pub async fn event_list(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: EventListInput,
+) -> Result<EventListOutput, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let limit = page_size(input.limit)?;
+    // Entries of an archived object stay readable by its id. Every row checks access itself.
+    let subject = match &input.subject {
+        None => None,
+        Some(object @ Ref::Object { .. }) => Some(object.to_string()),
+        Some(alias) => {
+            let (kind, id) = resolve(tx, &viewer, alias).await?;
+            Some(object(&kind, id).to_string())
+        }
+    };
+    let cursors = Cursor::new(call.auth, &("event.list", &subject))?;
+    let position: Option<(i64, Id)> = cursors.read(input.cursor.as_deref())?;
+    let rows = sqlx::query(concat!(
+        "WITH found AS (",
+        readable!(),
+        " AND ($5::text IS NULL OR e.subjects @> ARRAY[$5])), counted AS (SELECT *,count(*) OVER () AS total FROM found)
+         SELECT * FROM counted WHERE $6::bigint IS NULL OR (sync_seq,id)<($6,$7) ORDER BY sync_seq DESC,id DESC LIMIT $8"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(subject)
+    .bind(position.map(|p| p.0))
+    .bind(position.map(|p| p.1))
+    .bind(limit + 1)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut items = vec![];
+    for row in rows.iter().take(limit as usize) {
+        items.push(shown(tx, &viewer, row).await?);
+    }
+    Ok(List {
+        cursor: match items.last() {
+            Some(e) if rows.len() as i64 > limit => Some(cursors.write(&(e.seq.get(), e.id))?),
+            _ => None,
+        },
+        items,
+        total_count: total(&rows)?,
+    })
+}
+
+/// The record with the audited fields set back. Unrelated later edits survive, a conflicting one
+/// stops the undo.
+pub(crate) fn reverted(
+    mut current: serde_json::Value,
+    changes: &[Change],
+) -> Result<serde_json::Value, ErrorCode> {
+    let fields = current.as_object_mut().ok_or(Unavailable)?;
+    for change in changes {
+        let held = fields.get(&change.field).filter(|v| !v.is_null());
+        if held != change.after.as_ref().filter(|v| !v.is_null()) {
+            return Err(StaleRevision);
+        }
+        match &change.before {
+            Some(v) => fields.insert(change.field.clone(), v.clone()),
+            None => fields.remove(&change.field),
+        };
+    }
+    Ok(current)
+}
+
+/// Tombstone a record created by the event being undone.
+pub(crate) async fn archive(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    kind: &str,
+    id: Id,
+    audience: Audience,
+    last: &serde_json::Value,
+) -> Result<(), ErrorCode> {
+    let table = match kind {
+        "issue" => "issues",
+        "comment" => "comments",
+        "page" => "pages",
+        _ => return Err(InvalidTransition),
+    };
+    let around = Around::read(tx, call.auth.workspace, vec![id], true).await?;
+    let rev: i64 = sqlx::query_scalar(&format!(
+        "UPDATE {table} SET archived_at=now(),updated_at=now(),rev=rev+1 WHERE workspace_id=$1 AND id=$2 RETURNING rev"
+    ))
+    .bind(call.auth.workspace)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    index::forget(tx, call.auth.workspace, kind, id).await?;
+    removed(tx, call, kind, id, Rev::new(rev)?, audience, last).await?;
+    around.stage(tx, call.auth, false).await
+}
+async fn removed(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    kind: &str,
+    id: Id,
+    rev: Rev,
+    audience: Audience,
+    last: &serde_json::Value,
+) -> Result<(), ErrorCode> {
+    let subject = object(kind, id);
+    let changes = crate::sync::diff(&subject, Some(last), None);
+    let mut frame = Frame::default();
+    frame.event(
+        "event.undo",
+        vec![subject],
+        changes,
+        false,
+        audience.clone(),
+    );
+    frame.remove(kind, id, rev, audience);
+    frame.stage(tx, call.auth).await
+}
+
+pub async fn event_undo(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: EventUndoInput,
+) -> Result<EventUndoOutput, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let row = sqlx::query(concat!(readable!(), " AND e.id=$5"))
+        .bind(viewer.workspace)
+        .bind(viewer.actor)
+        .bind(viewer.owner)
+        .bind(viewer.delegated)
+        .bind(input.event_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .ok_or(NotFound)?;
+    let original = event(&row)?;
+    // Security effects, spent credentials and provider state never carry the flag, and an event
+    // can only be taken back once.
+    if !original.undoable {
+        return Err(InvalidTransition);
+    }
+    if !viewer.human && original.actor != viewer.actor {
+        return Err(Forbidden);
+    }
+    let Some(Change {
+        subject: Ref::Object { kind, id },
+        ..
+    }) = original.changes.first()
+    else {
+        // A save that changed nothing has nothing to take back.
+        return Err(InvalidTransition);
+    };
+    let (kind, id, changes) = (kind.as_str(), *id, &original.changes[..]);
+    if changes.iter().any(|c| c.subject != object(kind, id)) {
+        return Err(InvalidTransition);
+    }
+    recall(tx, viewer.workspace, original.id).await?;
+    sqlx::query("SELECT set_config('zack.undo',$1,true)")
+        .bind(original.id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let created = |field: &str| {
+        changes
+            .iter()
+            .any(|c| c.field == field && c.before.is_none())
+    };
+    match kind {
+        "issue" if created("title") => {
+            crate::issues::withdraw(tx, call, &viewer, id).await?;
+        }
+        "issue" => crate::issues::restore(tx, call, &viewer, id, changes).await?,
+        "issue_relation" => {
+            let Some(Ref::Object { id: source, .. }) = original.subjects.first() else {
+                return Err(Unavailable);
+            };
+            crate::issues::unrelate(tx, call, &viewer, *source, &changes[0]).await?;
+        }
+        "comment" => {
+            let comment = crate::issues::comments(tx, &viewer, &[id])
+                .await?
+                .pop()
+                .ok_or(StaleRevision)?;
+            if !viewer.human && comment.author != viewer.actor {
+                return Err(Forbidden);
+            }
+            if comment.rev != Rev::from(1) {
+                return Err(StaleRevision);
+            }
+            let audience = crate::issues::lock(tx, &viewer, comment.issue)
+                .await?
+                .audience();
+            archive(tx, call, kind, id, audience, &json(&comment)?).await?;
+        }
+        "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
+        _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
+    }
+    let row = sqlx::query(
+        "SELECT *,false AS open FROM audit_events WHERE workspace_id=$1 AND inverse_of=$2",
+    )
+    .bind(viewer.workspace)
+    .bind(original.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    shown(tx, &viewer, &row).await
+}
+
+/// Take back what the event would still tell the outside. A message that left, or may be leaving
+/// right now, cannot be undone, and then neither can its cause.
+async fn recall(tx: &mut Tx<'_>, workspace: Id, event: Id) -> Result<(), ErrorCode> {
+    let gone: Vec<bool> = sqlx::query_scalar(
+        "SELECT status IN ('claimed','sent','parked') OR provider_receipt IS NOT NULL OR COALESCE(claim_until>clock_timestamp(),false)
+         FROM notification_outbox WHERE workspace_id=$1 AND event_id=$2 ORDER BY id FOR UPDATE",
+    )
+    .bind(workspace)
+    .bind(event)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    if gone.contains(&true) {
+        return Err(InvalidTransition);
+    }
+    sqlx::query(
+        "UPDATE notification_outbox SET status='canceled' WHERE workspace_id=$1 AND event_id=$2 AND status IN ('pending','failed')",
+    )
+    .bind(workspace)
+    .bind(event)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+async fn undo_page(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    id: Id,
+    changes: &[Change],
+    created: bool,
+) -> Result<(), ErrorCode> {
+    let current = crate::sync::page_fields(tx, viewer.workspace, id)
+        .await?
+        .ok_or(StaleRevision)?;
+    // The version is one of the changes, so any later text edit already conflicts here.
+    let old = reverted(current.clone(), changes)?;
+    if !viewer.human {
+        return Err(Forbidden);
+    }
+    if created {
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM memory_facts WHERE workspace_id=$1 AND page_id=$2)
+                 OR EXISTS(SELECT FROM memory_edges e JOIN memory_entities m ON m.workspace_id=e.workspace_id AND m.id IN (e.from_id,e.to_id)
+                    WHERE e.workspace_id=$1 AND e.archived_at IS NULL AND m.kind='page' AND m.object_id=$2 AND e.source_ref<>'page:'||$2)",
+        )
+        .bind(viewer.workspace)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if used {
+            return Err(StaleRevision);
+        }
+        let audience = crate::sync::page_audience(tx, viewer.workspace, id).await?;
+        return archive(tx, call, "page", id, audience, &current).await;
+    }
+    let version: Rev = unjson(old["version"].clone())?;
+    let markdown: String = sqlx::query_scalar(
+        "SELECT markdown FROM page_versions WHERE workspace_id=$1 AND page_id=$2 AND rev=$3",
+    )
+    .bind(viewer.workspace)
+    .bind(id)
+    .bind(version.get())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(StaleRevision)?;
+    let input = Input::PageSave(Box::new(PageSaveInput {
+        id,
+        expected: unjson(current["version"].clone())?,
+        slug: unjson(old["slug"].clone())?,
+        title: unjson(old["title"].clone())?,
+        markdown,
+        project: old
+            .get("project")
+            .cloned()
+            .map(unjson)
+            .transpose()?
+            .flatten(),
+        purpose: unjson(old["purpose"].clone())?,
+        scope: unjson(old["scope"].clone())?,
+        evidence: None,
+    }));
+    let seen = before(tx, call.auth, &input).await?;
+    let Input::PageSave(input) = input else {
+        return Err(Unavailable);
+    };
+    let saved = zack_memory::pages::save(tx, call.auth, *input).await?;
+    if matches!(saved, PageOrProposal::Proposal { .. }) {
+        return Err(Forbidden);
+    }
+    after(tx, call.auth, seen, &Output::Public(json(&saved)?)).await
+}
+
+/// Projects, milestones, cycles, labels and views share one shape: a full save under a revision.
+async fn undo_save(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    kind: &str,
+    id: Id,
+    changes: &[Change],
+    created: bool,
+) -> Result<(), ErrorCode> {
+    use crate::projects;
+    let workspace = viewer.workspace;
+    let (table, current, audience) = match kind {
+        "project" => (
+            "projects",
+            projects::projects(tx, workspace, &[id])
+                .await?
+                .pop()
+                .map(|v| json(&v)),
+            Audience::workspace(),
+        ),
+        "milestone" => (
+            "milestones",
+            projects::milestones(tx, workspace, &[id], &[])
+                .await?
+                .pop()
+                .map(|v| json(&v)),
+            Audience::workspace(),
+        ),
+        "cycle" => (
+            "cycles",
+            projects::cycles(tx, workspace, &[id], &[])
+                .await?
+                .pop()
+                .map(|v| json(&v)),
+            Audience::workspace(),
+        ),
+        "label" => (
+            "labels",
+            projects::labels(tx, workspace, &[id])
+                .await?
+                .pop()
+                .map(|v| json(&v)),
+            Audience::workspace(),
+        ),
+        "saved_view" => {
+            let view = projects::views(tx, viewer, &[id]).await?.pop();
+            let audience = match &view {
+                Some(v) if v.visibility == Scope::Private => {
+                    Audience::private(viewer.owner, v.owner)
+                }
+                _ => Audience::workspace(),
+            };
+            if view
+                .as_ref()
+                .is_some_and(|v| v.owner != viewer.actor && !viewer.reads_private_of(v.owner))
+                && created
+            {
+                return Err(Forbidden);
+            }
+            ("saved_views", view.map(|v| json(&v)), audience)
+        }
+        _ => return Err(InvalidTransition),
+    };
+    let current = current.ok_or(StaleRevision)??;
+    let mut value = reverted(current.clone(), changes)?;
+    let rev = current["rev"].clone();
+    if created {
+        if unjson::<Rev>(rev)? != Rev::from(1) {
+            return Err(StaleRevision);
+        }
+        let bound: bool = sqlx::query_scalar(
+            "SELECT $2='project' AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND config->>'project'=$3)",
+        )
+        .bind(workspace)
+        .bind(kind)
+        .bind(id.to_string())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if bound {
+            return Err(StaleRevision);
+        }
+        let around = Around::read(tx, workspace, vec![id], true).await?;
+        // Anything that refers to the record keeps it: the foreign key says so.
+        let done = sqlx::query(&format!(
+            "DELETE FROM {table} WHERE workspace_id=$1 AND id=$2"
+        ))
+        .bind(workspace)
+        .bind(id)
+        .execute(&mut **tx)
+        .await;
+        if let Err(e) = done {
+            return Err(match db(e) {
+                InvalidInput => StaleRevision,
+                other => other,
+            });
+        }
+        if kind == "project" {
+            index::forget(tx, workspace, kind, id).await?;
+        }
+        removed(tx, call, kind, id, Rev::from(2), audience, &current).await?;
+        return around.stage(tx, call.auth, false).await;
+    }
+    let fields = value.as_object_mut().ok_or(Unavailable)?;
+    fields.remove("rev");
+    fields.remove("owner");
+    fields.insert("expected".into(), rev);
+    match kind {
+        "project" => drop(projects::project_save(tx, call, unjson(value)?).await?),
+        "milestone" => drop(projects::milestone_save(tx, call, unjson(value)?).await?),
+        "cycle" => drop(projects::cycle_save(tx, call, unjson(value)?).await?),
+        "label" => drop(projects::label_save(tx, call, unjson(value)?).await?),
+        _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
+    }
+    Ok(())
+}

@@ -1,1 +1,0 @@
-ALTER TABLE "agent_connection" ADD COLUMN "hooks" jsonb DEFAULT '{}'::jsonb NOT NULL;

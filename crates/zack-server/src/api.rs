@@ -1,0 +1,494 @@
+//! The REST adapter, and the one path every adapter dispatches through.
+use crate::{
+    App, AppRef, Problem,
+    auth::{self, Caller},
+    db, json,
+    keys::{b64, sha256, unb64},
+    problem, read, text,
+};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{Path, Query, Request, State},
+    response::Response,
+    routing,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use zack_core::{Deadline, Envelope, Output};
+use zack_proto::{
+    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, List, OpChannel,
+    OpSpec, Operation, OpsInput, Proposal, Ref, Rev, Seq, TypedInput, list_ops, operation,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/api/v1/op/{name}", routing::post(op))
+        .route("/api/v1/ops", routing::get(ops))
+}
+
+/// Longer than the 12 s wait ceiling, short enough to free a stuck client.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(15);
+
+pub(crate) struct Reply {
+    pub data: Output,
+    pub seq: Seq,
+    pub event: Option<Id>,
+}
+impl Reply {
+    /// A review card instead of the operation's own result.
+    pub fn staged(&self) -> bool {
+        matches!(&self.data, Output::Public(v) if v.get("recipient").is_some()
+            && serde_json::from_value::<Card>(v.clone()).is_ok())
+    }
+}
+
+/// A write that waits for review answers with its card, as a staged mutation must.
+fn review(mut value: Value) -> Result<Value, ErrorCode> {
+    let lost = |_| ErrorCode::Unavailable;
+    let p: Proposal = serde_json::from_value(value["value"].take()).map_err(lost)?;
+    let (kind, id, summary, fields) = match &*p.input {
+        TypedInput::IssueCreate(v) => (
+            "issue",
+            v.id,
+            v.fields.title.clone(),
+            serde_json::to_value(&v.fields),
+        ),
+        TypedInput::IssueUpdate(v) => (
+            "issue",
+            v.id,
+            "Suggested change".into(),
+            serde_json::to_value(&v.patch),
+        ),
+        TypedInput::PageSave(v) => ("page", v.id, v.title.clone(), serde_json::to_value(v)),
+    };
+    let subject = Ref::Object {
+        kind: kind.into(),
+        id,
+    };
+    let Value::Object(fields) = fields.map_err(lost)? else {
+        return Err(ErrorCode::Unavailable);
+    };
+    let changes = fields
+        .into_iter()
+        .filter(|(name, _)| !["id", "expected", "evidence", "mode"].contains(&name.as_str()))
+        .map(|(field, after)| Change {
+            subject: subject.clone(),
+            field,
+            before: None,
+            after: Some(after),
+        })
+        .collect();
+    serde_json::to_value(Card {
+        id: p.id,
+        rev: p.rev,
+        kind: CardKind::Proposal,
+        subject,
+        requester: p.author,
+        recipient: p.reviewer,
+        summary,
+        changes,
+        target: None,
+        expires_at: Some(p.expires_at),
+        url: format!("/requests/{}", p.id),
+    })
+    .map_err(lost)
+}
+
+async fn head(app: &App, caller: &Caller) -> Result<Seq, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .bind(p.workspace)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+    Seq::new(seq)
+}
+async fn receipt(app: &App, caller: &Caller, key: &str) -> Result<(Seq, Option<Id>), ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let row: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT original_seq,safe_result_ref->>'event_id' FROM operation_receipts
+         WHERE workspace_id=$1 AND caller_connection_id=$2 AND idempotency_key=$3",
+    )
+    .bind(p.workspace)
+    .bind(p.connection)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    drop(tx);
+    match row {
+        Some((seq, event)) => Ok((Seq::new(seq)?, event.and_then(|e| e.parse().ok()))),
+        // Coalesced writes such as a repeated heartbeat may leave no receipt.
+        None => Ok((head(app, caller).await?, None)),
+    }
+}
+
+/// Dispatches typed input with this caller's scopes. `mcp` hides private
+/// variants from discovery and never carries a private principal.
+pub(crate) async fn run(
+    app: &App,
+    caller: &Caller,
+    op: &Operation,
+    input: Input,
+    key: Option<String>,
+    deadline: Deadline,
+    mcp: bool,
+) -> Result<Reply, ErrorCode> {
+    if !caller.permits(op) || !caller.may_send(&input) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let read = op.kind == Kind::Read;
+    // Taken before a read, so the data is at least as new as its sequence.
+    let before = if read {
+        Some(head(app, caller).await?)
+    } else {
+        None
+    };
+    if let Input::Ops(input) = &input {
+        let page = ops_page(input, mcp)?;
+        return Ok(Reply {
+            data: Output::Public(serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?),
+            seq: before.unwrap_or_default(),
+            event: None,
+        });
+    }
+    let mut principal = caller.principal;
+    principal.private &= !mcp;
+    let envelope = Envelope {
+        input,
+        idempotency_key: key.clone(),
+    };
+    let data = app.core.dispatch(principal, envelope, deadline).await?;
+    match (before, &key) {
+        (None, Some(key)) => written(app, caller, data, key).await,
+        (seq, _) => Ok(Reply {
+            data,
+            seq: seq.unwrap_or_default(),
+            event: None,
+        }),
+    }
+}
+/// The answer to a committed write, with the sequence and event its receipt keeps.
+pub(crate) async fn written(
+    app: &App,
+    caller: &Caller,
+    data: Output,
+    key: &str,
+) -> Result<Reply, ErrorCode> {
+    let data = match data {
+        Output::Public(value) if value["type"] == "proposal" => Output::Public(review(value)?),
+        data => data,
+    };
+    let (seq, event) = receipt(app, caller, key).await?;
+    Ok(Reply { data, seq, event })
+}
+
+/// Keyset pages over the static registry. The cursor carries its own filter.
+fn ops_page(input: &OpsInput, mcp: bool) -> Result<List<OpSpec>, ErrorCode> {
+    let filter = sha256(format!("{:?}/{:?}/{mcp}", input.name, input.kind).as_bytes());
+    let start = match &input.cursor {
+        None => 0,
+        Some(cursor) => unb64(cursor)
+            .filter(|b| b.len() == 10 && b[2..] == filter[..8])
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+            .ok_or(ErrorCode::CursorExpired)?,
+    };
+    let limit = input.limit.unwrap_or(25);
+    if !(1..=100).contains(&limit) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let all = list_ops(input.name.as_deref(), input.kind, mcp);
+    let total = all.len();
+    let page = all.into_iter().skip(start).take(limit as usize);
+    let items: Vec<_> = page.map(zack_core::sync::compact).collect();
+    let end = start + items.len();
+    let cursor = (end < total).then(|| {
+        let at = u16::try_from(end).expect("registry size").to_be_bytes();
+        b64(&[at.as_slice(), &filter[..8]].concat())
+    });
+    Ok(List {
+        items,
+        cursor,
+        total_count: u32::try_from(total).expect("registry size"),
+    })
+}
+
+async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri)
+        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use name, kind, limit and cursor."))?;
+    let page = ops_page(&input, false)?;
+    let reply = ApiReply::Success {
+        data: page,
+        seq: head(&app, &caller).await?,
+        event_id: None,
+    };
+    let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, body))
+}
+
+/// Names the offending field without repeating any submitted value.
+pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
+    let sent: BTreeSet<String> = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| Some(v.as_object()?.keys().cloned().collect()))
+        .unwrap_or_default();
+    let schema = op.spec().input_schema;
+    let known = schema.get("properties").and_then(|p| p.as_object());
+    let required = schema.get("required").and_then(|r| r.as_array());
+    let missing = required
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .find(|name| !sent.contains(*name));
+    let plain =
+        |s: &&String| s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let unknown = known.and_then(|known| {
+        sent.iter()
+            .filter(plain)
+            .find(|name| !known.contains_key(*name))
+    });
+    let detail = match (missing, unknown) {
+        (Some(name), _) => format!("{} needs the field {name}.", op.name),
+        (None, Some(name)) => format!("{} has no field {name}.", op.name),
+        _ => format!(
+            "A field of {} has the wrong type, value or a duplicate.",
+            op.name
+        ),
+    };
+    let mut error = problem(ErrorCode::InvalidInput, Some(detail));
+    error.next_step = format!(
+        "Read ops with name {} and correct the named field.",
+        op.name
+    );
+    error
+}
+/// Core only reports the code. The revision is readable for whoever got this
+/// far, because a hidden object answers not_found instead.
+pub(crate) async fn failure(
+    app: &App,
+    caller: &Caller,
+    op: &Operation,
+    code: ErrorCode,
+    id: Option<Id>,
+) -> ApiError {
+    let mut error = problem(code, None);
+    let personal = matches!(
+        op.name,
+        "key.grant"
+            | "key.extend"
+            | "key.revoke"
+            | "key.ssh"
+            | "proposal.resolve"
+            | "request.answer"
+    );
+    if code == ErrorCode::Forbidden && personal && !caller.is_person() {
+        error.message = "Only a signed-in person can decide this.".into();
+        error.next_step = "Ask them to decide in the browser or in the Zack app.".into();
+    }
+    if code != ErrorCode::StaleRevision {
+        return error;
+    }
+    let table = match op.name {
+        "issue.update" | "issue.transition" | "issue.relate" => "issues",
+        "proposal.resolve" => "proposals",
+        "key.grant" => "key_batches",
+        "key.extend" | "key.revoke" => "key_leases",
+        "project.save" => "projects",
+        "milestone.save" => "milestones",
+        "cycle.save" => "cycles",
+        "label.save" => "labels",
+        "view.save" => "saved_views",
+        "page.save" => "pages",
+        "key.collection" => "key_collections",
+        "connector.save" => "connectors",
+        name if name.starts_with("request.") => "requests",
+        _ => return error,
+    };
+    let Some(id) = id else { return error };
+    let p = caller.principal;
+    if let Ok(mut tx) = app.scoped(p.workspace, p.actor).await {
+        let rev: Result<Option<i64>, _> = sqlx::query_scalar(&format!(
+            "SELECT rev FROM {table} WHERE workspace_id=$1 AND id=$2"
+        ))
+        .bind(p.workspace)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await;
+        error.current_rev = rev.ok().flatten().and_then(|rev| Rev::new(rev).ok());
+    }
+    error
+}
+pub(crate) fn object_id(body: &[u8]) -> Option<Id> {
+    #[derive(Deserialize)]
+    struct Object {
+        id: Id,
+    }
+    serde_json::from_slice::<Object>(body).ok().map(|o| o.id)
+}
+
+pub(crate) fn unknown_op(name: &str) -> ApiError {
+    let known = name.len() <= 40
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    let shown = if known {
+        format!("{name} is not an operation.")
+    } else {
+        "This is not an operation.".into()
+    };
+    let mut error = problem(ErrorCode::InvalidInput, Some(shown));
+    error.next_step = "Read ops and use one of the listed names.".into();
+    error
+}
+
+async fn op(
+    State(app): AppRef,
+    Path(name): Path<String>,
+    request: Request,
+) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
+    let parsed = op.parse(&body, caller.principal.private);
+    let id = object_id(&body);
+    let input = match parsed {
+        Ok(input) => input,
+        Err(code) => {
+            let error = match code {
+                ErrorCode::InvalidInput => explain(op, &body),
+                ErrorCode::Forbidden => {
+                    let mut error = problem(
+                        code,
+                        Some(format!("{} needs an installation proof.", op.name)),
+                    );
+                    error.next_step = "Run it from the connected zack CLI on this device.".into();
+                    error
+                }
+                _ => problem(code, None),
+            };
+            wipe(op, body);
+            return Err(Problem(error));
+        }
+    };
+    wipe(op, body);
+    let key = match parts.headers.get("idempotency-key") {
+        None => None,
+        Some(_) => Some(
+            text(&parts.headers, "idempotency-key")
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+    };
+    if op.kind != Kind::Read
+        && !key.as_deref().is_some_and(|k| {
+            (16..=128).contains(&k.len()) && k.bytes().all(|b| (32..=126).contains(&b))
+        })
+    {
+        return Err(Problem::new(
+            ErrorCode::InvalidInput,
+            "Writes need an Idempotency-Key header of 16 to 128 ASCII characters.",
+        ));
+    }
+    let deadline = Deadline::now() + DEADLINE;
+    match run(&app, &caller, op, input, key, deadline, false).await {
+        Ok(reply) => success(reply),
+        Err(code) => Err(Problem(failure(&app, &caller, op, code, id).await)),
+    }
+}
+/// Private request bytes are cleared as soon as the typed input exists.
+fn wipe(op: &Operation, body: Bytes) {
+    if op.channel != OpChannel::Public
+        && let Ok(mut bytes) = body.try_into_mut()
+    {
+        bytes.as_mut().zeroize();
+    }
+}
+fn success(reply: Reply) -> Result<Response, Problem> {
+    let status = if reply.staged() { 202 } else { 200 };
+    let Reply { data, seq, event } = reply;
+    let fail = |_| ErrorCode::Unavailable;
+    fn wrap<T: serde::Serialize>(
+        data: T,
+        seq: Seq,
+        event_id: Option<Id>,
+    ) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&ApiReply::Success {
+            data,
+            seq,
+            event_id,
+        })
+    }
+    let body = match data {
+        Output::Public(value) => wrap(value, seq, event).map_err(fail)?.into(),
+        Output::Secret(value) => private(wrap(value, seq, event).map_err(fail)?),
+        Output::SecretMap(value) => private(wrap(value, seq, event).map_err(fail)?),
+    };
+    Ok(json(status, body))
+}
+/// A body whose bytes are zeroed once the connection has sent them.
+fn private(bytes: Vec<u8>) -> Bytes {
+    Bytes::from_owner(Zeroizing::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ops_pages_cover_the_registry_once() {
+        for (mcp, total) in [(false, 55), (true, 52)] {
+            let mut input = OpsInput {
+                name: None,
+                kind: None,
+                limit: Some(20),
+                cursor: None,
+            };
+            let mut names = BTreeSet::new();
+            loop {
+                let page = ops_page(&input, mcp).unwrap();
+                assert_eq!(page.total_count, total);
+                names.extend(page.items.into_iter().map(|o| o.name));
+                input.cursor = page.cursor;
+                if input.cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(names.len(), total as usize);
+        }
+        let first = OpsInput {
+            name: None,
+            kind: None,
+            limit: Some(5),
+            cursor: None,
+        };
+        let cursor = ops_page(&first, false).unwrap().cursor;
+        let other = OpsInput {
+            kind: Some(Kind::Read),
+            cursor,
+            ..first
+        };
+        assert!(matches!(
+            ops_page(&other, false),
+            Err(ErrorCode::CursorExpired)
+        ));
+    }
+    #[test]
+    fn explanations_name_fields_only() {
+        let op = operation("page.get").unwrap();
+        let text = |body: &str| explain(op, body.as_bytes()).message;
+        assert_eq!(text("{}"), "page.get needs the field ref.");
+        assert_eq!(
+            text(r#"{"ref":"x","color":"s3cret"}"#),
+            "page.get has no field color."
+        );
+        assert!(!text(r#"{"ref":"s3cret"}"#).contains("s3cret"));
+        assert!(!unknown_op("<script>").message.contains('<'));
+    }
+}

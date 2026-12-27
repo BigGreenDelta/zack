@@ -1,18 +1,14 @@
+/target/
 node_modules/
-dist/
-.output/
-.vinxi/
-.tanstack/
-.nitro/
-target/
-out/
+**/*.rs.bk
 .env
 .env.*
 !.env.example
-*.log
+*.sqlite
+*.sqlite-*
+*.db
 .DS_Store
-# Never commit real data: wiki exports, transcripts, imports
-/data/
-/import/
-*.zip
+out/
+tmp/
+*.log
 .tear-failures/

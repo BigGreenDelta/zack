@@ -1,13 +1,9 @@
-# Public variant of .github/workflows/ci.yml. The export writes it in place of
-# the development repository's workflow. GitHub-hosted runners only; fork pull
-# requests get the read-only token and no secrets.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
-  # The first run after Actions is switched on, and reruns of main.
   workflow_dispatch:
 
 concurrency:
@@ -17,127 +13,138 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+# The jobs share nothing, so they run side by side.
 jobs:
-  static:
+  lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun run i18n check
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Frozen MCP bytes (2866 / 830 / 847)
+        run: scripts/verify-all.sh fixtures
+      - run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libraries Rune links to
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
-    name: test ${{ matrix.shard }}
-    strategy:
-      # A failing shard does not hide what the others would report.
-      fail-fast: false
-      matrix:
-        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     services:
-      runner-db:
-        image: postgres:18
+      db:
+        image: pgvector/pgvector:pg17
         env:
           POSTGRES_USER: zack
           POSTGRES_PASSWORD: zack
-          POSTGRES_DB: zack_runner
+          POSTGRES_DB: zack_v2
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd "pg_isready -U zack -d zack_runner"
+          --health-cmd "pg_isready -h 127.0.0.1 -U zack -d zack_v2"
           --health-interval 2s
           --health-timeout 3s
-          --health-retries 15
+          --health-retries 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      # Tests that need a real server with a pool (a second connection seeing
-      # an open transaction) make and drop their own database on the service.
-      - run: bun run test --maxWorkers=4 --shard=${{ matrix.shard }}
-        env:
-          ZACK_TEST_POSTGRES_URL: postgres://zack:zack@127.0.0.1:${{ job.services.runner-db.ports['5432'] }}/zack_runner
-
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    services:
-      runner-db:
-        image: postgres:18
-        env:
-          POSTGRES_USER: zack
-          POSTGRES_PASSWORD: zack
-          POSTGRES_DB: zack_runner
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U zack -d zack_runner"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - name: Smoke-test the runner on Linux
-        timeout-minutes: 2
-        env:
-          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.runner-db.ports['5432'] }}/zack_runner
-          BETTER_AUTH_SECRET: runner-ci-local-only-never-use-in-production
-          ZACK_ALLOWED_EMAILS: toni@example.test
-          ZACK_DEV_OTP: "424242"
-          ZACK_RUNNER_FOREGROUND: "1"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libraries Rune needs
         run: |
-          port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });')
-          export BETTER_AUTH_URL="http://127.0.0.1:$port"
-          export ZACK_SMOKE_URL="$BETTER_AUTH_URL"
-          log=$(mktemp "$RUNNER_TEMP/runner-web.XXXXXX")
-          (cd apps/web && exec node node_modules/.bin/vite dev --host 127.0.0.1 --port "$port" --strictPort) >"$log" 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          bun scripts/smoke-runner.ts || { cat "$log"; exit 1; }
-      - run: bun run build
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev
+      # The migration test passes without checking anything when DATABASE_URL is unset.
+      - name: Test, with live Postgres and the tear-pbt properties
+        run: cargo test --locked --workspace --no-fail-fast -- --test-threads=4
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+      - name: Keep shrunk tear-pbt failures
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tear-failures
+          path: "**/.tear-failures/"
+          include-hidden-files: true
+          if-no-files-found: ignore
 
-  # The image is built from a filtered context (.dockerignore), so a file the
-  # build reads can be present in the checkout and missing in production.
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Install a software Vulkan driver and the libraries Rune needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev
+      - run: cargo test --locked -p zack-app -- --test-threads=4
+      - run: cargo build --locked -p zack-app
+      - name: Draw the app without a window
+        timeout-minutes: 3
+        run: target/debug/zack-app --mock --snap "$RUNNER_TEMP/zack-app.png"
+      - name: Check that the picture shows something
+        run: |
+          python3 - "$RUNNER_TEMP/zack-app.png" <<'PY'
+          import struct, sys, zlib
+          data = open(sys.argv[1], "rb").read()
+          assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+          width, height = struct.unpack(">II", data[16:24])
+          pos, pixels = 8, b""
+          while pos < len(data):
+              size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+              if kind == b"IDAT":
+                  pixels += data[pos + 8:pos + 8 + size]
+              pos += size + 12
+          values = len(set(zlib.decompress(pixels)))
+          print(f"{width}x{height}, {values} distinct byte values")
+          assert width >= 800 and height >= 500, "picture too small"
+          assert values > 32, "picture looks blank"
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: zack-app-snap
+          path: ${{ runner.temp }}/zack-app.png
+          if-no-files-found: ignore
+
+  # The image builds from a filtered context (.dockerignore), so a file the
+  # build reads can be present in the other jobs and missing in production.
   image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: docker build --pull --build-arg "ZACK_GIT_SHA=$GITHUB_SHA" .
+      - run: docker compose build --build-arg "ZACK_GIT_SHA=$GITHUB_SHA"
+      - name: Start the stack and check health
+        run: |
+          docker compose up -d --wait --wait-timeout 120 || { docker compose logs; exit 1; }
+          curl -fsS http://127.0.0.1:3000/api/health | tee health.json
+          grep -q "\"commit\":\"$GITHUB_SHA\"" health.json
+          test "$(docker compose exec -T zack id -u)" = 65532
+          docker compose exec -T zack zack --version
 
-  # The check that main requires. It runs even when a part failed or was
+  # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed.
   check:
-    needs: [static, test, build, image]
+    needs: [lint, test, image]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -145,82 +152,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: static=${{ needs.static.result }} test=${{ needs.test.result }} build=${{ needs.build.result }} image=${{ needs.image.result }}
+          RESULTS: lint=${{ needs.lint.result }} test=${{ needs.test.result }} image=${{ needs.image.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "static=success test=success build=success image=success" ]
-
-  # The release's Linux tests, so a desktop test fails before the merge and not
-  # at release time. Only the app's own crate is compiled without optimisation
-  # here: that takes 30 seconds instead of over two minutes, and the tests run
-  # as fast. The release tests the optimised app before it signs anything.
-  desktop:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-      CARGO_BUILD_JOBS: "4"
-      RUST_TEST_THREADS: "4"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - id: paths
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # A pull request is checked out as its merge with the base, whose
-          # first parent is the base. The app and its tests embed the JSON files.
-          inputs=(apps/desktop packages/core/src/desk-figures.json 'packages/core/test/*.json' .github/workflows/ci.yml .github/workflows/desktop-release.yml)
-          base=HEAD^1
-          if [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
-          if git diff --quiet "$base" HEAD -- "${inputs[@]}"; then run=false; else run=true; fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          # One Rust version for the pull request and the release.
-          version=$(sed -n 's/^ *RUST_VERSION: "\(.*\)"$/\1/p' .github/workflows/desktop-release.yml)
-          [ -n "$version" ] || { echo "RUST_VERSION is missing from desktop-release.yml." >&2; exit 1; }
-          echo "RUST_VERSION=$version" >> "$GITHUB_ENV"
-          # The dependencies' cache key: everything in the manifest and the
-          # lockfile except the app's own version, which each release raises.
-          deps=$(cd apps/desktop && {
-            sed '0,/^version = /{/^version = /d}' Cargo.toml
-            sed '/^name = "zack-desktop"$/{n;d}' Cargo.lock
-          } | sha256sum | cut -c1-16)
-          echo "key=desktop-deps-$ImageOS-$version-$deps" >> "$GITHUB_OUTPUT"
-      # Compiled dependencies only: the app itself is built from the checkout
-      # every time. The release never reads this cache, see desktop-release.yml.
-      - id: deps
-        if: steps.paths.outputs.run == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git
-            apps/desktop/target
-          key: ${{ steps.paths.outputs.key }}
-      - name: Install Linux build tools
-        if: steps.paths.outputs.run == 'true'
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal &
-          rust=$!
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends dbus-x11 gnome-keyring
-          wait "$rust"
-      - name: Test the desktop app
-        if: steps.paths.outputs.run == 'true'
-        working-directory: apps/desktop
-        run: |
-          python3 -B scripts/test_mac_archive.py
-          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/keyring-runtime.XXXXXX")"
-          export XDG_DATA_HOME="$(mktemp -d "$RUNNER_TEMP/keyring-data.XXXXXX")"
-          dbus-run-session -- bash -euc '
-            printf "%s" "local-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
-            ZACK_TEST_KEYRING=1 cargo +"$RUST_VERSION" test --locked --release \
-              --config profile.release.package.zack-desktop.opt-level=0
-          '
-      - name: Keep the app itself out of the cache
-        if: steps.paths.outputs.run == 'true' && steps.deps.outputs.cache-hit != 'true'
-        working-directory: apps/desktop
-        run: cargo +"$RUST_VERSION" clean --release -p zack-desktop
+          [ "$RESULTS" = "lint=success test=success image=success" ]

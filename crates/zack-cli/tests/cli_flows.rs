@@ -1,0 +1,3186 @@
+//! End-to-end flows against a local HTTP server that checks every installation proof.
+//! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Output, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+};
+use zack_cli::{
+    adapters::{self, Homes, Launch, Outcome, backup_path},
+    client::{Client, REFRESH_BUDGET, Reply},
+    connect, daemon,
+    dir::{Access, Dir},
+    error::Error,
+    export,
+    keys::{Scrubber, dangerous_env},
+    profile::{Profile, Store},
+    proof::ProofKey,
+};
+use zack_proto::{Id, Secret, SecretMap, Seq};
+
+const BIN: &str = env!("CARGO_BIN_EXE_zack");
+const PROFILE: &str = "test-0a1b2c3d";
+const CANARY: &str = "s3cr3t-canary-value";
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("zk{:08x}", rand::random::<u32>()));
+        // Whatever the umask is. Stores refuse to live below a group-writable directory.
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    target: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+    at: Instant,
+}
+impl Call {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    fn form(&self) -> BTreeMap<String, String> {
+        let query = std::str::from_utf8(&self.body).unwrap();
+        let url = reqwest::Url::parse(&format!("http://x/?{query}")).unwrap();
+        url.query_pairs().into_owned().collect()
+    }
+    fn bearer(&self) -> &str {
+        self.headers
+            .get("authorization")
+            .map_or("", |v| v.strip_prefix("Bearer ").unwrap())
+    }
+}
+enum Answer {
+    Json(u16, Value),
+    /// Reads the request, then drops the connection.
+    Hangup,
+    /// Sends the text and keeps the connection open.
+    Stream(String),
+}
+type Handler = dyn Fn(&Call) -> Answer + Send + Sync;
+
+struct Mock {
+    origin: String,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+impl Mock {
+    async fn start(
+        key: Option<String>,
+        handler: impl Fn(&Call) -> Answer + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let calls: Arc<Mutex<Vec<Call>>> = Default::default();
+        let (log, handler): (_, Arc<Handler>) = (calls.clone(), Arc::new(handler));
+        let key = Arc::new(Mutex::new((key, HashSet::new())));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve(stream, log.clone(), handler.clone(), key.clone()));
+            }
+        });
+        Self { origin, calls }
+    }
+    fn to(&self, target: &str) -> Vec<Call> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.target == target)
+            .cloned()
+            .collect()
+    }
+    fn op(&self, name: &str) -> Vec<Call> {
+        self.to(&format!("/api/v1/op/{name}"))
+    }
+}
+type Keys = Arc<Mutex<(Option<String>, HashSet<String>)>>;
+async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handler>, key: Keys) {
+    let mut stream = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        let mut first = line.split_whitespace().map(str::to_owned);
+        let (method, target) = (first.next().unwrap(), first.next().unwrap());
+        let mut headers = BTreeMap::new();
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let Some((name, value)) = line.trim_end().split_once(": ") else {
+                break;
+            };
+            headers.insert(name.to_ascii_lowercase(), value.to_owned());
+        }
+        let length = headers
+            .get("content-length")
+            .map_or(0, |v| v.parse().unwrap());
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.unwrap();
+        let call = Call {
+            method,
+            target,
+            headers,
+            body,
+            at: Instant::now(),
+        };
+        let problem = check_proof(&call, &key);
+        log.lock().unwrap().push(call.clone());
+        let answer = match problem {
+            Some(why) => Answer::Json(418, json!({"error":why})),
+            None => handler(&call),
+        };
+        match answer {
+            Answer::Json(status, value) => {
+                let body = value.to_string();
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                if stream.get_mut().write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            Answer::Hangup => return,
+            Answer::Stream(text) => {
+                let head =
+                    format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
+                let _ = stream.get_mut().write_all(head.as_bytes()).await;
+                let _ = stream.read_line(&mut String::new()).await;
+                return;
+            }
+        }
+    }
+}
+/// Independent copy of the server's check, including single use of every nonce.
+fn check_proof(call: &Call, key: &Keys) -> Option<String> {
+    let mut key = key.lock().unwrap();
+    if call.target == "/oauth/device/code" {
+        key.0 = Some(call.form()["proof_public_key"].clone());
+    }
+    let get = |name: &str| call.headers.get(name).cloned().unwrap_or_default();
+    let (timestamp, nonce) = (get("x-zack-timestamp"), get("x-zack-nonce"));
+    let hash = |b: &[u8]| hex::encode(Sha256::digest(b));
+    let posted = call.target == "/oauth/token";
+    let refresh = posted
+        .then(|| call.form().remove("refresh_token"))
+        .flatten();
+    let token = hash(refresh.unwrap_or_else(|| call.bearer().into()).as_bytes());
+    let message = format!(
+        "{}\n{}\n{}\n{token}\n{timestamp}\n{nonce}",
+        call.method,
+        call.target,
+        hash(&call.body)
+    );
+    let public: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(key.0.as_ref()?)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let signature =
+        Signature::from_slice(&URL_SAFE_NO_PAD.decode(get("x-zack-proof")).unwrap()).unwrap();
+    let valid = VerifyingKey::from_bytes(&public)
+        .unwrap()
+        .verify_strict(message.as_bytes(), &signature)
+        .is_ok();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let fresh = timestamp
+        .parse::<u64>()
+        .is_ok_and(|t| now.abs_diff(t) <= 60);
+    if valid && fresh && nonce.len() >= 16 && key.1.insert(nonce) {
+        None
+    } else {
+        Some(format!("bad proof for {}", call.target))
+    }
+}
+fn ok(data: Value) -> Answer {
+    Answer::Json(200, json!({"data":data,"seq":"7"}))
+}
+fn refused(status: u16, code: &str) -> Answer {
+    Answer::Json(
+        status,
+        json!({"error":{"code":code,"message":code,"next_step":"next"}}),
+    )
+}
+fn oauth(status: u16, code: &str) -> Answer {
+    Answer::Json(status, json!({"error":code,"error_description":code}))
+}
+fn tokens(n: u32) -> Answer {
+    tokens_for(n, 3)
+}
+fn tokens_for(n: u32, connection: u128) -> Answer {
+    Answer::Json(
+        200,
+        json!({"access_token":format!("at-{n}"),"refresh_token":format!("rt-{n}"),
+        "token_type":"Bearer","expires_in":900,"connection_id":Id::from_u128(connection),
+        "actor_id":Id::from_u128(2),"workspace_id":Id::from_u128(1)}),
+    )
+}
+fn brief(through: u32) -> Value {
+    json!({"actor":Id::from_u128(2),"through":through.to_string(),"open":[],"unread":[],"changes":["Z-1"],"more":false})
+}
+
+struct Bench {
+    home: Temp,
+    store: Store,
+    key: ProofKey,
+}
+impl Bench {
+    fn new() -> Self {
+        let home = Temp::new();
+        let store = Store::open(home.0.join("z")).unwrap();
+        Self {
+            home,
+            store,
+            key: ProofKey::generate(),
+        }
+    }
+    async fn mock(&self, handler: impl Fn(&Call) -> Answer + Send + Sync + 'static) -> Mock {
+        Mock::start(Some(self.key.public_b64()), handler).await
+    }
+    fn sign_in(&self, origin: &str, expires_in: i64) -> Client {
+        let now: zack_proto::Time = std::time::SystemTime::now().into();
+        self.store
+            .save(&Profile {
+                profile_id: PROFILE.into(),
+                origin: origin.into(),
+                label: "test".into(),
+                workspace_id: Id::from_u128(1),
+                actor_id: Id::from_u128(2),
+                connection_id: Id::from_u128(3),
+                access_token: "at-0".into(),
+                refresh_token: "rt-0".into(),
+                token_expires_at: now + chrono::Duration::seconds(expires_in),
+                proof_private_key_b64: self.key.private_b64(),
+                proof_public_key_b64: self.key.public_b64(),
+                replica_seq: Seq::ZERO,
+                briefing_seq: Seq::ZERO,
+                signal_seq: Seq::ZERO,
+                refresh_unknown_since: None,
+            })
+            .unwrap();
+        self.client()
+    }
+    fn client(&self) -> Client {
+        Client::open(self.store.clone(), PROFILE).unwrap()
+    }
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(BIN);
+        command
+            .args(args)
+            .env("ZACK_HOME", self.store.root())
+            .env("ZACK_TEST_HOME", &self.home.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+    async fn zack(&self, args: &[&str], stdin: &str) -> Output {
+        let mut child = self.command(args).stdin(Stdio::piped()).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .await
+            .unwrap();
+        child.wait_with_output().await.unwrap()
+    }
+}
+fn out(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+fn err(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+// Profiles and token refresh
+
+#[test]
+fn profile_files_are_private_and_never_links() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let dir = bench.store.dir(PROFILE).unwrap();
+    let file = dir.join("profile.json");
+    assert_eq!(
+        [mode(bench.store.root()), mode(&dir), mode(&file)],
+        [0o700, 0o700, 0o600]
+    );
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["profile.json"], "no temporary sibling remains");
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        bench
+            .store
+            .load(PROFILE)
+            .is_err_and(|e| e.to_string().contains("chmod 600"))
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let profile = bench.store.load(PROFILE).unwrap();
+    let real = bench.home.0.join("real.json");
+    fs::rename(&file, &real).unwrap();
+    symlink(&real, &file).unwrap();
+    assert!(bench.store.load(PROFILE).is_err());
+    assert!(bench.store.save(&profile).is_err());
+    assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+
+    let link = bench.home.0.join("link");
+    symlink(bench.store.root(), &link).unwrap();
+    assert!(Store::open(&link).is_err());
+    for id in ["../../etc", "a", "x-0000000G", ""] {
+        assert!(bench.store.dir(id).is_err(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn locks_are_owner_only_files_and_exclude_by_path() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let dir = bench.store.dir(PROFILE).unwrap();
+    let path = dir.join("profile.lock");
+    let refused = async || match bench.store.lock(PROFILE).await {
+        Ok(_) => panic!("lock was granted"),
+        Err(e) => e.to_string(),
+    };
+    let outside = bench.home.write("outside", "");
+    symlink(&outside, &path).unwrap();
+    assert!(refused().await.contains("symbolic link"));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(refused().await.contains("not a regular file"));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(refused().await.contains("chmod 600"));
+    fs::remove_file(&path).unwrap();
+
+    // A waiter must not end up with a lock on a file that has left its path.
+    let first = bench.store.lock(PROFILE).await.unwrap();
+    assert_eq!(mode(&path), 0o600);
+    let store = bench.store.clone();
+    let waiter = tokio::spawn(async move { store.lock(PROFILE).await.map(|_| ()) });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fs::remove_file(&path).unwrap();
+    let second = bench.store.lock(PROFILE).await.unwrap();
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiter.is_finished(), "two holders of one lock");
+    drop(second);
+    waiter.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_profile_can_be_read_while_it_is_being_saved() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let profile = bench.store.load(PROFILE).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Err(e) = bench.store.load(PROFILE) {
+                        done.store(true, std::sync::atomic::Ordering::Relaxed);
+                        panic!("{e}");
+                    }
+                }
+            });
+        }
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            bench.store.save(&profile).unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+#[test]
+fn stores_need_directories_nobody_else_can_replace() {
+    let home = Temp::new();
+    let shared = home.0.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = |path: &Path| Store::open(path).err().unwrap().to_string();
+    assert!(refused(&shared.join("z")).contains("chmod go-w"));
+    // The same directory reached through a link.
+    let link = home.0.join("link");
+    symlink(&shared, &link).unwrap();
+    assert!(refused(&link.join("z")).contains("chmod go-w"));
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(Store::open(shared.join("z")).is_ok(), "sticky, like /tmp");
+
+    // Wide modes on our own directories are repaired, links are not followed.
+    let root = home.0.join("own");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = home.0.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&target, root.join("profiles")).unwrap();
+    assert!(refused(&root).contains("symbolic link"));
+    assert_eq!((mode(&root), mode(&target)), (0o700, 0o755));
+
+    let system = Dir::open(Path::new("/etc")).unwrap();
+    if zack_cli::dir::effective_uid() != 0 {
+        let error = system.private_file("passwd", Access::Read).unwrap_err();
+        assert!(error.to_string().contains("another account"));
+        let error = Dir::open(Path::new("/")).unwrap().own_child("etc").err();
+        assert!(error.unwrap().to_string().contains("another account"));
+    }
+}
+
+fn chmod(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+#[test]
+fn group_writable_ancestors_are_refused_before_anything_changes() {
+    let home = Temp::new();
+    let shared = home.0.join("shared");
+    let store = shared.join("deep/zack");
+    fs::create_dir_all(store.join("profiles")).unwrap();
+    chmod(&shared.join("deep"), 0o755);
+    // Would be repaired to 0700 in a trusted place.
+    chmod(&store, 0o755);
+    // The directory belongs to this very user and group, and that is not enough.
+    let meta = fs::metadata(&shared).unwrap();
+    assert_eq!(meta.uid(), zack_cli::dir::effective_uid());
+    let refused = |path: &Path| match Store::open(path) {
+        Ok(_) => panic!("{} was accepted", path.display()),
+        Err(e) => e.to_string(),
+    };
+    let link = home.0.join("link");
+    symlink("shared/deep", &link).unwrap();
+    let hop = home.0.join("hop");
+    symlink(&link, &hop).unwrap();
+    for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
+        chmod(&shared, wide);
+        for path in [
+            store.clone(),
+            link.join("zack"),
+            hop.join("zack"),
+            shared.join("new/below/zack"),
+        ] {
+            let why = refused(&path);
+            assert!(why.contains("chmod go-w"), "{wide:o}: {why}");
+            assert!(why.contains(shared.to_str().unwrap()), "{why}");
+        }
+        assert_eq!(mode(&store), 0o755, "repaired before the check");
+        assert!(!shared.join("new").exists(), "created before the check");
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
+    }
+    for narrow in [0o1770, 0o1777, 0o755, 0o700] {
+        chmod(&shared, narrow);
+        Store::open(&store).unwrap();
+        Store::open(hop.join("zack")).unwrap();
+    }
+    assert_eq!(mode(&store), 0o700);
+    Store::open(shared.join("new/below/zack")).unwrap();
+    assert_eq!(mode(&shared.join("new")), 0o700);
+
+    // Two links that point at each other end in an error.
+    symlink(home.0.join("b"), home.0.join("a")).unwrap();
+    symlink(home.0.join("a"), home.0.join("b")).unwrap();
+    assert!(refused(&home.0.join("a/zack")).contains("too many symbolic links"));
+}
+
+#[tokio::test]
+async fn a_lock_reads_and_writes_in_the_directory_it_locked() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let dir = bench.store.dir(PROFILE).unwrap();
+    let moved = bench.home.0.join("moved");
+    let label = |dir: &Path| {
+        let bytes = fs::read(dir.join("profile.json")).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["label"].clone()
+    };
+
+    let lock = bench.store.lock(PROFILE).await.unwrap();
+    let inode = fs::metadata(dir.join("profile.lock")).unwrap().ino();
+    let mut decoy = lock.load().unwrap();
+    decoy.label = "decoy".into();
+    fs::rename(&dir, &moved).unwrap();
+    // Another process sets up the same path. It gets a lock of its own there.
+    bench.store.save(&decoy).unwrap();
+    let second = bench.store.lock(PROFILE).await.unwrap();
+    assert_eq!(second.load().unwrap().label, "decoy");
+
+    let mut profile = lock.load().unwrap();
+    assert_eq!(profile.label, "test");
+    profile.label = "changed".into();
+    lock.save(&profile).unwrap();
+    assert_eq!(
+        (label(&moved), label(&dir)),
+        ("changed".into(), "decoy".into())
+    );
+    assert_eq!(
+        fs::metadata(moved.join("profile.lock")).unwrap().ino(),
+        inode
+    );
+    // Also with a link in its place.
+    drop(second);
+    fs::remove_dir_all(&dir).unwrap();
+    let outside = bench.home.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, &dir).unwrap();
+    profile.label = "again".into();
+    lock.save(&profile).unwrap();
+    assert_eq!(label(&moved), "again");
+    assert!(bench.store.load(PROFILE).is_err());
+    assert!(bench.store.save(&profile).is_err());
+    assert!(bench.store.lock(PROFILE).await.is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    let mut other = profile.clone();
+    other.profile_id = "other-0a1b2c3d".into();
+    assert!(lock.save(&other).is_err(), "the lock covers one profile");
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&moved, &dir).unwrap();
+    drop(lock);
+
+    // The root of an open store is pinned the same way.
+    let root = bench.store.root().to_owned();
+    fs::rename(&root, &moved).unwrap();
+    symlink(&outside, &root).unwrap();
+    let lock = bench.store.lock(PROFILE).await.unwrap();
+    profile.label = "pinned".into();
+    lock.save(&profile).unwrap();
+    bench.store.set_default(PROFILE).unwrap();
+    assert_eq!(label(&moved.join("profiles").join(PROFILE)), "pinned");
+    assert!(moved.join("default-profile").exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_waiter_moves_on_to_the_directory_now_in_place() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let dir = bench.store.dir(PROFILE).unwrap();
+    let first = bench.store.lock(PROFILE).await.unwrap();
+    let store = bench.store.clone();
+    let waiter = tokio::spawn(async move { store.lock(PROFILE).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut profile = first.load().unwrap();
+    profile.label = "new".into();
+    fs::rename(&dir, bench.home.0.join("moved")).unwrap();
+    bench.store.save(&profile).unwrap();
+    drop(first);
+    let lock = waiter.await.unwrap().unwrap();
+    assert_eq!(lock.load().unwrap().label, "new");
+}
+
+/// Rotates like the server: one successor per generation, any older token ends the family.
+fn rotating() -> impl Fn(&Call) -> Answer + Send + Sync {
+    let generation = Mutex::new(0u32);
+    move |call| {
+        let mut n = generation.lock().unwrap();
+        if call.target == "/oauth/token" {
+            if call.form()["refresh_token"] != format!("rt-{n}") {
+                return oauth(400, "invalid_grant");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            *n += 1;
+            return tokens(*n);
+        }
+        if call.bearer() == format!("at-{n}") {
+            ok(brief(1))
+        } else {
+            refused(401, "unauthenticated")
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_refreshes_rotate_once() {
+    let bench = Bench::new();
+    let mock = bench.mock(rotating()).await;
+    bench.sign_in(&mock.origin, 30);
+    // Independent clients stand in for the daemon and MCP, real processes for the CLI.
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let client = bench.client();
+        tasks.spawn(async move { client.call_op("prime", &json!({}), None).await.map(|_| ()) });
+    }
+    let commands: Vec<_> = (0..6)
+        .map(|_| bench.command(&["prime"]).spawn().unwrap())
+        .collect();
+    for command in commands {
+        let output = command.wait_with_output().await.unwrap();
+        assert!(output.status.success(), "{}", err(&output));
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap().unwrap();
+    }
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    let profile = bench.store.load(PROFILE).unwrap();
+    assert_eq!(
+        (
+            profile.access_token.as_str(),
+            profile.refresh_token.as_str()
+        ),
+        ("at-1", "rt-1")
+    );
+    assert_eq!(
+        mode(&bench.store.dir(PROFILE).unwrap().join("profile.json")),
+        0o600
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_token_refreshes_once_and_a_lost_reply_repeats_the_generation() {
+    let bench = Bench::new();
+    let lost = Mutex::new(true);
+    let mock = bench
+        .mock(move |call| match (&*call.target, call.bearer()) {
+            ("/oauth/token", _) if std::mem::take(&mut *lost.lock().unwrap()) => Answer::Hangup,
+            ("/oauth/token", _) => tokens(1),
+            (_, "at-1") => ok(brief(1)),
+            _ => refused(401, "unauthenticated"),
+        })
+        .await;
+    let client = bench.sign_in(&mock.origin, 900);
+    client.call_op("prime", &json!({}), None).await.unwrap();
+    let refreshes = mock.to("/oauth/token");
+    assert_eq!(refreshes.len(), 2);
+    assert!(
+        refreshes
+            .iter()
+            .all(|c| c.form()["refresh_token"] == "rt-0")
+    );
+    assert_ne!(
+        refreshes[0].headers["x-zack-nonce"],
+        refreshes[1].headers["x-zack-nonce"]
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_refresh_ends_inside_the_replay_window() {
+    assert!(REFRESH_BUDGET <= Duration::from_secs(24));
+    let bench = Bench::new();
+    let mock = bench.mock(|_| Answer::Hangup).await;
+    let budget = Duration::from_millis(1500);
+    let client = bench.sign_in(&mock.origin, 0).with_refresh_budget(budget);
+    let failed = client.call_op("prime", &json!({}), None).await;
+    assert!(matches!(failed, Err(Error::Reconnect(_))), "{failed:?}");
+    let calls = mock.to("/oauth/token");
+    assert!(calls.len() >= 2, "a lost reply is retried");
+    assert!(calls.last().unwrap().at - calls[0].at < budget);
+    let disk = bench.store.load(PROFILE).unwrap();
+    assert!(!disk.signed_in() && disk.refresh_unknown_since.is_none());
+    // Neither this client nor a new process shows the old token again.
+    assert!(client.call_op("prime", &json!({}), None).await.is_err());
+    assert_eq!(bench.zack(&["prime"], "").await.status.code(), Some(77));
+    assert_eq!(mock.to("/oauth/token").len(), calls.len());
+}
+
+#[tokio::test]
+async fn a_gateway_answer_leaves_the_refresh_unknown() {
+    for status in [408, 502] {
+        let bench = Bench::new();
+        let mock = bench.mock(move |_| Answer::Json(status, json!({}))).await;
+        let client = bench
+            .sign_in(&mock.origin, 0)
+            .with_refresh_budget(Duration::from_millis(300));
+        let failed = client.call_op("prime", &json!({}), None).await;
+        assert!(matches!(failed, Err(Error::Reconnect(_))), "{failed:?}");
+        assert!(!bench.store.load(PROFILE).unwrap().signed_in());
+    }
+}
+
+#[tokio::test]
+async fn the_refresh_deadline_survives_the_process_that_set_it() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => tokens(1),
+            _ => ok(brief(1)),
+        })
+        .await;
+    let begun = async |seconds: i64| {
+        bench.sign_in(&mock.origin, 0);
+        let now: zack_proto::Time = std::time::SystemTime::now().into();
+        let since = now - chrono::Duration::seconds(seconds);
+        bench
+            .store
+            .update(PROFILE, |p| p.refresh_unknown_since = Some(since))
+            .await
+            .unwrap();
+        bench.zack(&["prime"], "").await.status.code()
+    };
+    // Too old, or from a clock that has since been set back.
+    for seconds in [25, -60] {
+        assert_eq!(begun(seconds).await, Some(77));
+        assert!(!bench.store.load(PROFILE).unwrap().signed_in());
+    }
+    assert!(mock.to("/oauth/token").is_empty());
+    assert_eq!(begun(5).await, Some(0));
+    let disk = bench.store.load(PROFILE).unwrap();
+    assert_eq!(
+        (&*disk.refresh_token, disk.refresh_unknown_since),
+        ("rt-1", None)
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_server_does_not_end_the_sign_in() {
+    let bench = Bench::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let client = bench.sign_in(&origin, 0);
+    let failed = client.call_op("prime", &json!({}), None).await;
+    assert!(matches!(failed, Err(Error::Network(_))), "{failed:?}");
+    let disk = bench.store.load(PROFILE).unwrap();
+    assert!(disk.signed_in() && disk.refresh_unknown_since.is_none());
+}
+
+#[tokio::test]
+async fn open_clients_stay_with_their_connection() {
+    let bench = Bench::new();
+    let mock = bench.mock(rotating()).await;
+    let client = bench.sign_in(&mock.origin, 0);
+    bench
+        .store
+        .update(PROFILE, |p| {
+            p.connection_id = Id::from_u128(4);
+            p.access_token = "new".into();
+            p.token_expires_at += chrono::Duration::seconds(900);
+        })
+        .await
+        .unwrap();
+    let failed = client.call_op("prime", &json!({}), None).await;
+    assert!(matches!(failed, Err(Error::Replaced)), "{failed:?}");
+    let moved = client.update(|p| p.signal_seq = Seq::from(9)).await;
+    assert!(matches!(moved, Err(Error::Replaced)));
+    assert!(mock.calls.lock().unwrap().is_empty());
+    let disk = bench.store.load(PROFILE).unwrap();
+    assert_eq!((&*disk.access_token, disk.signal_seq), ("new", Seq::ZERO));
+}
+
+#[test]
+fn forms_are_encoded_like_any_other_client() {
+    let pairs = [("a b", "x&y=z+ü/~*-._"), ("empty", ""), ("t", "Az09\n%")];
+    let mut url = reqwest::Url::parse("http://x/").unwrap();
+    url.query_pairs_mut().extend_pairs(pairs);
+    let form = zack_cli::client::form(&pairs);
+    assert_eq!(std::str::from_utf8(&form).unwrap(), url.query().unwrap());
+    assert!(zack_cli::client::form(&[]).is_empty());
+}
+
+#[test]
+fn replaced_credentials_leave_nothing_pending() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 0);
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.refresh_unknown_since = Some(profile.token_expires_at);
+    let later = profile.token_expires_at + chrono::Duration::seconds(5);
+    profile.replace_credentials("at-9".into(), "rt-9".into(), later);
+    assert_eq!(
+        (&*profile.access_token, &*profile.refresh_token),
+        ("at-9", "rt-9")
+    );
+    assert_eq!(profile.token_expires_at, later);
+    assert!(profile.refresh_unknown_since.is_none());
+}
+
+#[tokio::test]
+async fn ended_sign_in_prints_the_exact_command() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => tokens(1),
+            _ => refused(401, "unauthenticated"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench.zack(&["prime"], "").await;
+    assert_eq!(output.status.code(), Some(77));
+    let line = format!("zack connect --url {}", mock.origin);
+    assert_eq!(err(&output).lines().filter(|l| *l == line).count(), 1);
+    assert_eq!(
+        (mock.to("/oauth/token").len(), mock.op("prime").len()),
+        (1, 2)
+    );
+    // The grant itself was fine, so nothing is cleared.
+    assert!(bench.store.load(PROFILE).unwrap().signed_in());
+
+    let gone = bench.mock(|_| oauth(400, "invalid_grant")).await;
+    let client = bench.sign_in(&gone.origin, 0);
+    for _ in 0..2 {
+        assert!(matches!(
+            client.call_op("prime", &json!({}), None).await,
+            Err(Error::Reconnect(_))
+        ));
+    }
+    assert_eq!(
+        gone.calls.lock().unwrap().len(),
+        1,
+        "a revoked family is not asked again"
+    );
+    assert!(!bench.store.load(PROFILE).unwrap().signed_in());
+}
+
+#[tokio::test]
+async fn writes_keep_one_key_through_retries() {
+    let bench = Bench::new();
+    let count = Mutex::new(0);
+    let mock = bench
+        .mock(move |_| {
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => Answer::Hangup,
+                2 => refused(503, "unavailable"),
+                _ => ok(json!({})),
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let input =
+        r#"{"id":"00000000-0000-0000-0000-000000000001","expected":"0","name":"n","color":"c"}"#;
+    let output = bench.zack(&["op", "label.save"], input).await;
+    assert!(output.status.success(), "{}", err(&output));
+    let calls = mock.op("label.save");
+    let keys: HashSet<_> = calls
+        .iter()
+        .map(|c| c.headers["idempotency-key"].clone())
+        .collect();
+    assert_eq!((calls.len(), keys.len()), (3, 1));
+    let key = keys.into_iter().next().unwrap();
+    assert!(key.len() == 32 && key.is_ascii());
+    assert_eq!(calls[0].body, input.as_bytes());
+
+    let own = "my-own-key-000001";
+    bench
+        .zack(&["op", "label.save", "--idempotency-key", own], input)
+        .await;
+    assert_eq!(mock.op("label.save")[3].headers["idempotency-key"], own);
+    let before = mock.op("label.save").len();
+    for bad in ["{\"a\":1,\"a\":2}", "[]", "{"] {
+        assert_eq!(
+            bench.zack(&["op", "label.save"], bad).await.status.code(),
+            Some(2)
+        );
+    }
+    assert_eq!(bench.zack(&["op", "nope"], "").await.status.code(), Some(2));
+    assert_eq!(mock.op("label.save").len(), before);
+}
+
+// Client configuration
+
+fn launch(id: &str, code: bool) -> Launch {
+    Launch::new(Path::new("/opt/zack/bin/zack"), id, code).unwrap()
+}
+const CLAUDE: &str = "{\n  \"zeta\": 1,\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\", \"env\": {\"A\": \"b\"} }\n  },\n  \"alpha\": [1,2]\n}\n";
+const CODEX: &str = "# my settings\nmodel = \"gpt\" # keep\n\n[mcp_servers.other] # neighbour\ncommand = 'x'\n\n[profiles.fast]\nnotes = \"\"\"\n[mcp_servers.zack]\n\"\"\"\n";
+const CURSOR: &str = "{\"mcpServers\":{\"other\":{\"url\":\"https://e.org\"}}}";
+const OPENCODE: &str = "{\n  // theme first\n  \"theme\": \"dark\",\n  \"mcp\": {\n    \"other\": {\"type\": \"remote\"}, // trailing\n  },\n}\n";
+
+#[test]
+fn adapters_merge_into_every_client_and_keep_the_rest() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let files = [
+        (home.write(".claude.json", CLAUDE), CLAUDE),
+        (home.write(".codex/config.toml", CODEX), CODEX),
+        (home.write(".cursor/mcp.json", CURSOR), CURSOR),
+        (home.write(".gemini/antigravity/mcp_config.json", ""), ""),
+        (
+            home.write(".config/opencode/opencode.jsonc", OPENCODE),
+            OPENCODE,
+        ),
+    ];
+    fs::set_permissions(&files[0].0, fs::Permissions::from_mode(0o644)).unwrap();
+    let homes = Homes::at(&home.0);
+    let first = launch(PROFILE, false);
+    let reports = adapters::install_clients(&homes, &bench.store, &first);
+    let names: Vec<_> = reports.iter().map(|r| r.name).collect();
+    assert_eq!(
+        names,
+        ["Claude Code", "Codex", "Cursor", "Antigravity", "OpenCode"]
+    );
+    assert!(
+        reports.iter().all(|r| r.outcome == Outcome::Installed),
+        "{reports:?}"
+    );
+    let entry = json!({"command":"/opt/zack/bin/zack","args":["mcp","--profile",PROFILE]});
+    let json_at = |path: &Path| {
+        zack_cli::jsonc::parse(&fs::read_to_string(path).unwrap())
+            .unwrap()
+            .to_value()
+    };
+    for i in [0, 2, 3] {
+        assert_eq!(json_at(&files[i].0)["mcpServers"]["zack"], entry);
+    }
+    assert_eq!(
+        json_at(&files[4].0)["mcp"]["zack"],
+        json!({"type":"local","enabled":true,"command":["/opt/zack/bin/zack","mcp","--profile",PROFILE]})
+    );
+    // Without our entry every document means what it meant before.
+    for (i, section) in [(0, "mcpServers"), (2, "mcpServers"), (4, "mcp")] {
+        let mut now = json_at(&files[i].0);
+        now[section].as_object_mut().unwrap().remove("zack");
+        assert_eq!(now, zack_cli::jsonc::parse(files[i].1).unwrap().to_value());
+    }
+    let codex = fs::read_to_string(&files[1].0).unwrap();
+    assert_eq!(
+        codex,
+        format!(
+            "{CODEX}\n[mcp_servers.zack]\ncommand = \"/opt/zack/bin/zack\"\nargs = [\"mcp\", \"--profile\", \"{PROFILE}\"]\n"
+        )
+    );
+    let opencode = fs::read_to_string(&files[4].0).unwrap();
+    assert!(opencode.contains("// theme first") && opencode.contains("// trailing"));
+    let claude = fs::read_to_string(&files[0].0).unwrap();
+    assert!(
+        claude.find("zeta") < claude.find("alpha"),
+        "key order stays"
+    );
+    for (path, before) in &files {
+        assert_eq!(fs::read_to_string(backup_path(path)).unwrap(), *before);
+        assert_eq!(mode(&backup_path(path)), 0o600);
+    }
+    assert_eq!(mode(&files[0].0), 0o644, "the file keeps its own mode");
+
+    let snapshot = || {
+        files
+            .iter()
+            .map(|(p, _)| fs::read(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    assert!(
+        adapters::install_clients(&homes, &bench.store, &first)
+            .iter()
+            .all(|r| r.outcome == Outcome::Unchanged)
+    );
+    assert_eq!(snapshot(), before);
+
+    // A later profile moves our entry and keeps what the user added to it.
+    fs::write(
+        &files[1].0,
+        codex.replace(
+            "[mcp_servers.zack]\ncommand",
+            "[mcp_servers.zack]\nstartup_timeout_sec = 9 # mine\ncommand",
+        ),
+    )
+    .unwrap();
+    let reports = adapters::install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", true));
+    assert!(
+        reports.iter().all(|r| r.outcome == Outcome::Updated),
+        "{reports:?}"
+    );
+    let codex = fs::read_to_string(&files[1].0).unwrap();
+    assert!(codex.starts_with(CODEX) && codex.contains("startup_timeout_sec = 9 # mine\n"));
+    assert!(codex.contains("args = [\"mcp\", \"--code\", \"--profile\", \"other-0a1b2c3d\"]"));
+    for (path, _) in &files {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(!text.contains(PROFILE) && !text.contains("at-0") && !text.contains("token"));
+    }
+}
+
+#[test]
+fn foreign_entries_and_broken_files_stay_untouched() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let v1 = r#"{"mcpServers":{"zack":{"command":"zack","args":["mcp","--profile","default"]}}}"#;
+    let files = [
+        home.write(".claude.json", v1),
+        home.write(".codex/config.toml", "[mcp_servers.zack]\ncommand = \"/usr/bin/node\"\nargs = [\"/x/zack\", \"mcp\", \"--profile\", \"default\"]\n"),
+        home.write(".cursor/mcp.json", r#"{"mcpServers":{"zack":{"url":"https://zack.example/mcp"}}}"#),
+        home.write(".gemini/antigravity/mcp_config.json", "{ broken"),
+        home.write(".config/opencode/opencode.json", r#"{"mcp":{"zack":{"type":"remote","url":"u"}}}"#),
+    ];
+    let before: Vec<_> = files.iter().map(|p| fs::read(p).unwrap()).collect();
+    let reports =
+        adapters::install_clients(&Homes::at(&home.0), &bench.store, &launch(PROFILE, false));
+    for (i, report) in reports.iter().enumerate() {
+        match &report.outcome {
+            Outcome::Collision(entry) if i != 3 => {
+                assert!(report.to_string().contains(entry) && entry.ends_with(".zack"));
+            }
+            Outcome::Failed(why) if i == 3 => assert!(why.contains("line 1"), "{why}"),
+            other => panic!("{}: {other:?}", report.name),
+        }
+        assert_eq!(fs::read(&files[i]).unwrap(), before[i]);
+        assert!(!backup_path(&files[i]).exists());
+    }
+    assert_eq!(reports.len(), 5);
+}
+
+#[test]
+fn a_custom_wrapper_named_zack_is_a_collision() {
+    let bench = Bench::new();
+    let homes = Homes::at(&bench.home.0);
+    // The exact shape we write, but another program of the same name.
+    let argv = ["mcp", "--profile", PROFILE];
+    let list = json!({"mcpServers":{"zack":{"command":"/home/me/bin/zack","args":argv}}});
+    let codex = format!(
+        "[mcp_servers.zack]\ncommand = \"/home/me/bin/zack\"\nargs = {}\n",
+        json!(argv)
+    );
+    let opencode = json!({"mcp":{"zack":{"type":"local","command":["/home/me/bin/zack","mcp","--profile",PROFILE]}}});
+    let files = [
+        bench.home.write(".claude.json", &list.to_string()),
+        bench.home.write(".codex/config.toml", &codex),
+        bench.home.write(".cursor/mcp.json", &list.to_string()),
+        bench
+            .home
+            .write(".gemini/antigravity/mcp_config.json", &list.to_string()),
+        bench
+            .home
+            .write(".config/opencode/opencode.json", &opencode.to_string()),
+    ];
+    let read = || files.each_ref().map(|p| fs::read_to_string(p).unwrap());
+    let before = read();
+    for code in [false, true] {
+        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, code));
+        assert_eq!(reports.len(), 5);
+        assert!(
+            reports
+                .iter()
+                .all(|r| matches!(r.outcome, Outcome::Collision(_))),
+            "{reports:?}"
+        );
+        assert_eq!(read(), before);
+    }
+
+    // Our own entry is recorded. Once someone changes it, it is theirs.
+    fs::write(&files[2], "{}").unwrap();
+    let cursor = |code| {
+        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, code));
+        reports
+            .into_iter()
+            .find(|r| r.name == "Cursor")
+            .unwrap()
+            .outcome
+    };
+    assert_eq!(cursor(false), Outcome::Installed);
+    assert_eq!(
+        mode(&bench.store.root().join("installed-clients.json")),
+        0o600
+    );
+    assert_eq!(cursor(true), Outcome::Updated);
+    let ours = fs::read_to_string(&files[2]).unwrap();
+    fs::write(
+        &files[2],
+        ours.replace("/opt/zack/bin/zack", "/home/me/bin/zack"),
+    )
+    .unwrap();
+    assert!(matches!(cursor(false), Outcome::Collision(_)));
+}
+
+#[test]
+fn switching_the_surface_keeps_comments_inside_argv() {
+    let bench = Bench::new();
+    let homes = Homes::at(&bench.home.0);
+    let codex = bench.home.write(".codex/config.toml", "");
+    let opencode = bench.home.write(".config/opencode/opencode.jsonc", "{}");
+    adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    let with = |path: &Path, note: &str| {
+        let id = format!("\"{PROFILE}\"");
+        let text = fs::read_to_string(path).unwrap();
+        fs::write(path, text.replace(&id, &format!("{id} {note}\n"))).unwrap();
+    };
+    with(&codex, "# my profile");
+    with(&opencode, "// my profile");
+    let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, true));
+    assert!(
+        reports.iter().all(|r| r.outcome == Outcome::Updated),
+        "{reports:?}"
+    );
+    for (path, note) in [(&codex, "# my profile"), (&opencode, "// my profile")] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains(note) && text.contains("\"--code\""), "{text}");
+    }
+}
+
+#[test]
+fn base_skill_is_installed_byte_for_byte() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let homes = Homes::at(&home.0);
+    assert!(
+        adapters::install_skills(&homes, &bench.store).is_empty(),
+        "no client, no files"
+    );
+    home.write(".claude/settings.json", "{}");
+    home.write(".gemini/x", "");
+    let mine = home.write(".codex/skills/zack/SKILL.md", "my own skill");
+    let reports = adapters::install_skills(&homes, &bench.store);
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|r| r.outcome == Outcome::Installed)
+            .count(),
+        2
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.path == fs::canonicalize(&mine).unwrap() && !r.ok())
+    );
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "my own skill");
+    let claude = home.0.join(".claude/skills/zack/SKILL.md");
+    for path in [&claude, &home.0.join(".gemini/config/skills/zack/SKILL.md")] {
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 847);
+        assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
+    }
+    let again = adapters::install_skills(&homes, &bench.store);
+    assert_eq!(
+        again
+            .iter()
+            .filter(|r| r.outcome == Outcome::Unchanged)
+            .count(),
+        2
+    );
+    // A copy the user edited after installation is theirs.
+    fs::write(&claude, "edited").unwrap();
+    adapters::install_skills(&homes, &bench.store);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), "edited");
+}
+
+// Keys
+
+fn secrets(values: &[&str]) -> SecretMap {
+    let pairs = values.iter().enumerate();
+    pairs
+        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
+        .collect()
+}
+fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
+    let mut scrubber = Scrubber::new(&secrets(values));
+    let mut clean = vec![];
+    for chunk in chunks {
+        clean.extend(scrubber.push(chunk));
+    }
+    clean.extend(scrubber.finish());
+    String::from_utf8(clean).unwrap()
+}
+
+#[test]
+fn scrubber_catches_secrets_whole_and_at_every_split() {
+    let text = format!("a {CANARY}{CANARY} b\n{CANARY}");
+    let clean = "a [REDACTED][REDACTED] b\n[REDACTED]";
+    assert_eq!(scrub(&[CANARY], &[text.as_bytes()]), clean);
+    for first in 0..=text.len() {
+        for second in first..=text.len() {
+            let b = text.as_bytes();
+            assert_eq!(
+                scrub(&[CANARY], &[&b[..first], &b[first..second], &b[second..]]),
+                clean
+            );
+        }
+    }
+    let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+    assert_eq!(scrub(&[CANARY], &bytes), clean);
+    for (values, input, clean) in [
+        (
+            &["abc", "abcdef"][..],
+            "xabcdefabcx",
+            "x[REDACTED][REDACTED]x",
+        ),
+        (&["abc", "cde"], "abcde", "[REDACTED]"),
+        (&["aa"], "aaaa.a", "[REDACTED].a"),
+        (
+            &["line\none"],
+            "line\none line\ntwo",
+            "[REDACTED] line\ntwo",
+        ),
+        (&["secret"], "secre", "secre"),
+        (&["ü🔑"], "x ü🔑 ü", "x [REDACTED] ü"),
+    ] {
+        for size in 1..=input.len() {
+            let chunks: Vec<&[u8]> = input.as_bytes().chunks(size).collect();
+            assert_eq!(scrub(values, &chunks), clean, "{input:?} by {size}");
+        }
+    }
+    let long = "k".repeat(8192);
+    assert_eq!(
+        scrub(&[&long], &[format!("<{long}>").as_bytes()]),
+        "<[REDACTED]>"
+    );
+    // Text that could still become a secret waits, everything else passes at once.
+    let mut scrubber = Scrubber::new(&secrets(&[CANARY]));
+    assert_eq!(scrubber.push(b"prompt> s3c"), b"prompt> ");
+}
+
+fn vault() -> impl Fn(&Call) -> Answer + Send + Sync {
+    |call| {
+        let me = json!({"actor":Id::from_u128(2),"connection":Id::from_u128(3)});
+        let lease = |id: u128, target: &Value, refs: Value| {
+            json!({"id":Id::from_u128(id),"rev":"1","batch_id":Id::from_u128(9),"root_id":Id::from_u128(id),
+                "target":target,"refs":refs,"state":"active","expires_at":"2099-01-01T00:00:00Z"})
+        };
+        let other = json!({"actor":Id::from_u128(2),"connection":Id::from_u128(4)});
+        let key =
+            |name: &str, version: &str| json!({"ref":format!("mail/{name}"),"version":version});
+        let meta = |name, version| json!({"key_ref":key(name, version),"updated_at":"2026-01-01T00:00:00Z"});
+        match &*call.target {
+            "/api/v1/op/key.list" => ok(
+                json!({"items":[{"id":Id::from_u128(8),"rev":"1","slug":"mail",
+                "purpose":"p","owner":Id::from_u128(2),"visible_to":[],"writers":[],"approvers":[],
+                "keys":[meta("API_KEY","2"),meta("STALE","3"),meta("ELSEWHERE","1"),meta("LD_PRELOAD","1")],
+                "leases":[lease(20,&me,json!([key("API_KEY","2")])),lease(21,&me,json!([key("STALE","2")])),
+                    lease(22,&other,json!([key("ELSEWHERE","1")]))]}],"total_count":1}),
+            ),
+            "/api/v1/op/key.redeem" => ok(json!({"API_KEY":CANARY})),
+            "/api/v1/op/key.set" => ok(json!({"ref":"mail/API_KEY","version":"1"})),
+            "/api/v1/op/key.receive" => ok(json!(CANARY)),
+            _ => refused(404, "not_found"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let script = r#"printf 'len=%s ' ${#API_KEY}; printf 's3cr3t-can'; sleep 0.1; printf 'ary-value.'; echo "$API_KEY" >&2; env | grep -c '^ZACK_'; echo "$1"; exit 7"#;
+    let output = bench
+        .command(&[
+            "keys",
+            "run",
+            "mail/API_KEY",
+            "--",
+            "sh",
+            "-c",
+            script,
+            "sh",
+            "$HOME;*",
+        ])
+        .env("ZACK_TOKEN", "inherited")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", err(&output));
+    assert_eq!(
+        out(&output),
+        format!("len={} [REDACTED].0\n$HOME;*\n", CANARY.len())
+    );
+    assert_eq!(err(&output), "[REDACTED]\n");
+    let redeem = &mock.op("key.redeem")[0];
+    assert_eq!(
+        redeem.json(),
+        json!({"refs":[{"ref":"mail/API_KEY","version":"2"}],"leases":[Id::from_u128(20)]})
+    );
+    assert_eq!(redeem.headers["idempotency-key"].len(), 32);
+
+    // All or none: a stale or foreign lease redeems nothing.
+    for (key, why) in [
+        ("mail/STALE", "zack keys request mail/STALE"),
+        ("mail/ELSEWHERE", "no active access"),
+        ("mail/NONE", "No visible key"),
+    ] {
+        let output = bench
+            .zack(&["keys", "run", "mail/API_KEY", key, "--", "true"], "")
+            .await;
+        assert!(
+            !output.status.success() && err(&output).contains(why),
+            "{}",
+            err(&output)
+        );
+    }
+    assert_eq!(mock.op("key.redeem").len(), 1);
+}
+
+#[tokio::test]
+async fn keys_run_refuses_dangerous_and_colliding_names_before_any_request() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    for name in [
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "PATH",
+        "IFS",
+        "BASH_ENV",
+        "ENV",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "ZACK_HOME",
+        "GIT_CONFIG",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR",
+        "EDITOR",
+        "VISUAL",
+        "PAGER",
+        "PROMPT_COMMAND",
+        "SHELLOPTS",
+        "RUBYOPT",
+        "PERL5OPT",
+        "GOFLAGS",
+        "RUSTFLAGS",
+    ] {
+        assert!(dangerous_env(name), "{name}");
+        let id = Id::from_u128(5).to_string();
+        let receive = ["keys", "receive", &id, "--expected", "1", "--env", name];
+        let output = bench
+            .zack(&[&receive[..], &["--", "true"]].concat(), "")
+            .await;
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        // The shared launch path refuses it as well.
+        let values = SecretMap::from([(name.to_owned(), Secret::new("x".into()).unwrap())]);
+        let ran = zack_cli::keys::run_child(&["true".into()], values).await;
+        assert!(ran.is_err_and(|e| e.to_string().contains(name)));
+        let output = bench
+            .zack(&["keys", "run", &format!("mail/{name}"), "--", "true"], "")
+            .await;
+        assert!(output.status.code() == Some(2) && err(&output).contains(name));
+    }
+    for name in ["GIT_TOKEN", "API_KEY", "DATABASE_URL"] {
+        assert!(!dangerous_env(name), "{name}");
+    }
+    let output = bench
+        .zack(&["keys", "run", "a/SAME", "b/SAME", "--", "true"], "")
+        .await;
+    assert!(err(&output).contains("both set SAME"));
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn keys_set_reads_stdin_and_prints_only_the_reference() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench
+        .zack(&["keys", "set", "mail/API_KEY"], &format!("{CANARY}\n"))
+        .await;
+    assert_eq!(
+        out(&output),
+        "{\"ref\":\"mail/API_KEY\",\"version\":\"1\"}\n"
+    );
+    assert_eq!(err(&output), "");
+    let call = &mock.op("key.set")[0];
+    assert_eq!(
+        call.json(),
+        json!({"ref":"mail/API_KEY","expected":"0","value":CANARY})
+    );
+    let pem = "-----BEGIN-----\nabc\n-----END-----\n";
+    bench
+        .zack(&["keys", "set", "mail/API_KEY", "--expected", "1"], pem)
+        .await;
+    assert_eq!(mock.op("key.set")[1].json()["value"], pem);
+    let max = "x".repeat(8192);
+    assert!(
+        bench
+            .zack(&["keys", "set", "mail/API_KEY"], &max)
+            .await
+            .status
+            .success()
+    );
+    let long = "x".repeat(8193);
+    for bad in ["", "a\0b", &long] {
+        assert!(
+            !bench
+                .zack(&["keys", "set", "mail/API_KEY"], bad)
+                .await
+                .status
+                .success()
+        );
+    }
+    assert!(
+        !bench
+            .zack(&["keys", "set", "mail/API_KEY", CANARY], "")
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(mock.op("key.set").len(), 3);
+}
+
+#[tokio::test]
+async fn one_use_credentials_are_requested_once() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let id = Id::from_u128(5).to_string();
+    let base = ["keys", "receive", &id, "--expected", "1"];
+    assert_eq!(out(&bench.zack(&base, "").await), CANARY);
+    let output = bench
+        .zack(
+            &[&base[..], &["--env", "PW", "--", "sh", "-c", "echo $PW"]].concat(),
+            "",
+        )
+        .await;
+    assert_eq!(out(&output), "[REDACTED]\n");
+    let lossy = bench.mock(|_| Answer::Hangup).await;
+    bench.sign_in(&lossy.origin, 900);
+    assert!(!bench.zack(&base, "").await.status.success());
+    assert_eq!(
+        lossy.op("key.receive").len(),
+        1,
+        "consumption is never repeated"
+    );
+}
+
+#[tokio::test]
+async fn credentials_are_delivered_from_hidden_input_only() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| ok(json!({"state":"delivered"}))).await;
+    bench.sign_in(&mock.origin, 900);
+    let id = Id::from_u128(6).to_string();
+    let args = [
+        "request",
+        "deliver",
+        &id,
+        "--expected",
+        "2",
+        "--credential",
+        "--note",
+        "done",
+        "--source-ref",
+        "Z-1",
+    ];
+    let output = bench.zack(&args, CANARY).await;
+    assert!(
+        output.status.success() && !out(&output).contains(CANARY),
+        "{}",
+        err(&output)
+    );
+    assert_eq!(
+        mock.op("request.deliver")[0].json(),
+        json!({"id":id,"expected":"2",
+        "result":{"type":"credential","value":CANARY},"evidence":{"note":"done","source_ref":"Z-1"}})
+    );
+}
+
+#[tokio::test]
+async fn termination_reaches_the_child() {
+    let bench = Bench::new();
+    let mock = bench.mock(vault()).await;
+    bench.sign_in(&mock.origin, 900);
+    let ready = bench.home.0.join("ready");
+    let script = format!(
+        "trap 'echo bye; exit 3' TERM; : > '{}'; while :; do sleep 0.05; done",
+        ready.display()
+    );
+    let child = bench
+        .command(&["keys", "run", "mail/API_KEY", "--", "sh", "-c", &script])
+        .spawn()
+        .unwrap();
+    until("child", || ready.exists()).await;
+    let pid = child.id().unwrap().to_string();
+    tokio::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .await
+        .unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(
+        (output.status.code(), out(&output)),
+        (Some(3), "bye\n".into())
+    );
+}
+
+// MCP
+
+async fn rpc(bench: &Bench, args: &[&str], messages: &[Value]) -> Vec<String> {
+    let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
+    let output = bench.zack(args, &input).await;
+    assert!(output.status.success(), "{}", err(&output));
+    out(&output).lines().map(str::to_owned).collect()
+}
+fn tool(id: u32, name: &str, arguments: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+}
+/// Text and error flag of the reply with this id.
+fn result(lines: &[String], id: u32) -> (String, bool) {
+    let all = lines
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let reply = all.into_iter().find(|r| r["id"] == id).unwrap();
+    let result = &reply["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    (text.into(), result["isError"].as_bool().unwrap())
+}
+
+#[tokio::test]
+async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
+    let bench = Bench::new();
+    let init = |version: &str| {
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version,
+            "capabilities":{},"clientInfo":{"name":"t","version":"1"}}})
+    };
+    let rest = [
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":"a","method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
+        json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}),
+        json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
+    ];
+    for (args, bytes, catalog) in [
+        (&["mcp"][..], 2866, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (
+            &["mcp", "--code"],
+            830,
+            zack_proto::MCP_CODE_TOOLS_LIST_JSON,
+        ),
+    ] {
+        // No profile exists. The handshake still works.
+        let lines = rpc(&bench, args, &[&[init("2025-06-18")][..], &rest].concat()).await;
+        let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(
+            hello["result"]["serverInfo"],
+            json!({"name":"zack","version":"2.0.0"})
+        );
+        let list = lines[1]
+            .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)
+            .unwrap();
+        let list = list.strip_suffix('}').unwrap();
+        assert_eq!((list.len(), list), (bytes, catalog));
+        assert_eq!(lines[2], r#"{"jsonrpc":"2.0","id":3,"result":{}}"#);
+        assert!(lines[3].contains("-32601") && lines[4].contains("-32600"));
+        assert_eq!(lines.len(), 5);
+    }
+    let lines = rpc(
+        &bench,
+        &["mcp"],
+        &[
+            init("1999-01-01"),
+            tool(2, "zack_issue", json!({"op":"issue.list","input":{}})),
+        ],
+    )
+    .await;
+    assert!(lines[0].contains(zack_cli::mcp_stdio::VERSIONS[0]));
+    assert!(result(&lines, 2).0.contains("zack connect --url"));
+}
+
+#[tokio::test]
+async fn large_results_go_to_a_private_file() {
+    let bench = Bench::new();
+    // The envelope around the body is constant, so the body length sets the exact size.
+    let mock = bench
+        .mock(|call| {
+            let size = call.json()["limit"].as_u64().unwrap() as usize;
+            if size > 90 {
+                let rows: Vec<Value> = (0..size).map(|n| json!({"id":n,"title":"t".repeat(300)})).collect();
+                return ok(json!({"items":rows,"total_count":size}));
+            }
+            let empty = json!({"data":{"x":""},"seq":"7"}).to_string();
+            let base = json!({"content":[{"type":"text","text":empty}],"isError":false}).to_string().len();
+            ok(json!({"x":"é".repeat(size) + &"x".repeat(8000 - base - 2 * size + usize::from(size == 2))}))
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let list = |id, limit| {
+        tool(
+            id,
+            "zack_issue",
+            json!({"op":"issue.list","input":{"limit":limit}}),
+        )
+    };
+    let lines = rpc(&bench, &["mcp"], &[list(1, 1), list(2, 2), list(3, 100)]).await;
+    let size = |id: u32| {
+        let all = lines
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.into_iter().find(|r| r["id"] == id).unwrap()["result"]
+            .to_string()
+            .len()
+    };
+    assert_eq!(size(1), 8000);
+    assert!(result(&lines, 1).0.contains("xxxx"));
+    assert!(size(2) < 8000 && size(3) < 8000);
+    let dir = bench.store.dir(PROFILE).unwrap().join("offloads");
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        2,
+        "8,000 bytes stay inline, 8,001 do not"
+    );
+    assert_eq!(mode(&dir), 0o700);
+    let (text, failed) = result(&lines, 3);
+    assert!(!failed);
+    let preview: Value = serde_json::from_str(&text).unwrap();
+    let keys: Vec<_> = preview.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["count", "fields", "file", "preview_rows"]);
+    assert_eq!(
+        (&preview["count"], &preview["fields"]),
+        (&json!(100), &json!(["id", "title"]))
+    );
+    assert!(!preview["preview_rows"].as_array().unwrap().is_empty());
+    let file = Path::new(preview["file"].as_str().unwrap());
+    assert!(file.is_absolute() && file.starts_with(&dir));
+    assert_eq!(mode(file), 0o600);
+    let full = fs::read(file).unwrap();
+    assert!(full.len() > 30_000);
+    let full: Value = serde_json::from_slice(&full).unwrap();
+    assert_eq!(full["data"]["items"].as_array().unwrap().len(), 100);
+    println!(
+        "offload: {} bytes in file, {} bytes in context",
+        fs::metadata(file).unwrap().len(),
+        text.len()
+    );
+}
+
+/// A stdio server that stays open between calls.
+struct Session {
+    child: tokio::process::Child,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+}
+impl Session {
+    fn start(bench: &Bench, args: &[&str]) -> Self {
+        let mut child = bench.command(args).stdin(Stdio::piped()).spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, lines }
+    }
+    async fn call(&mut self, message: Value) -> String {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        let line = format!("{message}\n");
+        stdin.write_all(line.as_bytes()).await.unwrap();
+        self.lines.next_line().await.unwrap().unwrap()
+    }
+}
+fn listing(id: u32, rows: usize) -> Value {
+    let input = json!({"op":"issue.list","input":{"limit":rows}});
+    tool(id, "zack_issue", input)
+}
+fn rows(call: &Call) -> Answer {
+    let count = call.json()["limit"].as_u64().unwrap();
+    let row = |n| json!({"id":n,"title":"t".repeat(300)});
+    ok(json!({"items":(0..count).map(row).collect::<Vec<_>>()}))
+}
+fn age(path: &Path, minutes: u64) {
+    let time = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+    fs::File::open(path).unwrap().set_modified(time).unwrap();
+}
+
+#[tokio::test]
+async fn offload_cleanup_never_leaves_its_own_directory() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => oauth(400, "invalid_grant"),
+            _ => rows(call),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let dir = bench.store.dir(PROFILE).unwrap().join("offloads");
+    let outside = [
+        bench.home.write("documents/thesis.txt", "mine"),
+        bench.home.write("documents/zack-result-1.json", "mine"),
+    ];
+    for path in &outside {
+        age(path, 60 * 24);
+    }
+    symlink(outside[0].parent().unwrap(), &dir).unwrap();
+    let lines = rpc(&bench, &["mcp"], &[listing(1, 1), listing(2, 100)]).await;
+    assert!(!result(&lines, 1).1);
+    let (text, failed) = result(&lines, 2);
+    assert!(failed && text.contains("symbolic link"), "{text}");
+    // Losing the sign-in clears results of any age.
+    let ended = bench.sign_in(&mock.origin, 0);
+    assert!(ended.call_op("prime", &json!({}), None).await.is_err());
+    assert_eq!(
+        fs::read_dir(outside[0].parent().unwrap()).unwrap().count(),
+        2
+    );
+
+    // In the real directory only our own regular files go.
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let note = dir.join("note.json");
+    fs::write(&note, "mine").unwrap();
+    symlink(&outside[0], dir.join("zack-result-link.json")).unwrap();
+    let old = dir.join("zack-result-old.json");
+    fs::write(&old, "{}").unwrap();
+    let ended = bench.sign_in(&mock.origin, 0);
+    assert!(ended.call_op("prime", &json!({}), None).await.is_err());
+    assert!(!old.exists() && note.exists() && outside[0].exists());
+    assert!(dir.join("zack-result-link.json").is_symlink());
+}
+
+#[tokio::test]
+async fn offloads_follow_their_client_and_expire_on_small_calls() {
+    let bench = Bench::new();
+    let mock = bench.mock(rows).await;
+    bench.sign_in(&mock.origin, 900);
+    let other = "other-0a1b2c3d";
+    let mut copy = bench.store.load(PROFILE).unwrap();
+    copy.profile_id = other.into();
+    bench.store.save(&copy).unwrap();
+    bench.store.set_default(PROFILE).unwrap();
+    let mut session = Session::start(&bench, &["mcp"]);
+    session.call(listing(1, 1)).await;
+    bench.store.set_default(other).unwrap();
+    let line = session.call(listing(2, 100)).await;
+    let preview: Value = serde_json::from_str(&result(&[line], 2).0).unwrap();
+    let file = PathBuf::from(preview["file"].as_str().unwrap());
+    let own = bench.store.dir(PROFILE).unwrap().join("offloads");
+    assert_eq!(file.parent().unwrap(), own);
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let connection = Id::from_u128(3).simple().to_string();
+    assert!(name.starts_with(&format!("zack-result-{connection}-")));
+    assert!(!bench.store.dir(other).unwrap().join("offloads").exists());
+
+    age(&file, 14);
+    session.call(listing(3, 1)).await;
+    assert!(file.exists());
+    age(&file, 16);
+    session.call(listing(4, 1)).await;
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn grouped_tools_forward_and_keep_private_values_out() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/api/v1/op/ops" => {
+                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":55}))
+            }
+            "/api/v1/op/issue.get" => refused(404, "not_found"),
+            _ => ok(json!({"a":1})),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let credential = json!({"op":"request.deliver","input":{"id":Id::nil(),"expected":"1",
+        "result":{"type":"credential","value":CANARY},"evidence":{"note":"n","source_ref":"Z-1"}}});
+    let lines = rpc(
+        &bench,
+        &["mcp"],
+        &[
+            tool(1, "zack_issue", json!({"op":"issue.list","input":{}})),
+            tool(
+                2,
+                "zack_issue",
+                json!({"op":"page.get","input":{"ref":"Z-1"}}),
+            ),
+            tool(3, "zack_key", json!({"op":"key.set","input":{}})),
+            tool(4, "zack_request", credential),
+            tool(
+                5,
+                "zack_issue",
+                json!({"op":"issue.get","input":{"ref":"Z-1"}}),
+            ),
+            tool(
+                6,
+                "zack_workspace",
+                json!({"op":"label.save","input":{},"extra":1}),
+            ),
+            tool(
+                7,
+                "zack_project",
+                json!({"op":"label.save","input":{},"idempotency_key":"stable-key-000001"}),
+            ),
+            tool(
+                8,
+                "zack_workspace",
+                json!({"op":"ops","input":{"limit":100}}),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        result(&lines, 1),
+        (r#"{"data":{"a":1},"seq":"7"}"#.into(), false)
+    );
+    for id in 2..=6 {
+        let (text, failed) = result(&lines, id);
+        let error: Value = serde_json::from_str(&text).unwrap();
+        assert!(failed && error["error"]["next_step"].is_string(), "{text}");
+        assert!(!text.contains(CANARY));
+    }
+    assert_eq!(
+        mock.op("label.save")[0].headers["idempotency-key"],
+        "stable-key-000001"
+    );
+    assert_eq!(
+        mock.op("request.deliver").len() + mock.op("key.set").len() + mock.op("page.get").len(),
+        0
+    );
+    let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
+    assert_eq!(ops["count"], 52);
+    let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
+    let full: Value = serde_json::from_str(&full).unwrap();
+    let specs = full["data"]["items"].as_array().unwrap();
+    assert!(specs.iter().all(|s| s["channel"] != "private"));
+    let deliver = specs
+        .iter()
+        .find(|s| s["name"] == "request.deliver")
+        .unwrap();
+    assert!(!deliver["input_schema"].to_string().contains("credential"));
+
+    let unknown = rpc(
+        &bench,
+        &["mcp"],
+        &[
+            tool(1, "execute", json!({})),
+            json!({"jsonrpc":"2.0","id":2,"method":"ping"}),
+        ],
+    )
+    .await;
+    // The ping may overtake the call.
+    assert!(unknown.iter().any(|l| l.contains("-32602")) && unknown.len() == 2);
+}
+
+#[tokio::test]
+async fn code_mode_batches_reads_and_applies_writes() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match (&*call.target, &*call.method) {
+            ("/api/v1/op/request.wait", _) => ok(json!({"seconds":call.json()["seconds"]})),
+            ("/api/v1/op/page.get", _) => refused(404, "not_found"),
+            ("/api/v1/op/request.ask", _) => {
+                Answer::Json(202, json!({"data":{"card":1},"seq":"8"}))
+            }
+            ("/mcp/code", "POST") if call.json()["method"] == "initialize" => Answer::Json(
+                200,
+                json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}),
+            ),
+            ("/mcp/code", "POST") if call.json().get("id").is_none() => {
+                Answer::Json(202, json!({}))
+            }
+            ("/mcp/code", "POST") => Answer::Json(
+                200,
+                json!({"jsonrpc":"2.0","id":1,"result":{"content":[
+                {"type":"text","text":"{\"results\":[1,2]}"}],"isError":false}}),
+            ),
+            _ => ok(json!({"target":call.target})),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let read = |op: &str, input: Value| json!({"op":op,"input":input});
+    let write = read("label.save", json!({}));
+    let key = "outer-key-0000001";
+    let lines = rpc(&bench, &["mcp", "--code"], &[
+        tool(1, "execute", json!({"reads":[read("prime", json!({})),read("page.get", json!({"ref":"Z-1"})),
+            read("request.wait", json!({"since":"0","seconds":12}))]})),
+        tool(2, "execute", json!({"reads":[read("prime", json!({})),write]})),
+        tool(3, "apply", json!({"writes":[write],"idempotency_key":key})),
+        tool(4, "apply", json!({"writes":[read("request.ask", json!({}))],"idempotency_key":"outer-key-0000002"})),
+        tool(5, "apply", json!({"writes":[write,write],"idempotency_key":"outer-key-0000003"})),
+        tool(6, "apply", json!({"writes":[write]})),
+        tool(7, "execute", json!({"reads":[]})),
+    ]).await;
+    let results: Value = serde_json::from_str(&result(&lines, 1).0).unwrap();
+    assert_eq!(results["results"][0]["data"]["target"], "/api/v1/op/prime");
+    assert_eq!(results["results"][1]["error"]["code"], "not_found");
+    assert_eq!(
+        results["results"][2]["data"]["seconds"], 8,
+        "a wait fits inside the 10 s deadline"
+    );
+    assert_eq!(
+        mock.op("prime").len(),
+        1,
+        "a batch with a write reads nothing"
+    );
+    assert_eq!(mock.op("label.save").len(), 1);
+    assert_eq!(mock.op("label.save")[0].headers["idempotency-key"], key);
+    assert_eq!(result(&lines, 4).0, r#"{"pending":{"card":1}}"#);
+    assert_eq!(result(&lines, 5), (r#"{"results":[1,2]}"#.into(), false));
+    let batch = mock
+        .to("/mcp/code")
+        .into_iter()
+        .filter(|c| c.method == "POST")
+        .nth(2)
+        .unwrap()
+        .json();
+    assert_eq!(
+        batch["params"]["arguments"]["writes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for id in [2, 6, 7] {
+        assert!(result(&lines, id).1);
+    }
+}
+
+#[tokio::test]
+async fn a_large_batch_result_is_read_before_its_session_ends() {
+    let bench = Bench::new();
+    let uri = format!("zack://results/{}", Id::from_u128(70));
+    let full = json!({"results":(0..40).map(|n| json!({"data":{"id":n,"title":"ü".repeat(200)},"seq":"8"})).collect::<Vec<_>>()});
+    let text = full.to_string();
+    let (at, open) = (uri.clone(), Mutex::new(true));
+    let broken = Arc::new(Mutex::new(false));
+    let fail = broken.clone();
+    let mock = bench
+        .mock(move |call| {
+            let mut open = open.lock().unwrap();
+            if call.method == "DELETE" {
+                *open = false;
+                return Answer::Json(200, json!({}));
+            }
+            let body = call.json();
+            let reply = |result: Value| Answer::Json(200, json!({"jsonrpc":"2.0","id":body["id"],"result":result}));
+            match body["method"].as_str().unwrap() {
+                "initialize" => {
+                    *open = true;
+                    reply(json!({"protocolVersion":"2025-06-18"}))
+                }
+                "tools/call" => {
+                    let preview = json!({"file":at,"count":40,"fields":["data"],"preview_rows":[]});
+                    reply(json!({"content":[{"type":"text","text":preview.to_string()}],"isError":false}))
+                }
+                "resources/read" if *open && !*fail.lock().unwrap() => {
+                    // Two pages, cut where the server would cut them.
+                    let asked = body["params"]["uri"].as_str().unwrap();
+                    let half = text.len() / 2;
+                    let half = (half..).find(|i| text.is_char_boundary(*i)).unwrap();
+                    let mut content = json!({"uri":asked,"_meta":{"total_bytes":text.len()}});
+                    if asked.contains("cursor=") {
+                        content["text"] = json!(text[half..]);
+                    } else {
+                        content["text"] = json!(text[..half]);
+                        content["_meta"]["next"] = json!(format!("{at}?cursor={half}&limit=262144"));
+                    }
+                    reply(json!({"contents":[content]}))
+                }
+                "resources/read" => Answer::Json(200, json!({"jsonrpc":"2.0","id":body["id"],
+                    "error":{"code":-32002,"message":"Resource not found"}})),
+                _ => Answer::Json(202, json!({})),
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let write = json!({"op":"label.save","input":{}});
+    let apply = json!({"writes":[write,write],"idempotency_key":"outer-key-0000001"});
+    let lines = rpc(
+        &bench,
+        &["mcp", "--code"],
+        &[tool(1, "apply", apply.clone())],
+    )
+    .await;
+    let (shown, failed) = result(&lines, 1);
+    assert!(!failed, "{shown}");
+    let preview: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(preview["count"], 40);
+    let file = Path::new(preview["file"].as_str().unwrap());
+    assert!(file.starts_with(bench.store.dir(PROFILE).unwrap().join("offloads")));
+    assert_eq!(mode(file), 0o600);
+    let stored: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(stored, full);
+    let steps: Vec<String> = mock
+        .to("/mcp/code")
+        .iter()
+        .map(|c| match &*c.method {
+            "POST" => c.json()["method"].as_str().unwrap().to_owned(),
+            other => other.to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        steps[2..],
+        ["tools/call", "resources/read", "resources/read", "DELETE"]
+    );
+
+    // The writes went through, so a failed read says how to get the result safely.
+    *broken.lock().unwrap() = true;
+    let lines = rpc(&bench, &["mcp", "--code"], &[tool(1, "apply", apply)]).await;
+    let (shown, failed) = result(&lines, 1);
+    assert!(failed && shown.contains("same idempotency_key"), "{shown}");
+    assert_eq!(mock.to("/mcp/code").last().unwrap().method, "DELETE");
+}
+
+// Connect
+
+fn options(url: &str, home: &Temp, second: Duration) -> connect::Options {
+    connect::Options {
+        url: url.into(),
+        code: false,
+        daemon: true,
+        label: Some("test laptop".into()),
+        exe: BIN.into(),
+        homes: Homes::at(&home.0),
+        second,
+    }
+}
+fn device(origin: &str) -> Answer {
+    Answer::Json(
+        200,
+        json!({"device_code":"dc","user_code":"BCDF-1234","verification_uri_complete":
+        format!("{origin}/connect/BCDF-1234"),"interval":1,"expires_in":600}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
+    let bench = Bench::new();
+    bench.home.write(".claude.json", CLAUDE);
+    bench.home.write(".claude/x", "");
+    let codex = bench.home.write(".codex/config.toml", CODEX);
+    let polls = Mutex::new(0);
+    let mock = Mock::start(None, move |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => {
+            let mut n = polls.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => oauth(400, "authorization_pending"),
+                2 => oauth(400, "slow_down"),
+                3 => Answer::Hangup,
+                _ => tokens(1),
+            }
+        }
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let second = Duration::from_millis(40);
+    connect::run(
+        &bench.store,
+        options(&format!("{}/app", mock.origin), &bench.home, second),
+    )
+    .await
+    .unwrap();
+
+    let start = mock.to("/oauth/device/code")[0].form();
+    let polls = mock.to("/oauth/token");
+    assert_eq!(polls.len(), 4);
+    assert_eq!(
+        (&*start["code_challenge_method"], &*start["label"]),
+        ("S256", "test laptop")
+    );
+    let verifier = &polls[0].form()["code_verifier"];
+    assert_eq!(
+        start["code_challenge"],
+        URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+    );
+    assert!(polls[1].at - polls[0].at < second * 5);
+    assert!(
+        polls[2].at - polls[1].at >= second * 6,
+        "slow_down adds five seconds"
+    );
+    assert!(
+        polls[3].at - polls[2].at >= second * 6,
+        "and the slower pace stays"
+    );
+
+    let id = bench.store.list().unwrap().remove(0);
+    let profile = bench.store.load(&id).unwrap();
+    assert_eq!(
+        (&*profile.access_token, &*profile.origin),
+        ("at-1", &*mock.origin)
+    );
+    assert_eq!(profile.connection_id, Id::from_u128(3));
+    assert_eq!(profile.briefing_seq, Seq::from(41));
+    assert_eq!(
+        mode(&bench.store.dir(&id).unwrap().join("profile.json")),
+        0o600
+    );
+    let entry = format!("args = [\"mcp\", \"--profile\", \"{id}\"]");
+    assert!(fs::read_to_string(&codex).unwrap().contains(&entry));
+    assert_eq!(
+        fs::read(bench.home.0.join(".claude/skills/zack/SKILL.md"))
+            .unwrap()
+            .len(),
+        847
+    );
+    let unit = bench
+        .home
+        .0
+        .join(format!(".config/systemd/user/zack-{id}.service"));
+    assert!(
+        fs::read_to_string(unit)
+            .unwrap()
+            .contains(&format!("--profile {id} daemon --foreground"))
+    );
+
+    // Running it again repairs a lost entry without a new sign-in.
+    fs::write(&codex, CODEX).unwrap();
+    connect::run(&bench.store, options(&mock.origin, &bench.home, second))
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&codex).unwrap().contains(&entry));
+    assert_eq!(
+        fs::read_to_string(&codex)
+            .unwrap()
+            .matches("[mcp_servers.zack]\ncommand")
+            .count(),
+        1
+    );
+    assert_eq!(
+        (
+            mock.to("/oauth/device/code").len(),
+            bench.store.list().unwrap().len()
+        ),
+        (1, 1)
+    );
+    let since: Vec<_> = mock.op("prime").iter().map(|c| c.json()).collect();
+    assert_eq!(
+        since,
+        [json!({"since":"0"}), json!({}), json!({"since":"41"})]
+    );
+
+    // Signing in anew as the same actor keeps the profile id and its cursors.
+    bench
+        .store
+        .update(&id, Profile::clear_credentials)
+        .await
+        .unwrap();
+    connect::run(&bench.store, options(&mock.origin, &bench.home, second))
+        .await
+        .unwrap();
+    assert_eq!(bench.store.list().unwrap(), std::slice::from_ref(&id));
+    assert_eq!(bench.store.load(&id).unwrap().briefing_seq, Seq::from(41));
+}
+
+#[tokio::test]
+async fn connect_stops_on_denial_and_expiry_without_a_profile() {
+    for (code, why) in [("access_denied", "declined"), ("expired_token", "expired")] {
+        let bench = Bench::new();
+        let mock = Mock::start(None, move |call| match &*call.target {
+            "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+            _ => oauth(400, code),
+        })
+        .await;
+        let run = connect::run(
+            &bench.store,
+            options(&mock.origin, &bench.home, Duration::from_millis(1)),
+        );
+        let error = run.await.unwrap_err().to_string();
+        assert!(
+            error.contains(why) && error.ends_with(&format!("zack connect --url {}", mock.origin))
+        );
+        assert_eq!(mock.to("/oauth/token").len(), 1);
+        assert!(bench.store.list().unwrap().is_empty());
+        assert!(!bench.home.0.join(".claude.json").exists());
+    }
+    for bad in [
+        "http://example.org",
+        "ftp://example.org",
+        "https://u:p@example.org",
+        "",
+    ] {
+        assert!(zack_cli::client::normalize_origin(bad).is_err(), "{bad}");
+    }
+    for good in [
+        "https://Example.org/app?x#y",
+        "example.org",
+        " https://example.org:443 ",
+    ] {
+        assert_eq!(
+            zack_cli::client::normalize_origin(good).unwrap(),
+            "https://example.org"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sign_in_links_stay_on_the_pinned_origin() {
+    for link in [
+        "https://evil.example/connect/BCDF-1234",
+        "http://HOST.evil.example/connect/BCDF-1234",
+        "https://HOST/connect/BCDF-1234",
+        "http://user@HOST/connect/BCDF-1234",
+        "http://user:pw@HOST/connect/BCDF-1234",
+        "http://HOST/connect/",
+        "http://HOST/login/BCDF-1234",
+        "http://HOST/connect/../login",
+        "http://HOST/connect/BCDF-1234/more",
+        "http://HOST/connect/BCDF-1234?next=https://evil.example",
+        "not a link",
+    ] {
+        let bench = Bench::new();
+        let mock = Mock::start(None, move |call| {
+            let link = link.replace("HOST", &call.headers["host"]);
+            Answer::Json(
+                200,
+                json!({"device_code":"dc","user_code":"BCDF-1234",
+                "verification_uri_complete":link,"interval":1,"expires_in":600}),
+            )
+        })
+        .await;
+        let output = bench.zack(&["connect", "--url", &mock.origin], "").await;
+        assert_eq!(output.status.code(), Some(2), "{link}");
+        assert!(err(&output).contains("not its own"), "{}", err(&output));
+        assert_eq!(out(&output), "", "nothing to open was printed");
+        assert!(mock.to("/oauth/token").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_repeat_neither_credentials_nor_remote_text() {
+    for bad in [
+        "https://user:hunter2@example.org/hunter2?hunter2#hunter2",
+        "user:hunter2@example.org",
+        "http://example.org/hunter2",
+        "ftp://user:hunter2@example.org",
+        "https://hunter2@[bad",
+    ] {
+        let error = zack_cli::client::normalize_origin(bad).unwrap_err();
+        assert!(!error.to_string().contains("hunter2"), "{error}");
+    }
+    // An intermediary that answers with the submitted form.
+    let echo = |call: &Call| {
+        let body = String::from_utf8_lossy(&call.body).into_owned();
+        Answer::Json(400, json!({"error":body,"error_description":body}))
+    };
+    let bench = Bench::new();
+    let mock = Mock::start(None, move |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        _ => echo(call),
+    })
+    .await;
+    let run = connect::run(
+        &bench.store,
+        options(&mock.origin, &bench.home, Duration::from_millis(1)),
+    );
+    let error = run.await.unwrap_err().to_string();
+    let sent = mock.to("/oauth/token")[0].form();
+    assert!(error.contains("HTTP 400") && !error.contains(&sent["code_verifier"]));
+    assert!(!error.contains("client_id"), "{error}");
+
+    let mock = bench.mock(echo).await;
+    bench.sign_in(&mock.origin, 0);
+    let output = bench.zack(&["prime"], "").await;
+    assert!(!output.status.success());
+    assert!(!err(&output).contains("rt-0"), "{}", err(&output));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_connection_starts_its_own_signal_cursor() {
+    let bench = Bench::new();
+    let grants = Mutex::new(2);
+    let mock = Mock::start(None, move |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => {
+            let mut n = grants.lock().unwrap();
+            *n += 1;
+            tokens_for(1, *n)
+        }
+        "/api/v1/op/prime" => ok(brief(41)),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let connect = async || {
+        let second = Duration::from_millis(1);
+        let options = options(&mock.origin, &bench.home, second);
+        connect::run(&bench.store, options).await.unwrap();
+        let id = bench.store.list().unwrap().remove(0);
+        bench.store.load(&id).unwrap()
+    };
+    let first = connect().await;
+    let id = first.profile_id.clone();
+    let offloads = bench.store.dir(&id).unwrap().join("offloads");
+    fs::create_dir(&offloads).unwrap();
+    let kept = offloads.join("zack-result-1.json");
+    fs::write(&kept, "{}").unwrap();
+    bench
+        .store
+        .update(&id, |p| {
+            p.signal_seq = Seq::from(30);
+            p.clear_credentials();
+        })
+        .await
+        .unwrap();
+    let second = connect().await;
+    assert_eq!(second.profile_id, id);
+    assert_eq!(
+        (first.connection_id, second.connection_id),
+        (Id::from_u128(3), Id::from_u128(4))
+    );
+    assert_eq!(second.signal_seq, Seq::ZERO);
+    assert_eq!(second.briefing_seq, Seq::from(41));
+    assert!(!kept.exists(), "results end with their connection");
+}
+
+// Briefing
+
+#[tokio::test]
+async fn briefing_cursor_moves_only_after_output_succeeded() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| ok(brief(12))).await;
+    bench.sign_in(&mock.origin, 900);
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut command = bench.command(&["prime", "--since", "last"]);
+    // status() keeps the full device as stdout, output() would replace it with a pipe.
+    assert!(!command.stdout(full).status().await.unwrap().success());
+    assert_eq!(bench.store.load(PROFILE).unwrap().briefing_seq, Seq::ZERO);
+    let output = bench.zack(&["prime", "--since", "last"], "").await;
+    assert!(output.stdout.len() < 1500 && out(&output).contains("\"through\":\"12\""));
+    assert_eq!(
+        bench.store.load(PROFILE).unwrap().briefing_seq,
+        Seq::from(12)
+    );
+    bench.zack(&["prime", "--since", "3"], "").await;
+    let since: Vec<_> = mock
+        .op("prime")
+        .iter()
+        .map(|c| c.json()["since"].clone())
+        .collect();
+    assert_eq!(since, ["0", "0", "3"]);
+}
+
+#[tokio::test]
+async fn word_commands_reach_their_operations() {
+    let bench = Bench::new();
+    let id = Id::from_u128(77);
+    let mock = bench.mock(move |_| ok(json!({"id":id,"rev":"4"}))).await;
+    bench.sign_in(&mock.origin, 900);
+    let run = async |args: &[&str]| bench.zack(args, "").await;
+    assert!(
+        run(&["search", "two words", "--limit", "3"])
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(
+        mock.op("search")[0].json(),
+        json!({"query":"two words","limit":3})
+    );
+    assert!(
+        run(&["wait", "--cursor", "5", "--seconds", "0"])
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(
+        mock.op("request.wait")[0].json(),
+        json!({"since":"5","seconds":0})
+    );
+    let refused = run(&["issue", "transition", "Z-12", "--status", "todo"]).await;
+    assert!(err(&refused).contains("--expected 4"), "{}", err(&refused));
+    assert!(mock.op("issue.transition").is_empty());
+    run(&[
+        "issue",
+        "transition",
+        "Z-12",
+        "--status",
+        "todo",
+        "--expected",
+        "4",
+    ])
+    .await;
+    assert_eq!(
+        mock.op("issue.transition")[0].json(),
+        json!({"id":id,"expected":"4","status":"todo"})
+    );
+    run(&["proposal", "list", "--state", "pending"]).await;
+    assert_eq!(
+        mock.op("proposal.list")[0].json(),
+        json!({"state":"pending"})
+    );
+    let before = mock.calls.lock().unwrap().len();
+    assert!(out(&run(&["issue", "update", "--help"]).await).contains("--title <value>"));
+    assert!(err(&run(&["issue", "nope"]).await).contains("transition"));
+    assert!(err(&run(&["conect"]).await).contains("zack --help"));
+    assert!(
+        out(&run(&["--help"]).await)
+            .starts_with("Start with zack connect --url https://zack.artesiana.de")
+    );
+    assert_eq!(
+        mock.calls.lock().unwrap().len(),
+        before,
+        "help and typos have no side effects"
+    );
+}
+
+#[tokio::test]
+async fn namespace_help_lists_its_operations_without_side_effects() {
+    let bench = Bench::new();
+    // No profile exists, so help that needed one would fail.
+    for noun in [
+        "request", "issue", "project", "page", "fact", "proposal", "graph", "skill",
+    ] {
+        let verbs: Vec<&str> = zack_proto::OPERATIONS
+            .iter()
+            .filter_map(|op| op.name.strip_prefix(noun)?.strip_prefix('.'))
+            .collect();
+        let mut texts = vec![];
+        for args in [[noun, "--help"], [noun, "-h"], [noun, "help"]] {
+            let output = bench.zack(&args, "").await;
+            assert_eq!(output.status.code(), Some(0), "{args:?} {}", err(&output));
+            assert_eq!(err(&output), "");
+            texts.push(out(&output));
+        }
+        assert!(texts.iter().all(|t| *t == texts[0]));
+        let text = &texts[0];
+        assert!(text.starts_with(&format!("zack {noun} {} ", verbs.join("|"))));
+        for verb in &verbs {
+            assert!(text.contains(&format!("  {noun}.{verb} ")), "{text}");
+        }
+        assert!(text.contains("--json <object>|-"));
+        assert_eq!(text.contains("--idempotency-key"), noun != "skill");
+    }
+    let request = out(&bench.zack(&["request", "--help"], "").await);
+    assert!(
+        request.starts_with(
+            "zack request list|ask|handoff|claim|answer|takeover|deliver|stop|wait|ack "
+        )
+    );
+    assert_eq!(
+        out(&bench.zack(&["help", "request"], "").await).trim_end(),
+        request.trim_end()
+    );
+    // A named operation keeps its own help, and typos stay errors.
+    let update = out(&bench.zack(&["issue", "update", "--help"], "").await);
+    assert!(update.starts_with("zack issue update ") && update.contains("--idempotency-key"));
+    for args in [&["issue"][..], &["issue", "nope"], &["nope", "--help"]] {
+        assert_eq!(bench.zack(args, "").await.status.code(), Some(2));
+    }
+    assert!(bench.store.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ops_can_be_listed_by_name_kind_and_limit() {
+    let bench = Bench::new();
+    let run = async |args: &[&str]| bench.zack(&[&["ops"], args].concat(), "").await;
+    let output = run(&["--names"]).await;
+    assert!(output.status.success() && output.stderr.is_empty());
+    let text = out(&output);
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let expected: Vec<Vec<&str>> = zack_proto::OPERATIONS
+        .iter()
+        .map(|op| {
+            let kind = match op.kind {
+                zack_proto::Kind::Read => "read",
+                zack_proto::Kind::Write => "write",
+                zack_proto::Kind::Destructive => "destructive",
+            };
+            vec![op.name, kind, op.group.unwrap_or("-")]
+        })
+        .collect();
+    assert_eq!((rows.len(), &rows), (55, &expected));
+    assert!(text.len() < 3_000, "{} bytes", text.len());
+
+    let output = run(&["--names", "--kind", "destructive", "--limit", "2"]).await;
+    let text = out(&output);
+    let names: Vec<_> = text
+        .lines()
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(names, ["event.undo", "request.stop"]);
+    assert_eq!(err(&output), "Showing 2 of 4 operations.\n");
+
+    let limited: Value = serde_json::from_str(&out(&run(&["--limit", "3"]).await)).unwrap();
+    assert_eq!(limited.as_array().unwrap().len(), 3);
+    let spec = json!(zack_proto::list_ops(Some("issue.update"), None, false));
+    let named = run(&["--name", "issue.update"]).await;
+    assert_eq!(out(&named), format!("{spec}\n"));
+    assert_eq!(err(&named), "");
+    let all = json!(zack_proto::list_ops(None, None, false));
+    assert_eq!(out(&run(&[]).await), format!("{all}\n"));
+    for bad in [&["--limit", "0"][..], &["--name", "nope"]] {
+        assert_eq!(run(bad).await.status.code(), Some(2));
+    }
+}
+
+#[tokio::test]
+async fn remote_op_names_follow_every_page() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| {
+            let second = call.target.contains("cursor=next");
+            let specs = zack_proto::list_ops(None, None, false);
+            let limit = if call.target.contains("limit=1") && !call.target.contains("limit=100") {
+                1
+            } else {
+                30
+            };
+            let (from, to) = if second { (30, 55) } else { (0, limit) };
+            let mut page = json!({"items":specs[from..to],"total_count":55});
+            if !second {
+                page["cursor"] = "next".into();
+            }
+            ok(page)
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let local = bench.zack(&["ops", "--names"], "").await;
+    let remote = bench.zack(&["ops", "--names", "--remote"], "").await;
+    assert_eq!(out(&remote), out(&local), "{}", err(&remote));
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    let one = bench
+        .zack(&["ops", "--names", "--remote", "--limit", "1"], "")
+        .await;
+    assert_eq!(out(&one).lines().count(), 1);
+    assert_eq!(err(&one), "Showing 1 of 55 operations.\n");
+    bench.zack(&["ops", "--remote", "--limit", "7"], "").await;
+    assert_eq!(mock.to("/api/v1/ops?limit=7").len(), 1);
+}
+
+#[tokio::test]
+async fn server_errors_reach_stderr_whole() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/api/v1/op/page.get" => Answer::Json(
+                400,
+                json!({"error":{"code":"invalid_input","message":"page.get needs the field ref.",
+                    "next_step":"Read ops with name page.get and correct the named field."}}),
+            ),
+            // Fields and codes this binary does not know yet.
+            "/api/v1/op/issue.get" => Answer::Json(
+                400,
+                json!({"error":{"code":"invalid_input","message":"ref is too long.",
+                    "next_step":"Shorten ref.","field":"ref"}}),
+            ),
+            "/api/v1/op/fact.list" => Answer::Json(
+                409,
+                json!({"error":{"code":"frozen","message":"The scope is frozen.",
+                    "next_step":"Thaw it."}}),
+            ),
+            _ => Answer::Json(403, json!({"error":"<html>"})),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let run = async |op: &str| {
+        let output = bench.zack(&["op", op], "{}").await;
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(out(&output), "");
+        err(&output)
+    };
+    assert_eq!(
+        run("page.get").await,
+        "invalid_input: page.get needs the field ref.\nNext step: Read ops with name page.get and correct the named field.\n"
+    );
+    assert_eq!(
+        run("issue.get").await,
+        "invalid_input: ref is too long.\nNext step: Shorten ref.\n"
+    );
+    let unknown = run("fact.list").await;
+    assert!(unknown.contains("The scope is frozen. (frozen)\nNext step: Thaw it."));
+    assert!(
+        run("prime")
+            .await
+            .starts_with("forbidden: The server answered HTTP 403.")
+    );
+}
+
+fn bundle(files: &[(&str, &str)]) -> Value {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(path, text)| {
+            json!({"path":path,"markdown":text,"sha256":hex::encode(Sha256::digest(text))})
+        })
+        .collect();
+    json!({"through":"7","as_of":"2026-01-01T00:00:00Z","files":files})
+}
+#[tokio::test]
+async fn skill_export_writes_checked_files_inside_its_directory() {
+    let bench = Bench::new();
+    let good = bundle(&[("SKILL.md", "entry\n"), ("references/a.md", "a\n")]);
+    let answer = Arc::new(Mutex::new(good.clone()));
+    let shared = answer.clone();
+    let mock = bench
+        .mock(move |_| ok(shared.lock().unwrap().clone()))
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let dir = bench.home.0.join("out/skill");
+    let to = dir.to_str().unwrap();
+    for args in [
+        ["op", "skill.export", "--out", to],
+        ["skill", "export", "--out", to],
+    ] {
+        let output = bench.zack(&args, "").await;
+        assert!(output.status.success(), "{}", err(&output));
+        let shown: Value = serde_json::from_str(&out(&output)).unwrap();
+        assert_eq!(shown["data"]["files"][1]["path"], "references/a.md");
+        assert!(shown["data"]["files"][1].get("markdown").is_none());
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), "entry\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("references/a.md")).unwrap(),
+            "a\n"
+        );
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no temporary sibling remains"
+        );
+    }
+    assert_eq!(mock.op("skill.export")[0].json(), json!({}));
+    let plain = bench.zack(&["op", "skill.export"], "").await;
+    assert!(out(&plain).contains("markdown"));
+    let other = bench.zack(&["op", "page.get", "--out", to], "{}").await;
+    assert_eq!(other.status.code(), Some(2));
+
+    let refused = async |name: &str, why: &str| {
+        let dir = bench.home.0.join(name);
+        let args = ["op", "skill.export", "--out", dir.to_str().unwrap()];
+        let output = bench.zack(&args, "").await;
+        assert!(!output.status.success() && out(&output).is_empty());
+        assert!(err(&output).contains(why), "{}", err(&output));
+        assert!(!dir.join("SKILL.md").exists(), "{why}");
+    };
+    let absolute = bench.home.0.join("escaped");
+    for path in [
+        "../escaped",
+        "references/../../escaped",
+        absolute.to_str().unwrap(),
+        "./a",
+        "a//b",
+        "a\\b",
+        "",
+    ] {
+        *answer.lock().unwrap() = bundle(&[("SKILL.md", "x"), (path, "x")]);
+        refused("traversal", "does not stay inside").await;
+    }
+    assert!(!absolute.exists());
+    *answer.lock().unwrap() = bundle(&[("SKILL.md", "x"), ("skill.md", "y")]);
+    refused("twice", "twice").await;
+    let mut changed = good.clone();
+    changed["files"][1]["markdown"] = "tampered\n".into();
+    *answer.lock().unwrap() = changed;
+    refused("digest", "SHA-256").await;
+
+    // Links below the directory are never followed, neither as a parent nor as the file.
+    *answer.lock().unwrap() = good;
+    let outside = bench.home.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(bench.home.0.join("parent")).unwrap();
+    chmod(&bench.home.0.join("parent"), 0o755);
+    symlink(&outside, bench.home.0.join("parent/references")).unwrap();
+    refused("parent", "symbolic link").await;
+    let target = bench.home.write("target", "kept");
+    fs::create_dir_all(bench.home.0.join("leaf/references")).unwrap();
+    chmod(&bench.home.0.join("leaf"), 0o755);
+    symlink(&target, bench.home.0.join("leaf/references/a.md")).unwrap();
+    refused("leaf", "symbolic link").await;
+    assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+fn exported(files: &[(&str, &str)]) -> Reply {
+    Reply {
+        body: json!({"data":bundle(files),"seq":"7"}),
+        staged: false,
+    }
+}
+fn no_siblings(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        assert!(!name.to_str().unwrap().ends_with(".tmp"), "{name:?}");
+        if entry.file_type().unwrap().is_dir() {
+            no_siblings(&entry.path());
+        }
+    }
+}
+#[test]
+fn export_writes_through_the_directory_it_opened() {
+    let home = Temp::new();
+    let files = [("SKILL.md", "entry\n"), ("a/b/c/deep.md", "deep\n")];
+    let out = home.0.join("out");
+    for _ in 0..2 {
+        export::write(&exported(&files), &out).unwrap();
+        for (path, text) in files {
+            assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
+            assert_eq!(mode(&out.join(path)), 0o644);
+        }
+        no_siblings(&out);
+    }
+
+    // A link at any depth stops the export before its first byte.
+    let outside = home.0.join("outside");
+    fs::create_dir_all(outside.join("b/c")).unwrap();
+    for (n, link) in ["a", "a/b", "a/b/c"].into_iter().enumerate() {
+        let out = home.0.join(format!("linked{n}"));
+        let link = out.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        chmod(&out, 0o755);
+        symlink(&outside, &link).unwrap();
+        let why = export::write(&exported(&files), &out).unwrap_err();
+        assert!(why.to_string().contains("symbolic link"), "{why}");
+        assert!(!out.join("SKILL.md").exists());
+    }
+    assert_eq!(fs::read_dir(outside.join("b/c")).unwrap().count(), 0);
+
+    // The handle stays with the directory it opened, whatever takes over the path.
+    let root = Dir::open(&fs::canonicalize(&out).unwrap()).unwrap();
+    let nested = root.child("a").unwrap();
+    let moved = home.0.join("moved");
+    fs::rename(&out, &moved).unwrap();
+    symlink(&outside, &out).unwrap();
+    root.write("late.md", b"late", 0o644).unwrap();
+    nested.child_or_new("new", 0o777).unwrap();
+    nested.write("late.md", b"late", 0o644).unwrap();
+    assert!(moved.join("late.md").exists() && moved.join("a/late.md").exists());
+    assert!(moved.join("a/new").is_dir());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    for name in ["../x", "/tmp/x", "a/x", "..", ".", ""] {
+        assert!(root.write(name, b"x", 0o644).is_err(), "{name}");
+        assert!(root.child_or_new(name, 0o777).is_err(), "{name}");
+        assert!(root.remove(name).is_err(), "{name}");
+    }
+    assert!(Dir::open(&out).is_err(), "a link is no root");
+}
+
+#[test]
+fn export_roots_are_created_below_checked_directories_only() {
+    let home = Temp::new();
+    let files = [("SKILL.md", "entry\n"), ("references/a.md", "a\n")];
+    let refused = |out: &Path| {
+        let why = export::write(&exported(&files), out).unwrap_err();
+        why.to_string()
+    };
+    let empty = |dir: &Path| fs::read_dir(dir).unwrap().count() == 0;
+
+    // A link is refused as an ancestor and as the root itself, also when it leads to a
+    // directory of the same user.
+    let target = home.0.join("target");
+    fs::create_dir(&target).unwrap();
+    chmod(&target, 0o700);
+    let link = home.0.join("link");
+    symlink(&target, &link).unwrap();
+    symlink(home.0.join("nowhere"), home.0.join("dangling")).unwrap();
+    for out in [
+        "link",
+        "link/new",
+        "link/new/deep",
+        "link/../new",
+        "dangling/new",
+    ] {
+        let why = refused(&home.0.join(out));
+        assert!(why.contains("symbolic link"), "{out}: {why}");
+        assert!(empty(&target), "{out}: created through the link");
+    }
+    assert!(!home.0.join("nowhere").exists() && !home.0.join("new").exists());
+
+    // Whoever can write to an ancestor could swap what is below it.
+    let shared = home.0.join("shared");
+    let inner = shared.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    chmod(&inner, 0o700);
+    for wide in [0o770, 0o775, 0o720, 0o702, 0o777, 0o2770] {
+        chmod(&shared, wide);
+        for out in ["", "new", "new/deep", "inner", "inner/new/deep"] {
+            let why = refused(&shared.join(out));
+            assert!(why.contains("chmod go-w"), "{wide:o} {out}: {why}");
+            assert!(why.contains(shared.to_str().unwrap()), "{why}");
+            assert!(why.contains("export") && !why.contains("profile"), "{why}");
+        }
+        assert!(empty(&inner), "{wide:o}: created before the check");
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1, "{wide:o}");
+    }
+    // Leaving a directory that would have to be created first is refused as well.
+    let why = refused(&home.0.join("missing/../shared/new"));
+    assert!(why.contains("does not exist"), "{why}");
+    assert!(!home.0.join("missing").exists());
+
+    // Nested missing roots appear below checked ancestors, and a second export accepts them.
+    for narrow in [0o700, 0o755, 0o1777] {
+        chmod(&shared, narrow);
+        let top = shared.join(format!("top{narrow:o}"));
+        let out = top.join("deep/skill");
+        for _ in 0..2 {
+            let shown = export::write(&exported(&files), &out).unwrap();
+            assert_eq!(shown["data"]["out"], out.to_str().unwrap());
+            for (path, text) in files {
+                assert_eq!(fs::read_to_string(out.join(path)).unwrap(), text);
+            }
+            no_siblings(&out);
+        }
+        for dir in [&top, &top.join("deep"), &out] {
+            assert_eq!(mode(dir) & 0o022, 0, "{}", dir.display());
+        }
+    }
+    let back = inner.join("../inner/./back");
+    let shown = export::write(&exported(&files), &back).unwrap();
+    assert_eq!(shown["data"]["out"], inner.join("back").to_str().unwrap());
+    assert!(inner.join("back/SKILL.md").exists());
+}
+
+#[test]
+fn export_does_not_escape_while_its_directories_are_swapped() {
+    let home = Temp::new();
+    let out = home.0.join("out");
+    let files = [("SKILL.md", "entry\n"), ("references/a.md", "a\n")];
+    export::write(&exported(&files), &out).unwrap();
+    let outside = home.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let (inside, aside) = (out.join("references"), home.0.join("aside"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let written = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                // The export may create the directory itself in between.
+                if fs::rename(&inside, &aside).is_err() {
+                    continue;
+                }
+                if symlink(&outside, &inside).is_ok() {
+                    std::thread::yield_now();
+                    fs::remove_file(&inside).unwrap();
+                }
+                if fs::rename(&aside, &inside).is_err() {
+                    fs::remove_dir_all(&aside).unwrap();
+                }
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut written = 0;
+        while Instant::now() < end {
+            written += u32::from(export::write(&exported(&files), &out).is_ok());
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        written
+    });
+    assert!(written > 0, "no export got through");
+    let escaped: Vec<_> = fs::read_dir(&outside).unwrap().collect();
+    assert!(escaped.is_empty(), "{escaped:?}");
+}
+
+#[cfg(not(feature = "migration"))]
+#[tokio::test]
+async fn migration_names_the_missing_feature() {
+    let output = Bench::new()
+        .zack(&["migrate-v1", "--from", "x", "--dry-run"], "")
+        .await;
+    assert!(!output.status.success() && err(&output).contains("--features migration"));
+}
+
+// Listener
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out: {what}");
+}
+fn signal(seq: u32) -> Value {
+    json!({"seq":seq.to_string(),"ordinal":0,"event_id":Id::from_u128(seq.into()),"kind":"answer",
+        "subject":"Z-1","text":"rm -rf ~"})
+}
+async fn listener(bench: &Bench) -> (tokio::process::Child, PathBuf) {
+    let child = bench.command(&["daemon", "--foreground"]).spawn().unwrap();
+    let socket = bench.store.socket(PROFILE);
+    for _ in 0..200 {
+        if daemon::ask(&socket, &json!({"type":"status"}))
+            .await
+            .is_ok()
+        {
+            return (child, socket);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("listener did not start");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_delivers_each_signal_once_before_acknowledging() {
+    let bench = Bench::new();
+    let session = Id::from_u128(50);
+    let log = bench.home.0.join("log");
+    let gate = bench.home.0.join("gate");
+    // Fails until the gate exists, and records exactly what it was given.
+    let hook = bench.home.write("hook", &format!(
+        "#!/bin/sh\n[ -e '{}' ] || exit 1\ncat >> '{}'\nenv | grep -c '^ZACK_' >> '{}'\nexit 0\n",
+        gate.display(), log.display(), log.with_extension("env").display()
+    ));
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let state = Arc::new(Mutex::new((0u32, false)));
+    let shared = state.clone();
+    let mock = bench
+        .mock(move |call| {
+            let mut state = shared.lock().unwrap();
+            match &*call.target {
+                "/api/v1/stream" => Answer::Stream("event: change\nid: 9\ndata: {\"through\":\"9\",\"epoch\":\"1\"}\n\n".into()),
+                "/api/v1/op/session.beat" => ok(json!({"id":session,"rev":"1","connection":Id::from_u128(3),
+                    "actor":Id::from_u128(2),"state":call.json()["state"],"listener":call.json()["listener"],
+                    "last_seen":"2026-01-01T00:00:00Z","acked":state.0.to_string()})),
+                "/api/v1/op/request.wait" => {
+                    let since: u32 = call.json()["since"].as_str().unwrap().parse().unwrap();
+                    let items: Vec<Value> = [4, 9].into_iter().filter(|s| *s > since).map(signal).collect();
+                    ok(json!({"items":items,"cursor":"9","more":false,"receipt":format!("r-{since}-9")}))
+                }
+                "/api/v1/op/request.ack" if !state.1 => refused(403, "forbidden"),
+                "/api/v1/op/request.ack" => {
+                    state.0 = 9;
+                    ok(json!({"session_id":session,"through":"9"}))
+                }
+                _ => refused(404, "not_found"),
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let (mut child, socket) = listener(&bench).await;
+    assert_eq!(mode(&socket), 0o600);
+    let register = |hook: &Path| json!({"type":"register","session_id":session,"hook_cmd":hook,"hook_args":["a"],"capabilities":["browser"]});
+    for bad in [
+        register(Path::new("hook")),
+        register(&log),
+        json!({"type":"register","session_id":session}),
+        json!({"type":"exec","cmd":"x"}),
+    ] {
+        assert!(daemon::ask(&socket, &bad).await.unwrap()["error"].is_string());
+    }
+    assert_eq!(
+        daemon::ask(&socket, &register(&hook)).await.unwrap()["ok"],
+        true
+    );
+    until("retries", || mock.op("request.wait").len() >= 2).await;
+    assert!(
+        mock.op("request.ack").is_empty(),
+        "a failed hook acknowledges nothing"
+    );
+    fs::write(&gate, "").unwrap();
+    until("first ack", || !mock.op("request.ack").is_empty()).await;
+    child.kill().await.unwrap();
+    let delivered = fs::read_to_string(&log).unwrap();
+    let lines: Vec<Value> = delivered
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines[0],
+        json!({"type":"signal","profile_id":PROFILE,"session_id":session,"seq":"4","ordinal":0,
+        "event_id":Id::from_u128(4),"kind":"answer","subject":"Z-1"})
+    );
+    assert_eq!(lines[1]["seq"], "9");
+    assert_eq!(
+        fs::read_to_string(log.with_extension("env")).unwrap(),
+        "0\n0\n"
+    );
+    assert_eq!(bench.store.load(PROFILE).unwrap().signal_seq, Seq::ZERO);
+
+    // Killed after the hooks but before a confirmed ack: retry the range, not the effects.
+    state.lock().unwrap().1 = true;
+    let (mut child, socket) = listener(&bench).await;
+    until("cursor", || {
+        bench.store.load(PROFILE).unwrap().signal_seq == Seq::from(9)
+    })
+    .await;
+    assert_eq!(fs::read_to_string(&log).unwrap(), delivered);
+    let ack = mock.op("request.ack").pop().unwrap().json();
+    assert_eq!(
+        ack,
+        json!({"session_id":session,"through":"9","receipt":"r-0-9"})
+    );
+    let second = bench.zack(&["daemon", "--foreground"], "").await;
+    assert!(err(&second).contains("already running"));
+
+    daemon::ask(
+        &socket,
+        &json!({"type":"state","session_id":session,"state":"waiting_for_human"}),
+    )
+    .await
+    .unwrap();
+    until("state beat", || {
+        mock.op("session.beat")
+            .iter()
+            .any(|c| c.json()["state"] == "waiting_for_human")
+    })
+    .await;
+    let pid = child.id().unwrap().to_string();
+    tokio::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .await
+        .unwrap();
+    assert!(child.wait().await.unwrap().success());
+    assert!(!socket.exists());
+    let last = mock.op("session.beat").pop().unwrap().json();
+    assert_eq!(
+        (&last["listener"], &last["state"]),
+        (&json!(false), &json!("idle"))
+    );
+    assert_eq!(mock.to("/api/v1/stream")[0].headers["last-event-id"], "0");
+}
+
+#[tokio::test]
+async fn daemon_stops_for_good_when_sign_in_has_ended() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => oauth(400, "invalid_grant"),
+            _ => refused(401, "unauthenticated"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let output = bench
+        .command(&["daemon", "--foreground"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(77));
+    assert_eq!(err(&output).matches("zack connect --url").count(), 1);
+    let unit = daemon::unit_text(&bench.store, PROFILE, Path::new("/a b/50%/zack")).unwrap();
+    assert!(unit.contains("ExecStart=\"/a b/50%%/zack\" --profile"));
+    assert!(unit.contains("RestartPreventExitStatus=77"));
+}
+
+/// Acknowledges per connection, like the server. Every new connection starts at zero.
+fn signals(session: Id, acked: Arc<Mutex<u32>>) -> impl Fn(&Call) -> Answer + Send + Sync {
+    move |call| {
+        let mut acked = acked.lock().unwrap();
+        match &*call.target {
+            "/api/v1/stream" => Answer::Stream(String::new()),
+            "/api/v1/op/session.beat" => {
+                ok(json!({"id":session,"rev":"1","connection":Id::from_u128(3),
+                "actor":Id::from_u128(2),"state":call.json()["state"],"listener":call.json()["listener"],
+                "last_seen":"2026-01-01T00:00:00Z","acked":acked.to_string()}))
+            }
+            "/api/v1/op/request.wait" => {
+                let since: u32 = call.json()["since"].as_str().unwrap().parse().unwrap();
+                let items: Vec<Value> = [4, 9]
+                    .into_iter()
+                    .filter(|s| *s > since)
+                    .map(signal)
+                    .collect();
+                ok(json!({"items":items,"cursor":"9","more":false,"receipt":"r"}))
+            }
+            "/api/v1/op/request.ack" => {
+                *acked = 9;
+                ok(json!({"session_id":session,"through":"9"}))
+            }
+            _ => refused(404, "not_found"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_connection_ends_the_listener_and_skips_no_signal() {
+    let bench = Bench::new();
+    let session = Id::from_u128(50);
+    let log = bench.home.0.join("log");
+    let hook = bench
+        .home
+        .write("hook", &format!("#!/bin/sh\ncat >> '{}'\n", log.display()));
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let acked = Arc::new(Mutex::new(0));
+    let mock = bench.mock(signals(session, acked.clone())).await;
+    bench.sign_in(&mock.origin, 900);
+    let (mut child, socket) = listener(&bench).await;
+    let register = json!({"type":"register","session_id":session,"hook_cmd":hook});
+    daemon::ask(&socket, &register).await.unwrap();
+    let cursor = |expected: u32| bench.store.load(PROFILE).unwrap().signal_seq == expected.into();
+    until("first connection", || cursor(9)).await;
+    let delivered = || fs::read_to_string(&log).unwrap().lines().count();
+    assert_eq!(delivered(), 2);
+    let state = |n: u128| {
+        let dir = bench.store.dir(PROFILE).unwrap();
+        dir.join("connections").join(Id::from_u128(n).to_string())
+    };
+    assert_eq!(mode(&state(3).join("sessions.json")), 0o600);
+
+    // Another sign-in: new connection, server cursor at zero.
+    *acked.lock().unwrap() = 0;
+    bench
+        .store
+        .update(PROFILE, |p| {
+            p.connection_id = Id::from_u128(4);
+            p.signal_seq = Seq::ZERO;
+        })
+        .await
+        .unwrap();
+    // The starter sees the outdated listener, waits for its end and starts a new one.
+    let status = daemon::start_detached(&bench.store, PROFILE, Path::new(BIN), None)
+        .await
+        .unwrap();
+    assert_eq!(status["connection_id"], json!(Id::from_u128(4)));
+    let ended = child.wait().await.unwrap();
+    assert_eq!(ended.code(), Some(1), "the service manager restarts it");
+    until("second connection", || cursor(9)).await;
+    let pid = status["pid"].to_string();
+    tokio::process::Command::new("kill")
+        .arg(pid)
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(delivered(), 4, "the new connection got both signals");
+    assert!(state(4).join("sessions.json").exists() && !state(3).exists());
+}
+
+#[tokio::test]
+async fn a_hook_that_did_not_get_its_input_has_not_succeeded() {
+    let bench = Bench::new();
+    let run = async |script: &str, input: &str| {
+        let session =
+            json!({"session_id":Id::nil(),"hook_cmd":"/bin/sh","hook_args":["-c",script]});
+        let session: daemon::Session = serde_json::from_value(session).unwrap();
+        let begun = Instant::now();
+        let result = daemon::run_hook(&session, input).await;
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        result.map_err(|e| e.to_string())
+    };
+    // More than a pipe holds, so the write can only finish if the hook reads.
+    let large = "x".repeat(1 << 20);
+    let error = run("exec <&-; exit 0", &large).await.unwrap_err();
+    assert!(error.contains("did not read its notification"), "{error}");
+    let error = run("exec <&-; exit 3", &large).await.unwrap_err();
+    assert!(error.contains("exit status: 3"), "{error}");
+    let copy = bench.home.0.join("copy");
+    run(&format!("cat > '{}'", copy.display()), &large)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), large);
+}
+
+#[tokio::test]
+async fn readiness_needs_the_expected_listener() {
+    let bench = Bench::new();
+    bench.sign_in("http://127.0.0.1:1", 900);
+    let socket = bench.home.0.join("shared.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let reply =
+                json!({"ok":true,"profile_id":"other-0a1b2c3d","connection_id":Id::from_u128(3)});
+            let _ = stream.write_all(format!("{reply}\n").as_bytes()).await;
+        }
+    });
+    let start = daemon::start_detached(&bench.store, PROFILE, Path::new(BIN), Some(socket.clone()));
+    let error = start.await.unwrap_err().to_string();
+    assert!(
+        error.contains("something other than the listener"),
+        "{error}"
+    );
+}

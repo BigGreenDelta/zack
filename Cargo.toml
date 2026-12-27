@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/zack-proto", "crates/zack-memory", "crates/zack-vault",
+  "crates/zack-core", "crates/zack-server", "crates/zack-cli", "crates/zack-app"
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+zack-proto = { path = "crates/zack-proto" }
+zack-core = { path = "crates/zack-core" }
+zack-memory = { path = "crates/zack-memory" }
+zack-vault = { path = "crates/zack-vault" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1", features = ["chrono04", "uuid1"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "tls-rustls-ring"] }
+axum = { version = "0.8", features = ["ws"] }
+tower = { version = "0.5", features = ["util"] }
+ring = "0.17"
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+zeroize = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rand = "0.8"
+hex = "0.4"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
