@@ -51,12 +51,14 @@ import { Route as SetupPageRouteImport } from './routes/setup/$page'
 import { Route as SkillsSplatRouteImport } from './routes/skills.$'
 import { Route as DotwellKnownOauthAuthorizationServerSplatRouteImport } from './routes/[.]well-known.oauth-authorization-server.$'
 import { Route as DotwellKnownOauthProtectedResourceSplatRouteImport } from './routes/[.]well-known.oauth-protected-resource.$'
+import { Route as AppAlleRefRouteImport } from './routes/_app/alle_.$ref'
 import { Route as AppIdeenIndexRouteImport } from './routes/_app/ideen.index'
 import { Route as AppIdeenRefRouteImport } from './routes/_app/ideen.$ref'
 import { Route as AppMeetingsIndexRouteImport } from './routes/_app/meetings.index'
 import { Route as AppMeetingsIdRouteImport } from './routes/_app/meetings.$id'
 import { Route as AppProjekteIndexRouteImport } from './routes/_app/projekte.index'
 import { Route as AppProjekteSlugRouteImport } from './routes/_app/projekte.$slug'
+import { Route as AppTRefRouteImport } from './routes/_app/t.$ref'
 import { Route as AppWikiIndexRouteImport } from './routes/_app/wiki.index'
 import { Route as AppWikiSlugRouteImport } from './routes/_app/wiki.$slug'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -295,6 +297,11 @@ const DotwellKnownOauthProtectedResourceSplatRoute =
     path: '/$',
     getParentRoute: () => DotwellKnownOauthProtectedResourceRoute,
   } as any)
+const AppAlleRefRoute = AppAlleRefRouteImport.update({
+  id: '/alle_/$ref',
+  path: '/alle/$ref',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppIdeenIndexRoute = AppIdeenIndexRouteImport.update({
   id: '/ideen/',
   path: '/ideen/',
@@ -323,6 +330,11 @@ const AppProjekteIndexRoute = AppProjekteIndexRouteImport.update({
 const AppProjekteSlugRoute = AppProjekteSlugRouteImport.update({
   id: '/projekte/$slug',
   path: '/projekte/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTRefRoute = AppTRefRouteImport.update({
+  id: '/t/$ref',
+  path: '/t/$ref',
   getParentRoute: () => AppRoute,
 } as any)
 const AppWikiIndexRoute = AppWikiIndexRouteImport.update({
@@ -489,9 +501,11 @@ export interface FileRoutesByFullPath {
   '/skills/$': typeof SkillsSplatRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/alle/$ref': typeof AppAlleRefRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
+  '/t/$ref': typeof AppTRefRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
@@ -562,9 +576,11 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/alle/$ref': typeof AppAlleRefRoute
   '/ideen/$ref': typeof AppIdeenRefRoute
   '/meetings/$id': typeof AppMeetingsIdRoute
   '/projekte/$slug': typeof AppProjekteSlugRoute
+  '/t/$ref': typeof AppTRefRoute
   '/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
@@ -637,9 +653,11 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/.well-known/oauth-authorization-server/$': typeof DotwellKnownOauthAuthorizationServerSplatRoute
   '/.well-known/oauth-protected-resource/$': typeof DotwellKnownOauthProtectedResourceSplatRoute
+  '/_app/alle_/$ref': typeof AppAlleRefRoute
   '/_app/ideen/$ref': typeof AppIdeenRefRoute
   '/_app/meetings/$id': typeof AppMeetingsIdRoute
   '/_app/projekte/$slug': typeof AppProjekteSlugRoute
+  '/_app/t/$ref': typeof AppTRefRoute
   '/_app/wiki/$slug': typeof AppWikiSlugRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/slack/commands': typeof ApiSlackCommandsRoute
@@ -712,9 +730,11 @@ export interface FileRouteTypes {
     | '/skills/$'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
+    | '/alle/$ref'
     | '/ideen/$ref'
     | '/meetings/$id'
     | '/projekte/$slug'
+    | '/t/$ref'
     | '/wiki/$slug'
     | '/api/auth/$'
     | '/api/slack/commands'
@@ -785,9 +805,11 @@ export interface FileRouteTypes {
     | '/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
+    | '/alle/$ref'
     | '/ideen/$ref'
     | '/meetings/$id'
     | '/projekte/$slug'
+    | '/t/$ref'
     | '/wiki/$slug'
     | '/api/auth/$'
     | '/api/slack/commands'
@@ -859,9 +881,11 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/.well-known/oauth-authorization-server/$'
     | '/.well-known/oauth-protected-resource/$'
+    | '/_app/alle_/$ref'
     | '/_app/ideen/$ref'
     | '/_app/meetings/$id'
     | '/_app/projekte/$slug'
+    | '/_app/t/$ref'
     | '/_app/wiki/$slug'
     | '/api/auth/$'
     | '/api/slack/commands'
@@ -1234,6 +1258,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceSplatRouteImport
       parentRoute: typeof DotwellKnownOauthProtectedResourceRoute
     }
+    '/_app/alle_/$ref': {
+      id: '/_app/alle_/$ref'
+      path: '/alle/$ref'
+      fullPath: '/alle/$ref'
+      preLoaderRoute: typeof AppAlleRefRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/ideen/': {
       id: '/_app/ideen/'
       path: '/ideen'
@@ -1274,6 +1305,13 @@ declare module '@tanstack/react-router' {
       path: '/projekte/$slug'
       fullPath: '/projekte/$slug'
       preLoaderRoute: typeof AppProjekteSlugRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/t/$ref': {
+      id: '/_app/t/$ref'
+      path: '/t/$ref'
+      fullPath: '/t/$ref'
+      preLoaderRoute: typeof AppTRefRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/wiki/': {
@@ -1462,9 +1500,11 @@ interface AppRouteChildren {
   AppVerlaufRoute: typeof AppVerlaufRoute
   AppZeitRoute: typeof AppZeitRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppAlleRefRoute: typeof AppAlleRefRoute
   AppIdeenRefRoute: typeof AppIdeenRefRoute
   AppMeetingsIdRoute: typeof AppMeetingsIdRoute
   AppProjekteSlugRoute: typeof AppProjekteSlugRoute
+  AppTRefRoute: typeof AppTRefRoute
   AppWikiSlugRoute: typeof AppWikiSlugRoute
   AppIdeenIndexRoute: typeof AppIdeenIndexRoute
   AppMeetingsIndexRoute: typeof AppMeetingsIndexRoute
@@ -1487,9 +1527,11 @@ const AppRouteChildren: AppRouteChildren = {
   AppVerlaufRoute: AppVerlaufRoute,
   AppZeitRoute: AppZeitRoute,
   AppIndexRoute: AppIndexRoute,
+  AppAlleRefRoute: AppAlleRefRoute,
   AppIdeenRefRoute: AppIdeenRefRoute,
   AppMeetingsIdRoute: AppMeetingsIdRoute,
   AppProjekteSlugRoute: AppProjekteSlugRoute,
+  AppTRefRoute: AppTRefRoute,
   AppWikiSlugRoute: AppWikiSlugRoute,
   AppIdeenIndexRoute: AppIdeenIndexRoute,
   AppMeetingsIndexRoute: AppMeetingsIndexRoute,

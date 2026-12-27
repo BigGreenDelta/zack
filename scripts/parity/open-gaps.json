@@ -13,6 +13,16 @@
   },
   {
     "side": "web",
+    "branch": "AJIADb9/task-links",
+    "reason": "The desktop app has no full task page or shortcut to switch between the page and the panel yet.",
+    "items": [
+      "route /alle/$ref",
+      "route /t/$ref",
+      "shortcut task.fullPage @ shift+f"
+    ]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/edit-comments",
     "reason": "The native client has no Markdown editor for existing task comments yet.",
     "items": ["operation comment.edit"]
@@ -37,6 +47,7 @@
     "items": [
       "operation field.add",
       "operation field.archive",
+      "operation field.group",
       "operation field.list",
       "operation field.restore",
       "operation field.update"

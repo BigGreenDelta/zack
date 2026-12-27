@@ -63,7 +63,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
   ],
   admin: [
     ["project", "create update archive restore delete"],
-    ["field", "add update archive restore"],
+    ["field", "add update archive restore group"],
     ["group", "project"],
   ],
   owner: [

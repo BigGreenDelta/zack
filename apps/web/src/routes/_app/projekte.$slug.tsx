@@ -17,6 +17,7 @@ import { shellQueries, useProjects } from "../../shell/data";
 import { PageColumn } from "../../shell/PageHeader";
 import { useShell } from "../../shell/shell-state";
 import { areaViews, type ProjectView } from "../../shell/views";
+import { showsSides } from "../../tasks/model";
 import { Timeline } from "../../timeline/Timeline";
 import { EmptyState } from "../../ui/EmptyState";
 import { docsQuery } from "../../wiki/actions";
@@ -132,7 +133,7 @@ function ProjectPage() {
     );
 
   return (
-    <PageColumn wide={project.tier === "produkt"}>
+    <PageColumn wide={showsSides(project)}>
       <ProjectHeader
         project={project}
         parent={parent}

@@ -1,8 +1,12 @@
+import { createContext, useContext } from "react";
 import { useLanguage, useT } from "../i18n";
 import type { TaskCard } from "../tasks/model";
 import { fieldText, isSet, useTaskFields } from "./data";
 
 const SHOWN = 2;
+
+/** In grouped projects the heading already names the choice. */
+export const GroupedField = createContext<string | null>(null);
 
 export const hasFieldValues = (task: Pick<TaskCard, "customFields">) =>
   Object.values(task.customFields ?? {}).some(isSet);
@@ -19,7 +23,10 @@ function Values({ task }: { task: TaskCard }) {
   const t = useT();
   const language = useLanguage();
   const fields = useTaskFields([task.project]);
+  const grouped = useContext(GroupedField);
   const set = (fields ?? []).flatMap((field) => {
+    if (field.kind === "choice" && grouped === field.name.toLowerCase())
+      return [];
     const value = task.customFields?.[field.name];
     return value !== undefined && isSet(value)
       ? [{ field, text: fieldText(field, value, language) }]

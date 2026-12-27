@@ -39,7 +39,12 @@ export function describeValues(
 /** A change to a project's fields; the server files it under the project. */
 export function describeField(
   t: Translate,
-  op: "field.add" | "field.update" | "field.archive" | "field.restore",
+  op:
+    | "field.group"
+    | "field.add"
+    | "field.update"
+    | "field.archive"
+    | "field.restore",
   before: Snapshot,
   after: Snapshot,
   project: Project | undefined,
@@ -49,6 +54,13 @@ export function describeField(
   const field = name(after);
   const from = name(before);
   const where = { project: project?.name ?? t("webHistory.aProject") };
+  if (op === "field.group")
+    return {
+      text: field
+        ? t("fields.historyGroup", { field, ...where })
+        : t("fields.historyUngroup", where),
+      target: project ? { to: "project", slug: project.slug } : undefined,
+    };
   return {
     text:
       op === "field.add"

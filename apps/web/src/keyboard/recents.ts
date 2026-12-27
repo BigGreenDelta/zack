@@ -4,6 +4,7 @@ import { useMe, useProjects } from "../shell/data";
 import { allNav, navId } from "../shell/nav";
 import { useDayShown } from "../shell/start";
 import { useTask } from "../tasks/queries";
+import { taskPageNumber } from "../tasks/task-link";
 
 export type RecentPlaceInput =
   | { id: string; kind: "page"; to: string; label: string }
@@ -89,7 +90,7 @@ export function useTrackRecents() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const day = useDayShown();
   const { t } = useSearch({ strict: false });
-  const task = useTask(t).data;
+  const task = useTask(t ?? taskPageNumber(pathname)).data;
 
   useEffect(() => {
     const projectMatch = pathname.match(/^\/projekte\/([^/]+)$/);

@@ -156,6 +156,12 @@ export const shortcuts = {
     group: "list",
   },
 
+  "task.fullPage": {
+    keys: ["Shift+F"],
+    label: "webTasks.openFullPage",
+    group: "task",
+    help: true,
+  },
   "task.done": {
     keys: ["x"],
     label: "labels.statusDone",

@@ -91,6 +91,7 @@ import {
   syncDocLinks,
 } from "./memory-core.ts";
 import { memoryVisibility } from "./memory-visibility.ts";
+import { projectLayouts } from "./project-layouts.ts";
 import { taskDecision } from "./task-decisions.ts";
 import { openBlockers, taskBlocked } from "./tasks.ts";
 
@@ -292,7 +293,9 @@ const list = defineOp({
     const time = await isAreaOn(ctx.db, "time");
     const money = time && (await isTimeOwner(ctx));
     const levelIn = await levelsOf(ctx.db, ctx.actor);
+    const layouts = await projectLayouts(ctx, rows);
     return rows.map((row) => ({
+      ...layouts.get(row.id),
       ...withHealth(
         publicProject(
           time ? row : { ...withoutProjectTime(row), client: null },

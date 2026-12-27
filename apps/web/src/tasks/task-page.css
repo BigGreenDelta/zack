@@ -1,0 +1,88 @@
+/* An open keyboard leaves no room for the desks. */
+@media (width < 48rem) and (height < 600px) {
+  :root[data-desks][data-design="glass"]:has(.task-page) {
+    --dock: 0px;
+  }
+  :root[data-design="glass"]:has(.task-page) .desks {
+    display: none;
+  }
+}
+@media (width < 48rem) {
+  #workspace > div:has(> main .task-page),
+  #main:has(.task-page) {
+    height: 100%;
+    min-height: 0;
+  }
+}
+.task-page {
+  container-type: inline-size;
+  max-width: 1160px;
+}
+.task-columns {
+  display: flex;
+  width: 100%;
+  max-width: 740px;
+  margin-inline: auto;
+  flex-direction: column;
+  gap: 20px;
+}
+.task-main,
+.task-side {
+  display: contents;
+}
+.task-comments {
+  order: 1;
+}
+.task-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  order: 2;
+}
+.task-comments:empty,
+.task-logs:empty {
+  display: none;
+}
+@container (width < 880px) {
+  /* Reserve the same scrollbar space as the description above. */
+  .task-page > .scroll-fade + div {
+    overflow: hidden;
+    scrollbar-gutter: stable;
+  }
+  .task-page > .scroll-fade + div > * {
+    max-width: 740px;
+    margin-inline: auto;
+  }
+}
+@container (min-width: 880px) {
+  .task-status {
+    flex: 1;
+  }
+  .task-key {
+    order: -1;
+    margin-inline-end: auto;
+  }
+  .task-side > button > .font-semibold {
+    flex-shrink: 0;
+  }
+  .task-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 740px) minmax(280px, 30%);
+    gap: 36px;
+    max-width: none;
+  }
+  .task-main,
+  .task-side {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .task-side {
+    border-inline-start: 1px solid var(--color-line);
+    padding-inline-start: 24px;
+  }
+  .task-page > .scroll-fade + div {
+    width: min(70% - 22px, 788px);
+  }
+}
