@@ -481,7 +481,6 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
   for (const change of [
     { disabledAt: c.now.toISOString() },
     { disabledAt: null, removedAt: c.now.toISOString() },
-    { removedAt: null, handle: "maxim" },
   ]) {
     await c.db.update(s.actor).set(change).where(eq(s.actor.id, max.id));
     for (const to of ["max-2", "@max-2"]) {
@@ -499,6 +498,13 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
       .from(s.relayMessage)
       .where(eq(s.relayMessage.body, "Private words")),
   ).toHaveLength(0);
+  // A renamed person keeps the old handle, so it still reaches them.
+  await c.db
+    .update(s.actor)
+    .set({ removedAt: null, handle: "maxim" })
+    .where(eq(s.actor.id, max.id));
+  await check("max-2");
+  await check("@max-2");
 });
 
 it("keeps keys after deletion only for readers of the moved task", async () => {
