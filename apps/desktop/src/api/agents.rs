@@ -8,7 +8,15 @@ pub struct CapabilityProfile {
     pub description: String,
     pub tags: Vec<String>,
     pub allowed: Vec<String>,
+    /// A person's choice: `publish` when new wiki pages by their agents need no approval.
+    #[serde(rename = "newPages")]
+    pub new_pages: Option<String>,
 }
+
+pub const NEW_PAGES: [(&str, fn() -> &'static str); 2] = [
+    ("draft", messages::web_agents_new_pages_draft),
+    ("publish", messages::web_agents_new_pages_publish),
+];
 
 pub const AUTONOMY: [(&str, fn() -> &'static str); 3] = [
     ("self", messages::desktop_agents_api_autonomy_all),
@@ -471,6 +479,7 @@ pub enum AgentsData {
 pub enum AgentsEdit {
     ReplaceMentions { id: String, handle: String },
     Autonomy(&'static str),
+    NewPages(&'static str),
     ActionPolicy { agent: String, kind: &'static str, mode: &'static str },
     Capability { agent: String, profile: CapabilityProfile },
     Create { handle: String, name: String },
@@ -587,6 +596,9 @@ impl Http {
             }
             AgentsEdit::Autonomy(preset) => {
                 self.write("agent.autonomy", json!({ "preset": preset }))?;
+            }
+            AgentsEdit::NewPages(mode) => {
+                self.write("agent.autonomy", json!({ "newPages": mode }))?;
             }
             AgentsEdit::ActionPolicy { agent, kind, mode } => {
                 self.write("agent.action-policy", json!({ "agent": agent, "actionKind": kind, "mode": mode }))?;

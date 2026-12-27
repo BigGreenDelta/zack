@@ -72,6 +72,7 @@ import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
+import { newPagesOf, publishedPage, takeBackPage } from "./agent-pages.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
@@ -1949,11 +1950,17 @@ const revert = defineOp({
       )
         conflict("Change autonomy through agent.autonomy.");
       if (change.entity === "actor") {
+        const profile = (row: s.Snapshot | null | undefined) =>
+          row?.capabilityProfile as OpContext["actor"]["capabilityProfile"];
         const limit = (row: s.Snapshot | null | undefined) =>
-          (row?.capabilityProfile as OpContext["actor"]["capabilityProfile"])
-            ?.draftLimit;
+          profile(row)?.draftLimit;
         if (limit(change.before) !== limit(change.after))
           conflict("Change the draft limit on the Agents page.");
+        if (
+          newPagesOf(profile(change.before)) !==
+          newPagesOf(profile(change.after))
+        )
+          conflict("Change what happens to new pages through agent.autonomy.");
       }
       if (
         change.entity === "actor" &&
@@ -2001,6 +2008,9 @@ const revert = defineOp({
     if (previous) conflict("This event has already been reverted.");
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
+    // A page an agent published goes back whole, whatever was written since.
+    const page = author === "agent" ? publishedPage(event) : undefined;
+    if (page) return takeBackPage(ctx, page, event);
     // Undo moves a draft back under the same rule as assignment: only a
     // person takes it across the record line, and it takes that role's expiry.
     const drafts: string[] = [];

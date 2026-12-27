@@ -69,6 +69,7 @@ import { configuredPush, sendPush } from "../push.ts";
 import { runHandoffId, sessionRun } from "../run-fields.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { resolveInstallation, splitAddress } from "./agent-machines.ts";
+import { newPageModes, newPagesOf, withNewPages } from "./agent-pages.ts";
 import { approvalPayload, freezeApproval } from "./approval-action.ts";
 import { unsnoozeInboxForTarget } from "./collaboration.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -3411,14 +3412,35 @@ const setAutonomy = defineOp({
   summary:
     "Set the default for your own agents (approval gates tasks, Stand/notes edits and merges; additive wiki facts stay allowed).",
   positional: ["preset"],
-  input: z.strictObject({
-    preset: autonomyPreset.describe(
-      "self: act freely; safe: ask before money or deletion; approval: ask before tasks, Stand/notes edits and merges (additive doc.remember facts stay allowed).",
+  input: z
+    .strictObject({
+      preset: autonomyPreset
+        .optional()
+        .describe(
+          "self: act freely; safe: ask before money or deletion; approval: ask before tasks, Stand/notes edits and merges (additive doc.remember facts stay allowed).",
+        ),
+      newPages: z
+        .enum(newPageModes)
+        .optional()
+        .describe(
+          "New wiki pages by your agents: draft waits for you (default); publish shows them at once, each with an undo in your Inbox. Under approval they always wait.",
+        ),
+    })
+    .refine(
+      (input) => input.preset || input.newPages,
+      "Pass preset, newPages or both.",
     ),
-  }),
-  async handler(ctx, { preset }) {
+  async handler(ctx, { preset: chosen, newPages }) {
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can set their agents’ autonomy.");
+    const preset = chosen ?? ownerPreset(ctx.actor);
+    const pages = newPagesOf(ctx.actor.capabilityProfile);
+    if (newPages && newPages !== pages)
+      await ctx.audit.update("actor", ctx.actor, {
+        capabilityProfile: withNewPages(ctx.actor.capabilityProfile, newPages),
+      });
+    const result = { preset, newPages: newPages ?? pages };
+    if (!chosen) return result;
     if (ownerPreset(ctx.actor) !== preset)
       await ctx.audit.update("actor", ctx.actor, { autonomyPreset: preset });
     const pending = await ctx.db
@@ -3469,7 +3491,7 @@ const setAutonomy = defineOp({
         await clearInbox(ctx, row.id);
       }
     }
-    return { preset };
+    return result;
   },
 });
 

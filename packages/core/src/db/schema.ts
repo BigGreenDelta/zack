@@ -445,6 +445,8 @@ export const actor = pgTable(
        * (default), only the owner's own agents, or nobody.
        */
       draftLimit?: number;
+      /** A person's choice: new wiki pages by their agents need no approval. */
+      newPages?: "publish";
       questions?: "workspace" | "own" | "approval";
     }>(),
     hourlyRateCents: integer("hourly_rate_cents"),
