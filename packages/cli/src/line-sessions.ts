@@ -78,7 +78,13 @@ export function lineSessions(options: Options) {
   const offered = new Map<string, Place | undefined>();
 
   async function place(path: string): Promise<Place | undefined> {
-    if (!projects || dirname(path) !== projects || path === base) return;
+    if (
+      !projects ||
+      dirname(path) !== projects ||
+      path === base ||
+      basename(path).startsWith(".")
+    )
+      return;
     try {
       const info = await lstat(path, { bigint: true });
       if (!info.isDirectory() || (await realpath(path)) !== path) return;
@@ -351,7 +357,7 @@ export function lineSessions(options: Options) {
       (record && record.folder !== folderOf(session)) ||
       (record?.terminal && !terminal)
     )
-      throw new AgentFailed("listener.codexLost");
+      throw new AgentFailed("listener.folderGone");
     if (
       session.started &&
       (verify || record?.terminal || session.place) &&
@@ -366,7 +372,7 @@ export function lineSessions(options: Options) {
         ))
       )
         return "missing";
-      throw new AgentFailed("listener.codexLost");
+      throw new AgentFailed("listener.readFailed");
     }
     // The child may have made the file just before its init was lost.
     if (

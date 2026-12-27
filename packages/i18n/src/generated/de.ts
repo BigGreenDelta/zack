@@ -859,6 +859,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.notStarted": "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line.",
   "listener.nothingRuns": "Es läuft gerade nichts.",
   "listener.programFailed": "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line.",
+  "listener.readFailed": "Ich konnte das Gespräch nicht lesen. Bitte versuche es noch einmal.",
   "listener.stopped": "Gestoppt. Teile können schon erledigt sein.",
   "listener.stoppedAll": "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein.",
   "listener.stoppedWaiting": "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht.",

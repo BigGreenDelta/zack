@@ -1,5 +1,6 @@
 import {
   appendFile,
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -463,4 +464,87 @@ it("refuses an open while either thread is running", async () => {
     });
     expect(store.session("1").id).toBe(id);
   }
+});
+
+it("keeps an unreadable conversation and tries the same id after access returns", async () => {
+  const { id, file } = await conversation();
+  await data("open", { session: id });
+  const session = store.session();
+  await chmod(file, 0);
+  try {
+    await expect(menu.check(session, true)).rejects.toMatchObject({
+      sentence: "listener.readFailed",
+    });
+    expect(store.session()).toMatchObject({ id, started: true });
+  } finally {
+    await chmod(file, 0o600);
+  }
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await data("status")).toMatchObject({ session: id });
+});
+
+it("hides dot folders and rejects a direct choice of one", async () => {
+  await mkdir(join(projects, ".hidden"));
+  expect(await data("folders", { page: 0 })).toMatchObject({
+    items: [{ name: "sample" }],
+  });
+  expect(await ask("folder", { name: ".hidden" })).toMatchObject({
+    reason: "gone",
+  });
+});
+
+it("checks the exact file and original folder under shortened Claude names", async () => {
+  const name = "x".repeat(218);
+  const cwd = join(projects, name);
+  await mkdir(cwd);
+  await data("folder", { name });
+  const prefix = cwd.replace(/[^a-z0-9]/gi, "-").slice(0, 200);
+  const root = join(config, "projects");
+  const dir = join(root, `${prefix}-a1b2c3`);
+  const other = join(root, `${prefix}-d4e5f6`);
+  await mkdir(dir, { recursive: true });
+  await mkdir(other);
+  const id = crypto.randomUUID();
+  const wrong = crypto.randomUUID();
+  const file = join(dir, `${id}.jsonl`);
+  const row = (cwd: string) =>
+    JSON.stringify({ type: "user", cwd, message: { content: "First" } });
+  await writeFile(file, row(cwd));
+  await writeFile(join(other, `${wrong}.jsonl`), row(`${cwd}b`));
+  await writeFile(join(other, `copy-${id}.jsonl`), row(cwd));
+  expect(await data("sessions", { page: 0 })).toMatchObject({
+    total: 1,
+    items: [{ id }],
+  });
+  expect(await ask("open", { session: wrong })).toMatchObject({
+    reason: "gone",
+  });
+  await data("open", { session: id });
+  await data("rename", { title: "Chosen" });
+  expect(await readFile(file, "utf8")).toContain("Chosen");
+  expect(await menu.check(store.session(), true)).toBeUndefined();
+  await unlink(file);
+  expect(await menu.check(store.session(), true)).toBe("missing");
+});
+
+it("does not give up a packed Codex rollout", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  vi.stubEnv("CODEX_HOME", root);
+  const session = store.session();
+  const date = new Date();
+  const dir = join(
+    root,
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, `rollout-example-${session.id}.jsonl.zst`), "");
+  menu.remember(session, session.id);
+  session.started = true;
+  await expect(menu.check(session, true)).rejects.toMatchObject({
+    sentence: "listener.readFailed",
+  });
 });

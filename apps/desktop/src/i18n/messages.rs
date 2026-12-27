@@ -10318,6 +10318,8 @@ pub fn listener_conversation_gone_in(l: Lang) -> &'static str { match l { Lang::
 pub fn listener_conversation_gone() -> &'static str { listener_conversation_gone_in(lang()) }
 pub fn listener_cut_off_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: this message was cut off three times on the computer. Parts may be done already.", Lang::De => "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein." } }
 pub fn listener_cut_off() -> &'static str { listener_cut_off_in(lang()) }
+pub fn listener_folder_gone_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: I cannot use the chosen project folder from here. Send /new to go on in my own folder, then your message again.", Lang::De => "Ich konnte nicht antworten: Den gewählten Projektordner kann ich von hier aus nicht benutzen. Schick /new, dann geht es in meinem eigenen Ordner weiter, und dann deine Nachricht noch einmal." } }
+pub fn listener_folder_gone() -> &'static str { listener_folder_gone_in(lang()) }
 pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.", Lang::De => "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach." } }
 pub fn listener_more_tools() -> &'static str { listener_more_tools_in(lang()) }
 pub fn listener_new_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I no longer know the old one.", Lang::De => "Neues Gespräch. Das alte kenne ich nicht mehr." } }
@@ -10330,6 +10332,8 @@ pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
 pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
 pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
+pub fn listener_read_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not read the conversation. Please try again.", Lang::De => "Ich konnte das Gespräch nicht lesen. Bitte versuche es noch einmal." } }
+pub fn listener_read_failed() -> &'static str { listener_read_failed_in(lang()) }
 pub fn listener_stopped_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. Parts may be done already.", Lang::De => "Gestoppt. Teile können schon erledigt sein." } }
 pub fn listener_stopped() -> &'static str { listener_stopped_in(lang()) }
 pub fn listener_stopped_all_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped, and what was waiting will not be done either. Parts may be done already.", Lang::De => "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein." } }

@@ -16,23 +16,51 @@ const chunk = 64 * 1024;
 const plumbing =
   /^\s*(<(command-|bash-|local-command-|task-notification>|system-reminder>)|\[Request interrupted)/;
 
-const project = (folder: string) =>
-  resolve(claudeHome(), "projects", folder.replace(/[^a-z0-9]/gi, "-"));
-
 async function plainDirectory(path: string) {
   return (await realpath(path).catch(() => undefined)) === path;
 }
 
+async function claudeDirectories(folder: string) {
+  const root = resolve(claudeHome(), "projects");
+  const name = folder.replace(/[^a-z0-9]/gi, "-");
+  if (name.length <= 200) return [join(root, name)];
+  // Claude shortens long names and appends a hash. A prefix is only
+  // a hint. The exact file name and the original cwd must both match.
+  if (!(await plainDirectory(root))) return [];
+  const prefix = `${name.slice(0, 200)}-`;
+  return (await readdir(root))
+    .filter((entry) => entry === name || entry.startsWith(prefix))
+    .map((entry) => join(root, entry));
+}
+
+async function claudePath(folder: string, id: string) {
+  const dirs = await claudeDirectories(folder);
+  if (!dirs.length) return null;
+  let found: string | undefined;
+  for (const dir of dirs) {
+    if (!(await plainDirectory(dir))) return null;
+    const path = join(dir, `${id}.jsonl`);
+    const exists = await lstat(path).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!exists) continue;
+    if (found) return null;
+    found = path;
+  }
+  return found;
+}
+
 export async function claudeIds(folder: string) {
-  const dir = project(folder);
-  if (!(await plainDirectory(dir))) return [];
-  return (await readdir(dir, { withFileTypes: true })).flatMap((entry) =>
-    entry.isFile() &&
-    entry.name.endsWith(".jsonl") &&
-    sessionId.test(entry.name.slice(0, -6))
-      ? [entry.name.slice(0, -6)]
-      : [],
-  );
+  const ids: string[] = [];
+  for (const dir of await claudeDirectories(folder)) {
+    if (!(await plainDirectory(dir))) continue;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const id = entry.name.slice(0, -6);
+      if (entry.isFile() && entry.name.endsWith(".jsonl") && sessionId.test(id))
+        ids.push(id);
+    }
+  }
+  return ids;
 }
 
 // Only look for a known thread on its creation date. Never open another rollout.
@@ -82,19 +110,11 @@ export async function transcriptMissing(
 ) {
   if (!sessionId.test(id)) return false;
   try {
-    // Without its own folder the program may only look somewhere else.
-    await lstat(
-      codexCreated
-        ? join(codexHome(), "sessions")
-        : join(claudeHome(), "projects"),
-    ).catch(() => {
-      throw new Error("No conversations at all");
-    });
-    if (codexCreated) return (await rollout(id, codexCreated)) === undefined;
-    await lstat(join(project(folder), `${id}.jsonl`));
+    if (!codexCreated) return (await claudePath(folder, id)) === undefined;
+    if (!(await plainDirectory(resolve(codexHome(), "sessions")))) return false;
+    return (await rollout(id, codexCreated)) === undefined;
+  } catch {
     return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
 
@@ -196,7 +216,7 @@ export async function transcript(
   try {
     const path = codexCreated
       ? await rollout(id, codexCreated)
-      : join(project(folder), `${id}.jsonl`);
+      : await claudePath(folder, id);
     if (!path || (codexCreated && rename)) return;
     return await readFileAt(path, !!rename, async (file, size, at) => {
       const tail = count ? 4 * 1024 * 1024 : chunk;
