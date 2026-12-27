@@ -13,8 +13,9 @@ All adapters share [the operation registry](API_CONTRACT.md) and [the same state
 | POST, GET, DELETE `/mcp`, `/mcp/code` | Streamable HTTP JSON-RPC, protocol negotiation, initialize, tools/list, tools/call, resources/read, cancellation, optional event stream and session termination. |
 | POST `/api/auth/email`, `/api/auth/verify` | Rate-limited email OTP or single-use magic-link exchange. |
 | POST `/oauth/device/code`, `/oauth/token`, `/oauth/revoke` | Device initiation, poll or refresh grants, revoke family. |
+| GET `/connect` | The same page for a person who types the code by hand. |
 | GET, POST `/connect/:code`, `/approve/:id` | Server-rendered sign-in and device consent or typed decision. GET only displays. POST checks origin, CSRF, actor, nonce, revision and expiry. |
-| GET `/download`, `/setup.md`, `/install.sh` | Platform release links, concise instructions, minimal shell download bootstrap for the signed native CLI. |
+| GET `/download`, `/setup.md`, `/install.sh` | Platform release links, concise instructions, and a shell installer for the signed app and CLI that also updates, signs in and uninstalls. |
 | GET `/api/slack/install`, `/api/slack/callback` | Admin-bound OAuth state and verified installation. |
 | POST `/api/slack/events`, `/api/slack/actions`, `/api/github/webhook` | Authenticated provider delivery, deduplication and acknowledgment. |
 | GET `/api/health` | 200 ready or 503 unavailable after DB, migrations and worker checks. No sensitive diagnostics. |
@@ -25,16 +26,22 @@ Require HTTPS outside loopback, trusted configured public origin, explicit allow
 ## Installation and rotation
 
 ```sh
-zack connect --url https://zack.artesiana.de
+zack connect      # sign in, set up every agent client, repair
+zack doctor       # repair without ever asking for a sign-in
+zack disconnect   # end the sign-ins of this computer and take every entry back
 ```
 
-1. Normalize and pin the trusted origin. Reuse an eligible profile. Otherwise generate an installation proof key and PKCE verifier locally, protect both under the OS account, and submit the client ID, display label, public key and S256 challenge. The device reply has device_code, user_code, verification_uri_complete, interval and expires_in. Print the clickable `/connect/:code` URL immediately. Keep device_code and verifier private. Start polling automatically.
+`--url` defaults to the server of the current profile, else to the hosted one. `--switch` signs in as somebody else. `--json` prints one event per line (`waiting`, `signed_in`, `client`, `problem`, `done`) for the desktop app.
+
+**One approval, two sign-ins.** The person's sign-in and the agents' sign-in stay separate connections, because only a person may decide. A `zack-app` device request can name the agents' request with `with=<device_code>`. The server answers `"linked": true`, shows both on one page and decides both in one transaction. The app stores its own sign-in in `app/profile.json` below the Zack root, mode 0600, and renews it itself. It never opens a profile of an agent. At a local screen with the app installed `zack connect` asks for both the same way.
+
+1. Normalize and pin the trusted origin. Reuse an eligible profile. Otherwise generate an installation proof key and PKCE verifier locally, protect both under the OS account, and submit the client ID, display label, public key and S256 challenge. The device reply has device_code, user_code, verification_uri_complete, interval and expires_in. Print the clickable `/connect/:code` URL immediately, and open it in the browser when a person sits at a local terminal. Keep device_code and verifier private. Start polling automatically.
 2. The browser shows the requesting installation, agent, workspace and scopes. Authenticate by single-use OTP or magic link. Bind challenges to purpose, identity, code and expiry. Limit guesses and issuance per identity and IP, return uniform issuance responses, consume on verified POST and expire in ten minutes. In explicit loopback development mode only, show the OTP on the dedicated local development console. Production logs exclude OTP, link, verifier, cookies and tokens.
 3. Poll at the issued interval. On authorization_pending continue. On slow_down add five seconds to the interval. Use capped exponential backoff with jitter on network errors and honor Retry-After. Stop on denial, cancellation or expiry and print the reconnect command. The device grant must verify PKCE, client and installation proof. No typing a completion word or copying a token.
 4. Sign bound requests with the installation key over method, canonical target, body digest, token binding, timestamp and fresh nonce. Reject replay and time skew beyond 60 s. Store short-lived replay digests in auth_challenges. Require proof on device redemption, refresh and private vault access. Use a distinct proof key for every installation. Use one profile per origin, workspace, actor and installation. Private directory mode 0700, credential file 0600 or corresponding OS ACL. Reject symlinks. Write temporary sibling, fsync, atomic rename, fsync directory. Use a separate stable lock file shared by daemon, CLI and stdio processes.
 5. For refresh share one in-process future and one interprocess lock. Re-read generation under lock. If another process already installed a usable successor, use it. Otherwise refresh once, atomically persist and release. A lost response retries the same generation with fresh proof during the 30 s grace window. The server returns the same sealed successor. After a second auth failure stop, report reconnect once and suspend reconnection loops. Revocation clears credentials and the corresponding profile only.
-6. Install the exact base skill from [API contract](API_CONTRACT.md#installed-base-skillmd). Merge only the managed `zack` entry in each detected client, preserving unowned values and comments. Use the absolute CLI path, argv `["mcp","--profile",profile_id]` and no token in config. Prefer stdio with the local profile. `--code` selects the two-tool surface. Validate, save a private rollback copy, replace atomically and verify with a fresh initialize/tools/list. Detect unmanaged collisions and report the exact entry left unchanged. No interactive overwrite.
-7. Install and start one user-scoped `zack daemon` per profile via systemd user, launchd or the Windows user task service. Verify readiness through authenticated local IPC. On unsupported hosts start a foreground listener when requested and disclose next-session recovery. Print connected identity, installed clients, live listener status and first compact briefing. Reconnecting repairs missing managed entries without rotating a healthy profile.
+6. Install the exact base skill from [API contract](API_CONTRACT.md#installed-base-skillmd). Merge only the managed `zack` entry in each detected client, preserving unowned values and comments. Use the absolute CLI path, argv `["mcp","--profile",profile_id]` and no token in config. Prefer stdio with the local profile. `--code` selects the two-tool surface. Validate, save a private rollback copy, replace atomically and verify with a fresh initialize/tools/list. Detect unmanaged collisions and report the exact entry left unchanged. No interactive overwrite. Entries of version 1 are recognized by their exact shape, `node …/zack` with `mcp`, `hook`, `__zack-request-hook` or `__zack-idle-claude`. The server entry is replaced in place. Hooks, the marked block in instruction files and skills that still match the ledger of version 1 are removed. An edited skill stays and is named.
+7. Install and start one user-scoped `zack daemon` per profile via systemd user, launchd or the Windows user task service. Verify readiness through authenticated local IPC. On unsupported hosts start a foreground listener when requested and disclose next-session recovery. Print the connected identity and one line per client. Name the listener only when it does not run. When the output is not a terminal, end with the first compact briefing. Reconnecting repairs missing managed entries without rotating a healthy profile.
 
 | Client | Adapter target and fields |
 |---|---|
@@ -42,7 +49,11 @@ zack connect --url https://zack.artesiana.de
 | Codex | `$CODEX_HOME/config.toml` or `~/.codex/config.toml`, `mcp_servers.zack` with command and args |
 | Cursor | `~/.cursor/mcp.json`, `mcpServers.zack` with command and args |
 | Antigravity | Active user profile MCP config, including `~/.gemini/antigravity/mcp_config.json` where present, `mcpServers.zack` |
+| Gemini CLI | `~/.gemini/settings.json` where present, `mcpServers.zack` |
+| Hermes | `~/.hermes/config.yaml`, `mcp_servers.zack` as a plain block. Any other form is left alone and named. |
 | OpenCode | Active XDG `opencode/opencode.json[c]`, `mcp.zack` with type local, enabled true and command argv array |
+
+**Session briefing.** The stdio server answers `initialize` with `instructions` when something waits: counts and up to three ids of unread requests and open issues of this connection, never a title. It moves no cursor and acknowledges nothing. After 1.2 s without an answer, offline or signed out, the handshake goes out without it.
 
 Resolve client-specific config overrides and supported skill roots before editing. Install `zack/SKILL.md` once per distinct supported root. Unsupported skill hosts retain MCP discovery. Use Rust JSONC and TOML editing with round-trip tests. No package manager, JavaScript runtime or project-file edits. Surface each unsupported platform or incompatible format explicitly. Help and invalid flags are side-effect free. `zack --help` opens with the connect command.
 

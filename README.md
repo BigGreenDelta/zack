@@ -29,7 +29,7 @@ On Linux it needs `libxkbcommon-dev` and `libwayland-dev`.
 
 ## Command line
 
-`zack connect` signs in and sets up Claude Code, Codex, Cursor, Antigravity and OpenCode where it finds them.
+`zack connect` signs in and sets up Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode and Hermes where it finds them. `zack doctor` repairs that, `zack disconnect` takes it back.
 
 ```sh
 zack prime --since last                 # what changed since the last briefing

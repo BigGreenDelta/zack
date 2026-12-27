@@ -3241,7 +3241,8 @@ async fn questions_are_answered_from_the_page() {
         lab.submit(&path, &cookie, &yes),
         lab.submit(&path, &cookie, &yes)
     );
-    (a.is(303), b.is(303));
+    a.is(303);
+    b.is(303);
     lab.submit(&path, &cookie, &yes).await.is(303);
     let outcome: Value = sqlx::query_scalar("SELECT outcome FROM requests WHERE id=$1")
         .bind(id)

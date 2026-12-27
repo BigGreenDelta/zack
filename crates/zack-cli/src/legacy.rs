@@ -215,63 +215,74 @@ enum Form {
     Hooks,
     Text,
 }
-fn places(homes: &Homes) -> [(&'static str, Vec<(PathBuf, Form)>, Vec<PathBuf>); 5] {
+/// Where version 1 wrote for one client.
+struct Place {
+    name: &'static str,
+    files: Vec<(PathBuf, Form)>,
+    skills: Vec<PathBuf>,
+}
+fn places(homes: &Homes) -> [Place; 5] {
     let gemini = homes.home.join(".gemini");
     let cursor = homes.home.join(".cursor");
     [
-        (
-            "Claude Code",
-            vec![
+        Place {
+            name: "Claude Code",
+            files: vec![
                 (homes.claude.join("settings.json"), Form::Hooks),
                 (homes.claude.join("CLAUDE.md"), Form::Text),
             ],
-            vec![homes.claude.join("skills")],
-        ),
-        (
-            "Codex",
-            vec![
+            skills: vec![homes.claude.join("skills")],
+        },
+        Place {
+            name: "Codex",
+            files: vec![
                 (homes.codex.join("hooks.json"), Form::Hooks),
                 (homes.codex.join("AGENTS.md"), Form::Text),
                 (homes.codex.join("AGENTS.override.md"), Form::Text),
             ],
-            vec![
+            skills: vec![
                 homes.codex.join("skills"),
                 homes.home.join(".agents/skills"),
             ],
-        ),
-        (
-            "Cursor",
-            vec![
+        },
+        Place {
+            name: "Cursor",
+            files: vec![
                 (cursor.join("hooks.json"), Form::Hooks),
                 (cursor.join("rules/zack.mdc"), Form::Text),
             ],
-            vec![cursor.join("skills")],
-        ),
-        (
-            "Antigravity",
-            vec![(gemini.join("config/hooks.json"), Form::Hooks)],
-            vec![gemini.join("config/skills")],
-        ),
-        (
-            "Gemini CLI",
-            vec![
+            skills: vec![cursor.join("skills")],
+        },
+        Place {
+            name: "Antigravity",
+            files: vec![(gemini.join("config/hooks.json"), Form::Hooks)],
+            skills: vec![gemini.join("config/skills")],
+        },
+        Place {
+            name: "Gemini CLI",
+            files: vec![
                 (gemini.join("settings.json"), Form::Hooks),
                 (gemini.join("GEMINI.md"), Form::Text),
             ],
-            vec![gemini.join("skills")],
-        ),
+            skills: vec![gemini.join("skills")],
+        },
     ]
 }
 /// Every file that `clean` may have edited.
 pub fn files(homes: &Homes) -> Vec<PathBuf> {
     let places = places(homes).into_iter();
-    places.flat_map(|p| p.1).map(|(path, _)| path).collect()
+    places.flat_map(|p| p.files).map(|(path, _)| path).collect()
 }
 
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
 pub fn clean(homes: &Homes) -> Vec<Cleaned> {
     let mut all = vec![];
-    for (name, files, skills) in places(homes) {
+    for Place {
+        name,
+        files,
+        skills,
+    } in places(homes)
+    {
         let mut cleaned = Cleaned {
             name,
             removed: 0,

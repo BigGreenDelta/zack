@@ -501,9 +501,17 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
 }
 /// The app is next to this binary, a person is at this screen, and it has no sign-in yet.
 fn wants_app(store: &Store, options: &Options) -> bool {
-    let beside = options.exe.parent().is_some_and(|bin| {
-        bin.join("zack-app").is_file() || bin.join("../../MacOS/zack-app").is_file()
-    });
+    // On a Mac the command is a link into the app.
+    let real = options.exe.canonicalize().ok();
+    let beside = [Some(&options.exe), real.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|exe| exe.parent())
+        .any(|bin| {
+            ["zack-app", "../../MacOS/zack-app"]
+                .iter()
+                .any(|app| bin.join(app).is_file())
+        });
     let signed_in = || {
         let dir = store.home().child(APP_DIR).ok()?;
         let bytes = dir.read_private("profile.json").ok()?;
