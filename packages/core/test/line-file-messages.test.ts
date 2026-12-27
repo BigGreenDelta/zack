@@ -710,9 +710,9 @@ it("binds set sizes to the parent under the link lock and keeps missing names pr
     text: "Missing private.pdf",
   });
   expect(JSON.stringify(events)).not.toContain("private");
-  expect(
-    JSON.stringify(await readRelayMessage(ctx, agent.id, missing.id)),
-  ).not.toContain("private");
+  const generic = await readRelayMessage(ctx, agent.id, missing.id);
+  expect(generic?.body).toBe("Open Telegram to read this reply.");
+  expect(JSON.stringify(generic)).not.toContain("private");
   const page = await forMember(db, linked, placeOf(link), {
     ...options,
     events: true,

@@ -872,6 +872,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       folder,
       ownSetup,
       input.session.started,
+      input.signal,
     );
     let answer = "";
     let failed = "";

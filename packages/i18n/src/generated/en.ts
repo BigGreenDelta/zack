@@ -845,6 +845,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "line.open": "Open Telegram",
   "line.openHint": (p: { minutes: string | number }) => `Press Start in Telegram. The link works once and for ${p.minutes} minutes. It is only for you: whoever uses it writes in your name.`,
   "line.privacy": "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.",
+  "line.telegramReply": "Open Telegram to read this reply.",
   "line.title": "Telegram",
   "line.to": "until",
   "listener.claudeFailed": "I could not answer: Claude Code ended with an error on the computer. The reason is in the log of zack line.",

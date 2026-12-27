@@ -447,7 +447,10 @@ async function answer(
               input.set && { set: input.set, size: input.data.length }),
             ...(!file &&
               input.private && {
-                placeholder: await notice(ctx.db, person.id),
+                placeholder: t(
+                  await languageOfActor(ctx.db, person.id),
+                  "line.telegramReply",
+                ),
               }),
             used: input.used,
             question: file ? undefined : input.question,

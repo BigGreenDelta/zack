@@ -54,9 +54,8 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    no other folder, and your own Claude settings, hooks,
                    plugins and MCP servers do not count.
   --agent codex    Codex keeps a shell. By default, Codex itself confines the
-                   shell to the folder with a
-                   beta feature, and zack line cannot check that. Therefore it
-                   needs --allow-broader-permissions.
+                   shell to the folder with a beta feature. The listener cannot
+                   verify this. Codex needs --allow-broader-permissions.
   --own-setup      Use your settings, skills, MCP servers and shell for your
                    linked private Telegram chat only. Off by default. Whoever
                    controls that account can run commands on this computer.

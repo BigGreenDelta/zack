@@ -845,6 +845,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "line.open": "Telegram öffnen",
   "line.openHint": (p: { minutes: string | number }) => `Drück in Telegram auf Start. Der Link gilt einmal und ${p.minutes} Minuten lang. Er ist nur für dich: Wer ihn benutzt, schreibt in deinem Namen.`,
   "line.privacy": "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht.",
+  "line.telegramReply": "Öffne Telegram, um diese Antwort zu lesen.",
   "line.title": "Telegram",
   "line.to": "bis",
   "listener.claudeFailed": "Ich konnte nicht antworten: Claude Code endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line.",

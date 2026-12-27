@@ -10305,6 +10305,8 @@ pub fn line_open_hint_in<T0: std::fmt::Display>(l: Lang, v_minutes: T0) -> Strin
 pub fn line_open_hint<T0: std::fmt::Display>(v_minutes: T0) -> String { line_open_hint_in(lang(), v_minutes) }
 pub fn line_privacy_in(l: Lang) -> &'static str { match l { Lang::En => "Whoever has access to the server can read these messages, in the database, in its backups and on their way through the bot. A workspace owner can get to them too; other members cannot.", Lang::De => "Wer Zugang zum Server hat, kann diese Nachrichten lesen, in der Datenbank, in ihren Backups und auf dem Weg durch den Bot. Auch ein Inhaber des Workspaces kann an sie herankommen; andere Mitglieder nicht." } }
 pub fn line_privacy() -> &'static str { line_privacy_in(lang()) }
+pub fn line_telegram_reply_in(l: Lang) -> &'static str { match l { Lang::En => "Open Telegram to read this reply.", Lang::De => "Öffne Telegram, um diese Antwort zu lesen." } }
+pub fn line_telegram_reply() -> &'static str { line_telegram_reply_in(lang()) }
 pub fn line_title_in(l: Lang) -> &'static str { match l { Lang::En => "Telegram", Lang::De => "Telegram" } }
 pub fn line_title() -> &'static str { line_title_in(lang()) }
 pub fn line_to_in(l: Lang) -> &'static str { match l { Lang::En => "until", Lang::De => "bis" } }

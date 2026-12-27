@@ -1,4 +1,8 @@
 {
+  "line.telegramReply": {
+    "en": "Open Telegram to read this reply.",
+    "de": "Öffne Telegram, um diese Antwort zu lesen."
+  },
   "line.fileNotice": {
     "en": "File attachment. If it is missing, please ask for it again.",
     "de": "Dateianhang. Falls er fehlt, frag bitte noch einmal danach."

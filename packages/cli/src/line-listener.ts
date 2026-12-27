@@ -587,17 +587,19 @@ export async function runLine(options: LineOptions) {
   ): Part[] {
     const { id, linkId } = parent;
     const formatted = splitMarkdown(markdown);
+    const personal = scoped && agent.ownSetup && parent.chat === "private";
     return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
       ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
       thread: parent.thread,
       replyTo: id,
       linkId,
-      ...(scoped &&
-        agent.ownSetup &&
-        parent.chat === "private" && { private: true as const }),
+      ...(personal && { private: true as const }),
       ...(scoped
-        ? { text: own("line.fileNotice"), scopedText: text }
+        ? {
+            text: own(personal ? "line.telegramReply" : "line.fileNotice"),
+            scopedText: text,
+          }
         : { text }),
     }));
   }
