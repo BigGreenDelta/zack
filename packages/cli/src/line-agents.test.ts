@@ -578,3 +578,53 @@ it.each([claudeAgent, codexAgent])(
     expect(onSaid).toHaveBeenCalledWith(text);
   },
 );
+
+it("keeps safe failure details with progress enabled", async () => {
+  const options = { onStep: vi.fn() };
+  await expect(
+    replay(
+      claudeAgent,
+      [init, { type: "result", is_error: true, result: "Not signed in" }],
+      options,
+    ),
+  ).rejects.toMatchObject({ detail: "exit 0: Not signed in" });
+  await expect(
+    replay(
+      codexAgent,
+      [{ type: "turn.failed", error: { message: "limit reached" } }],
+      options,
+    ),
+  ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
+});
+
+it("omits arbitrary program output from failure details", async () => {
+  await expect(
+    replay(claudeAgent, [
+      init,
+      {
+        type: "result",
+        is_error: true,
+        result: "sample input, answer, file.txt",
+      },
+    ]),
+  ).rejects.toMatchObject({ detail: "exit 0" });
+});
+
+it("uses the last result and stops progress at the first", async () => {
+  const onSaid = vi.fn();
+  const result = { type: "result", is_error: false, result: "first" };
+  const late = {
+    type: "assistant",
+    message: { content: [{ type: "text", text: "late" }] },
+  };
+  const rows = [init, result, late, { ...result, result: "last" }];
+  expect(await replay(claudeAgent, rows)).toBe("last");
+  expect(await replay(claudeAgent, rows, { onSaid })).toBe("last");
+  expect(onSaid).not.toHaveBeenCalled();
+});
+
+it("accepts a successful result without text", async () => {
+  expect(
+    await replay(claudeAgent, [init, { type: "result", is_error: false }]),
+  ).toBe("");
+});

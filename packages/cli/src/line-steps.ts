@@ -9,9 +9,11 @@ function object(value: unknown): value is Record<string, unknown> {
 
 // Mask before shortening. A credential can straddle the display limit.
 const token =
-  /(?<![a-z0-9])(?:sk[-_]|rk_live_|z[kl]_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{5,}|\b\d{6,}:[\w-]{20,}/gi;
+  /(?<![a-z0-9])(?:sk[-_]|rk_live_|z[kl]_|gh[pousr]_|github_pat_|glpat-|hf_|npm_|xapp-|xox[baprs]-|AIza|AKIA)[\w-]{5,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b\d{6,}:[\w-]{20,}/gi;
 const assignment =
-  /((?:token|secret|password|passwd|api[ _-]?key|private[_-]?key|access[_-]?key|auth(?:orization)?)["']?[ \t]*[:=][ \t]*|--(?:token|secret|password|api-?key|auth|user)[ \t]+|(?:bearer|basic)[ \t]+).*/gi;
+  /((?:token|secret|password|passwd|passphrase|pass|cookie|api[ _-]?key|(?:private|access|session)[_-]?key|auth(?:orization)?)\\?["']?[ \t]*[:=][ \t]*|--[\w-]*(?:token|secret|password|passphrase|key|auth|user)[ \t=]+|(?:bearer|basic)[ \t]+).*/gi;
+const passwordFlag =
+  /(\bcurl\b.*?[ \t]-u[ \t]*|\b(?:sshpass|mysql|docker[ \t]+login)\b.*?[ \t]-p[ \t]*).*/g;
 
 function preview(text: string, limit = 120, spoken = false) {
   const line = text
@@ -22,8 +24,15 @@ function preview(text: string, limit = 120, spoken = false) {
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
   const masked = line
     .replace(/-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*/i, "***")
-    .replace(/:\/\/[^/\s@]+@/g, "://***@");
-  return (spoken ? masked : masked.replace(assignment, "$1***"))
+    .replace(/:\/\/[^/\s@:]*:[^\s@]*@/g, "://***@");
+  return (
+    spoken
+      ? masked
+      : masked
+          .replace(/:\/\/[^/\s@]+@/g, "://***@")
+          .replace(passwordFlag, "$1***")
+          .replace(assignment, "$1***")
+  )
     .replace(token, "***")
     .slice(0, limit)
     .replace(/\p{Cs}/gu, "");
@@ -49,7 +58,10 @@ function summary(name: string, input: Record<string, unknown>) {
         : "";
     }
     case "Bash": {
-      const command = field("command");
+      const command = field("command").replace(
+        /^(?:\S*\/)?(?:ba|z|da)?sh -l?c (["']?)([\s\S]*)\1$/,
+        "$2",
+      );
       // Inline patches and redirected data are file contents.
       if (
         /\bapply_patch\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(

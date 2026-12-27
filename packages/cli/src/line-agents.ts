@@ -388,6 +388,14 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
 
 const noSession = /no conversation found|already in use/i;
 
+// Other program output can quote the conversation.
+function failureDetail(code: number | null, output: string) {
+  const reason = output.trim();
+  return /^(?:not signed in|limit reached)$/i.test(reason)
+    ? `exit ${code}: ${reason}`
+    : `exit ${code}`;
+}
+
 // Program diagnostics can quote the attachment, its name or the prompt.
 function builtin(name: string, run: LineAgent["run"]): LineAgent {
   return {
@@ -396,7 +404,7 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files && !input.onStep && !input.onSaid) throw error;
+        if (!input.files) throw error;
         throw new AgentFailed(
           error instanceof AgentFailed ? error.sentence : "listener.notStarted",
         );
@@ -423,6 +431,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       },
       (child, stop) =>
         jsonLines(child, input, (row) => {
+          if (row.type === "result") {
+            result = row;
+            return;
+          }
+          // Later results can replace the answer, but progress has ended.
+          if (result) return;
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
             extra = unexpectedTools(row, options.web);
@@ -432,13 +446,6 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             }
             began = true;
             saved = input.onSession(input.session.id);
-          } else if (
-            row.type === "result" &&
-            (row.is_error === true ||
-              (row.is_error === false && typeof row.result === "string"))
-          ) {
-            result = row;
-            return true;
           } else if (began) {
             if (input.onSaid)
               for (const text of claudeText(row)) {
@@ -453,7 +460,9 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     if (extra.length)
       throw new AgentFailed(
         "listener.moreTools",
-        `not allowed: ${extra.join(", ")}`,
+        extra.length === 1 && extra[0] === "Bash"
+          ? "not allowed: Bash"
+          : `not allowed: ${extra.length} unexpected`,
       );
     if (began && ended.code === 0 && result?.is_error === false)
       return String(result.result ?? "");
@@ -470,7 +479,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     if (typeof answer === "string") return answer;
     throw new AgentFailed(
       "listener.claudeFailed",
-      `exit ${answer.code}: ${answer.detail.trim().slice(-300)}`,
+      failureDetail(answer.code, answer.detail),
     );
   });
 }
@@ -634,7 +643,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       );
     throw new AgentFailed(
       "listener.codexFailed",
-      `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
+      failureDetail(ended.code, `${ended.stderr}\n${failed}`),
     );
   });
 }

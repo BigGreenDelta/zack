@@ -15,6 +15,9 @@ it("keeps prose intact and hides credentials in speech", () => {
   expect(spoken("Visit https://u:p@example.invalid with sk-example")).toBe(
     "Visit https://***@example.invalid with ***",
   );
+  expect(spoken("ssh://user@example.invalid")).toBe(
+    "ssh://user@example.invalid",
+  );
   expect(spoken("Key -----BEGIN PRIVATE KEY----- sample")).toBe("Key ***");
 });
 
@@ -30,4 +33,47 @@ it("still masks assignments in tool previews", () => {
     });
     expect(steps[0].text).toContain("***");
   }
+});
+
+function command(value: string) {
+  return codexSteps({
+    type: "item.started",
+    item: { type: "command_execution", command: value },
+  })[0].text;
+}
+
+it("shows the command inside a shell wrapper", () => {
+  expect(command("/usr/bin/bash -lc 'rg --files'")).toBe("rg --files");
+  expect(command('sh -c "echo ok"')).toBe("echo ok");
+  expect(command("git status")).toBe("git status");
+});
+
+it("hides credentials in commands before clipping", () => {
+  for (const prefix of [
+    "curl -u user:",
+    "sshpass -p ",
+    "--access-token ",
+    "--client-secret ",
+    "--passphrase ",
+    "--private-key ",
+    "--api_key ",
+    "Cookie: sid=",
+    String.raw`{\"password\":\"`,
+    "PASS=",
+    "DB_PASS=",
+    "SESSION_KEY=",
+    "mysql -p",
+    "docker login -p ",
+    "glpat-",
+    "hf_",
+    "npm_",
+    "xapp-",
+    "eyJhbGciOiJub25lIn0.eyJ0ZXN0IjoxfQ.",
+  ]) {
+    expect(command(`${prefix}SAMPLE`), prefix).toContain("***");
+    expect(command(`${prefix}SAMPLE`), prefix).not.toContain("SAMPLE");
+  }
+  expect(command("db://user:sa/mple@example.invalid")).toBe(
+    "db://***@example.invalid",
+  );
 });
