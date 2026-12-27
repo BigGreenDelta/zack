@@ -7,7 +7,9 @@ export const textReference =
 // Keep original offsets for the editor, including keys after a URL.
 export function textReferences(text: string) {
   return text
-    .replace(/(?:https?:\/\/|www\.)[^\s<>]+/giu, (url) => " ".repeat(url.length))
+    .replace(/(?:https?:\/\/|www\.)[^\s<>]+/giu, (url) =>
+      " ".repeat(url.length),
+    )
     .matchAll(textReference);
 }
 
