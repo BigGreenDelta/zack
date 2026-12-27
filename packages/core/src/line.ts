@@ -175,6 +175,7 @@ export async function lineSeen(
 // ----------------------------------------------------- who is connected now
 
 type Open = {
+  events?: boolean;
   files?: boolean;
   instance: string;
   close: (replaced?: boolean) => void;

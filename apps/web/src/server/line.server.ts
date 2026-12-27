@@ -50,6 +50,10 @@ import {
   pressCard,
   pressInput,
 } from "../../../../packages/core/src/line-cards";
+import {
+  eventsEnabled,
+  instanceId,
+} from "../../../../packages/core/src/line-events";
 import { LineFileError } from "../../../../packages/core/src/line-files";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
@@ -142,6 +146,8 @@ const chatAnd = <S extends z.ZodRawShape>(shape: z.ZodObject<S>) =>
 const byId = z.object({ id: z.string().max(64) });
 const fileResult = (result: unknown) =>
   result instanceof Response ? result : ok(result);
+const wantsEvents = (request: Request) =>
+  eventsEnabled() && new URL(request.url).searchParams.get("events") === "1";
 const wantsFiles = (request: Request) =>
   new URL(request.url).searchParams.get("files") === "1";
 const botSettings = async (ctx: LineContext, one: Linked) => ({
@@ -201,6 +207,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       return ok({
         username,
         ...(filesEnabled() && { files: 1 }),
+        ...(eventsEnabled() && { events: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -500,6 +507,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     // One bot per workspace: a new connection takes the place of a lost one.
     const mine = {
       instance: "",
+      events: wantsEvents(request),
       files: files && enabled,
       close: () => stream.close(),
     };
@@ -513,6 +521,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
         ...(mine.files && { files: 1 }),
+        ...(mine.events && { events: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       for (const member of [...known.keys()]) await send(member);
@@ -535,8 +544,9 @@ async function agentStream(
   const query = new URL(request.url).searchParams;
   const files = wantsFiles(request);
   const enabled = filesEnabled();
+  const events = files && wantsEvents(request);
   const instance = query.get("instance") ?? "";
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(instance))
+  if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
     throw new LineError("input", "Name this listener: instance=<id>.");
   const { agent, person } = listener;
@@ -559,6 +569,7 @@ async function agentStream(
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
         ...(files && enabled && { files: 1 }),
+        ...(events && { events: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -636,6 +647,7 @@ async function agentStream(
     });
     const mine = {
       instance,
+      events,
       files: files && enabled,
       close(replaced?: boolean) {
         if (replaced) stream.event("replaced", {});

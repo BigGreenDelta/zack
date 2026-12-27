@@ -145,6 +145,7 @@ beforeEach(async () => {
   expect((await bot("bot", { username: "@example_zack_bot" })).data).toEqual({
     username: "example_zack_bot",
     files: 1,
+    events: 1,
     textLimit: 4000,
     heartbeatMs: 20_000,
     awayMs: 10_000,
