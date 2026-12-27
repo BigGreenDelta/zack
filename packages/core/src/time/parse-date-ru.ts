@@ -283,9 +283,9 @@ const shortDate =
 /** Days the parser reads by itself: "28.12.", "tomorrow", "Montag". */
 const otherDay =
   "\\d{1,2}\\.\\d{1,2}\\.(?:\\d{4}|\\d{2})?|today|tomorrow|heute|(?:über)?morgen|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch";
-/** "28.12" right beside a time; "до 18.02" and "версия 2.10" are none. */
+/** "28.12" right beside a time; "версия 2.10" and "цену до 9.05" are none. */
 const bareDate =
-  "(?<!(?:до|(?:верси|релиз|сборк|цен)\\p{L}*|version|release)\\s+)(?:(?:в|на|к)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
+  "(?<!(?:(?:верси|релиз|сборк|цен)\\p{L}*|version|release)\\s+(?:(?:в|на|к|до)\\s+)?)(?:(?:в|на|к|до)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
 const beside = (pattern: string) =>
   [
     new RegExp(`(?<![\\p{L}\\d.])(?:${pattern})(?=[\\s,]*$)`, "iu"),
