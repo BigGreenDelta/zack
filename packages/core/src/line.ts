@@ -198,6 +198,7 @@ type Open = {
   drafts?: DraftStream;
   prompts?: boolean;
   live?: boolean;
+  approvals?: boolean;
   workFiles?: boolean;
   workQuestions?: boolean;
   workStopCard?: boolean;

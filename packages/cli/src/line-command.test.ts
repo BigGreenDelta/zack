@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { LineApproval } from "@zack/core/line-approval";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Answer, type Door, startDoor } from "../test/line-door.ts";
 import { LineStore } from "./line-state.ts";
@@ -850,6 +851,7 @@ const snapshots = () =>
           kind: string;
           runs: { id: string; taken?: string[] }[];
           caps: string[];
+          approvals?: LineApproval[];
         },
     )
     .filter((event) => event.kind === "state");
@@ -2868,3 +2870,143 @@ it("offers project folders only to a server that knows them and forgets them on 
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 60_000);
+
+const waitingCalls = () => snapshots().at(-1)?.approvals ?? [];
+const waitingCall = async (text: string) => {
+  await until(() => waitingCalls().some((call) => call.text === text));
+  return waitingCalls().find((call) => call.text === text) ?? expect.fail();
+};
+const ran = (id: string) =>
+  readFile(join(home, `${id}.ran`), "utf8").catch(() => "");
+const permissions = (id: string) =>
+  readFile(join(home, `${id}.permission`), "utf8").catch(() => "");
+const said = (id: string) =>
+  door.answers
+    .filter((a) => a.replyTo === id)
+    .map((a) => a.text)
+    .join("\n");
+const approvalLine = (...extra: string[]) => {
+  door.chat = "private";
+  door.sets = door.approvals = true;
+  return launchThreads("--own-setup", "--approvals", ...extra);
+};
+
+it("runs a call once after Allow, across lost connections, and none after Deny or Stop", async () => {
+  door.sessions = true;
+  const project = join(home, "work", "Sample");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = approvalLine("--projects", join(home, "work"));
+  await until(() => snapshots().length);
+  expect(
+    await liveAsk("folder", { thread: "2", name: "Sample" }),
+  ).toMatchObject({ ok: true });
+  const first = topic("1", "Run: make one\nRun: make two");
+  const call = await waitingCall("make one");
+  expect(waitingCalls()).toEqual([
+    {
+      id: call.id,
+      run: first,
+      tool: "Bash",
+      text: "make one",
+      folder: "Agent's own folder",
+      until: expect.any(String),
+    },
+  ]);
+  // Another topic waits at the same time and is stopped.
+  const stopped = topic("2", `Run: make ${project}/three`);
+  expect(await waitingCall("make \u2026/Sample/three")).toMatchObject({
+    run: stopped,
+    folder: "Sample",
+  });
+  door.event(stopped);
+  await until(() => answered(stopped));
+  await until(() => waitingCalls().length === 1);
+  // The card is still there after the connection was lost.
+  const before = snapshots().length;
+  door.drop();
+  await until(() => snapshots().length > before);
+  expect(snapshots()[before].approvals).toEqual([call]);
+  expect(await permissions(first)).toBe("");
+  // Unknown ids and repeats change nothing.
+  door.approve(crypto.randomUUID(), "allow");
+  for (const answer of ["allow", "deny", "allow"])
+    door.approve(call.id, answer);
+  const next = await waitingCall("make two");
+  door.approve(call.id, "allow");
+  expect(waitingCalls()).toHaveLength(1);
+  door.approve(next.id, "deny");
+  await until(() => answered(first));
+  expect(await ran(first)).toBe("make one\n");
+  expect(await permissions(first)).toContain("did not allow this call");
+  expect(said(first)).toBe(
+    "Done\nA tool did not get permission, so it did not run.",
+  );
+  expect(await ran(stopped)).toBe("");
+  await until(() => !waitingCalls().length);
+  // The answer to an unknown word is no.
+  const odd = topic("1", "Run: make four");
+  door.approve((await waitingCall("make four")).id, "maybe");
+  await until(() => answered(odd));
+  expect(await ran(odd)).toBe("");
+  expect(line.output()).not.toContain("make ");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60_000);
+
+it("asks again after a kill, and the old answer allows nothing", async () => {
+  const first = approvalLine();
+  const id = topic("1", "Run: make one");
+  const call = await waitingCall("make one");
+  first.child.kill("SIGKILL");
+  await first.ended;
+  const before = snapshots().length;
+  const line = approvalLine();
+  await until(() =>
+    snapshots()
+      .slice(before)
+      .some((state) => state.approvals),
+  );
+  const again = await waitingCall("make one");
+  expect(again.id).not.toBe(call.id);
+  door.approve(call.id, "allow");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(await ran(id)).toBe("");
+  door.approve(again.id, "allow");
+  await until(() => answered(id));
+  expect(await ran(id)).toBe("make one\n");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60_000);
+
+it.each(["switch", "server", "bot", "app"])(
+  "refuses as before without the %s for approvals",
+  async (missing) => {
+    door.chat = missing === "app" ? undefined : "private";
+    door.sets = true;
+    door.approvals = missing !== "server";
+    door.oldBot = missing === "bot";
+    door.pushesApprovals = missing === "switch";
+    const line = launchThreads(
+      "--own-setup",
+      ...(missing === "switch" ? [] : ["--approvals"]),
+    );
+    await until(() => snapshots().length);
+    expect(door.requestedApprovals).toBe(missing !== "switch");
+    const id = topic("1", "Run: make one");
+    await until(() => answered(id));
+    expect(await ran(id)).toBe("");
+    expect(await attempt(id)).toMatchObject({
+      own: missing !== "app",
+      host: missing === "bot",
+    });
+    // A closed turn has no such tool, so it says nothing about it.
+    if (missing !== "app")
+      expect(said(id)).toContain(
+        missing === "bot" ? "did not get permission" : "cannot take approvals",
+      );
+    line.child.kill("SIGTERM");
+    expect(await line.ended).toBe(0);
+  },
+  60_000,
+);

@@ -2239,3 +2239,158 @@ it("only marks directly typed personal commands with both streams opted in", asy
   await old.until(() => old.of("message").length === 6);
   expect(old.of("message").every((m) => !m.ownCommand)).toBe(true);
 });
+
+const waitingCall = (run: string, more: object = {}) => ({
+  id: crypto.randomUUID(),
+  run,
+  tool: "Bash",
+  text: "make sample",
+  folder: "Sample",
+  until: "2026-01-01T09:35:00Z",
+  ...more,
+});
+const approvalDesk = (id = instance) =>
+  agentStream(
+    "desk",
+    `instance=${id}&take=1&files=1&events=1&threads=1&approvals=1`,
+  );
+const approvalBot = () => listen(credential, "stream?events=1&approvals=1");
+
+it("shows waiting calls only to a bot that asked, again after its restart, and stores none", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  expect((await liveDesk()).of("ready")[0].approvals).toBeUndefined();
+  const desk = await approvalDesk();
+  expect(desk.of("ready")[0].approvals).toBe(1);
+  const run = await ask();
+  await desk.until(() => desk.of("message").length === 1);
+  const secret = "not-a-real-value";
+  const call = waitingCall(run, { text: `make\ntoken=${secret}` });
+  const foreign = waitingCall(crypto.randomUUID());
+  const waiting = { ...snapshot(1, run), approvals: [call, foreign] };
+  // No bot yet: the call may wait for it.
+  expect((await emit(waiting)).data).toEqual({ sent: false });
+  const old = await liveBot();
+  await old.until(() => old.of("state").length === 1);
+  expect(old.of("ready")[0].approvals).toBeUndefined();
+  expect(old.of("state")[0].approvals).toBeUndefined();
+  expect((await emit({ ...waiting, seq: 2 })).data).toEqual({
+    sent: true,
+    approvals: false,
+  });
+  expect(old.of("state").at(-1).approvals).toBeUndefined();
+  for (let i = 0; i < 2; i++) {
+    const stream = await approvalBot();
+    expect(stream.of("ready")[0].approvals).toBe(1);
+    await stream.until(() => stream.of("state").length === 1);
+    expect(stream.of("state")[0]).toMatchObject({
+      chat: chat(miasChat),
+      linkId,
+      agent: { handle: "desk" },
+      runs: [{ id: run, thread: "37" }],
+    });
+    expect(stream.of("state")[0].approvals).toEqual([
+      { ...call, text: "make\n[redacted]", partial: true },
+    ]);
+  }
+  // Eight long previews fit, and a wrong shape does not.
+  const long = "\u20ac".repeat(1000);
+  expect(
+    (
+      await emit({
+        ...snapshot(3, run),
+        approvals: Array.from({ length: 8 }, () =>
+          waitingCall(run, { text: long }),
+        ),
+      })
+    ).data,
+  ).toEqual({ sent: true });
+  for (const bad of [{ text: `${long}1` }, { folder: "" }, { id: "1" }])
+    expect(
+      await emit({ ...snapshot(4, run), approvals: [waitingCall(run, bad)] }),
+    ).toMatchObject(refusedWith(422, "input"));
+  const rows = await database.db.select().from(schema.relayMessage);
+  expect(JSON.stringify(rows) + logged.join("\n")).not.toMatch(
+    /make|not-a-real-value/,
+  );
+});
+
+it("takes one answer for a waiting call, from its own chat, link and agent", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const other = (await connect("leo", leosChat)).settings.linkId;
+  const desk = await approvalDesk();
+  const stream = await approvalBot();
+  const run = await ask();
+  await desk.until(() => desk.of("message").length === 1);
+  const [call, second] = [waitingCall(run), waitingCall(run)];
+  await emit({ ...snapshot(1, run), approvals: [call, second] });
+  const reply = {
+    kind: "approve",
+    chat: miasChat,
+    agent: "desk",
+    linkId,
+    id: call.id,
+    answer: "allow",
+  };
+  for (const wrong of [
+    { chat: leosChat },
+    { chat: leosChat, linkId: other },
+    { linkId: other },
+    { agent: "scout" },
+    { chat: "700100999" },
+  ])
+    expect(await bot("event", { ...reply, ...wrong })).toMatchObject(
+      refusedWith(404, "unknown"),
+    );
+  for (const wrong of [{ agent: "laptop" }, { id: crypto.randomUUID() }])
+    expect((await bot("event", { ...reply, ...wrong })).data).toEqual({
+      sent: false,
+    });
+  expect(await bot("event", { ...reply, answer: true })).toMatchObject(
+    refusedWith(422, "input"),
+  );
+  await quiet();
+  expect(desk.of("event")).toEqual([]);
+
+  // Two quick taps: the first counts, and its repeat gets the same receipt.
+  const deny = { ...reply, answer: "deny" };
+  const taps = await Promise.all([bot("event", reply), bot("event", deny)]);
+  const sent = taps.map(({ data }) => data.sent);
+  expect(sent.filter(Boolean)).toHaveLength(1);
+  const [first, late] = sent[0] ? [reply, deny] : [deny, reply];
+  expect((await bot("event", first)).data).toEqual({ sent: true });
+  expect((await bot("event", late)).data).toEqual({ sent: false });
+  await quiet();
+  expect(desk.of("event")).toEqual([
+    { kind: "approve", id: call.id, answer: first.answer },
+  ]);
+
+  // Nobody is asked again, by a new bot or by a state from before the answer.
+  const again = await approvalBot();
+  await again.until(() => again.of("state").length === 1);
+  expect(again.of("state")[0].approvals).toEqual([second]);
+  await emit({ ...snapshot(2, run), approvals: [call, second] });
+  await again.until(() => again.of("state").length === 2);
+  expect(again.of("state")[1].approvals).toEqual([second]);
+  // The receipt of the tap was lost, and the call is over by now.
+  await emit({ ...snapshot(3, run), approvals: [second] });
+  expect((await bot("event", first)).data).toEqual({ sent: true });
+  expect((await bot("event", late)).data).toEqual({ sent: false });
+
+  // The answer was lost with the listener's stream: the call waits again.
+  const back = await approvalDesk();
+  await emit({ ...snapshot(1, run), approvals: [call] });
+  await again.until(() => again.of("state").length === 4);
+  expect(again.of("state")[3].approvals).toEqual([call]);
+  expect((await bot("event", deny)).data).toEqual({ sent: true });
+  await back.until(() => back.of("event").length === 1);
+
+  // Nothing goes to a listener whose person has another link by now.
+  await emit({ ...snapshot(2, run), approvals: [second] });
+  await connect("mia", miasChat);
+  expect(
+    await bot("event", { ...reply, id: second.id, answer: "allow" }),
+  ).toMatchObject(refusedWith(404, "unknown"));
+  await quiet();
+  expect(back.of("event")).toHaveLength(1);
+  await stream.close();
+});

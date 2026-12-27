@@ -83,6 +83,10 @@
     "en": "A tool was refused permission. I cannot take approvals in this chat.",
     "de": "Ein Werkzeug wurde abgelehnt. Ich kann in diesem Chat keine Freigaben annehmen."
   },
+  "listener.notAllowed": {
+    "en": "A tool did not get permission, so it did not run.",
+    "de": "Ein Werkzeug wurde nicht erlaubt und lief deshalb nicht."
+  },
   "listener.permissionMode": {
     "en": "I stopped because Claude Code did not use the requested permission mode.",
     "de": "Ich habe angehalten, weil Claude Code den angeforderten Berechtigungsmodus nicht verwendet hat."

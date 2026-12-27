@@ -1,3 +1,4 @@
+import type { LineApproval } from "@zack/core/line-approval";
 import type { LineChoices } from "@zack/core/line-model";
 import type { Step } from "./line-steps.ts";
 
@@ -13,6 +14,7 @@ type Options = {
   folders?: boolean;
   projects?: boolean;
   runs: () => Run[];
+  approvals?: () => LineApproval[];
   post: (body: object, signal: AbortSignal) => Promise<void>;
   backoff: (failures: number) => number;
 };
@@ -28,6 +30,7 @@ export function lineEvents({
   folders,
   projects,
   runs,
+  approvals,
   post,
   backoff,
 }: Options) {
@@ -124,6 +127,7 @@ export function lineEvents({
     clearTimeout(heartbeat);
     const active = runs();
     const snapshot = [...active];
+    const waiting = approvals?.();
     for (const run of unreported.values()) {
       if (snapshot.length >= 8) break;
       if (!active.some(({ id }) => id === run.id)) snapshot.push(run);
@@ -154,6 +158,7 @@ export function lineEvents({
                 ],
                 ...(choices && { choices }),
                 runs: snapshot,
+                ...(waiting?.length && { approvals: waiting }),
               }),
         },
         signal,

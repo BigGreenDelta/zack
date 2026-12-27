@@ -32,6 +32,12 @@ export async function startDoor() {
     requestedFiles: false,
     events: false,
     live: false,
+    approvals: false,
+    requestedApprovals: false,
+    /** A server that says so without being asked. */
+    pushesApprovals: false,
+    /** The bot that is connected cannot show waiting calls. */
+    oldBot: false,
     prompts: false,
     sets: false,
     chat: undefined as Message["chat"],
@@ -119,6 +125,10 @@ export async function startDoor() {
             door.requestedEvents && {
               events: 1,
               ...(door.live && { live: 1 }),
+              ...((door.pushesApprovals ||
+                (door.approvals && door.requestedApprovals)) && {
+                approvals: 1,
+              }),
               ...(door.prompts && { prompts: 1 }),
               ...(door.work && door.requestedWork && { work: 1 }),
               ...(door.work &&
@@ -149,6 +159,9 @@ export async function startDoor() {
     },
     ask(fields: object) {
       if (open) send(open.response, "event", { kind: "ask", ...fields });
+    },
+    approve(id: string, answer: string) {
+      if (open) send(open.response, "event", { kind: "approve", id, answer });
     },
     event(run: string, kind = "stop") {
       if (open) send(open.response, "event", { kind, run });
@@ -276,6 +289,7 @@ export async function startDoor() {
       door.requestedFiles = url.searchParams.get("files") === "1";
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
+      door.requestedApprovals = url.searchParams.get("approvals") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
       door.requestedWorkAdd = url.searchParams.get("workAdd") === "1";
       door.requestedWorkDrafts = url.searchParams.get("workDrafts") === "1";
@@ -292,7 +306,13 @@ export async function startDoor() {
       return;
     }
     if (path === "event" && door.events && door.requestedEvents)
-      return done({ ok: true, data: { sent: true } });
+      return done({
+        ok: true,
+        data: {
+          sent: true,
+          ...(body.approvals && door.oldBot && { approvals: false }),
+        },
+      });
     if (path === "work/event" && door.workEvents && door.requestedWorkEvents)
       return done({ ok: true, data: { sent: true } });
     if (path === "work/join") {
