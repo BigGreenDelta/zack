@@ -1,0 +1,541 @@
+import { randomUUID } from "node:crypto";
+import { type BigIntStats, constants } from "node:fs";
+import {
+  type FileHandle,
+  lstat,
+  readdir,
+  readFile,
+  realpath,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { maxFileSize } from "@zack/core/file-limit";
+import { parseTree } from "jsonc-parser";
+import { mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
+
+const mb = 1024 * 1024;
+const day = 24 * 60 * 60_000;
+const uuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const documents = new Map([
+  ["pdf", "application/pdf"],
+  ["txt", "text/plain"],
+  ["md", "text/markdown"],
+  ["csv", "text/csv"],
+  ["json", "application/json"],
+  ["zip", "application/zip"],
+  [
+    "docx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+]);
+const binary = "application/octet-stream";
+
+export type IncomingFile = {
+  name: string;
+  mime: string;
+  size: number;
+  caption: string;
+  forwarded: boolean;
+};
+export type TurnFiles = {
+  manifest: string;
+  inputs: (IncomingFile & { path: string })[];
+  images: string[];
+};
+export type SpoolFile = {
+  key: string;
+  name: string;
+  mime: string;
+  kind: "photo" | "document";
+  size: number;
+  expiresAt: string;
+};
+
+// A filesystem or JSON error may include the path or part of the message.
+function refused(): never {
+  throw new Error("Cannot use this file.");
+}
+
+function cleanName(raw: string) {
+  const leaf = raw.split(/[\\/]/).at(-1) ?? "";
+  const name = leaf
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+    .replace(/^[a-z]:/i, "")
+    .trim();
+  return (
+    [...name]
+      .slice(0, 120)
+      .join("")
+      .replace(/[. ]+$/, "") || "file"
+  );
+}
+
+const extension = (name: string) => extname(name).slice(1).toLowerCase();
+
+// Never select a native image reader by a name or a claimed MIME type.
+function raster(bytes: Buffer) {
+  if (
+    bytes.length >= 57 &&
+    bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) &&
+    bytes.readUInt32BE(8) === 13 &&
+    bytes.toString("latin1", 12, 16) === "IHDR" &&
+    bytes.readUInt32BE(16) &&
+    bytes.readUInt32BE(20)
+  ) {
+    let data = false;
+    for (let i = 33; i + 12 <= bytes.length; ) {
+      const size = bytes.readUInt32BE(i);
+      if (i + 12 + size > bytes.length) break;
+      const type = bytes.toString("latin1", i + 4, i + 8);
+      if (type === "IEND") {
+        if (data && !size && bytes.readUInt32BE(i + 8) === 0xae426082)
+          return "png";
+        break;
+      }
+      if (size && type === "IDAT") data = true;
+      i += 12 + size;
+    }
+  }
+  if (bytes.length > 4 && bytes.readUInt16BE(0) === 0xffd8) {
+    // Look for a frame with dimensions before the first scan.
+    let frame = false;
+    for (let i = 2; i + 4 < bytes.length && bytes[i] === 0xff; ) {
+      const marker = bytes[i + 1];
+      const length = bytes.readUInt16BE(i + 2);
+      if (length < 2 || i + length + 2 > bytes.length) break;
+      if (marker === 0xda) {
+        if (
+          frame &&
+          length >= 8 &&
+          bytes.indexOf(Buffer.from([0xff, 0xd9]), i + length + 3) >= 0
+        )
+          return "jpg";
+        break;
+      }
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xc2 &&
+        length >= 11 &&
+        bytes.readUInt16BE(i + 5) &&
+        bytes.readUInt16BE(i + 7)
+      )
+        frame = true;
+      i += 2 + length;
+    }
+  }
+}
+
+function components(path: string) {
+  const parts = path.split(sep === "/" ? "/" : /[\\/]/);
+  for (const name of parts) {
+    if (
+      !name ||
+      /[. ]$|[\\:<>"|?*\p{Cc}]/u.test(name) ||
+      /^(con(in\$|out\$)?|prn|aux|nul|clock\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(
+        name,
+      )
+    )
+      refused();
+  }
+  return parts;
+}
+
+// A remount can change the device number. Use it only for live checks.
+const savedId = (info: BigIntStats) => `${info.ino}:${info.birthtimeNs}`;
+const identity = (info: BigIntStats) => `${info.dev}:${savedId(info)}`;
+const matches = (saved: string, info: BigIntStats) =>
+  saved.replace(/^\d+:(?=\d+:)/, "") === savedId(info);
+type Root = { path: string; info: BigIntStats };
+const inspect = (path: string) => lstat(path, { bigint: true });
+
+async function rootOf(path: string): Promise<Root> {
+  const info = await inspect(path);
+  if (!info.isDirectory() || (await realpath(path)) !== path || !info.ino)
+    refused();
+  return { path, info };
+}
+
+async function checkRoot(root: Root) {
+  if (identity((await rootOf(root.path)).info) !== identity(root.info))
+    refused();
+}
+
+const linux = process.platform === "linux";
+const fdPath = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
+async function mount(handle: FileHandle) {
+  const text = await readFile(`/proc/self/fdinfo/${handle.fd}`, "utf8");
+  return /^mnt_id:\s*(\d+)$/m.exec(text)?.[1] ?? refused();
+}
+
+// On Linux walk from an open directory, so replacing a parent cannot redirect
+// the next lookup. Elsewhere check the whole path again against the handle.
+async function inDirectory<T>(
+  root: Root,
+  use: (path: string, dir?: FileHandle) => Promise<T>,
+) {
+  await checkRoot(root);
+  if (!linux) return use(root.path);
+  const dir = await open(
+    root.path,
+    constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    if (identity(await dir.stat({ bigint: true })) !== identity(root.info))
+      refused();
+    return await use(fdPath(dir), dir);
+  } finally {
+    await dir.close();
+  }
+}
+
+async function checked(
+  root: Root,
+  path: string,
+  limit: number,
+  optional = false,
+) {
+  const parts = components(path);
+  const absolute = join(root.path, ...parts);
+  return inDirectory(root, async (base, dir) => {
+    let parent = base;
+    let sub: FileHandle | undefined;
+    const device = dir && (await mount(dir));
+    try {
+      for (const name of parts.slice(0, -1)) {
+        const child = join(parent, name);
+        const info = await inspect(child);
+        if (!info.isDirectory() || info.dev !== root.info.dev) refused();
+        if (dir) {
+          const previous = sub;
+          sub = await open(child, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+          await previous?.close();
+          if (
+            identity(await sub.stat({ bigint: true })) !== identity(info) ||
+            (await mount(sub)) !== device
+          )
+            refused();
+          parent = fdPath(sub);
+        } else parent = child;
+      }
+      const target = join(parent, parts.at(-1) ?? refused());
+      const before = await inspect(target).catch((e: NodeJS.ErrnoException) => {
+        if (!optional || e.code !== "ENOENT") refused();
+      });
+      if (!before) return undefined;
+      if (
+        !before.isFile() ||
+        !before.ino ||
+        before.nlink !== 1n ||
+        before.dev !== root.info.dev ||
+        before.size < 1n ||
+        before.size > limit
+      )
+        refused();
+      const file = await open(
+        target,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const verify = async () => {
+          const now = await file.stat({ bigint: true });
+          if (
+            !now.isFile() ||
+            now.nlink !== 1n ||
+            identity(now) !== identity(before) ||
+            now.size !== before.size ||
+            now.ctimeNs !== before.ctimeNs ||
+            (dir &&
+              ((await realpath(fdPath(file))) !== absolute ||
+                (await mount(file)) !== device))
+          )
+            refused();
+          await checkRoot(root);
+          let current = root.path;
+          for (const part of parts) {
+            current = join(current, part);
+            const info = await inspect(current);
+            if (
+              info.isSymbolicLink() ||
+              info.dev !== root.info.dev ||
+              (current === absolute && identity(info) !== identity(before))
+            )
+              refused();
+          }
+          if ((await realpath(absolute)) !== absolute) refused();
+        };
+        await verify();
+        // readFile would keep growing the buffer if the writer appended.
+        const bytes = Buffer.alloc(Number(before.size));
+        for (let offset = 0; offset < bytes.length; ) {
+          const { bytesRead } = await file.read(
+            bytes,
+            offset,
+            bytes.length - offset,
+            offset,
+          );
+          if (!bytesRead) refused();
+          offset += bytesRead;
+        }
+        await verify();
+        return bytes;
+      } finally {
+        await file.close();
+      }
+    } finally {
+      await sub?.close();
+    }
+  });
+}
+
+async function writePrivate(
+  root: Root,
+  name: string,
+  data: Uint8Array | string,
+) {
+  await inDirectory(root, async (base, dir) => {
+    const target = join(base, name);
+    const temp = `${target}.tmp`;
+    const file = await open(temp, "wx", 0o600);
+    try {
+      try {
+        await file.writeFile(data);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await rename(temp, target);
+      if (dir) await dir.sync();
+      else if (process.platform !== "win32") {
+        const folder = await open(base, "r");
+        try {
+          await folder.sync();
+        } finally {
+          await folder.close();
+        }
+      }
+    } finally {
+      await rm(temp, { force: true });
+    }
+  });
+}
+
+// The agent can leave links in its scratch space. Unlink those as entries,
+// and never descend into a mount or a replacement for this directory.
+async function clearTurn(root: Root, device?: string) {
+  await inDirectory(root, async (base, dir) => {
+    if (dir && (await mount(dir)) !== device) refused();
+    for (const entry of await readdir(base)) {
+      const path = join(base, entry);
+      const info = await inspect(path);
+      if (info.isDirectory()) {
+        if (info.dev !== root.info.dev) refused();
+        await clearTurn({ path: join(root.path, entry), info }, device);
+        await rmdir(path);
+      } else await unlink(path);
+    }
+  });
+}
+
+function selected(bytes: Buffer): string {
+  const text = new TextDecoder("utf8", { fatal: true }).decode(bytes);
+  const data = JSON.parse(text);
+  if (typeof data?.path !== "string" || parseTree(text)?.children?.length !== 1)
+    refused();
+  return data.path;
+}
+
+const spool = (key: string) => (uuid.test(key) ? `file-${key}` : refused());
+
+/** A custom program has no trusted work folder and cannot send queued files. */
+export async function clearLineSpool(home: string) {
+  for (const name of await readdir(home)) {
+    if (
+      name.startsWith("file-") &&
+      uuid.test(name.slice(5).replace(/\.tmp$/, ""))
+    )
+      await rm(join(home, name), { force: true });
+  }
+}
+
+function outside(parent: string, child: string) {
+  const rel = relative(parent, child);
+  return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`);
+}
+
+/** Only for the real folder returned by agentFolder and the private LineStore home. */
+export async function openLineFiles(folder: string, home: string) {
+  const work = await rootOf(folder).catch(refused);
+  const state = await realpath(home).then(rootOf).catch(refused);
+  if (
+    !outside(folder, state.path) ||
+    !outside(state.path, folder) ||
+    !outside(folder, await realpath(homedir()).catch(refused))
+  )
+    refused();
+
+  // Only the private state can say a turn directory is ours. Its name alone
+  // is not enough: the agent could also have made one, or replaced it.
+  async function clean(name: string) {
+    const marker = join(state.path, name);
+    const record = await checked(state, name, 1024, true);
+    if (!record) return;
+    const saved = JSON.parse(record.toString());
+    if (!matches(saved.root, work.info)) return;
+    await inDirectory(work, async (base, dir) => {
+      const path = join(base, name);
+      const info = await inspect(path).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") refused();
+      });
+      if (
+        info?.isDirectory() &&
+        info.dev === work.info.dev &&
+        matches(saved.turn, info)
+      ) {
+        await clearTurn(
+          { path: join(folder, name), info },
+          dir && (await mount(dir)),
+        );
+        await rmdir(path);
+      }
+    });
+    await rm(marker, { force: true });
+  }
+
+  async function start() {
+    const name = `turn-${randomUUID()}`;
+    const path = join(folder, name);
+    await inDirectory(work, async (base) => {
+      await mkdir(join(base, name), { mode: 0o700 });
+    });
+    const turn = await rootOf(path);
+    await writePrivate(
+      state,
+      name,
+      JSON.stringify({ root: savedId(work.info), turn: savedId(turn.info) }),
+    ).catch(async () => {
+      await rmdir(path);
+      refused();
+    });
+    try {
+      await inDirectory(turn, async (base) => {
+        await mkdir(join(base, "in"), { mode: 0o700 });
+      });
+      const inbox = await rootOf(join(path, "in"));
+      const files: TurnFiles = {
+        manifest: `${name}/send.json`,
+        inputs: [],
+        images: [],
+      };
+      async function add(input: IncomingFile, data: Uint8Array) {
+        const { size, caption, forwarded } = input;
+        if (
+          files.inputs.length >= 10 ||
+          size < 1 ||
+          size > 20 * mb ||
+          size !== data.byteLength
+        )
+          refused();
+        const display = cleanName(input.name);
+        const mime = /^[\w.+-]+\/[\w.+-]+$/.test(input.mime)
+          ? input.mime
+          : binary;
+        const image = raster(Buffer.from(data.buffer, data.byteOffset, size));
+        const ext = extension(display);
+        const suffix = image ?? (documents.has(ext) ? ext : "bin");
+        const leaf = `${String(files.inputs.length + 1).padStart(2, "0")}.${suffix}`;
+        await checkRoot(work);
+        await checkRoot(turn);
+        await writePrivate(inbox, leaf, data);
+        const path = `${name}/in/${leaf}`;
+        files.inputs.push({
+          path,
+          name: display,
+          mime,
+          size,
+          caption,
+          forwarded,
+        });
+        if (image) files.images.push(path);
+      }
+      async function snapshot(): Promise<SpoolFile | undefined> {
+        await checkRoot(work);
+        const manifest = await checked(turn, "send.json", 4096, true);
+        if (!manifest) return;
+        const path = selected(manifest);
+        const data = (await checked(work, path, maxFileSize)) ?? refused();
+        const name = cleanName(path);
+        const image = raster(data);
+        const mime =
+          image === "jpg"
+            ? "image/jpeg"
+            : image === "png"
+              ? "image/png"
+              : (documents.get(extension(name)) ?? binary);
+        const key = randomUUID();
+        await writePrivate(state, spool(key), data);
+        return {
+          key,
+          name,
+          mime,
+          size: data.length,
+          kind: image && data.length <= 10 * mb ? "photo" : "document",
+          expiresAt: new Date(Date.now() + day).toISOString(),
+        };
+      }
+      return {
+        files,
+        add: (input: IncomingFile, data: Uint8Array) =>
+          add(input, data).catch(refused),
+        snapshot: () => snapshot().catch(refused),
+        close: () => clean(name).catch(refused),
+      };
+    } catch {
+      await clean(name);
+      refused();
+    }
+  }
+
+  async function read(file: SpoolFile) {
+    if (!(Date.parse(file.expiresAt) > Date.now())) refused();
+    const data = await checked(state, spool(file.key), maxFileSize);
+    if (!data || data.length !== file.size) refused();
+    return data;
+  }
+
+  async function sweep(keep: ReadonlySet<string>) {
+    await checkRoot(state);
+    for (const entry of await readdir(state.path)) {
+      const temp = entry.endsWith(".tmp");
+      const name = temp ? entry.slice(0, -4) : entry;
+      const key = name.slice(5);
+      if (!uuid.test(key)) continue;
+      // Leave the record for another attempt. Other turns still need clearing.
+      if (name.startsWith("turn-") && !temp)
+        await clean(name).catch(() => undefined);
+      else if (name.startsWith("file-") || name.startsWith("turn-")) {
+        const path = join(state.path, entry);
+        if (
+          temp ||
+          !keep.has(key) ||
+          (await inspect(path)).mtimeMs <= Date.now() - day
+        )
+          await rm(path, { force: true });
+      }
+    }
+  }
+
+  return {
+    start: () => start().catch(refused),
+    read: (file: SpoolFile) => read(file).catch(refused),
+    remove: async (key: string) => {
+      await checkRoot(state).catch(refused);
+      await rm(join(state.path, spool(key)), { force: true }).catch(refused);
+    },
+    sweep: (keep: ReadonlySet<string>) => sweep(keep).catch(refused),
+  };
+}
+
+export type LineFiles = Awaited<ReturnType<typeof openLineFiles>>;
+export type FileTurn = Awaited<ReturnType<LineFiles["start"]>>;

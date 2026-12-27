@@ -1,4 +1,8 @@
 {
+  "line.fileNotice": {
+    "en": "File attachment. If it is missing, please ask for it again.",
+    "de": "Dateianhang. Falls er fehlt, frag bitte noch einmal danach."
+  },
   "line.notice": {
     "en": "Telegram is connected: {account}. If this was not you, disconnect it in the settings.",
     "de": "Telegram ist verbunden: {account}. Wenn du das nicht warst, trenn es in den Einstellungen."
@@ -96,5 +100,29 @@
   "line.errorListened": {
     "en": "This agent has never listened. Run zack line where it works first.",
     "de": "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet."
+  },
+  "line.filesOff": {
+    "en": "Files are off here. You can still send text.",
+    "de": "Dateien sind hier deaktiviert. Du kannst weiter Text senden."
+  },
+  "line.filesUnavailable": {
+    "en": "File transfer is unavailable. Please try again later.",
+    "de": "Dateiübertragung ist nicht verfügbar. Versuch es später noch einmal."
+  },
+  "line.fileSize": {
+    "en": "Send up to 10 files, each up to 20 MB.",
+    "de": "Schick bis zu 10 Dateien mit jeweils höchstens 20 MB."
+  },
+  "line.fileInvalid": {
+    "en": "I couldn't send these files. Please send them again.",
+    "de": "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal."
+  },
+  "line.fileExpired": {
+    "en": "The file expired. Please send it again.",
+    "de": "Die Datei ist abgelaufen. Schick sie bitte noch einmal."
+  },
+  "line.fileUnsafe": {
+    "en": "I can't send that file. It must be in my work folder and at most 50 MB.",
+    "de": "Ich kann diese Datei nicht senden. Sie muss in meinem Arbeitsordner liegen und darf höchstens 50 MB groß sein."
   }
 }

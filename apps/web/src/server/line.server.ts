@@ -50,8 +50,15 @@ import {
   pressCard,
   pressInput,
 } from "../../../../packages/core/src/line-cards";
+import { LineFileError } from "../../../../packages/core/src/line-files";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
+import {
+  agentFile,
+  botFile,
+  fileFailure,
+  filesEnabled,
+} from "./line-files.server";
 import { identify, type RelayRuntime } from "./relay.server";
 import { getRuntime } from "./runtime.server";
 
@@ -77,13 +84,16 @@ const reasonOf: Record<string, LineReason> = {
   conflict: "settled",
   validation: "input",
 };
-function failure(error: unknown) {
-  const known = normalizeOpError(error);
+function failure(error: unknown, request: Request) {
+  const known =
+    error instanceof LineFileError
+      ? fileFailure(error)
+      : normalizeOpError(error);
   const reason =
     known instanceof LineError
       ? known.reason
       : (reasonOf[known.code] ?? "internal");
-  if (reason === "internal")
+  if (reason === "internal" && !request.signal.aborted)
     console.error(
       "Zack line request failed.",
       error instanceof Error ? error.name : "",
@@ -130,6 +140,15 @@ const withChat = z.object({
 const chatAnd = <S extends z.ZodRawShape>(shape: z.ZodObject<S>) =>
   shape.extend(withChat.shape);
 const byId = z.object({ id: z.string().max(64) });
+const fileResult = (result: unknown) =>
+  result instanceof Response ? result : ok(result);
+const wantsFiles = (request: Request) =>
+  new URL(request.url).searchParams.get("files") === "1";
+const botSettings = async (ctx: LineContext, one: Linked) => ({
+  ...(await lineSettings(ctx.db, one)),
+  linkId: one.link.id,
+  linkedAt: new Date(one.link.linkedAt).toISOString(),
+});
 
 export function createLineHandler(runtime: () => Promise<RelayRuntime>) {
   return async function line(request: Request, path: string) {
@@ -141,7 +160,7 @@ export function createLineHandler(runtime: () => Promise<RelayRuntime>) {
         ? await listenerRoute(ctx, request, route)
         : await botRoute(ctx, request, route);
     } catch (error) {
-      return failure(error);
+      return failure(error, request);
     }
   };
 }
@@ -155,6 +174,8 @@ const noRoute = () =>
 async function botRoute(ctx: LineContext, request: Request, route: string) {
   const credential = bearer(request);
   if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
+  if (route.startsWith("POST files/"))
+    return fileResult(await botFile(ctx, request, route, credential));
   const { db } = ctx;
   const linked = (chat: Chat) => linkOfChat(ctx, chat);
   /** Asks again: a body may arrive long after the credential was replaced. */
@@ -179,6 +200,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       await lineSeen(ctx, credential, username);
       return ok({
         username,
+        ...(filesEnabled() && { files: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -187,7 +209,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
     case "POST link": {
       const { chat, ...input } = await read(request, chatAnd(linkInput));
       const one = await linkChat(ctx, chat, input, credential);
-      const settings = await lineSettings(db, one);
+      const settings = await botSettings(ctx, one);
       const { handle, name } = one.member;
       return ok({
         member: { handle, name, language: settings.language },
@@ -227,7 +249,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         one = await changeSettings(db, one, set);
         changedLink(ctx, one);
       }
-      return ok(await lineSettings(db, one));
+      return ok(await botSettings(ctx, one));
     }
     case "POST today": {
       const { chat } = await read(request, withChat);
@@ -265,28 +287,45 @@ async function listenerRoute(
   route: string,
 ) {
   // No browser session here: a listener brings its agent's own sign-in.
-  if (!request.headers.has("authorization"))
+  const fileRoute = route.startsWith("POST agent/files/");
+  if (
+    !request.headers.has("authorization") ||
+    ((fileRoute || (route === "GET agent/stream" && wantsFiles(request))) &&
+      !bearer(request))
+  )
     // i18n-ignore: stable agent or HTTP protocol text
     throw new LineError("sign_in", "Supply the sign-in of your agent.");
   const who = await identify(request, ctx.db);
   const listener = await listenerOf(ctx.db, who.actor as Actor);
   requireAccess(who, "zack line", "write");
+  // The agent may have changed hands while an upload or a stream waited.
+  const current = async () => {
+    const fresh = await identify(request, ctx.db, false);
+    requireAccess(fresh, "zack line", "write");
+    const { agent, person } = await listenerOf(ctx.db, fresh.actor as Actor);
+    return agent.id === listener.agent.id && person.id === listener.person.id;
+  };
+  const verify = async () => {
+    if (!(await current()))
+      // i18n-ignore: stable agent or HTTP protocol text
+      throw new LineError("unknown", "Message not found.");
+  };
+  if (fileRoute)
+    return fileResult(await agentFile(ctx, request, route, listener, verify));
   switch (route) {
     case "GET agent/stream":
-      return agentStream(ctx, request, listener, async () => {
-        if (!(await who.stillValid())) return false;
-        const { person } = await listenerOf(ctx.db, who.actor as Actor);
-        return person.id === listener.person.id;
-      });
+      return agentStream(ctx, request, listener, current);
     case "POST agent/taken": {
       const { id } = await body(request, byId);
+      await verify();
       await taken(ctx, listener, id);
       return ok({ taken: true });
     }
-    case "POST agent/answer":
-      return ok(
-        await sendToPerson(ctx, listener, await body(request, answerInput)),
-      );
+    case "POST agent/answer": {
+      const input = await body(request, answerInput);
+      await verify();
+      return ok(await sendToPerson(ctx, listener, input));
+    }
     default:
       throw noRoute();
   }
@@ -377,6 +416,8 @@ function sse(
 
 function botStream(ctx: LineContext, request: Request, credential: string) {
   const stillValid = () => isLineCredential(ctx.db, credential);
+  const files = wantsFiles(request);
+  const enabled = filesEnabled();
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
@@ -393,11 +434,25 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         const at = known.get(memberId);
         const one = at && (await linkOfMember(now(), memberId));
         if (!at || one?.link.id !== at.link) return;
-        const { messages, full } = await forMember(ctx.db, one, at.place);
-        for (const { data, place } of messages) {
-          stream.event("message", data, data.id);
-          at.place = place;
+        const { messages, full, scan } = await forMember(
+          ctx.db,
+          one,
+          at.place,
+          {
+            files,
+            enabled,
+            linkId: at.link,
+            now: new Date(),
+          },
+        );
+        if (messages.length) {
+          if (!(await stillValid())) return stream.close();
+          if ((await linkOfMember(now(), memberId))?.link.id !== at.link)
+            return;
+          for (const { data } of messages)
+            stream.event("message", data, data.id);
         }
+        at.place = scan;
         if (!full || stream.closed) return;
       }
     };
@@ -443,7 +498,11 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     };
     const unsubscribe = ctx.bus?.subscribe(heard);
     // One bot per workspace: a new connection takes the place of a lost one.
-    const mine = { instance: "", close: () => stream.close() };
+    const mine = {
+      instance: "",
+      files: files && enabled,
+      close: () => stream.close(),
+    };
     lineOpen.bot?.close();
     lineOpen.bot = mine;
 
@@ -453,13 +512,16 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       for (const one of await linkedChats(now())) learn(one);
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
+        ...(mine.files && { files: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       for (const member of [...known.keys()]) await send(member);
     });
     return () => {
       unsubscribe?.();
-      if (lineOpen.bot === mine) lineOpen.bot = undefined;
+      if (lineOpen.bot !== mine) return;
+      lineOpen.bot = undefined;
+      lineOpen.fileClosed.set("bot", mine.files ? Date.now() : 0);
     };
   });
 }
@@ -471,6 +533,8 @@ async function agentStream(
   stillValid: () => Promise<boolean>,
 ) {
   const query = new URL(request.url).searchParams;
+  const files = wantsFiles(request);
+  const enabled = filesEnabled();
   const instance = query.get("instance") ?? "";
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -489,32 +553,69 @@ async function agentStream(
 
   return sse(request, stillValid, (stream) => {
     let place = start.place;
-    const send = async () => {
-      for (;;) {
-        const { messages, full } = await forAgent(ctx.db, listener, place);
-        for (const { data, place: at } of messages) {
-          stream.event("message", data, data.id);
-          place = at;
-        }
-        if (!full || stream.closed) return;
-      }
-    };
-    let shown = agent.handle;
-    const ready = (current: Pick<Actor, "handle" | "name">) =>
+    let shown: Pick<Actor, "handle" | "name"> = agent;
+    let linkId: string | null | undefined;
+    const ready = () =>
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
-        agent: { handle: current.handle, name: current.name },
+        ...(files && enabled && { files: 1 }),
+        ...(files && { linkId }),
+        agent: {
+          handle: shown.handle,
+          name: shown.name,
+          ...(files && { id: agent.id }),
+        },
         person: {
+          ...(files && { id: person.id }),
           handle: person.handle,
           name: person.name,
           language: start.language,
         },
-        linked: start.linked,
+        linked: !!linkId,
       });
+    const refresh = async () => {
+      const next =
+        (await linkOfMember({ ...ctx, now: new Date() }, person.id))?.link.id ??
+        null;
+      if (linkId === next) return false;
+      const initial = linkId === undefined;
+      linkId = next;
+      if (initial || files) ready();
+      return true;
+    };
+    const send = async () => {
+      for (;;) {
+        const { messages, full, scan } = await forAgent(
+          ctx.db,
+          listener,
+          place,
+          {
+            files,
+            enabled,
+            linkId,
+            now: new Date(),
+          },
+        );
+        if (stream.closed || !(await stillValid())) return stream.close();
+        // A link change during selection invalidates the whole projection.
+        if (await refresh()) continue;
+        for (const { data } of messages) stream.event("message", data, data.id);
+        place = scan;
+        if (!full || stream.closed) return;
+      }
+    };
     const unsubscribe = ctx.bus?.subscribe((event) => {
       if (event.op === "relay.message") {
         if (event.actorId === person.id && event.audience?.includes(agent.id))
           stream.next(send);
+      } else if (
+        (event.op === "line.link" || event.op === "line.credential") &&
+        event.audience?.includes(person.id)
+      ) {
+        stream.next(async () => {
+          if (!(await stillValid())) return stream.close();
+          await refresh();
+        });
       } else if (
         event.accessChanged ||
         (event.entity === "actor" && [agent.id, person.id].includes(event.id))
@@ -526,15 +627,16 @@ async function agentStream(
               columns: { handle: true, name: true },
               where: (a, { eq }) => eq(a.id, agent.id),
             });
-            if (current && current.handle !== shown) {
-              shown = current.handle;
-              ready(current);
+            if (current && current.handle !== shown.handle) {
+              shown = current;
+              ready();
             }
           }
         });
     });
     const mine = {
       instance,
+      files: files && enabled,
       close(replaced?: boolean) {
         if (replaced) stream.event("replaced", {});
         stream.close();
@@ -542,12 +644,16 @@ async function agentStream(
     };
     lineOpen.agents.set(agent.id, mine);
     listeningChanged(ctx.bus, listener);
-    ready(agent);
-    stream.next(send);
+    stream.next(async () => {
+      if (!(await stillValid())) return stream.close();
+      await refresh();
+      await send();
+    });
     return () => {
       unsubscribe?.();
       if (lineOpen.agents.get(agent.id) !== mine) return;
       lineOpen.agents.delete(agent.id);
+      lineOpen.fileClosed.set(agent.id, mine.files ? Date.now() : 0);
       listeningChanged(ctx.bus, listener);
     };
   });

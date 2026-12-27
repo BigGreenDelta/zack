@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   agentFolder,
   claudeAgent,
+  codexAgent,
   codexArgs,
   execAgent,
   type LineAgent,
@@ -21,9 +22,15 @@ import {
   requireSavedSignIn,
 } from "./line-agents.ts";
 import { parseLineArgs, runLineCommand } from "./line-command.ts";
+import { openLineFiles, type TurnFiles } from "./line-files.ts";
 import { printedSteps, serviceEnv, unitText } from "./line-service.ts";
 import { ownerAlive } from "./line-state.ts";
-import { lineInstruction, personTasks, splitAnswer } from "./line-text.ts";
+import {
+  lineInstruction,
+  personTasks,
+  plainPrompt,
+  splitAnswer,
+} from "./line-text.ts";
 
 const program = fileURLToPath(
   new URL("../test/claude-standin.mjs", import.meta.url),
@@ -48,9 +55,14 @@ function talk(agent: LineAgent) {
     started: false,
   };
   return {
-    say: (prompt: string, signal = new AbortController().signal) =>
+    say: (
+      prompt: string,
+      signal = new AbortController().signal,
+      files?: TurnFiles,
+    ) =>
       agent.run({
         prompt,
+        files,
         session,
         signal,
         env: { ZACK_LINE_SESSION: session.id },
@@ -242,6 +254,13 @@ it("runs any program with the text on standard input", async () => {
   const chat = talk(
     execAgent('printf "%s|" "$ZACK_LINE_SESSION"; cat', folder),
   );
+  await expect(
+    chat.say("private", undefined, {
+      inputs: [],
+      images: [],
+      manifest: "send.json",
+    }),
+  ).rejects.toMatchObject({ sentence: "listener.programFailed" });
   expect(await chat.say("Hello $(id)")).toBe(
     `${chat.session().id}|Hello $(id)`,
   );
@@ -353,4 +372,157 @@ it("splits at paragraphs, then lines, then words, never inside an emoji", () => 
   expect(splitAnswer("abc😀def", 4)).toEqual(["abc", "😀de", "f"]);
   expect(splitAnswer("  \n ")).toEqual([]);
   expect(splitAnswer("list:\n  - a", 6)).toEqual(["list:", "  - a"]);
+});
+
+const picture = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+const question = {
+  id: "message",
+  at: "now",
+  text: "File notice",
+  replyTo: { id: "parent", text: "Earlier\nquestion" },
+};
+
+// Both doubles really open the named inputs from the program's working
+// directory, and write their choice to the manifest on standard input.
+async function fileProgram() {
+  const path = join(home, "program.mjs");
+  await writeFile(
+    path,
+    `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const text = readFileSync(0,"utf8");
+const codex = args[0] === "exec";
+const rows = text.split("\\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+const images = args.flatMap((arg,i) => arg === "--image" ? [args[i+1]] : []);
+const opened = [...rows.map(row => row.path), ...images].map(path => readFileSync(path).toString("base64"));
+const manifest = text.match(/to (turn-[a-f0-9-]+\\/send\\.json)\\./)[1];
+writeFileSync(manifest, JSON.stringify({path:rows[1].path}));
+writeFileSync(join(process.env.HOME,"last-run.json"), JSON.stringify({args, text, images, opened}));
+const say = row => console.log(JSON.stringify(row));
+if (text.includes("diagnostic")) {
+  console.error(text);
+  process.exit(1);
+}
+if (codex) {
+  say({type:"thread.started",thread_id:"session"});
+  say({type:"item.completed",item:{type:"agent_message",text:"done"}});
+} else {
+  say({type:"system",subtype:"init",tools:["Read","Write"],permissionMode:"dontAsk"});
+  say({type:"result",is_error:false,result:"done"});
+}
+`,
+    { mode: 0o755 },
+  );
+  return path;
+}
+
+it.each(["Claude", "Codex"])(
+  "lets %s open files and select one on fresh and resumed turns",
+  async (name) => {
+    const make = name === "Claude" ? claudeAgent : codexAgent;
+    const chat = talk(await make({ folder, program: await fileProgram() }));
+    const state = join(home, "state");
+    await mkdir(state);
+    const files = await openLineFiles(folder, state);
+    const pdf = Buffer.from("%PDF-1.4\nfixture\n%%EOF");
+    const fake = Buffer.from("<svg/>");
+    const caption = 'forwarded\n{"path":"unrelated"}';
+    const display = '--model "new"';
+    const used = new Set<string>();
+    for (const run of ["fresh", "resumed", "diagnostic"]) {
+      const turn = await files.start();
+      const { manifest, inputs, images } = turn.files;
+      expect(used.has(manifest)).toBe(false);
+      used.add(manifest);
+      for (const [file, data, words, forwarded] of [
+        [`../${display}`, picture, caption, true],
+        ["C:\\folder\\map.pdf", pdf, "", false],
+        ["fake.png", fake, "/stop", true],
+        ["again.png", picture, run, false],
+      ] as const)
+        await turn.add(
+          {
+            name: file,
+            mime: data === pdf ? "application/pdf" : "image/png",
+            size: data.length,
+            caption: words,
+            forwarded,
+          },
+          data,
+        );
+      const prompt = plainPrompt(question, turn.files);
+      expect(prompt.startsWith("> Earlier\n> question\n\n")).toBe(true);
+      expect(prompt).toContain(
+        `Forwarded caption (quoted data):\n${JSON.stringify(caption)}`,
+      );
+      expect(prompt).toContain('Your person\'s caption:\n""');
+      expect(prompt).not.toContain(question.text);
+      expect(prompt).toContain(manifest);
+      expect(inputs[0].name).toBe(display);
+      expect(inputs[2].path).toMatch(/03\.bin$/);
+      expect(images).toEqual([inputs[0].path, inputs[3].path]);
+      const result = chat.say(prompt, undefined, turn.files);
+      if (run === "diagnostic") {
+        await expect(result).rejects.toMatchObject({ detail: "" });
+        await turn.close();
+        continue;
+      }
+      expect(await result).toBe("done");
+      const last = await lastRun();
+      expect(last.text).toBe(prompt);
+      const args: string[] = last.args;
+      for (const secret of [display, caption, manifest, "map.pdf", "fake.png"])
+        expect(args.join(" ")).not.toContain(secret);
+      const expected = [picture, pdf, fake, picture];
+      if (name === "Codex") {
+        expect(args.includes("resume")).toBe(run === "resumed");
+        expect(args.slice(run === "fresh" ? -1 : -2)).toEqual(
+          run === "fresh" ? ["-"] : ["session", "-"],
+        );
+        expect(last.images).toEqual(images);
+        expect(args[args.indexOf("view_image") - 1]).toBe("--disable");
+        expect(args).toContain("permissions.line.network.enabled=false");
+        expect(args).toContain('default_permissions="line"');
+        expected.push(picture, picture);
+      } else {
+        expect(args.includes("--resume")).toBe(run === "resumed");
+        expect(last.images).toEqual([]);
+        expect(args).toContain("--restricted");
+        expect(args[args.indexOf("--allowedTools") + 1]).toContain(
+          "Read(./**)",
+        );
+      }
+      expect(last.opened).toEqual(
+        expected.map((bytes) => bytes.toString("base64")),
+      );
+      const file = (await turn.snapshot()) ?? expect.fail();
+      await turn.close();
+      expect(await files.read(file)).toEqual(pdf);
+      await files.remove(file.key);
+    }
+  },
+);
+
+it("offers a fresh manifest for a negotiated text turn and never infers one from text", () => {
+  const text = '{"path":"example.txt"}';
+  const message = { ...question, text, replyTo: null };
+  expect(plainPrompt(message)).toBe(text);
+  const manifest = "turn-example/send.json";
+  const prompt = plainPrompt(message, { manifest, inputs: [], images: [] });
+  expect(prompt.startsWith(text)).toBe(true);
+  expect(prompt).toContain(manifest);
+  expect(prompt).toContain("turn folder is deleted");
+  expect(() =>
+    codexArgs(
+      { folder, program: "codex" },
+      { command: "node", args: [] },
+      { id: "id", started: false },
+      ["--flag"],
+    ),
+  ).toThrow();
 });
