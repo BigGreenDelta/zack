@@ -345,7 +345,7 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | Cards, buttons and the morning list | `packages/core/src/line-cards.ts` |
 | The routes and the two streams | `apps/web/src/server/line.server.ts` |
 | The settings page | `apps/web/src/line/TelegramLine.tsx`, `packages/core/src/ops/line.ts` |
-| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent` |
+| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent`, `ours_line_file` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
 
 - The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
@@ -360,6 +360,18 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - Open streams are kept in memory. The line needs one Zack server, not several behind a balancer.
 - Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
+
+### Photos and files on the Telegram line
+
+A member can send up to 10 photos or documents of 20 MiB each. An album reaches the program in one turn with each caption beside its file. An agent can return one file of up to 50 MiB and a separate text answer. A reply to the file goes to the agent that sent it.
+
+- Transfers are on by default. Set `ZACK_LINE_FILES=off` on the server or `FEATURES=-files` on the bot to disable both directions. Text still works. The bot, server and built-in listener must support files. A custom program (`--exec`) gets text only.
+- A new transfer needs the receiving stream. For two minutes after a server start or a file-capable peer disconnects, Zack asks the sender to retry with `slow_down`. A text-only peer or a longer absence gives `files_unavailable`. The listener limits its reconnect wait to two minutes per file. After ten failed uploads it sends a notice and continues with later answers. Reconnect waits do not count.
+- The direct message keeps a generic notice. Only the addressed agent can fetch the incoming bytes and only the bot for that link can fetch the answer file. The ordinary file API cannot read `ours_line_file`. File contents are unredacted.
+- Staged files expire after one hour. Committed files expire 24 hours after the message. Zack checks expiry on read and deletes expired rows on startup and every minute, even with transfers off. Removing a link deletes its files. Telegram, backups and program transcripts have their own retention periods.
+- The listener writes inputs in a private turn folder. To attach a file the program writes `{"path":"report.pdf"}` to the manifest path in the prompt. The path must name a regular file inside the work folder. The listener retries from a private copy outside that folder. The bot holds bytes in memory. A crash after Telegram accepts a file but before the bot saves its message ID can duplicate it.
+
+When merging, check `line-files.ts` and `line-file-messages.ts` in core, `line-files.server.ts` on the server and `line-files.ts` and `line-transfer.ts` in the CLI. Keep the private table excluded in `acl/install.ts` and the expiry sweep in `runtime.server.ts`.
 
 ## Team skills on connect
 
