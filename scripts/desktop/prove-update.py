@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""An installed Zack updates itself from a signed feed, and refuses a feed somebody else signed.
+
+  scripts/desktop/prove-update.py keys <dir>              two throwaway keys; prints the public one
+  scripts/desktop/prove-update.py run <dir> <old> <new>   packages: .tar.zst on Linux, .zip on macOS
+
+Build both packages from development builds with ZACK_UPDATE_PUBLIC_KEY=<the printed key> and
+ZACK_UPDATE_FEED=http://127.0.0.1:47811/latest.json. Release builds refuse a feed without TLS.
+Needs `rune-update-sign` on PATH, and a display.
+"""
+import functools
+import http.server
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+PORT = 47811
+MAC = sys.platform == "darwin"
+ARCH = {"arm64": "aarch64", "aarch64": "aarch64"}.get(platform.machine(), "x86_64")
+KEY = f"{'darwin' if MAC else 'linux'}-{ARCH}"
+
+
+def sh(*cmd, **kw):
+    return subprocess.run([str(c) for c in cmd], check=True, text=True, capture_output=True, **kw).stdout
+
+
+def keys(at):
+    at.mkdir(parents=True, exist_ok=True)
+    made = {n: sh("rune-update-sign", "keygen", "--out", at / n) for n in ("ours", "theirs")}
+    print(re.search(r"[A-Za-z0-9+/]{43}=", made["ours"]).group())
+
+
+def version(binary, env):
+    return sh(binary, "--version", env=env).split()[1]
+
+
+def install(package, home, env):
+    """Puts the package where a person would have it, and returns the program."""
+    if MAC:
+        sh("ditto", "-x", "-k", package, home / "Applications")
+        return home / "Applications/Zack.app/Contents/MacOS/zack-app"
+    unpacked = home / "download"
+    unpacked.mkdir()
+    sh("tar", "-C", unpacked, "--zstd", "-xf", package)
+    print(sh(unpacked / "bin/zack-app", "--install-linux", env=env).strip())
+    return home / ".local/lib/zack-app/bin/zack-app"
+
+
+def running(binary):
+    lines = sh("ps", "-axww", "-o", "pid=,args=").splitlines()
+    return [int(line.split()[0]) for line in lines if str(binary) in line and "--mock" in line]
+
+
+def attempt(at, old, new, signer, wait):
+    """The version on disk after `wait` seconds at most, and whether the new one is running."""
+    with tempfile.TemporaryDirectory(prefix="zack-update-") as home:
+        home = pathlib.Path(home).resolve()
+        env = {**os.environ, "HOME": str(home), "ZACK_UPDATE_PROOF": "1", "RUST_LOG": "info"}
+        for name in [n for n in env if n.startswith("XDG_") and n != "XDG_RUNTIME_DIR"]:
+            del env[name]
+        (home / "Applications").mkdir()
+        program = install(old, home, env)
+        before = version(program, env)
+        served = home / "served"
+        served.mkdir()
+        file = served / new.name
+        shutil.copy(new, file)
+        after = re.search(r"\d+\.\d+\.\d+", (at / "new-version").read_text()).group()
+        sh("rune-update-sign", "manifest", "--app", "zack", "--artifact", "desktop",
+           "--channel", "stable", "--version", after, "--sequence", "2",
+           "--target", f"{KEY}={file}@http://127.0.0.1:{PORT}/{new.name}",
+           "--key-file", at / signer, "-o", served / "latest.json")
+        asked = []
+
+        class Feed(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, _format, *args):
+                asked.append(str(args[0]).split()[1])
+
+        feed = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), functools.partial(Feed, directory=served))
+        threading.Thread(target=feed.serve_forever, daemon=True).start()
+        log = open(at / f"app-{signer}.log", "w")
+        first = subprocess.Popen([program, "--mock"], env=env, stdout=log, stderr=log)
+        end = time.time() + wait
+        done = False
+        while time.time() < end and not done:
+            time.sleep(0.5)
+            first.poll()
+            others = [p for p in running(program) if p != first.pid]
+            done = first.returncode is not None and bool(others) and version(program, env) == after
+        now = version(program, env)
+        alive = running(program)
+        for pid in alive:
+            subprocess.run(["kill", str(pid)])
+        feed.shutdown()
+        feed.server_close()
+        time.sleep(1)
+        print(f"signed by {signer}: {before} -> {now}, asked for {asked}, "
+              f"first process {'gone' if first.poll() is not None else 'still there'}, running {len(alive)}")
+        return done, now == before, asked
+
+
+def run(at, old, new):
+    ok, _, _ = attempt(at, old, new, "ours", 60)
+    _, same, asked = attempt(at, old, new, "theirs", 12)
+    if not ok:
+        raise SystemExit("the update did not arrive")
+    if not same or not asked or any(a != "/latest.json" for a in asked):
+        raise SystemExit("a feed with a foreign signature got further than its first file")
+    print("ok")
+
+
+at = pathlib.Path(sys.argv[2])
+if sys.argv[1] == "keys":
+    keys(at)
+else:
+    run(at, pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]))

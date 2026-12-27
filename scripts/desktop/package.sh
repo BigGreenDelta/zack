@@ -42,6 +42,8 @@ macos)
   zack=$work/out/Zack.app
   codesign --verify --deep --strict "$zack"
   ditto -c -k --sequesterRsrc --keepParent "$zack" "$dist/Zack-macos.zip"
+  # An update needs the zip only.
+  [ -z "${NO_DMG:-}" ] || exit 0
   APP="$zack" ASSETS="$assets/icon" dmgbuild -s scripts/desktop/dmg.py Zack "$dist/Zack.dmg"
   "${sign[@]}" "$dist/Zack.dmg"
   if [ -n "${APPLE_NOTARY_KEY:-}" ]; then

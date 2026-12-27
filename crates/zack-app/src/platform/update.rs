@@ -37,6 +37,12 @@ pub fn version() -> String {
     format!("{APP} {} ({CHANNEL})", super::VERSION)
 }
 
+/// `scripts/desktop/prove-update.py`: check at once, and restart as soon as a version is ready.
+/// Development builds only.
+fn proof() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("ZACK_UPDATE_PROOF").is_some()
+}
+
 fn key(text: Option<&str>) -> Option<[u8; 32]> {
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -60,7 +66,7 @@ fn config() -> UpdaterConfig {
     c.gui_exe_names = vec!["zack-app".into(), "zack-app.exe".into()];
     // The CLI ships next to the app and keeps running through an update.
     c.excluded_sibling_binaries = vec!["zack".into(), "zack.exe".into()];
-    c.initial_delay = Duration::from_secs(20);
+    c.initial_delay = Duration::from_secs(if proof() { 1 } else { 20 });
     c.check_interval = EVERY;
     c
 }
@@ -280,6 +286,10 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             tx.cancel_quit();
             words = Some("The update could not be installed. Zack keeps running".into());
         }
+    }
+    let fresh = proof() && up.install.is_none() && matches!(u.snapshot().state, View::Ready(_));
+    if fresh {
+        up.install = Some(u.install());
     }
     let ready = match &u.snapshot().state {
         View::Ready(v) | View::Installing(v) => Some(v.clone()),
