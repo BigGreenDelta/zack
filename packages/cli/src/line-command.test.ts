@@ -189,6 +189,7 @@ it.runIf(process.platform === "linux")(
       "--agent",
       "claude",
       "--parallel=8",
+      "--no-follow-ups",
       "--no-chores",
     );
     expect(await install.ended, install.output()).toBe(0);
@@ -198,6 +199,7 @@ it.runIf(process.platform === "linux")(
     );
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
     expect(unit).toContain('"--no-chores"');
+    expect(unit).toContain('"--no-follow-ups"');
     expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
