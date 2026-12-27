@@ -2233,6 +2233,516 @@ async fn every_page_is_small_and_scriptless() {
     check_page("install.sh", &script);
 }
 
+// The front page
+
+impl Lab {
+    /// Runs a statement that takes the workspace as $1 and one more value.
+    async fn exec_with(&self, sql: &str, id: Id) {
+        sqlx::query(sql)
+            .bind(self.ws)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+    async fn put_issue(&self, creator: Id, number: i64, title: &str, scope: &str) -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO issues(workspace_id,number,title,body,creator_id,status,scope)
+             VALUES($1,$2,$3,$4,$5,'todo',$6) RETURNING id",
+        )
+        .bind(self.ws)
+        .bind(number)
+        .bind(title)
+        .bind(format!("Body of {title}"))
+        .bind(creator)
+        .bind(scope)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+    async fn put_page(&self, owner: Id, slug: &str, title: &str, scope: &str, text: &str) -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO pages(workspace_id,slug,owner_id,author_id,scope,purpose,title,markdown)
+             VALUES($1,$2,$3,$3,$4,'knowledge',$5,$6) RETURNING id",
+        )
+        .bind(self.ws)
+        .bind(slug)
+        .bind(owner)
+        .bind(scope)
+        .bind(title)
+        .bind(text)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+    async fn put_fact(&self, page: Id, author: Id, text: &str, source: &str) -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO memory_facts(workspace_id,page_id,author_id,text,kind,source_ref,valid_from)
+             VALUES($1,$2,$3,$4,'decision',$5,now()-interval '1 day') RETURNING id",
+        )
+        .bind(self.ws)
+        .bind(page)
+        .bind(author)
+        .bind(text)
+        .bind(source)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+    async fn put_comment(&self, issue: Id, author: Id, text: &str) {
+        sqlx::query(
+            "INSERT INTO comments(workspace_id,issue_id,author_id,body) VALUES($1,$2,$3,$4)",
+        )
+        .bind(self.ws)
+        .bind(issue)
+        .bind(author)
+        .bind(text)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn people_sign_in_and_out_on_the_front_page() {
+    let lab = Lab::new().await;
+    let (mara, email) = lab.human("mara", "owner").await;
+    let page = lab.get("/", "").await.is(200);
+    check_page("home, signed out", &page);
+    assert!(page.header("content-type").starts_with("text/html"));
+    let connect = format!("<pre>zack connect --url {ORIGIN}</pre>");
+    for text in [
+        "Sign in to Zack",
+        "name=\"email\"",
+        "Send sign-in code",
+        "href=\"/download\"",
+        "rel=\"icon\"",
+        &connect,
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+    let policy = page.header("content-security-policy");
+    assert!(policy.contains("; img-src 'self'; form-action 'self';"));
+    check_page("login, signed out", &lab.get("/login", "").await.is(200));
+
+    let pre = page.cookie();
+    let csrf = page.hidden("csrf");
+    let mail = [
+        ("csrf", csrf.as_str()),
+        ("action", "email"),
+        ("email", &email),
+    ];
+    lab.submit("/", "", &mail).await.is(403);
+    let page = lab.submit("/", &pre, &mail).await.is(200);
+    check_page("home, code entry", &page);
+    assert!(page.body.contains("one-time-code") && page.body.contains("Send a new code"));
+    // Another code needs nothing but the button.
+    let again = [
+        ("csrf", page.hidden("csrf")),
+        ("email", page.hidden("email")),
+        ("otp", String::new()),
+        ("action", "email".into()),
+    ];
+    let again: Vec<_> = again.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let page = lab.submit("/", &pre, &again).await.is(200);
+    // The mailed code is replaced by a known one.
+    let challenge = page.hidden("challenge");
+    let id: Id = challenge.parse().unwrap();
+    let ring = keys::KeyRing::new(Some(&root()));
+    sqlx::query("UPDATE auth_challenges SET verifier_digest=$2 WHERE id=$1")
+        .bind(id)
+        .bind(ring.mac("otp", &[id.as_bytes(), b"123456"]).as_slice())
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let csrf = page.hidden("csrf");
+    let code = |otp: &'static str| {
+        [
+            ("csrf", csrf.clone()),
+            ("action", "verify".into()),
+            ("challenge", challenge.clone()),
+            ("email", email.clone()),
+            ("otp", otp.into()),
+        ]
+    };
+    let send = async |fields: [(&str, String); 5]| {
+        let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        lab.submit("/", &pre, &fields).await
+    };
+    let wrong = send(code("000000")).await.is(401);
+    check_page("home, wrong code", &wrong);
+    assert_eq!(wrong.hidden("email"), email);
+    let done = send(code("123456")).await.is(303);
+    assert_eq!(done.header("location"), "/");
+    let session = done.header("set-cookie");
+    assert!(session.starts_with("zack_session=") && session.contains("HttpOnly"));
+    let cookie = done.cookie();
+
+    let page = lab.get("/", &cookie).await.is(200);
+    check_page("home, empty", &page);
+    for text in [
+        "Signed in as <b>mara</b>",
+        "All clear. Nothing waiting on you.",
+        "action=\"/logout\"",
+        "href=\"/download\"",
+        &connect,
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+    assert!(!page.body.contains("name=\"email\""));
+
+    // Only the own page of this very browser signs it out.
+    let csrf = page.hidden("csrf");
+    lab.submit("/logout", &cookie, &[("csrf", "AAAA")])
+        .await
+        .is(403);
+    let foreign = Request::post("/logout")
+        .header(header::CONTENT_TYPE, FORM)
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, "https://evil.example")
+        .body(Body::from(form(&[("csrf", &csrf)])))
+        .unwrap();
+    lab.send(foreign).await.is(403);
+    let live = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL";
+    assert_eq!(lab.count(live).await, 1);
+    let gone = lab
+        .submit("/logout", &cookie, &[("csrf", &csrf)])
+        .await
+        .is(303);
+    assert_eq!(gone.header("location"), "/");
+    let cleared = gone.header("set-cookie");
+    assert!(cleared.starts_with("zack_session=;") && cleared.contains("Max-Age=0"));
+    assert_eq!(lab.count(live).await, 0);
+    let page = lab.get("/", &cookie).await.is(200);
+    assert!(page.body.contains("Sign in to Zack") && !page.body.contains("mara"));
+    // Without a session there is nothing to end.
+    lab.submit("/logout", &cookie, &[]).await.is(303);
+
+    // A record asks for the sign-in in place and opens afterwards.
+    let issue = lab.put_issue(mara, 1, "Behind the door", "workspace").await;
+    lab.put_page(mara, "ops/door", "Behind too", "workspace", "x")
+        .await;
+    for path in [format!("/issues/{issue}"), "/wiki/ops/door".into()] {
+        let page = lab.get(&path, "").await.is(200);
+        check_page("record, signed out", &page);
+        assert!(page.body.contains("Sign in to Zack") && !page.body.contains("Behind"));
+        let (pre, csrf) = (page.cookie(), page.hidden("csrf"));
+        let mail = [
+            ("csrf", csrf.as_str()),
+            ("action", "email"),
+            ("email", &email),
+        ];
+        let sent = lab.submit(&path, &pre, &mail).await.is(200);
+        let magic = keys::b64(&keys::random::<32>());
+        lab.plant(&json!(sent.hidden("challenge")), &magic).await;
+        let page = lab.get(&format!("{path}?m={magic}"), &pre).await.is(200);
+        let csrf = page.hidden("csrf");
+        let press = [
+            ("csrf", csrf.as_str()),
+            ("action", "verify"),
+            ("magic", &magic),
+        ];
+        let done = lab.submit(&path, &pre, &press).await.is(303);
+        assert_eq!(done.header("location"), path);
+        let page = lab.get(&path, &done.cookie()).await.is(200);
+        assert!(page.body.contains("Behind"));
+    }
+}
+
+#[tokio::test]
+async fn home_shows_only_what_this_person_may_see() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let (mara, agent) = (p.owner, p.agent.id("actor_id"));
+    let (noor, email) = lab.human("noor", "member").await;
+    let theirs = lab.sign_in(&email).await;
+    let project: Id = sqlx::query_scalar(
+        "INSERT INTO projects(workspace_id,slug,name,tier) VALUES($1,'pay','Payments','firma') RETURNING id",
+    )
+    .bind(lab.ws)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let shared = lab.put_issue(noor, 1, "Shared <work>", "workspace").await;
+    lab.exec_with(
+        "UPDATE issues SET project_id=$2,assignee_id=creator_id WHERE workspace_id=$1 AND number=1",
+        project,
+    )
+    .await;
+    let own = lab.put_issue(mara, 2, "MARASECRET issue", "private").await;
+    let hidden = lab.put_issue(noor, 3, "NOORSECRET issue", "private").await;
+    let done = lab.put_issue(mara, 4, "Finished work", "workspace").await;
+    lab.exec_with(
+        "UPDATE issues SET status='done' WHERE workspace_id=$1 AND id=$2",
+        done,
+    )
+    .await;
+    let old = lab.put_issue(mara, 5, "Archived work", "workspace").await;
+    lab.exec_with(
+        "UPDATE issues SET archived_at=now() WHERE workspace_id=$1 AND id=$2",
+        old,
+    )
+    .await;
+    lab.put_comment(shared, noor, "First <remark>").await;
+    lab.put_comment(hidden, noor, "NOORSECRET remark").await;
+
+    let text = "# Steps\n- one\n- **two**\n\n<script>alert(1)</script>\n```\nrun it\n```";
+    let guide = lab
+        .put_page(noor, "ops/guide", "The guide", "workspace", text)
+        .await;
+    lab.put_page(
+        mara,
+        "mine",
+        "MARASECRET page",
+        "private",
+        "MARASECRET text",
+    )
+    .await;
+    let diary = lab
+        .put_page(
+            noor,
+            "diary",
+            "NOORSECRET page",
+            "private",
+            "NOORSECRET text",
+        )
+        .await;
+    let by = format!("actor:{noor}");
+    lab.put_fact(guide, noor, "Deploys happen on Monday", &by)
+        .await;
+    // A fact is as private as the issue it was taken from.
+    let source = format!("issue:{hidden}");
+    lab.put_fact(guide, noor, "NOORSECRET fact", &source).await;
+    let ended = lab.put_fact(guide, noor, "Outdated fact", &by).await;
+    lab.exec_with(
+        "UPDATE memory_facts SET valid_until=now()-interval '1 hour' WHERE workspace_id=$1 AND id=$2",
+        ended,
+    )
+    .await;
+
+    // One question for Mara that they can answer, one on work that is hidden from them,
+    // one that is past its deadline, and one for somebody else.
+    let ask = async |to: Id, question: &str, issue: Option<Id>, minutes: i64| -> Id {
+        sqlx::query_scalar(
+            "INSERT INTO requests(workspace_id,kind,requester_id,target_id,issue_id,state,body,deadline)
+             VALUES($1,'ask',$2,$3,$4,'pending',$5,$6) RETURNING id",
+        )
+        .bind(lab.ws)
+        .bind(agent)
+        .bind(to)
+        .bind(issue)
+        .bind(json!({ "type": "ask", "question": question }))
+        .bind(Utc::now() + TimeDelta::minutes(minutes))
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let open = ask(mara, "Ship it?", Some(shared), 60).await;
+    let closed = ask(mara, "NOORSECRET question", Some(hidden), 60).await;
+    let late = ask(mara, "Too late?", None, -1).await;
+    let other = ask(noor, "NOORSECRET for noor", None, 60).await;
+    let draft = json!({ "id": Id::new_v4(), "mode": "draft", "fields": { "title": "Rotate <the> keys" },
+        "evidence": { "note": "Audit", "source_ref": format!("actor:{mara}") } });
+    let staged = p
+        .agent
+        .op(&lab, "issue.create", draft, "home-draft-0000001")
+        .await
+        .is(202)
+        .json();
+    let proposal = staged["data"]["id"].as_str().unwrap();
+    let key = p.batch["id"].as_str().unwrap();
+
+    let link = |kind: &str, id: &dyn std::fmt::Display| format!("href=\"/{kind}/{id}\"");
+    let page = lab.get("/", &p.cookie).await.is(200);
+    check_page("home, signed in", &page);
+    for text in [
+        link("approve", &key),
+        link("approve", &open),
+        link("approve", &proposal),
+        link("issues", &shared),
+        link("issues", &own),
+        link("wiki", &"ops/guide"),
+        link("wiki", &"mine"),
+        "Give Codex 1 key?".into(),
+        "Ship it?".into(),
+        "Create the issue “Rotate &lt;the&gt; keys”?".into(),
+        "Z-1 · Payments".into(),
+        "Shared &lt;work&gt;".into(),
+        "Z-42".into(),
+        "In progress".into(),
+        "The guide".into(),
+        "MARASECRET issue".into(),
+        "MARASECRET page".into(),
+    ] {
+        assert!(page.body.contains(&text), "{text}");
+    }
+    for chip in ["Key", "Question", "Proposal", "Todo"] {
+        assert!(
+            page.body
+                .contains(&format!("<span class=\"chip\">{chip}</span>")),
+            "{chip}"
+        );
+    }
+    for text in [
+        "NOORSECRET",
+        "diary",
+        "Finished work",
+        "Archived work",
+        "Z-3",
+    ] {
+        assert!(!page.body.contains(text), "{text}");
+    }
+    for id in [closed, late, other, hidden, done, old, diary] {
+        assert!(!page.body.contains(&id.to_string()));
+    }
+    // Every listed decision opens as a card with something to press.
+    for id in [key, &open.to_string(), proposal] {
+        let card = lab.get(&format!("/approve/{id}"), &p.cookie).await.is(200);
+        assert!(card.body.contains("name=\"action\""), "{id}");
+    }
+    let page = lab.get("/", &theirs).await.is(200);
+    assert!(page.body.contains("NOORSECRET for noor") && page.body.contains("NOORSECRET issue"));
+    assert!(!page.body.contains("MARASECRET") && !page.body.contains(key));
+
+    // Issues
+    let page = lab
+        .get(&format!("/issues/{shared}"), &p.cookie)
+        .await
+        .is(200);
+    check_page("issue", &page);
+    for text in [
+        "Z-1",
+        "Shared &lt;work&gt;",
+        "Todo",
+        "Payments",
+        "noor",
+        "Body of Shared",
+        "First &lt;remark&gt;",
+        "href=\"/\"",
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+    let page = lab.get(&format!("/issues/{own}"), &p.cookie).await.is(200);
+    assert!(page.body.contains("MARASECRET"));
+    let absent = lab
+        .get(&format!("/issues/{}", Id::new_v4()), &p.cookie)
+        .await
+        .is(404);
+    check_page("issue, unknown", &absent);
+    for id in [hidden.to_string(), old.to_string(), "nope".into()] {
+        let page = lab.get(&format!("/issues/{id}"), &p.cookie).await.is(404);
+        assert_eq!(page.body, absent.body, "{id}");
+    }
+    lab.get(&format!("/issues/{hidden}"), &theirs).await.is(200);
+
+    // Pages
+    let page = lab.get("/wiki/ops/guide", &p.cookie).await.is(200);
+    check_page("wiki page", &page);
+    for text in [
+        "The guide",
+        "ops/guide",
+        "<h2>Steps</h2>",
+        "<li><b>two</b>",
+        "&lt;script&gt;alert(1)&lt;/script&gt;",
+        "Deploys happen on Monday",
+        "href=\"/\"",
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+    assert!(!page.body.contains("NOORSECRET") && !page.body.contains("Outdated fact"));
+    let page = lab.get("/wiki/ops/guide", &theirs).await.is(200);
+    assert!(page.body.contains("NOORSECRET fact"));
+    let page = lab.get("/wiki/mine", &p.cookie).await.is(200);
+    assert!(page.body.contains("MARASECRET text"));
+    let absent = lab.get("/wiki/nothing", &p.cookie).await.is(404);
+    check_page("wiki, unknown", &absent);
+    for name in ["diary".into(), diary.to_string(), "Not%20a%20name".into()] {
+        let page = lab.get(&format!("/wiki/{name}"), &p.cookie).await.is(404);
+        assert_eq!(page.body, absent.body, "{name}");
+    }
+
+    // A private page behind a shared name stays reachable from the list.
+    let mine: Id = sqlx::query_scalar("SELECT id FROM pages WHERE workspace_id=$1 AND slug='mine'")
+        .bind(lab.ws)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    lab.put_page(noor, "mine", "Shared by noor", "workspace", "x")
+        .await;
+    let page = lab.get("/", &p.cookie).await.is(200);
+    assert!(page.body.contains(&link("wiki", &mine)));
+    let page = lab.get(&format!("/wiki/{mine}"), &p.cookie).await.is(200);
+    assert!(page.body.contains("MARASECRET text"));
+}
+
+/// The largest and most hostile records still make a complete page.
+#[tokio::test]
+async fn read_only_pages_stay_small_whatever_they_hold() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let wide = "\"".repeat(180);
+    lab.exec("UPDATE actors SET name=repeat('\"',300) WHERE workspace_id=$1")
+        .await;
+    let body = "\"'<&>\"".repeat(40_000);
+    let mut last = (Id::nil(), Id::nil());
+    for n in 1..=25 {
+        let issue = lab.put_issue(mara, n, &wide, "workspace").await;
+        let text = &body[..200_000];
+        let page = lab
+            .put_page(mara, &format!("p{n}"), &wide, "workspace", text)
+            .await;
+        last = (issue, page);
+    }
+    let (issue, page) = last;
+    sqlx::query("UPDATE issues SET body=$2,stand=$3 WHERE id=$1")
+        .bind(issue)
+        .bind(&body)
+        .bind(json!({ "goal": body, "done": body, "next": body, "where": body, "open": body }))
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    for _ in 0..35 {
+        lab.put_comment(issue, mara, &body[..9_000]).await;
+        lab.put_fact(page, mara, &body[..3_000], &format!("actor:{mara}"))
+            .await;
+        sqlx::query(
+            "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,body,deadline)
+             VALUES($1,'ask',$2,$2,'pending',$3,now()+interval '1 hour')",
+        )
+        .bind(lab.ws)
+        .bind(mara)
+        .bind(json!({ "type": "ask", "question": &body[..3_000] }))
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    let home = lab.get("/", &cookie).await.is(200);
+    check_page("home, hostile", &home);
+    assert_eq!(home.body.matches(" more in the Zack app.").count(), 3);
+    let open = lab.get(&format!("/issues/{issue}"), &cookie).await.is(200);
+    check_page("issue, hostile", &open);
+    assert!(open.body.contains("older in the Zack app."));
+    let wiki = lab.get("/wiki/p25", &cookie).await.is(200);
+    check_page("wiki page, hostile", &wiki);
+    assert!(wiki.body.contains("This is not all of it."));
+}
+
+#[tokio::test]
+async fn old_addresses_and_icons_answer() {
+    let lab = Lab::new().await;
+    let moved = lab.get("/desktop-app", "").await.is(302);
+    assert_eq!(moved.header("location"), "/download");
+    for path in ["/icon.svg", "/favicon.ico"] {
+        let icon = lab.get(path, "").await.is(200);
+        assert_eq!(icon.header("content-type"), "image/svg+xml");
+        assert_eq!(icon.header("cache-control"), "public, max-age=86400");
+        assert!(icon.body.starts_with("<svg") && !icon.body.contains("<script"));
+    }
+    // Everything else is still the plain answer for programs.
+    let unknown = lab.get("/nope", "").await.is(404);
+    assert_eq!(unknown.json()["error"]["code"], "not_found");
+}
+
 struct Pending {
     owner: Id,
     cookie: String,

@@ -1,5 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+mod home;
+
 use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE},
@@ -13,7 +15,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, Request, State},
-    http::{HeaderValue, header, request::Parts},
+    http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing,
 };
@@ -37,17 +39,36 @@ pub const PAGE_LIMIT: usize = 50_000;
 const CSS: &str = include_str!("style.css");
 /// The file is final: only its two gradient stops follow the theme, by CSS.
 const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
+const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
     let hash = STANDARD.encode(sha256(CSS.as_bytes()));
-    format!("default-src 'none'; style-src 'sha256-{hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    format!("default-src 'none'; style-src 'sha256-{hash}'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/", routing::get(home::home).post(home::home_post))
+        .route("/login", routing::get(home::home).post(home::home_post))
+        .route("/logout", routing::post(home::logout))
+        .route(
+            "/issues/{id}",
+            routing::get(home::issue).post(home::issue_post),
+        )
+        .route(
+            "/wiki/{*slug}",
+            routing::get(home::wiki).post(home::wiki_post),
+        )
+        // The address of v1.
+        .route(
+            "/desktop-app",
+            routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
+        )
+        .route("/icon.svg", routing::get(icon))
+        .route("/favicon.ico", routing::get(icon))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         // Cards from the vault carry this path.
@@ -91,8 +112,13 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 fn page(status: u16, title: &str, body: &str) -> Response {
+    let card = format!("<article class=\"card\">{body}</article>");
+    layout(status, title, "", &card)
+}
+/// `attributes` go on the body element, `main` holds the cards.
+fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{} · Zack</title><style>{CSS}</style></head><body><header>{WORDMARK}</header><main><article class=\"card\">{body}</article></main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header>{WORDMARK}</header><main>{main}</main></body></html>",
         esc(title)
     );
     if html.len() >= PAGE_LIMIT {
@@ -209,6 +235,8 @@ struct SignIn<'a> {
     path: &'a str,
     /// What the visitor is about to look at, already escaped.
     intro: &'a str,
+    /// The front door also offers another code and the way to get the app.
+    front: bool,
 }
 impl SignIn<'_> {
     fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
@@ -228,7 +256,14 @@ impl SignIn<'_> {
             Some(magic) => format!(
                 "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>"
             ),
-            None => "<label class=\"f\">Your email<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">Send me a code</button>".into(),
+            None => format!(
+                "<label class=\"f\">Your email<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">{}</button>",
+                if self.front {
+                    "Send sign-in code"
+                } else {
+                    "Send me a code"
+                }
+            ),
         };
         self.wrap(app, status, message, &pre, &token, &form)
     }
@@ -239,10 +274,19 @@ impl SignIn<'_> {
         status: u16,
         message: Option<&str>,
         challenge: Id,
+        email: &str,
     ) -> Response {
         let token = csrf(app, pre, self.path);
+        let again = if self.front {
+            format!(
+                "<input type=\"hidden\" name=\"email\" value=\"{}\"><button class=\"q\" name=\"action\" value=\"email\" formnovalidate>Send a new code</button>",
+                cut(email.trim(), 254)
+            )
+        } else {
+            String::new()
+        };
         let form = format!(
-            "<p>If this address has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>"
+            "<p>If this address has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>{again}"
         );
         self.wrap(app, status, message, pre, &token, &form)
     }
@@ -255,12 +299,15 @@ impl SignIn<'_> {
         token: &str,
         form: &str,
     ) -> Response {
-        let body = format!(
+        let mut body = format!(
             "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{form}</form>",
             note(message),
             self.intro,
             esc(self.path)
         );
+        if self.front {
+            body.push_str(&home::get_zack(app));
+        }
         let mut reply = page(status, "Sign in", &body);
         reply.headers_mut().insert(
             header::SET_COOKIE,
@@ -282,7 +329,7 @@ impl SignIn<'_> {
         match form.action.as_str() {
             "email" => {
                 match auth::start_login(app, parts, &form.email, None, Some(self.path)).await {
-                    Ok(challenge) => self.code(app, pre, 200, None, challenge),
+                    Ok(challenge) => self.code(app, pre, 200, None, challenge, &form.email),
                     Err(ErrorCode::InvalidInput) => {
                         self.show(app, parts, 400, Some("Enter a complete email address."))
                     }
@@ -306,7 +353,7 @@ impl SignIn<'_> {
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {
                             let hint = "This code is wrong, used or expired. After five attempts you need a new one.";
-                            self.code(app, pre, 401, Some(hint), challenge)
+                            self.code(app, pre, 401, Some(hint), challenge, &form.email)
                         }
                         None => self.show(
                             app,
@@ -333,6 +380,10 @@ async fn sign_out(app: &App, caller: &Caller, path: &str) -> Response {
     if oauth::end_session(app, caller).await.is_err() {
         return failed(ErrorCode::Unavailable);
     }
+    signed_out(app, path)
+}
+/// Drops the session cookie and moves on.
+fn signed_out(app: &App, path: &str) -> Response {
     let mut reply = redirect(path);
     reply.headers_mut().insert(
         header::SET_COOKIE,
@@ -505,6 +556,7 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
                 SignIn {
                     path: &path,
                     intro: &device_intro(&device),
+                    front: false,
                 }
                 .show(&app, &parts, 200, None)
             }
@@ -528,6 +580,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
             return Ok(SignIn {
                 path: &path,
                 intro: &intro,
+                front: false,
             }
             .post(&app, &parts, &form)
             .await);
@@ -703,6 +756,22 @@ fn line(value: &Value) -> String {
         other => other.to_string(),
     }
 }
+// The inbox lists a decision under the question its card asks.
+const APPROVAL_QUESTION: &str = "Approve this change?";
+fn release_question(receiver: &str) -> String {
+    format!("Release the work to {receiver}?")
+}
+fn key_question(receiver: &str, keys: usize) -> String {
+    let noun = if keys == 1 { "key" } else { "keys" };
+    format!("Give {receiver} {keys} {noun}?")
+}
+fn proposal_question(op: &str, title: &str) -> String {
+    match op {
+        "issue.create" => format!("Create the issue “{title}”?"),
+        "issue.update" => "Change this issue?".into(),
+        _ => format!("Publish the page “{title}”?"),
+    }
+}
 async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, ErrorCode> {
     sqlx::query_scalar("SELECT name FROM actors WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
@@ -872,7 +941,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             }
         }
         Kind::Handoff => {
-            found.question = format!("Release the work to {receiver}?");
+            found.question = release_question(&receiver);
             found
                 .context
                 .extend(["need", "reason"].iter().filter_map(|n| field(n)));
@@ -892,7 +961,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 .extend(field("where").map(|w| format!("Where: {w}")));
         }
         Kind::Approval => {
-            found.question = "Approve this change?".into();
+            found.question = APPROVAL_QUESTION.into();
             for change in body["changes"].as_array().into_iter().flatten() {
                 found.changes.push((
                     line(&change["field"]),
@@ -902,11 +971,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             }
         }
         Kind::Key => {
-            let n = found.keys.len();
-            found.question = format!(
-                "Give {receiver} {n} {}?",
-                if n == 1 { "key" } else { "keys" }
-            );
+            found.question = key_question(&receiver, found.keys.len());
         }
         Kind::Proposal => {}
     }
@@ -940,6 +1005,18 @@ async fn visible_issue(
         stand: r.get("stand"),
     }))
 }
+/// A read through Core, which decides what this person may see.
+async fn fetch(app: &App, caller: &Caller, input: Input) -> Result<Value, ErrorCode> {
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+    let deadline = Deadline::now() + DEADLINE;
+    match api::run(app, caller, op, input, None, deadline, false).await? {
+        api::Reply {
+            data: Output::Public(value),
+            ..
+        } => Ok(value),
+        _ => Err(ErrorCode::Unavailable),
+    }
+}
 /// What a proposal would write, and the record it would change.
 struct Draft {
     fields: Value,
@@ -958,15 +1035,9 @@ async fn compare(
     let mut current = Value::Null;
     let update = draft.target.is_some() && found.open();
     if let Some(input) = draft.target.filter(|_| update) {
-        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-        let deadline = Deadline::now() + DEADLINE;
-        match api::run(app, caller, op, input, None, deadline, false).await {
-            Ok(api::Reply {
-                data: Output::Public(value),
-                ..
-            }) => current = value,
+        match fetch(app, caller, input).await {
+            Ok(value) => current = value,
             Err(ErrorCode::NotFound) => found.unseen = true,
-            Ok(_) => return Err(ErrorCode::Unavailable),
             Err(code) => return Err(code),
         }
     }
@@ -1053,11 +1124,7 @@ async fn proposal(
         rev: row.get("rev"),
         state: row.get("state"),
         due: row.get("due"),
-        question: match op {
-            "issue.create" => format!("Create the issue “{title}”?"),
-            "issue.update" => "Change this issue?".into(),
-            _ => format!("Publish the page “{title}”?"),
-        },
+        question: proposal_question(op, &title),
         context,
         requester: row.get("author"),
         receiver: None,
@@ -1276,6 +1343,7 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
             return Ok(SignIn {
                 path: &path,
                 intro: APPROVE_INTRO,
+                front: false,
             }
             .show(&app, &parts, 200, None));
         };
@@ -1362,6 +1430,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             return Ok(SignIn {
                 path: &path,
                 intro: APPROVE_INTRO,
+                front: false,
             }
             .post(&app, &parts, &form)
             .await);
@@ -1540,6 +1609,15 @@ async fn download(State(app): AppRef) -> Response {
         ),
     };
     page(200, "Download", &body)
+}
+async fn icon() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON,
+    )
 }
 fn plain(kind: &'static str, body: String) -> Response {
     (
