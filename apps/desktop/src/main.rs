@@ -1135,7 +1135,7 @@ impl State {
                 ),
                 Screen::Wiki => match self.wiki.current() {
                     Some(slug) => format!("/wiki/{slug}"),
-                    None => "/wiki".into(),
+                    None => self.wiki.views.saved_path().unwrap_or("/wiki".into()),
                 },
                 Screen::Ideen => match self.ideas.open {
                     Some(num) => format!("/ideen/I-{num}"),
@@ -1932,6 +1932,10 @@ impl State {
             desktop::Target::Doc(slug) if self.area_on("wiki") => {
                 self.close_overlays(tx);
                 self.open_doc(&slug, tx);
+            }
+            desktop::Target::Saved(id) => {
+                self.close_overlays(tx);
+                self.open_saved(&id, tx);
             }
             desktop::Target::Idea(num) => self.open_idea(num, tx),
             desktop::Target::Asse { tab, asset, win } => {

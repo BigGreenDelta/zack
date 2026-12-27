@@ -701,6 +701,7 @@ fn target(
         "doc" if event.op != "doc.archive" => row["slug"]
             .as_str()
             .map(|slug| desktop::Target::Doc(slug.into())),
+        "source" if event.after.is_object() => event.entity_id.clone().map(desktop::Target::Saved),
         _ => None,
     }
 }

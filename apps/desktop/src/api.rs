@@ -782,6 +782,7 @@ pub struct HistoryEvent {
     pub actor_kind: Option<String>,
     pub op: String,
     pub entity: String,
+    pub entity_id: Option<String>,
     #[serde(default)]
     pub before: Value,
     #[serde(default)]
@@ -793,6 +794,12 @@ pub struct HistoryEvent {
     #[serde(default)]
     pub keys: Option<Value>,
     pub summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SavedHit {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -809,6 +816,9 @@ pub struct Hits {
     pub assets: Vec<asse::AssetHit>,
     #[serde(default)]
     pub wins: Vec<asse::WinHit>,
+    /// Ours: saved chats, below the pages.
+    #[serde(default)]
+    pub saved: Vec<SavedHit>,
     /// People by handle or name, with their open tasks (`search` enriches them).
     #[serde(default)]
     pub actors: Vec<ActorHit>,

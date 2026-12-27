@@ -9,6 +9,7 @@ pub mod edit;
 pub mod memory;
 pub mod mock;
 pub mod model;
+pub mod saved;
 
 use crate::i18n::messages;
 use crate::State;

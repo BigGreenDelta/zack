@@ -5,6 +5,9 @@
 
 #[path = "mock_memory.rs"]
 mod memory;
+#[path = "mock_saved.rs"]
+mod saved;
+pub use saved::saved_hits;
 
 use crate::i18n::messages;
 use super::api::{Answer, Backend, Uploaded};
@@ -313,6 +316,9 @@ impl Backend for Mock {
         }
         #[cfg(test)]
         self.calls.push((op.to_string(), body.clone()));
+        if let Some(answer) = self.saved_call(op, &body) {
+            return answer;
+        }
         if let Some(answer) = self.memory_call(op, &body) {
             return answer;
         }

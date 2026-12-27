@@ -287,6 +287,9 @@ pub enum View {
     Archive,
     /// "Import-Prüfung": batches page by page.
     Import,
+    /// Ours: the section "Saved", and one saved chat (`saved`).
+    Saved,
+    Chat,
 }
 
 /// What the archive view lists.
@@ -311,6 +314,8 @@ pub struct Views {
     pub busy: Option<String>,
     /// The low-confidence list of the batch is unfolded.
     pub sidecar_open: bool,
+    /// Ours: the saved chats.
+    pub saved: super::saved::Saved,
 }
 
 impl Views {
@@ -392,6 +397,8 @@ pub enum Reply {
     Imports(Result<Vec<Batch>>),
     /// A write from a quiet view.
     Views { key: String, message: String, result: Result<()> },
+    /// Ours: the saved chats.
+    Saved(super::saved::Reply),
 }
 
 fn trimmed(text: &str) -> Value {
@@ -649,6 +656,7 @@ impl State {
                     }
                 }
             },
+            Reply::Saved(reply) => self.saved_reply(reply, tx),
             Reply::Views { key, message, result } => {
                 self.wiki.views.busy = None;
                 match result {
@@ -701,6 +709,7 @@ impl State {
             Box::new(|api: &mut dyn Backend| WikiReply::Memory(Reply::Imports(api::call(api, "doc.import_list", json!({ "limit": 20 }))))),
             tx,
         );
+        self.saved_reload(tx);
         if self.wiki.views.open != Some(View::Archive) {
             return;
         }

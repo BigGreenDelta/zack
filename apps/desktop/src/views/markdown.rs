@@ -7,7 +7,7 @@ use crate::i18n::messages;
 use super::*;
 use rune::{Span, TextStyle};
 
-const H1: TextStyle = TextStyle::new(30.0, 650.0).lh(36.0).tracking(-0.8);
+pub(super) const H1: TextStyle = TextStyle::new(30.0, 650.0).lh(36.0).tracking(-0.8);
 const H2: TextStyle = TextStyle::new(22.5, 650.0).lh(28.0).tracking(-0.5);
 const H3: TextStyle = TextStyle::new(17.0, 650.0).lh(23.0);
 const CODE: TextStyle = TextStyle::new(13.0, 450.0).lh(20.0).mono();

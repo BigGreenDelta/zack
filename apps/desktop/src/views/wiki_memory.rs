@@ -60,7 +60,7 @@ fn danger(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'stati
 }
 
 /// A page or project named in a list: it opens on a press.
-fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(super) fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("link")
@@ -74,7 +74,7 @@ fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 's
 }
 
 /// A quiet text link.
-fn link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(super) fn link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("link")
@@ -778,12 +778,23 @@ pub fn links(state: &State) -> El {
 
 /// One of the quiet views, with a way back to the pages.
 pub fn view(state: &State, view: View) -> El {
-    let back = row().child(link("wiki-view-back", messages::desktop_wiki_memory_back_to_pages(), |s, tx| s.wiki_show(tx)));
+    let back = match view {
+        View::Chat => super::wiki_saved::back(),
+        _ => row().child(link("wiki-view-back", messages::desktop_wiki_memory_back_to_pages(), |s, tx| s.wiki_show(tx))),
+    };
     let body = match view {
         View::Archive => archive(state),
         View::Import => imports(state),
+        View::Saved => super::wiki_saved::list(state),
+        View::Chat => super::wiki_saved::chat(state),
     };
-    col().key(if view == View::Archive { "wiki-archive-view" } else { "wiki-import-view" }).w_full().pt(16.0).gap(16.0).child(back).child(body)
+    let key = match view {
+        View::Archive => "wiki-archive-view",
+        View::Import => "wiki-import-view",
+        View::Saved => "wiki-saved-view",
+        View::Chat => "wiki-saved-chat",
+    };
+    col().key(key).w_full().pt(16.0).gap(16.0).child(back).child(body)
 }
 
 fn section_head(key: &str, title: String, note: Option<&str>) -> El {
@@ -797,7 +808,7 @@ fn section_head(key: &str, title: String, note: Option<&str>) -> El {
         .children(note.map(|n| label(n, META, text_3())))
 }
 
-fn empty_state(key: &str, text: &str) -> El {
+pub(super) fn empty_state(key: &str, text: &str) -> El {
     col().key(key).w_full().py(40.0).items_center().child(label(text, LEDE, text_2()).wrap())
 }
 

@@ -569,6 +569,7 @@ impl Api for Mock {
                             .map(|(slug, title, _)| DocSummary { slug: slug.clone(), title: title.clone() })
                             .collect(),
                         ideas: self.ideas.search(query),
+                        saved: crate::wiki::mock::saved_hits(&needle),
                         assets,
                         wins,
                         actors: self
