@@ -161,6 +161,15 @@ it.each(["de", "en"])(
       pinboardFilter,
     );
     expect(claimable).toHaveLength(3);
+    const agentHandles = () =>
+      db
+        .select({ handle: schema.actor.handle })
+        .from(schema.actor)
+        .where(eq(schema.actor.kind, "agent"))
+        .orderBy(schema.actor.handle);
+    const first = await agentHandles();
+    expect((await seed(language)).code).toBe(0);
+    expect(await agentHandles()).toEqual(first);
     if (language === "en") return;
     expect(out.includes("No DATABASE_URL")).toBe(true);
     expect(demo.length).toBeGreaterThan(40);

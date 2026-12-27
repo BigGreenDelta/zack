@@ -53,7 +53,7 @@ pass
 
 step="agent and agent token"
 handle="smoke-agent-$suffix"
-zack agent create "$handle" --json | jq -e '.data | .kind == "agent"' >/dev/null
+handle="$(zack agent create "$handle" --json | jq -er '.data | select(.kind == "agent") | .handle')"
 agent_token="$(zack token create smoke-agent --actor "$handle" --json | jq -er '.data | .token')"
 agent() { ZACK_TOKEN="$agent_token" zack "$@"; }
 agent_stand() {

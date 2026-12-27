@@ -1,4 +1,8 @@
 {
+  "serverErrors.longOwner": {
+    "en": "Shorten the person's handle to leave room for the agent's name.",
+    "de": "Kürze das Kürzel der Person, damit Platz für den Agentennamen bleibt."
+  },
   "serverErrors.reservedHandle": {
     "en": "This handle belonged to an agent and remains reserved for its owner.",
     "de": "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert."

@@ -1,5 +1,5 @@
 {
-  "id": "29d7233e-4cc2-4bb1-81e7-4f761327eff9",
+  "id": "a8a69088-2743-42f1-8c05-4fab6838050e",
   "prevId": "d4265bf2-a37a-4940-aebd-2d6277e0de3a",
   "version": "7",
   "dialect": "postgresql",
@@ -358,6 +358,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": false
         },
         "state": {
           "name": "state",
@@ -1235,31 +1241,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.ours_prefix_claim": {
-      "name": "ours_prefix_claim",
-      "schema": "",
-      "columns": {
-        "prefix": {
-          "name": "prefix",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.ours_project_grouping": {
       "name": "ours_project_grouping",
       "schema": "",
@@ -1325,72 +1306,6 @@
       },
       "policies": {},
       "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.ours_project_prefix": {
-      "name": "ours_project_prefix",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "prefix": {
-          "name": "prefix",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "ours_project_prefix_project_id_project_id_fk": {
-          "name": "ours_project_prefix_project_id_project_id_fk",
-          "tableFrom": "ours_project_prefix",
-          "tableTo": "project",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "ours_project_prefix_project_id_unique": {
-          "name": "ours_project_prefix_project_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "project_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "ours_prefix_format": {
-          "name": "ours_prefix_format",
-          "value": "\"ours_project_prefix\".\"prefix\" collate \"C\" ~ '^[A-Z][A-Z0-9]{1,9}$'"
-        }
-      },
       "isRLSEnabled": false
     },
     "public.ours_task_field": {
@@ -1612,67 +1527,6 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.ours_task_number": {
-      "name": "ours_task_number",
-      "schema": "",
-      "columns": {
-        "project_id": {
-          "name": "project_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "number": {
-          "name": "number",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "ours_number_once": {
-          "name": "ours_number_once",
-          "columns": [
-            {
-              "expression": "project_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "ours_task_number_project_id_task_id_pk": {
-          "name": "ours_task_number_project_id_task_id_pk",
-          "columns": [
-            "project_id",
-            "task_id"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

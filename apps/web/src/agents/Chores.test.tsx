@@ -6,7 +6,9 @@ import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { choreCard } from "../inbox/cards/chore-access";
 import type { InboxItem } from "../inbox/model";
+import { toast } from "../ui/Toast";
 import { PersonalChores } from "./ChoreActivity";
+import { ChoreCandidate } from "./ChoreCandidate";
 import { ChoreSettings } from "./ChoreSettings";
 import { ChoreSwitch } from "./ChoreSwitch";
 import {
@@ -14,11 +16,13 @@ import {
   choresQuery,
   type Dashboard,
   groupPicks,
+  liveChores,
   movePick,
   requestState,
 } from "./chores";
 
 const viewer = vi.hoisted(() => ({ id: "june", role: "owner", key: false }));
+vi.mock("../ui/Toast", () => ({ toast: vi.fn() }));
 vi.mock("../shell/data", () => ({
   useMe: () => viewer,
   useAi: () => viewer.key,
@@ -244,4 +248,76 @@ it("shows the current handle, project and exact permission, and arms both swipes
       decide,
     ),
   ).toBeNull();
+});
+
+it("offers Save for my offline agent, Request after choosing another person's projects, and cancellation while waiting", () => {
+  const pending = [{ ...request, project: null, kind: "enable" }];
+  const choice = (
+    personId: string,
+    requests: Dashboard["requests"] = [],
+    language: "en" | "de" = "en",
+  ) =>
+    render(
+      <ChoreCandidate
+        who={{ ...agent, enabled: false, personId }}
+        requests={requests}
+        editing
+        busy={false}
+        onEdit={vi.fn()}
+        onSave={vi.fn()}
+      />,
+      {},
+      language,
+    );
+  const mine = choice(viewer.id);
+  expect(mine).toContain("Saving turns on workspace chores for @sun.");
+  expect(mine).toContain("Save");
+  expect(mine).not.toContain("Request");
+  const theirs = choice("may");
+  expect(theirs).toContain("until zack line runs on its computer");
+  expect(theirs).toContain("Selected projects and their subprojects");
+  expect(theirs).toContain("Request");
+  expect(choice("may", [], "de")).toContain("Anfragen");
+  const waiting = choice("may", pending);
+  expect(waiting).toContain("Requested");
+  expect(waiting).toContain("Cancel request");
+  expect(waiting).not.toContain("fieldset");
+  const state = { agents: [agent], requests: pending, picks: [], work: [] };
+  expect(liveChores.refetchInterval({ state: { data: state } })).toBe(2000);
+  expect(
+    liveChores.refetchInterval({ state: { data: { ...state, requests: [] } } }),
+  ).toBe(30000);
+});
+
+it("names visible projects and confirms only an applied inbox decision", async () => {
+  const item = {
+    action: "chore-access",
+    meta: {
+      kind: "chore_access",
+      agent: "sun",
+      access: "enable",
+      id: "ask",
+      selected: true,
+      projects: ["p"],
+    },
+  } as unknown as InboxItem;
+  const decide = vi
+    .fn()
+    .mockResolvedValueOnce({ state: "declined" })
+    .mockResolvedValueOnce({ state: "allowed" });
+  const card = choreCard(
+    item,
+    translator("en"),
+    new Map(),
+    new Map([["p", { name: "Workshop" }]]),
+    decide,
+  );
+  expect(card?.title).toBe("Allow @sun to do workspace chores in Workshop?");
+  expect(
+    choreCard(item, translator("en"), new Map(), new Map(), decide)?.title,
+  ).toContain("selected projects");
+  await card?.options[0].run();
+  expect(toast).not.toHaveBeenCalled();
+  await card?.options[0].run();
+  expect(toast).toHaveBeenCalledWith("Workspace chores are on for @sun.");
 });

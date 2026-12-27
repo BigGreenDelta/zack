@@ -11,8 +11,9 @@ to `task.update` to move a task. Update projects with `project.update`,
 
 Use `prime` to load your current work and workspace context, or `me` to
 confirm your identity. Use `actor.list` for human and agent handles.
-A human creates an agent with `agent.create`, then mints a credential with
-`token.create` for that agent handle. The raw token is shown once. A human
+A human creates an agent with `agent.create`. Use the handle returned by
+`agent.create` for `token.create`, since the server may add an owner suffix
+or a number. The raw token is shown once. A human
 can inspect or revoke it with `token.list` or `token.revoke`. Use the token
 at the read-only MCP endpoint to limit tools in a particular connection.
 Tokens themselves inherit the actor’s permissions and remain valid until

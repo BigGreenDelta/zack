@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
@@ -36,7 +37,9 @@ const show = (settings?: unknown) => {
   now.settings = settings;
   return renderToStaticMarkup(
     <LanguageProvider language="en">
-      <SettingsWindow close={() => {}} search={{ current: null }} />
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsWindow close={() => {}} search={{ current: null }} />
+      </QueryClientProvider>
     </LanguageProvider>,
   );
 };

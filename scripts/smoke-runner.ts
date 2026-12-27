@@ -21,7 +21,6 @@ const foreground = process.env.ZACK_RUNNER_FOREGROUND === "1";
 let foregroundWorker: ReturnType<typeof spawn> | undefined;
 let foregroundExit: Promise<unknown> | undefined;
 const fixtureHarness = join(fixture, "fixture.mjs");
-const agent = `runner-${profile}`;
 const configHome = join(fixture, "config");
 const env = {
   ...process.env,
@@ -128,7 +127,8 @@ async function mcp(name: "execute" | "apply", args: Record<string, unknown>) {
 
 await authorize();
 await mkdir(join(configHome, "zack"), { recursive: true, mode: 0o700 });
-await api("agent.create", { handle: agent });
+const agent = (await api("agent.create", { handle: `runner-${profile}` }))
+  .handle;
 const credentials = {
   url: origin,
   token: (await api("token.create", { name: profile, actor: agent })).token,

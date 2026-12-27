@@ -27,6 +27,7 @@
     "./skills/team": "./src/skills/team.ts",
     "./pairing": "./src/pairing.ts",
     "./page-addresses": "./src/page-addresses.ts",
+    "./agent-name": "./src/agent-name.ts",
     "./agent-rules": "./src/agent-rules.ts",
     "./rules": "./src/rules.ts",
     "./file-limit": "./src/file-limit.ts",

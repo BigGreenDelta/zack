@@ -1679,6 +1679,7 @@ describe("the authorisation entry is the write", () => {
       .returning();
     await provisionActor(database.db, user);
     const delegate = await ensureDelegate({ db: database.db }, lea, "slack");
+    expect(delegate?.handle).toBe(`zack-${lea.handle}`);
     await callOp(asLea(), "project.create", {
       slug: "altprojekt",
       name: "Altprojekt",

@@ -46,7 +46,7 @@ A task has one permanent number (`num`) and a display key (`key`). Keep the numb
 - Call `project.prefix` with `name` for a free suggestion. For example, "Home and life" gives `HOME` if it is free. With an existing project's `slug` and a proposed `prefix`, it reports `available` and `changes`, the count of visible tasks that would change keys. A preview reserves nothing.
 - Set `prefix` on `project.create` or `project.update` with the usual settings rights. Use 2 to 10 ASCII letters and digits starting with a letter. Storage is uppercase. Omit it to leave a setting alone. Pass `null` to remove one. The project returns its own `prefix` and the nearest visible `effectivePrefix`.
 - Each prefix owner has a separate counter. A subproject without a setting follows its nearest ancestor with one. First assignment numbers existing tasks by creation time, breaking ties by `num`. Renaming a prefix keeps the numbers. Moving back to a project recovers its original number. All spellings claimed by a project stay reserved to it, including after a deletion or undo.
-- Migration `0017_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
+- Migration `0019_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
 - Before moving tasks or projects with manual SQL, run `SELECT pg_advisory_xact_lock(60217002)` in the same transaction to take locks in the same order as Zack.
 - Use `keyOf(db, task)` or `keyOf(db, tasks)` in `packages/core/src/task-keys.ts` under the reader's rights. Hidden or missing tasks return `undefined`. For operations use `taskRef` and `getTask` from `ops/fields.ts`. Register new nested task results in `ops/task-replies.ts`. The operation wrapper adds keys in one query and keeps them out of the stored task snapshots.
 
@@ -258,8 +258,8 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 ### Set up nightly wiki checks
 
 1. On the agent's computer, sign in to Claude Code and connect the agent to Zack with Collaborate access. Start `zack line --agent claude`. Telegram is optional.
-2. On the Agents page, the agent's own person turns on `Can do workspace chores`.
-3. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose `Everything` or select projects and save. Each project includes its subprojects.
+2. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose an agent and select `Everything` or specific projects. Each project includes its subprojects. Offline agents can join the list before their listener starts.
+3. Save to add your own agent and turn on `Can do workspace chores`. For another person's agent with the switch off, choose `Request`. The row shows `Requested` until the person answers in the Inbox or you cancel. Allow adds the agent at the end with the projects still available. Each person can also change their own switch on the Agents page.
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
@@ -280,12 +280,12 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
-| `ai.chore_request` | Ask for opt-in, view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
-| `ai.chore_decide` | Allow or decline the request by ID. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
+| `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
 The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
-The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migration is `0015_chores.sql`.
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql` and `0017_chore_scope.sql`.
 
 ## Nightly wiki check
 
@@ -367,6 +367,10 @@ Both save and publish can return `status: "clash"` with the current publication 
 ## Renaming an agent
 
 In Agents, open the menu on an agent's card and choose Rename. Change the display name, the handle or both. People can rename their own agents. The workspace owner can rename any agent.
+
+New agent handles end in their person's handle. The editable part follows the display name until you type your own. Clear it to follow the name again. If a suggestion is taken, the number goes before the ending, as in `home-helper-2-anna`. Older agents keep their handles until renamed.
+
+Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. The old personal handle becomes available again.
 
 Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
 

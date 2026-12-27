@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { openSettingsAt } from "../settings/settings-place";
-import { useProjects } from "../shell/data";
+import { useMe, useProjects } from "../shell/data";
 import { Button } from "../ui/Button";
 import { FieldMessage } from "../ui/Input";
 import {
@@ -12,20 +13,28 @@ import {
   type PickRow,
   requestState,
 } from "./chores";
+import { signInHash } from "./sign-in-links";
 
 type Requests = Dashboard["requests"];
 
 export function ChoreRequest({
   ask,
   requests,
+  own,
 }: {
   ask: Ask;
   requests: Requests;
+  own?: boolean;
 }) {
   const t = useT();
   const client = useQueryClient();
   const send = useMutation({
-    mutationFn: () => op("ai.chore_request", ask),
+    mutationFn: async (cancel?: string) => {
+      if (cancel) await op("ai.chore_decide", { id: cancel, allow: false });
+      else if (own)
+        await op("ai.chore_switch", { agent: ask.agent, enabled: true });
+      else await op("ai.chore_request", ask);
+    },
     onSettled: () =>
       Promise.all(
         ["ai.chores", "inbox.list"].map((name) =>
@@ -34,12 +43,32 @@ export function ChoreRequest({
       ),
   });
   const state = requestState(requests, ask);
-  if (state === "requested")
-    return (
-      <span role="status" className="text-text-2">
-        {t("webAgents.choreRequested")}
-      </span>
+  if (state === "requested") {
+    const pending = requests.find(
+      (r) =>
+        r.agent === ask.agent && r.kind === "enable" && r.state === "requested",
     );
+    return (
+      <>
+        <span role="status" className="text-text-2">
+          {t("webAgents.choreRequested")}
+        </span>
+        {pending && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={send.isPending}
+            onClick={() => send.mutate(pending.id)}
+          >
+            {t("webAgents.choreCancel")}
+          </Button>
+        )}
+        <FieldMessage>
+          {send.isError ? errorText(send.error) : null}
+        </FieldMessage>
+      </>
+    );
+  }
   return (
     <>
       {state === "declined" && (
@@ -48,12 +77,14 @@ export function ChoreRequest({
       <Button
         size="sm"
         disabled={state === "busy" || send.isPending}
-        onClick={() => send.mutate()}
+        onClick={() => send.mutate(undefined)}
       >
         {t(
-          ask.project || ask.connection
-            ? "webAgents.choreAccess"
-            : "webAgents.choreRequest",
+          own
+            ? "webAgents.choreEnable"
+            : ask.project || ask.connection
+              ? "webAgents.choreAccess"
+              : "webAgents.choreRequest",
         )}
       </Button>
       <FieldMessage>{send.isError ? errorText(send.error) : null}</FieldMessage>
@@ -74,6 +105,7 @@ export function ChoreAccess({
   requests: Requests;
 }) {
   const t = useT();
+  const me = useMe();
   const { bySlug } = useProjects();
   const reasons = new Set(rows.flatMap((p) => p.warnings.map((w) => w.reason)));
   if (!reasons.size) return null;
@@ -113,7 +145,11 @@ export function ChoreAccess({
       {reasons.has("switch_off") && (
         <div className={line}>
           <p>{t("webAgents.choreOff", { person })}</p>
-          {!groups && request({ agent })}
+          {who.personId === me.id ? (
+            <ChoreRequest ask={{ agent }} requests={requests} own />
+          ) : (
+            !groups && request({ agent })
+          )}
         </div>
       )}
       {reasons.has("read_only") && (
@@ -129,7 +165,13 @@ export function ChoreAccess({
           {!groups &&
             readOnlyConnections.map((connection) => (
               <div key={connection} className={line}>
-                <span className="font-mono">{connection.slice(0, 8)}</span>
+                <Link
+                  to="/agents"
+                  hash={signInHash(connection)}
+                  className="font-mono underline underline-offset-2"
+                >
+                  {connection.slice(0, 8)}
+                </Link>
                 {request({ agent, connection })}
               </div>
             ))}

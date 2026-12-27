@@ -124,8 +124,22 @@
     {
       "idx": 17,
       "version": "7",
+      "when": 1798336925056,
+      "tag": "0017_chore_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798337000000,
+      "tag": "0018_connection_cli",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
       "when": 1798337489451,
-      "tag": "0017_task_prefix",
+      "tag": "0019_task_prefix",
       "breakpoints": true
     }
   ]

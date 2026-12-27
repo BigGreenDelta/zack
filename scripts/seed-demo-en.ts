@@ -26,7 +26,15 @@ export type SeedHelpers = {
   claude: SeedClient;
   codex: SeedClient;
   ops: SeedClient;
-  H: { toni: string; jonas: string; mara: string; lea: string };
+  H: {
+    toni: string;
+    jonas: string;
+    mara: string;
+    lea: string;
+    claude: string;
+    codex: string;
+    ops: string;
+  };
 };
 
 export async function seedEnglishWorkspace(h: SeedHelpers) {
@@ -142,7 +150,7 @@ export async function seedEnglishWorkspace(h: SeedHelpers) {
     by: claude,
     title: "Enable lighting test for Flimmerhut Theatre",
     body: "Prepare the rehearsal desk, verify fallback rules, and hand review over to Toni.",
-    assignee: "claude-toni",
+    assignee: H.claude,
     project: "farnquadrat",
     side: "produkt",
     weight: "easy",
@@ -244,7 +252,7 @@ export async function seedEnglishWorkspace(h: SeedHelpers) {
   const parser = await create({
     by: jonas,
     title: "Switch lighting cue parser to the new XML schema",
-    assignee: "codex-jonas",
+    assignee: H.codex,
     project: "farnquadrat",
     side: "produkt",
   });
@@ -430,7 +438,7 @@ export async function seedEnglishWorkspace(h: SeedHelpers) {
               "Make sure cues stay on our rehearsal desk until the stage manager signs off.",
           },
           {
-            title: "Prepare staging import logs for ops-mara inspection",
+            title: `Prepare staging import logs for ${H.ops} inspection`,
             body: "Export failing row context for Mara's ops agent.",
             assignee: H.jonas,
             project: "farnquadrat",

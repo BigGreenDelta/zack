@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import {
   actor,
+  agentConnection,
   apiToken,
   asset,
   crmContact,
@@ -529,7 +530,11 @@ export const choreAccess = pgTable(
       onDelete: "cascade",
     }),
     kind: text("kind", { enum: ["enable", "view", "work"] }).notNull(),
-    state: text("state", { enum: ["requested", "allowed", "declined"] })
+    // No scope asks only for the switch. An empty list means Everything.
+    scope: uuid("scope").array(),
+    state: text("state", {
+      enum: ["requested", "allowed", "declined", "cancelled"],
+    })
       .notNull()
       .default("requested"),
     cardId: uuid("card_id").notNull(),
@@ -587,4 +592,12 @@ export const agentAlias = pgTable("ours_agent_alias", {
   handle: text("handle").primaryKey(),
   agentId: uuid("agent_id").notNull(),
   ownerId: uuid("owner_id"),
+});
+
+/** Last CLI version seen on a request authenticated by this sign-in. */
+export const connectionCli = pgTable("ours_connection_cli", {
+  connectionId: uuid("connection_id")
+    .primaryKey()
+    .references(() => agentConnection.id, { onDelete: "cascade" }),
+  version: text("version").notNull(),
 });

@@ -3,6 +3,7 @@ import { type Language, t } from "@zack/i18n";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { hidesFrom, readFor } from "../acl/recipients.ts";
 import { actorHandle } from "../agent-handles.ts";
+import { agentCandidate } from "../agent-name.ts";
 import type { Extractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/problem.ts";
 import {
@@ -291,27 +292,29 @@ export async function ensureDelegate(
   via: Via,
   deferred?: Deferred,
 ) {
-  const find = async () =>
+  const find = async (handle: string) =>
     (
       await runtime.db
         .select()
         .from(s.actor)
         .where(
           and(
-            actorHandle(handleFor(requester)),
+            actorHandle(handle),
             eq(s.actor.kind, "agent"),
             eq(s.actor.ownerId, requester.id),
           ),
         )
     )[0];
-  const existing = await find();
+  const handle = agentCandidate("zack", requester.handle);
+  const existing = (await find(handleFor(requester))) ?? (await find(handle));
   if (existing) return existing.disabledAt ? undefined : existing;
+  if (!handle) return undefined;
   try {
     await invokeOp(
       { ...runtime, actor: requester, via, now: new Date(), deferred },
       "agent.create",
       {
-        handle: handleFor(requester),
+        handle,
         name: `Zack für ${requester.name.split(/\s+/)[0] || requester.handle}`,
       },
     );
@@ -319,7 +322,7 @@ export async function ensureDelegate(
     // A concurrent turn may have created it; anything else means no delegate.
     if (!(error instanceof OpError && error.code === "conflict")) throw error;
   }
-  const created = await find();
+  const created = await find(handle);
   return created && !created.disabledAt ? created : undefined;
 }
 

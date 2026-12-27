@@ -620,9 +620,9 @@ export interface Zack {
     /** Replace the ordered workspace choices. A null project covers everything. */
     chore_picks(input: { "picks": Array<{ /** Actor handle. */ "agent": string; "project": string | null; }>; }): Promise<{ "picks": Array<{ "agent": string; "project": null | string; }>; }>;
     /** Ask for opt-in, project viewing or Collaborate on one read-only connection. */
-    chore_request(input: { /** Actor handle. */ "agent": string; /** Project slug. */ "project"?: string; "connection"?: string; }): Promise<{ "id": string; "cardId": string; }>;
+    chore_request(input: { /** Actor handle. */ "agent": string; /** Project slug. */ "project"?: string; "projects"?: Array<string> | null; "connection"?: string; }): Promise<{ "id": string; "cardId": string; }>;
     /** Allow or decline the exact change on my workspace chores card. */
-    chore_decide(input: { "id": string; "allow": boolean; }): Promise<{ "id": string; "state": "allowed" | "declined"; }>;
+    chore_decide(input: { "id": string; "allow": boolean; }): Promise<{ "id": string; "state": "cancelled" | "allowed" | "declined"; }>;
   };
   readonly request: {
     /** Ask the decision maker once. Link the existing task. The assignee’s open question already marks it waiting. */
