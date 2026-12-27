@@ -144,10 +144,14 @@ export function AgentList({ requested }: { requested: boolean }) {
                 label={t("webAgents.moreFor", { handle: agent.handle })}
                 trigger={<Button variant="ghost" square icon={<IconMore />} />}
                 items={[
-                  {
-                    label: t("webAgents.rename"),
-                    onSelect: () => setEditing(agent),
-                  },
+                  ...(agent.ownerId
+                    ? [
+                        {
+                          label: t("webAgents.rename"),
+                          onSelect: () => setEditing(agent),
+                        },
+                      ]
+                    : []),
                   {
                     label: t("webAgents.agentHistory"),
                     onSelect: () =>
