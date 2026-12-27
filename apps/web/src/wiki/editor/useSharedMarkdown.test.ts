@@ -576,3 +576,44 @@ it("advances the local baseline without losing keys typed during a write", async
   await page.save();
   expect(stored).toBeUndefined();
 });
+
+it("checkpoints a large page from the same Markdown as its save", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const initial = "a".repeat(20_000);
+  const { editor, dispatch } = editing(initial);
+  const flush = vi.fn();
+  const schedule = vi.fn();
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial,
+    value: initial,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+    local: {
+      key: "page:p",
+      ready: true,
+      error: null,
+      store: () => ({
+        flush,
+        schedule,
+        close: vi.fn(),
+        restore: vi.fn(),
+        failed: vi.fn(),
+      }),
+    },
+  });
+  dispatch(editor.state.tr.insertText("!"));
+  page.schedule(editor);
+  expect(schedule).toHaveBeenCalledWith(true);
+  const first = page.save();
+  expect(flush).toHaveBeenCalledWith({ base: initial, mine: `${initial}!` });
+  dispatch(editor.state.tr.insertText("?"));
+  page.schedule(editor);
+  await first;
+  expect(flush).toHaveBeenCalledTimes(1);
+  await page.save();
+  expect(flush).toHaveBeenLastCalledWith();
+});

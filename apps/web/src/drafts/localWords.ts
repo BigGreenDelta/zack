@@ -103,13 +103,13 @@ export function browserWords(
       // The browser drops the lock even on a crash. Never reuse another
       // editor's key: its last request may still finish after unmount.
       void navigator.locks.request(key, () => done).catch(() => {});
-      const flush = () => {
+      const flush = (snapshot?: Words) => {
         clearTimeout(timer);
         timer = undefined;
         return attempt(() => {
           if (!active() || (closed && !localStorage.getItem(key)))
             return reported;
-          const words = current();
+          const words = snapshot ?? current();
           if (
             !words ||
             refused ||
@@ -126,12 +126,18 @@ export function browserWords(
           return true;
         });
       };
-      window.addEventListener("pagehide", flush);
-      document.addEventListener("visibilitychange", flush);
+      const onHide = () => flush();
+      window.addEventListener("pagehide", onHide);
+      document.addEventListener("visibilitychange", onHide);
       return {
-        schedule() {
+        schedule(large = false) {
           changed = true;
-          timer ??= setTimeout(flush, 200);
+          // A large page uses the next autosave's Markdown. Still keep it
+          // after a pause if saving is blocked or a request is outstanding.
+          if (large) {
+            clearTimeout(timer);
+            timer = setTimeout(flush, 1000);
+          } else timer ??= setTimeout(flush, 200);
         },
         flush,
         restore(apply: (entry: Words) => void) {
@@ -168,8 +174,8 @@ export function browserWords(
           flush();
         },
         close() {
-          window.removeEventListener("pagehide", flush);
-          document.removeEventListener("visibilitychange", flush);
+          window.removeEventListener("pagehide", onHide);
+          document.removeEventListener("visibilitychange", onHide);
           flush();
           closed = true;
           release();

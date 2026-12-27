@@ -22,6 +22,9 @@ export type SaveStatus =
   | "error"
   | "conflict";
 
+const largePage = (doc: Editor["state"]["doc"] | null) =>
+  !!doc && doc.content.size > 16_000;
+
 export type Options<Row> = {
   editor: Editor | null;
   format?: {
@@ -361,10 +364,16 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         timer.cancel();
         const { write, text, manual, paused } = current.current;
         if (blocked.current || manual || paused?.()) return;
+        const doc = latestDoc.current;
         const markdown = currentMarkdown() ?? saved.current;
         if (markdown === null) return;
         const mine = pending(markdown);
         const old = waiting.current?.row ?? base.current;
+        if (mine !== undefined && largePage(doc))
+          copy.current?.flush({
+            base: waiting.current?.source ?? text(old),
+            mine,
+          });
         const body =
           waiting.current === null || mine === undefined
             ? mine
@@ -408,7 +417,11 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
               receive(result.saved);
             else base.current = result.saved;
           }
-          if (copy.current && !copy.current.flush()) setRestored(false);
+          // Newer keys already scheduled their own snapshot. Avoid another
+          // expensive writeBack in the middle of typing on a large page.
+          if (doc === latestDoc.current || !largePage(latestDoc.current)) {
+            if (copy.current && !copy.current.flush()) setRestored(false);
+          }
           if (!blocked.current) setStatus("saved");
         }
       } while (again.current);
@@ -439,7 +452,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             ? line
             : null;
         latestDoc.current = source.state.doc;
-        copy.current?.schedule();
+        copy.current?.schedule(largePage(latestDoc.current));
         setRestored(false);
       }
       if (blocked.current) return;

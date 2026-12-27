@@ -172,3 +172,30 @@ it("reports denied final writes only once even after closing", () => {
   expect(copy).toHaveBeenCalledExactlyOnceWith(" plus more");
   expect(entries()).toHaveLength(0);
 });
+
+it("reuses large autosaves during typing and still keeps paused and departing edits", () => {
+  const current = vi.fn(() => words);
+  const tab = open()("page:p", current);
+  for (let i = 0; i < 20; i++) {
+    tab.schedule(true);
+    vi.advanceTimersByTime(120);
+    if (i === 16) tab.flush({ ...words, mine: "checkpoint" });
+  }
+  expect(current).not.toHaveBeenCalled();
+  expect(entries()[0].mine).toBe("checkpoint");
+  vi.advanceTimersByTime(1000);
+  expect(entries()[0].mine).toBe(words.mine);
+  for (const [target, event] of [
+    [document, "visibilitychange"],
+    [window, "pagehide"],
+  ] as const) {
+    current.mockReturnValue({ ...words, mine: event });
+    tab.schedule(true);
+    target.dispatchEvent(new Event(event));
+    expect(entries()[0].mine).toBe(event);
+  }
+  current.mockReturnValue({ ...words, mine: "leaving" });
+  tab.schedule(true);
+  tab.close();
+  expect(entries()[0].mine).toBe("leaving");
+});
