@@ -33,6 +33,8 @@ export type Words = {
   terms: Term[];
   /** What stood in quotes: a page or task must say exactly this. */
   phrases: string[];
+  /** How many of the terms stood in quotes: whoever says it all has as many. */
+  quoted: number;
   /** Words with a minus before them: a page or task must not have them. */
   without: string[];
 };
@@ -76,7 +78,7 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
       return [];
     });
   const all = [...new Set([...quoted, ...loose])];
-  if (!all.length) return { terms: [], phrases, without };
+  if (!all.length) return { terms: [], phrases, quoted: 0, without };
   const rows = resultRows<{
     word: string;
     stems: string[];
@@ -110,7 +112,12 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
     )
     .slice(0, maxWords)
     .map(({ word, stems }) => ({ word, stems }));
-  return { terms, phrases, without };
+  return {
+    terms,
+    phrases,
+    quoted: terms.filter(({ word }) => quoted.has(word)).length,
+    without,
+  };
 }
 
 /** `ours_hits` for these words: the records of a kind that have any of them. */

@@ -4,10 +4,12 @@ CREATE FUNCTION ours_plain(body text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT translate(body, 'ёЁ!"#$%&()*+,-./:;<=>?@[\]^_`{|}~', 'еЕ                               ') $$;
 --> statement-breakpoint
--- Raised and lowered digits as plain ones: H₂O is H2O, 25m² is 25m2.
+-- Raised and lowered digits as plain ones: H₂O is H2O, 25m² is 25m2. Looking for them
+-- first is much faster than translating a text that has none.
 CREATE FUNCTION ours_digits(body text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
-  SELECT translate(body, '⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉', '01234567890123456789') $$;
+  SELECT CASE WHEN body ~ '[⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]'
+    THEN translate(body, '⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉', '01234567890123456789') ELSE body END $$;
 --> statement-breakpoint
 -- The words of a text for search, in German, English and Russian at once: the stem of
 -- each word in every language, and the word as written. ('russian' takes Latin letters
@@ -79,22 +81,30 @@ BEGIN
   RETURN found;
 END $$;
 --> statement-breakpoint
--- Whether a text says exactly this. A language takes part only when none of the words is
--- small in it: German would read "red hat" as "red". It reads the text, so the cost
--- makes Postgres ask it last, only about records that have the words.
+-- Whether a text says exactly this, word for word or in other forms of the words. A
+-- language takes part only when none of the words is small in it: German would read
+-- "red hat" as "red". It reads the text, so the cost makes Postgres ask it last, only
+-- about records that have the words. The words as written come first, because looking
+-- for them is many times faster than taking a text apart.
 CREATE FUNCTION ours_says(body text, phrase text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE COST 1000000 AS $$
 DECLARE
-  said text := public.ours_digits(phrase);
-  german tsquery := phraseto_tsquery('pg_catalog.german', said);
-  russian tsquery := phraseto_tsquery('pg_catalog.russian', said);
-  written tsquery := phraseto_tsquery('pg_catalog.simple', said);
+  said text := lower(public.ours_digits(phrase));
+  words text[] := array_remove(regexp_split_to_array(said COLLATE pg_c_utf8, '[^[:alnum:]]+'), '');
+  every int;
+  german tsquery;
+  russian tsquery;
 BEGIN
-  RETURN (numnode(german) = numnode(written) AND to_tsvector('pg_catalog.german', body) @@ german)
-    OR (numnode(russian) = numnode(written) AND to_tsvector('pg_catalog.russian', body) @@ russian)
-    OR to_tsvector('pg_catalog.simple', public.ours_digits(body)) @@ written;
+  IF lower(public.ours_digits(body)) COLLATE pg_c_utf8
+    ~ ('(^|[^[:alnum:]])' || array_to_string(words, '[^[:alnum:]]+') || '($|[^[:alnum:]])')
+    THEN RETURN true; END IF;
+  every := numnode(phraseto_tsquery('pg_catalog.simple', said));
+  german := phraseto_tsquery('pg_catalog.german', said);
+  russian := phraseto_tsquery('pg_catalog.russian', said);
+  RETURN (numnode(german) = every AND to_tsvector('pg_catalog.german', body) @@ german)
+    OR (numnode(russian) = every AND to_tsvector('pg_catalog.russian', body) @@ russian);
 EXCEPTION WHEN program_limit_exceeded THEN
-  RETURN position(lower(phrase) in lower(body)) > 0;
+  RETURN false;
 END $$;
 --> statement-breakpoint
 CREATE INDEX "ours_doc_names" ON "doc" USING gin (ours_words(ours_page_names("title", "aliases")));--> statement-breakpoint

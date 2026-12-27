@@ -321,6 +321,10 @@ it("counts small words of German where the query is not German", async () => {
     pages: ["small-0", "small-0-fact", "small-11", "small-11-fact"],
     tasks: ["small-0", "small-11"],
   });
+  expect((await wordsFound("small", '"red lamp is"')).tasks).toEqual([
+    "small-1",
+  ]);
+  expect((await wordsFound("small", '"lamp red"')).tasks).toEqual([]);
   // Alone each is looked for, whatever language it is small in.
   for (const [query, index] of [
     ["hat", 0],
