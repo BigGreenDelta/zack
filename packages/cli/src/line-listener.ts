@@ -61,7 +61,7 @@ export const lineTimings = {
   steady: 5_000,
   slowDown: 60_000,
   fileWait: lineFileWaitMs,
-  /** All tries of one outgoing file, including waits between them. */
+  /** Connected time for one outgoing file, including waits between tries. */
   uploadLimit: 15 * 60_000,
   /** Time for further old messages, or the rest of a long text, to arrive. */
   gather: 1_000,
@@ -194,6 +194,11 @@ export async function runLine(options: LineOptions) {
     ),
   );
   let ready = false;
+  // The stream can go away during an upload or its retry delay.
+  let readyAt = 0;
+  let connectedMs = 0;
+  const connectedTime = () =>
+    connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
@@ -770,7 +775,7 @@ export async function runLine(options: LineOptions) {
     if (!enabled) throw new Refused("files_off");
     const remaining = Date.parse(file.expiresAt) - Date.now();
     if (!(remaining > 0)) throw new Refused("file_expired");
-    const left = uploadUntil - Date.now();
+    const left = Math.ceil(uploadUntil - connectedTime());
     if (left <= 0) throw new Refused("files_unavailable");
     const expiry = AbortSignal.timeout(Math.min(day, remaining, left));
     const body = await workspace.read(file).catch(() => {
@@ -807,7 +812,9 @@ export async function runLine(options: LineOptions) {
       if (sending !== part) {
         sending = part;
         waitUntil = undefined;
-        uploadUntil = part.file ? Date.now() + timings.uploadLimit : Infinity;
+        uploadUntil = part.file
+          ? connectedTime() + timings.uploadLimit
+          : Infinity;
         failures = 0;
       }
       let notice: Part | undefined;
@@ -821,13 +828,14 @@ export async function runLine(options: LineOptions) {
           reason = error.reason;
           if (reason === "slow_down") {
             // A server restart can renew its window. Bound our own wait too.
-            if (part.file)
-              waitUntil ??= Math.min(
-                uploadUntil,
-                Date.now() + timings.fileWait,
-              );
+            if (part.file) waitUntil ??= Date.now() + timings.fileWait;
             const left =
-              waitUntil === undefined ? Infinity : waitUntil - Date.now();
+              waitUntil === undefined
+                ? Infinity
+                : Math.min(
+                    waitUntil - Date.now(),
+                    uploadUntil - connectedTime(),
+                  );
             if (left > 0) {
               await pause(Math.min(left, timings.slowDown));
               continue;
@@ -837,7 +845,7 @@ export async function runLine(options: LineOptions) {
         } else {
           if (!ready) continue;
           failures += 1;
-          const left = uploadUntil - Date.now();
+          const left = uploadUntil - connectedTime();
           if (!part.file || (failures < 10 && left > 0)) {
             held("send an answer", failures, part.linkId ? undefined : error);
             await pause(Math.min(left, backoff(failures)));
@@ -957,6 +965,7 @@ export async function runLine(options: LineOptions) {
       events?.close();
       events = undefined;
     }
+    if (!ready) readyAt = performance.now();
     ready = true;
     ring("confirm");
     ring("work");
@@ -1155,6 +1164,7 @@ export async function runLine(options: LineOptions) {
       } finally {
         clearInterval(watchdog);
         await taking.catch(() => undefined);
+        connectedMs = connectedTime();
         ready = false;
         events?.close();
         events = undefined;

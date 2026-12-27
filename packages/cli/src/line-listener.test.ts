@@ -1119,6 +1119,59 @@ it("gives up on a file that never gets through, so later answers go out", async 
   expect(await spool()).toEqual([]);
 });
 
+it("retries a file after the server was away longer than the upload limit", async () => {
+  door.files = "on";
+  door.broken.push({ path: "files/answer", how: "before" });
+  telegram("Attach");
+  reply = attach;
+  const uploadLimit = 500;
+  const line = await start({
+    folder,
+    timings: { uploadLimit, retry: 100, retryMax: 100 },
+  });
+  await until(() =>
+    line.log.some((entry) => entry.startsWith("could not send")),
+  );
+  door.away = 503;
+  door.drop();
+  await until(() => calls("stream").length >= 2);
+  await new Promise((resolve) => setTimeout(resolve, uploadLimit + 100));
+  door.away = undefined;
+  await until(() => door.answers.length && !line.store.data.outbox.length);
+  await line.stop();
+  expect(calls("files/answer")).toHaveLength(2);
+  expect(door.uploads).toEqual([fileContents]);
+  expect(await spool()).toEqual([]);
+});
+
+it("keeps time spent on the file before a reconnect", async () => {
+  door.files = "on";
+  door.broken.push(
+    { path: "files/answer", how: "before" },
+    { path: "files/answer", how: "before" },
+  );
+  telegram("Attach");
+  reply = attach;
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    await start({
+      folder,
+      timings: { uploadLimit: 1_000, retry: 100, retryMax: 100 },
+    });
+    await until(() => calls("files/answer").length === 1);
+    now += 600;
+    door.drop();
+    await until(() => door.streams === 2 && calls("files/answer").length === 2);
+    now += 600;
+    await until(() => door.answers.length);
+    expect(texts()).toEqual([expect.stringContaining("unavailable")]);
+    expect(calls("files/answer")).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("ends a stalled upload at the total time limit and sends later text", async () => {
   door.files = "on";
   door.broken.push(
