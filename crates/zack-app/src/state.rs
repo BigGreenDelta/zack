@@ -79,6 +79,7 @@ pub enum Overlay {
     },
     Menu(Menu),
     Theme,
+    Conflict(Box<crate::store::Pending>),
     Evidence,
     NewIssue,
     NewProject,
@@ -306,6 +307,8 @@ pub struct State {
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
     pub query: TextEdit,
+    // The title, body and revision shown when editing began travel together.
+    inspector_base: Option<(String, String, Option<Remote>)>,
     pub title_edit: TextEdit,
     pub desc_edit: TextEdit,
     pub block_edit: TextEdit,
@@ -407,6 +410,7 @@ impl State {
             reply: HashMap::new(),
             comment: TextEdit::default(),
             query: TextEdit::default(),
+            inspector_base: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
             block_edit: TextEdit::default(),
@@ -878,38 +882,41 @@ impl State {
         let Some(i) = self.db.issue(&id) else { return };
         let title = self.title_edit.text.trim().to_string();
         let desc = self.desc_edit.text.trim_end().to_string();
-        if (title.is_empty() || title == i.title) && desc == i.desc {
+        let Some((old_title, old_desc, remote)) = &self.inspector_base else {
             return;
-        }
-        let title = if title.is_empty() {
-            i.title.clone()
-        } else {
-            title
         };
         let mut patch = json!({});
-        if title != i.title {
+        if !title.is_empty() && title != *old_title {
             patch["title"] = json!(title);
         }
-        if desc != i.desc {
+        if desc != *old_desc {
             patch["body"] = json!(desc);
         }
+        if patch == json!({}) {
+            return;
+        }
         let number = i.number().to_string();
-        let remote = i.remote.clone();
+        let remote = remote.clone();
         self.change(format!("{number} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
-                i.title = title;
-                i.desc = desc;
+                if patch.get("title").is_some() {
+                    i.title = title;
+                }
+                if patch.get("body").is_some() {
+                    i.desc = desc;
+                }
             }
         });
+        self.load_inspector();
         self.send("issue.update", remote, json!({"patch": patch}));
     }
     pub fn load_inspector(&mut self) {
-        let (t, d) = self
+        self.inspector_base = self
             .open
             .as_ref()
             .and_then(|id| self.db.issue(id))
-            .map(|i| (i.title.clone(), i.desc.clone()))
-            .unwrap_or_default();
+            .map(|i| (i.title.clone(), i.desc.clone(), i.remote.clone()));
+        let (t, d, _) = self.inspector_base.clone().unwrap_or_default();
         self.title_edit = TextEdit::new(t);
         self.desc_edit = TextEdit::new(d);
     }
@@ -1017,11 +1024,14 @@ impl State {
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, db: Db) {
         let typing = self
-            .open
+            .inspector_base
             .as_ref()
-            .and_then(|id| self.db.issue(id))
-            .is_some_and(|i| self.title_edit.text != i.title || self.desc_edit.text != i.desc);
-        let edits = (self.title_edit.clone(), self.desc_edit.clone());
+            .is_some_and(|(t, d, _)| self.title_edit.text != *t || self.desc_edit.text != *d);
+        let edits = (
+            self.title_edit.clone(),
+            self.desc_edit.clone(),
+            self.inspector_base.take(),
+        );
         self.db = db;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1035,7 +1045,7 @@ impl State {
         }
         self.repair();
         if typing && self.open.is_some() {
-            (self.title_edit, self.desc_edit) = edits;
+            (self.title_edit, self.desc_edit, self.inspector_base) = edits;
         }
     }
 
@@ -1172,7 +1182,7 @@ impl State {
                 sync::News::Link { offline, queued } => {
                     (self.offline, self.queued) = (offline, queued)
                 }
-                sync::News::Rejected { write, text } => {
+                sync::News::Rejected { write, text, stale } => {
                     self.undo.retain_mut(|step| {
                         if !step.2.contains(&write.key) {
                             return true;
@@ -1180,7 +1190,14 @@ impl State {
                         step.2.retain(|k| k != &write.key);
                         !step.2.is_empty()
                     });
-                    if write.input.get("evidence").is_some() && self.ov.is_none() {
+                    if stale
+                        && write.op == "issue.update"
+                        && (write.input["patch"].get("title").is_some()
+                            || write.input["patch"].get("body").is_some())
+                    {
+                        self.ov = Some(Overlay::Conflict(Box::new(write)));
+                        self.toast = None;
+                    } else if write.input.get("evidence").is_some() && self.ov.is_none() {
                         self.source_ref = TextEdit::new(
                             write.input["evidence"]["source_ref"]
                                 .as_str()
@@ -2225,6 +2242,9 @@ impl State {
             }
             Act::CopyConnect => self.say("Command copied", ToastAct::None),
             Act::Retry(key) => {
+                if matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == key) {
+                    self.ov = None;
+                }
                 if let Some(live) = &mut self.live {
                     live.retry(key);
                 }

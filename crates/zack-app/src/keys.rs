@@ -240,6 +240,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         | Overlay::NewProject
         | Overlay::AddKey { .. }
         | Overlay::Connect
+        | Overlay::Conflict(_)
         | Overlay::Evidence
         | Overlay::Question { .. } => false,
     }

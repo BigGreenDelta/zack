@@ -110,6 +110,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         Overlay::AddKey { col } => add_key(s, size, col),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Conflict(p) => conflict(s, size, p),
         Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
     })
@@ -636,6 +637,63 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
+fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
+    let t = &s.t;
+    let patch = &p.input["patch"];
+    let mut body = pane("conflict-text")
+        .max_h(size.1 * 0.52)
+        .px(20.)
+        .pt(18.)
+        .pb(14.)
+        .gap(8.);
+    let mut bar = foot(s).child(button(
+        t,
+        Kind::Quiet,
+        None,
+        "Keep current",
+        "",
+        Act::CloseOverlay,
+    ));
+    let current = s.db.issues.iter().find(|i| {
+        i.remote
+            .as_ref()
+            .is_some_and(|r| p.input["id"] == r.id && r.rev != p.base_rev)
+    });
+    for (field, label) in [("title", "title"), ("body", "description")] {
+        if let Some(mine) = patch[field].as_str() {
+            let theirs = current.map(|i| {
+                if field == "title" {
+                    i.title.as_str()
+                } else {
+                    i.desc.as_str()
+                }
+            });
+            body = body
+                .child(para(format!("Current {label}"), BODY, t.ink3))
+                .child(para(theirs.unwrap_or("Waiting for sync…"), SECTION, t.ink))
+                .child(para(format!("Your {label}"), BODY, t.ink3))
+                .child(para(mine, SECTION, t.ink));
+        }
+    }
+    if current.is_some() {
+        bar = bar.child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Use mine",
+            "",
+            Act::Retry(p.key.clone()),
+        ));
+    }
+    dialog(
+        s,
+        size,
+        "This issue changed",
+        560.,
+        col().child(body).child(bar),
+    )
+}
+
 fn evidence(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let source = text_input(&s.source_ref, SECTION)

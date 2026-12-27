@@ -25,6 +25,7 @@ pub enum News {
     },
     Rejected {
         write: Pending,
+        stale: bool,
         text: String,
     },
     Say(String),
@@ -879,6 +880,7 @@ impl Worker {
                     self.publish();
                     self.tell(News::Rejected {
                         write: p,
+                        stale: e["code"] == "stale_revision",
                         text: why,
                     });
                 }

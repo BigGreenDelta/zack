@@ -90,6 +90,42 @@ async fn desktop_writes() {
     ui.state.desc_edit.text = "Check tax".into();
     act!(Act::Close);
     assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Check tax");
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.title_edit.text = "First writer".into();
+    let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
+    stack
+        .op(
+            "issue.update",
+            json!({"id":base.id,"expected":base.rev,"patch":{"title":"Second writer"}}),
+        )
+        .await;
+    until(&mut ui, "concurrent change", |s| {
+        s.db.issue(&id).unwrap().title == "Second writer"
+    })
+    .await;
+    ui.state.apply(Act::Close);
+    until(&mut ui, "compare both titles", |s| {
+        matches!(s.ov, Some(Overlay::Conflict(_)))
+    })
+    .await;
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":id})).await["title"],
+        "Second writer"
+    );
+    ui.frame(0.);
+    for label in ["First writer", "Second writer", "Use mine", "Keep current"] {
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(label)),
+            "missing {label}"
+        );
+    }
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    act!(Act::Retry(p.key.clone()));
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "First writer");
     let original = ui.state.db.issue(&id).unwrap().prio;
     act!(Act::Priority(vec![id.clone()], 4));
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, 4);
