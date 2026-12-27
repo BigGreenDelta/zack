@@ -2795,5 +2795,14 @@ it("goes on in another folder with the same conversation and says when /new leav
   const fresh = await attempt((await say("Five")).id);
   expect(fresh).toMatchObject({ resumed: false, cwd: first.cwd });
   expect((await say("/new")).said).toContain("no longer know the old one");
+  // It still knows the project's files, so the app gets nothing from it.
+  const open = { session: first.session, all: true };
+  expect(await liveAsk("open", open)).toMatchObject({ reason: "folder" });
+  expect(await liveAsk("open", { ...open, own: true })).toMatchObject({
+    ok: true,
+  });
+  const app = door.say("From the app");
+  await until(() => answered(app));
+  expect(answered(app)?.text).toContain("cannot use this");
   expect(line.output()).not.toContain(root);
 }, 60_000);

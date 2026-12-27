@@ -1266,3 +1266,15 @@ it("keeps a moved Codex thread with the folder its rollout names", async () => {
   expect(await menu.resumePath(session)).toBeUndefined();
   expect(await data("status", { thread })).toMatchObject({ title: "Example" });
 });
+
+it("reads only the latest of very many sessions of all folders", async () => {
+  for (let n = 0; n < 260; n++) {
+    const { id } = await conversation(project, String(n));
+    menu.remember(
+      { id, started: true, place: { path: project, stamp: "" } },
+      id,
+    );
+    store.data.library[`Claude Code:${id}`].at = new Date(n).toISOString();
+  }
+  expect(await every()).toMatchObject({ total: 256, pages: 43 });
+});
