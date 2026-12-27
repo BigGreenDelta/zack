@@ -28,7 +28,13 @@ export async function release(db: Db, row: Chore, now: Date) {
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
         ? closed("failed", now)
-        : { state: "waiting", leaseId: null, leaseEnd: null, retried: false },
+        : {
+            state: "waiting",
+            attempts: row.attempts,
+            leaseId: null,
+            leaseEnd: null,
+            retried: false,
+          },
     )
     .where(eq(chore.id, row.id));
 }

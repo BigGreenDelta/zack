@@ -227,8 +227,14 @@ it("survives a restart, leases once, rotates ids on expiry and honors a limit", 
   expect((await answer(first, retry.data.id, lie)).data.state).toBe("again");
   expect((await answer(first, retry.data.id, lie)).status).toBe(409);
   expect(await database.db.select().from(s.docSuggestion)).toEqual([]);
+  // The rate limit paused the second listener without spending an attempt.
   expect(await database.db.select().from(chore)).toMatchObject([
-    { state: "failed", request: null },
+    { state: "waiting", attempts: 2 },
+  ]);
+  const last = await next(first);
+  await post(first, `${last.data.id}/failed`, { reason: "program" });
+  expect(await database.db.select().from(chore)).toMatchObject([
+    { state: "failed", request: null, attempts: 3 },
   ]);
 });
 it("uses the configured provider for an offline pick and keeps the budget path", async () => {

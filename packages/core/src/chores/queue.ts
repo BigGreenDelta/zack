@@ -201,13 +201,15 @@ export async function answerChore(
     return null;
   }
   if ("reason" in input) {
-    if (input.reason === "limit")
+    if (input.reason === "limit") {
+      row.attempts--;
       await db
         .update(choreAgent)
         .set({
           pauseUntil: input.until ?? new Date(+now + 3600_000).toISOString(),
         })
         .where(eq(choreAgent.agentId, actor.id));
+    }
     await retry(db, row, now);
     return done;
   }
