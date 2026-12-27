@@ -8,6 +8,8 @@ import {
 import { z } from "zod";
 import {
   answerChore,
+  findChore,
+  listen,
   nextChore,
 } from "../../../../packages/core/src/chores/queue";
 import { boundedBody } from "./http.server";
@@ -52,9 +54,17 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
         ? (route[2] === "answer" ? answer : failed).parse(body)
         : null;
       const end = Date.now() + (poll?.wait ?? 0) * 1000;
-      let first = true;
-      for (;;) {
-        const result = await writeTransaction(db, async (tx) => {
+      const idle = { idle: true, again: 600 };
+      if (
+        poll &&
+        (identity.readonly ||
+          !permits(identity.scopes, { kind: "write" }) ||
+          !poll.programs.includes("claude") ||
+          !(await listen(db, identity.actor, identity.connectionId ?? null)))
+      )
+        return Response.json(idle, { headers });
+      const claim = (candidate: string | null) =>
+        writeTransaction(db, async (tx) => {
           const now = new Date();
           const credential = identity.connectionId
             ? await oauthActor(request, now, false, tx)
@@ -71,27 +81,21 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
           )
             throw new OpError("unauthorized", "Sign in again.");
           const scopes = "scopes" in credential ? credential.scopes : undefined;
-          if (
-            identity.readonly ||
-            !permits(scopes, { kind: "write" }) ||
-            (poll && !poll.programs.includes("claude"))
-          )
-            return poll ? { idle: true, again: 600 } : null;
+          if (identity.readonly || !permits(scopes, { kind: "write" }))
+            return poll ? idle : null;
           if (reply && route)
             return answerChore(tx, credential.actor, route[1], reply, now);
-          return nextChore(
-            tx,
-            credential.actor,
-            identity.connectionId ?? null,
-            now,
-            first,
-          );
+          return candidate
+            ? nextChore(tx, credential.actor, candidate, now)
+            : null;
         });
+      for (;;) {
+        const candidate = poll ? await findChore(db, identity.actor) : null;
+        const result = route || candidate ? await claim(candidate) : null;
         if (result) return Response.json(result, { headers });
         if (route) return empty(409);
         const remaining = end - Date.now();
         if (remaining <= 0 || request.signal.aborted) return empty(204);
-        first = false;
         await new Promise((resolve) =>
           setTimeout(resolve, Math.min(1000, remaining)),
         );

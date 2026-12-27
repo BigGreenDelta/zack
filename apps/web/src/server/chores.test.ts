@@ -703,3 +703,14 @@ it("still rejects a personal answer if a catalog task became hidden", async () =
     (await answer(other, lease.data.id, { tasks: [], timeline: [] })).status,
   ).toBe(409);
 });
+
+it("does not take the global write lock to poll another agent's queue", async () => {
+  await pick(first, 0);
+  await night();
+  const queries = await database.statements(async () => {
+    expect((await next(second)).status).toBe(204);
+  });
+  expect(
+    queries.filter((query) => query.includes("pg_advisory_xact_lock")),
+  ).toEqual([]);
+});

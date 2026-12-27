@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { extractionResultSchema } from "../ai/index.ts";
 import { aiJobs } from "../ai/jobs.ts";
 import { type MemoryJobInput, output } from "../ai/memory.ts";
@@ -15,7 +15,6 @@ import { currentWiki, finishWiki } from "./wiki.ts";
 const leaseSeconds = 300;
 const retryNote =
   "The last answer failed validation. Return one complete object matching the schema. Use only supplied references and literal quotes.";
-const idle = { idle: true, again: 600 } as const;
 const done = { state: "done" } as const;
 type Failure = {
   reason: "limit" | "signed_out" | "program" | "timeout";
@@ -28,14 +27,11 @@ async function retry(db: Db, row: Chore, now: Date) {
   else await release(db, row, now);
 }
 
-/** All three operations run in a short writeTransaction after reauthentication.
- * The public id is a fresh lease id, even when the same agent gets a retry. */
-export async function nextChore(
+/** A heartbeat only touches this listener's row. No domain lock while polling. */
+export async function listen(
   db: Db,
   actor: Actor,
   connectionId: string | null,
-  now: Date,
-  heartbeat = true,
 ) {
   if (
     !actor.ownerId ||
@@ -45,56 +41,83 @@ export async function nextChore(
       ),
     ).length
   )
-    return idle;
-  if (heartbeat) await seen(db, actor.id, connectionId, now);
+    return false;
+  await seen(db, actor.id, connectionId, new Date());
+  return true;
+}
+
+/** A hint only. Recheck the row, credential and rights under the write lock. */
+export async function findChore(db: Db, actor: Actor) {
+  const now = new Date();
   const rows = await db
     .select()
     .from(chore)
-    .where(inArray(chore.state, ["waiting", "leased"]))
+    .where(
+      and(
+        sql`(${chore.state}='waiting' or (${chore.state}='leased' and ${chore.leaseEnd}<=${now.toISOString()}))`,
+        sql`(${chore.subject}->>'person'=${actor.ownerId} or
+        (${chore.subject}->>'kind'='wiki' and exists
+          (select 1 from ours_chore_pick where agent_id=${actor.id})))`,
+      ),
+    )
     .orderBy(asc(chore.createdAt), asc(chore.id));
-  const busy = rows.some(
-    (r) =>
-      r.agentId === actor.id &&
-      r.state === "leased" &&
-      Date.parse(r.leaseEnd ?? "") > +now,
-  );
-  if (busy) return null;
-  // Clear every expired lease before assigning an older waiting row.
   for (const row of rows)
-    if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") <= +now)
-      await retry(db, row, now);
-  for (const row of rows) {
-    if (row.state === "leased" && Date.parse(row.leaseEnd ?? "") > +now)
-      continue;
-    if (!row.request || row.attempts >= 3) continue;
-    if ((await choose(db, row, now, { free: true })) !== actor.id) continue;
-    if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
-      await finishWiki(db, row, now, null);
-      continue;
-    }
-    const id = randomUUID();
-    await db
-      .update(chore)
-      .set({
-        state: "leased",
-        agentId: actor.id,
-        leaseId: id,
-        leaseEnd: new Date(+now + leaseSeconds * 1000).toISOString(),
-        attempts: row.attempts + 1,
-        retried: false,
-      })
-      .where(eq(chore.id, row.id));
-    const { system, data, schema } = row.request;
-    return {
-      id,
-      tier: aiJobs[row.job].tier,
-      system,
-      prompt: wrap(JSON.parse(data)),
-      schema,
-      leaseSeconds,
-    };
-  }
+    if (
+      row.request &&
+      row.attempts < 3 &&
+      (await choose(db, row, now, { free: true })) === actor.id
+    )
+      return row.id;
   return null;
+}
+
+/** The public id is a fresh lease id, even when the same agent gets a retry. */
+export async function nextChore(
+  db: Db,
+  actor: Actor,
+  candidate: string,
+  now: Date,
+) {
+  const [row] = await db.select().from(chore).where(eq(chore.id, candidate));
+  if (
+    !row?.request ||
+    row.attempts >= 3 ||
+    (row.state !== "waiting" &&
+      !(row.state === "leased" && Date.parse(row.leaseEnd ?? "") <= +now)) ||
+    (await choose(db, row, now, { free: true })) !== actor.id
+  )
+    return null;
+  if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
+    await finishWiki(db, row, now, null);
+    return null;
+  }
+  // A different expired lease still occupies this agent's unique index entry.
+  const [expired] = await db
+    .select()
+    .from(chore)
+    .where(and(eq(chore.agentId, actor.id), eq(chore.state, "leased")));
+  if (expired && expired.id !== row.id) await retry(db, expired, now);
+  const id = randomUUID();
+  await db
+    .update(chore)
+    .set({
+      state: "leased",
+      agentId: actor.id,
+      leaseId: id,
+      leaseEnd: new Date(+now + leaseSeconds * 1000).toISOString(),
+      attempts: row.attempts + 1,
+      retried: false,
+    })
+    .where(eq(chore.id, row.id));
+  const { system, data, schema } = row.request;
+  return {
+    id,
+    tier: aiJobs[row.job].tier,
+    system,
+    prompt: wrap(JSON.parse(data)),
+    schema,
+    leaseSeconds,
+  };
 }
 
 function validate(row: Chore, text: string) {
