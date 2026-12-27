@@ -10,7 +10,7 @@ it("links only visible prose in a comment, leaving code and existing links alone
     "See **HOME-12**, HIDDEN-12, @HOME-12, `HOME-12` and [HOME-12](https://example.test).\n\n```\nHOME-12\n```";
   const html = renderToStaticMarkup(renderStored(source, "en", false, refs));
   expect(html.match(/href="\/tasks\/YARD-3"/g)).toHaveLength(1);
-  expect(html).toContain(">YARD-3</a>");
+  expect(html).toContain("<strong>YARD-3</strong></a>");
   expect(html).toContain(">HOME-12</a>");
   expect(html).not.toContain("/tasks/HIDDEN-12");
   expect(renderToStaticMarkup(renderStored(source, "en"))).not.toContain(
