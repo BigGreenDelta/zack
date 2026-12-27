@@ -193,7 +193,7 @@ export async function findTexts(
       })
       .from(s.source)
       .innerJoin(
-        sql`ours_source_hits(${`{${words.join(",")}}`}::text[]) found`,
+        sql`ours_source_hits(string_to_array(${words.join(" ")}, ' ')) found`,
         sql`found.source_id = ${s.source.id}`,
       )
       .leftJoin(s.project, eq(s.project.id, s.source.projectId))

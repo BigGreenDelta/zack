@@ -91,6 +91,27 @@ it("finds it too where sources that are no chats have every word", async () => {
   expect(await found("wombat kiln")).toEqual(["Short 0"]);
 });
 
+it("takes every typed word as a word, also null and the signs of a list", async () => {
+  await save(["The value was null, so the kiln stopped."], "Null");
+  await save([often], "Plain");
+  for (const query of [
+    "null",
+    "NULL",
+    "null kiln",
+    "{null}",
+    '"null"',
+    "null,kiln",
+    "null\\",
+    '{"null","kiln"}',
+  ])
+    expect([query, await found(query)]).toEqual([query, ["Null 0"]]);
+  for (const query of ["kiln, , shelf", 'kiln "" shelf', "{kiln\\,shelf}"])
+    expect([query, await found(query)]).toEqual([query, ["Plain 0"]]);
+  // Nothing but signs is no search.
+  for (const query of ["{}", '""', "\\", ","])
+    expect([query, await found(query)]).toEqual([query, []]);
+});
+
 it("asks the index which chats match and reads the text of twelve", async () => {
   await save(Array.from({ length: 60 }, () => often));
   await database.db.execute(sql`analyze source`);
