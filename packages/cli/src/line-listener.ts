@@ -934,7 +934,12 @@ export async function runLine(options: LineOptions) {
     };
 
     async function run() {
-      if (privateSession && !here) throw new AgentFailed("listener.folderGone");
+      if (privateSession && !here)
+        throw new AgentFailed(
+          session.place
+            ? "listener.folderGone"
+            : "listener.terminalUnavailable",
+        );
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       for (const message of messages) {
@@ -1621,7 +1626,12 @@ export async function runLine(options: LineOptions) {
                     uploadUntil - connectedTime(),
                   );
             if (left > 0) {
-              await pause(Math.min(left, timings.slowDown));
+              // A fractional last wait can wake early and send an extra retry.
+              const retryAt =
+                connectedTime() + Math.min(left, timings.slowDown);
+              do {
+                await pause(Math.ceil(retryAt - connectedTime()));
+              } while (ready && !signal.aborted && connectedTime() < retryAt);
               continue;
             }
             reason = "files_unavailable";

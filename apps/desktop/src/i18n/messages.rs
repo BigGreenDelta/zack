@@ -10357,6 +10357,8 @@ pub fn listener_stopped_all_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn listener_stopped_all() -> &'static str { listener_stopped_all_in(lang()) }
 pub fn listener_stopped_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. What was waiting will not be done.", Lang::De => "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht." } }
 pub fn listener_stopped_waiting() -> &'static str { listener_stopped_waiting_in(lang()) }
+pub fn listener_terminal_unavailable_in(l: Lang) -> &'static str { match l { Lang::En => "I cannot use this terminal conversation here. Send /new to start a conversation in my own folder, then send your message again.", Lang::De => "Ich kann dieses Terminalgespräch hier nicht verwenden. Schick /new für ein neues Gespräch in meinem eigenen Ordner und dann deine Nachricht noch einmal." } }
+pub fn listener_terminal_unavailable() -> &'static str { listener_terminal_unavailable_in(lang()) }
 #[allow(unused_variables)]
 pub fn listener_too_long_in(l: Lang, v_minutes: i64) -> String { match l { Lang::En => ["I stopped after ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " minute".to_string()].concat() } else { [int(l, v_minutes), " minutes".to_string()].concat() } }, " without an answer. Parts may be done already.".to_string()].concat(), Lang::De => ["Ich habe nach ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " Minute".to_string()].concat() } else { [int(l, v_minutes), " Minuten".to_string()].concat() } }, " ohne Antwort aufgehört. Teile können schon erledigt sein.".to_string()].concat() } }
 pub fn listener_too_long(v_minutes: i64) -> String { listener_too_long_in(lang(), v_minutes) }

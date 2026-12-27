@@ -871,6 +871,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.stopped": "Stopped. Parts may be done already.",
   "listener.stoppedAll": "Stopped, and what was waiting will not be done either. Parts may be done already.",
   "listener.stoppedWaiting": "Stopped. What was waiting will not be done.",
+  "listener.terminalUnavailable": "I cannot use this terminal conversation here. Send /new to start a conversation in my own folder, then send your message again.",
   "listener.tooLong": (p: { minutes: number }) => `I stopped after ${h.plural(p.minutes, { "one": `${h.num(p.minutes)} minute`, "other": `${h.num(p.minutes)} minutes` })} without an answer. Parts may be done already.`,
   "listener.tooMuchText": "I could not answer: the program wrote more text than a chat can take.",
   "listener.waiting": "I am busy in other threads. I will start here as soon as a place is free.",

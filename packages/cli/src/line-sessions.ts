@@ -10,10 +10,10 @@ import type { LinePick } from "@zack/core/line-model";
 import { t } from "@zack/i18n";
 import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
 import {
+  checkTranscript,
   claudeIds,
   sessionId,
   transcript,
-  transcriptMissing,
 } from "./line-history.ts";
 import {
   cancelQuestions,
@@ -383,26 +383,20 @@ export function lineSessions(options: Options) {
       throw new AgentFailed("listener.notStarted");
     if (!(await valid(session.place)))
       throw new AgentFailed("listener.folderGone");
-    if (
-      (record && record.folder !== folderOf(session)) ||
-      (record?.terminal && !terminal)
-    )
+    if (record && record.folder !== folderOf(session))
       throw new AgentFailed("listener.folderGone");
-    if (
-      session.started &&
-      (verify || record?.terminal || session.place) &&
-      !(await lookup(folderOf(session), session.id))
-    ) {
-      if (
+    if (record?.terminal && !terminal)
+      throw new AgentFailed("listener.terminalUnavailable");
+    if (session.started && (verify || record?.terminal || session.place)) {
+      const state =
         record &&
-        (await transcriptMissing(
+        (await checkTranscript(
           folderOf(session),
           session.id,
           codex ? record.created : undefined,
-        ))
-      )
-        return "missing";
-      throw new AgentFailed("listener.readFailed");
+        ));
+      if (state === "missing") return "missing";
+      if (!state) throw new AgentFailed("listener.readFailed");
     }
     // The child may have made the file just before its init was lost.
     if (
