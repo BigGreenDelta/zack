@@ -3,6 +3,7 @@ import { type Language, t } from "@zack/i18n";
 import { and, asc, count, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { areaDisabled, isAreaOn } from "../areas.ts";
+import { suggestionListener } from "../chores/credit.ts";
 import { correctionReason, correctionTask } from "../correction-label.ts";
 import * as s from "../db/schema.ts";
 import { inboxSetting } from "../db/schema-ours.ts";
@@ -78,6 +79,7 @@ const preview = defineOp({
         suggestion: s.docSuggestion,
         author: s.actor.handle,
         authorKind: s.actor.kind,
+        listener: suggestionListener,
       })
       .from(s.docSuggestion)
       .innerJoin(s.doc, eq(s.doc.id, s.docSuggestion.docId))
@@ -144,10 +146,11 @@ const preview = defineOp({
     return {
       doc: doc.slug,
       title: doc.title,
-      suggestions: rows.map(({ suggestion, author, authorKind }) => ({
+      suggestions: rows.map(({ suggestion, author, authorKind, listener }) => ({
         id: suggestion.id,
         author,
         authorKind,
+        ...(listener ? { listener } : {}),
         reason: correctionReason(
           suggestion.reason,
           suggestion.correction?.label,

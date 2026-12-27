@@ -31,6 +31,7 @@ import {
   describe,
   fieldChange,
   type HistoryEvent,
+  historyCredit,
   type Lookup,
   type Target,
   worthShowing,
@@ -130,11 +131,13 @@ const Entry = memo(function Entry({
         agent && "font-mono text-[13.5px]",
       )}
     >
-      {actor.kind === "agent" ? actor.handle : actor.name}
+      {historyCredit(event, language) ??
+        (actor.kind === "agent" ? actor.handle : actor.name)}
     </span>
   ) : (
     <span className="font-medium text-text">
-      {event.actor ??
+      {historyCredit(event, language) ??
+        event.actor ??
         (event.via === "system" ? "Zack" : t("webHistory.someone"))}
     </span>
   );
@@ -439,7 +442,9 @@ export function HistoryFeed(filters: HistoryFilters) {
         : who.name
       : (event.actor ?? t("webHistory.someone"));
     const text = describe(event, lookup, language).text;
-    return event.op === "sweep" ? text : `${name} ${text}`;
+    return event.op === "sweep"
+      ? text
+      : `${historyCredit(event, language) ?? name} ${text}`;
   };
 
   return (

@@ -1,7 +1,15 @@
 import { translator } from "@zack/i18n";
 import { expect, it } from "vitest";
 import { findSettings, signInSettings } from "../settings/find-settings";
-import { agentLink } from "./sign-in-links";
+import { agentLink, currentAgentHash } from "./sign-in-links";
+
+it("follows the built-in author's old card link even when its new handle was taken", () => {
+  const handles = new Map([["zack-ki", { handle: "zack-ai-2" }]]);
+  expect(currentAgentHash("agent-card-zack-ki", handles)).toBe(
+    "agent-card-zack-ai-2",
+  );
+  expect(currentAgentHash("connection-two", handles)).toBe("connection-two");
+});
 
 it("links new, lost and chore inbox cards to the same sign-in and old cards to their agent", () => {
   const link = { to: "/agents", hash: "connection-two" };

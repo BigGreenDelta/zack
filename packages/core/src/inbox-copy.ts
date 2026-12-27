@@ -320,22 +320,27 @@ export function formatDigestLineData(
   data: MemoryDigestLineData,
   language: Language,
   key = stable,
+  listener?: string | null,
 ) {
+  const credit =
+    listener && t(language, "webAgents.aiWith", { agent: listener });
   switch (data.kind) {
     case "doc_correction":
-      return t(language, "serverInbox.digestCorrection", {
-        title: data.title,
-        source: data.source,
-      });
+      return (
+        t(language, "serverInbox.digestCorrection", {
+          title: data.title,
+          source: data.source,
+        }) + (credit ? ` · ${credit}` : "")
+      );
     case "doc_merge":
       return t(language, "serverInbox.digestMerge", {
         title: data.title,
-        author: data.author,
+        author: credit || `@${data.author}`,
       });
     case "doc_stand":
       return t(language, "serverInbox.digestStand", {
         title: data.title,
-        author: data.author,
+        author: credit || `@${data.author}`,
       });
     case "doc_draft":
       return t(language, "serverInbox.digestDraft", {

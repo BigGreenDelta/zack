@@ -322,9 +322,71 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(await database.db.select().from(s.task)).toMatchObject([
     { title: "Order paper", status: "draft", projectId: null },
   ]);
+  expect(await callOp(ctx(person), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ kind: "draft", listener: other.handle }),
+  );
   expect(await database.db.select().from(chore)).toMatchObject([
     { state: "done", agentId: other.id, request: null, answer: null },
   ]);
+});
+
+it("credits only the extracted draft when another agent reuses a transcript", async () => {
+  await callOp(ctx(owner), "area.set", { area: "ideas", enabled: true });
+  const [silver] = await database.db
+    .insert(s.actor)
+    .values({
+      kind: "agent",
+      ownerId: person.id,
+      name: "Silver",
+      handle: "silver",
+    })
+    .returning();
+  await next(other);
+  const source = await callOp(ctx(person), "source.ingest", {
+    kind: "transcript",
+    title: "Orders",
+    text: "Order red paper.",
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  await answer(other, lease.data.id, {
+    tasks: [{ title: "Order paper", evidence: "red paper" }],
+    timeline: [],
+  });
+  await settle();
+  const inbox = () => callOp(ctx(person), "inbox.list", {});
+  const draft = (await inbox()).find((r) => r.kind === "draft");
+  expect(draft?.listener).toBe(other.handle);
+  const agent = { ...ctx(silver), via: "mcp" as const };
+  const idea = await callOp(agent, "idea.create", { title: "Reuse paper" });
+  await database.db
+    .update(s.idea)
+    .set({ sourceId: source.id })
+    .where(eq(s.idea.id, idea.id));
+  const proposed = (await inbox()).find((r) => r.ideaId === idea.id);
+  expect(proposed?.kind).toBe("idea_draft");
+  expect(proposed?.sourceId).toBe(source.id);
+  expect(proposed?.listener).toBeUndefined();
+  await callOp(agent, "doc.import", {
+    label: "Orders",
+    sourceId: source.id,
+    tasks: [{ title: "Buy ink" }],
+  });
+  const imported = (await inbox()).find(
+    (r) => r.kind === "draft" && r.from === silver.handle,
+  );
+  expect(imported?.sourceId).toBe(source.id);
+  expect(imported?.listener).toBeUndefined();
+  if (!draft?.task) throw new Error("Expected an extracted task");
+  await callOp(ctx(person), "task.approve", { id: draft.task });
+  await callOp(agent, "task.update", {
+    id: draft.task,
+    title: "Order red paper",
+  });
+  const edit = (await inbox()).find(
+    (r) => r.kind === "suggestion" && r.from === silver.handle,
+  );
+  expect(edit?.sourceId).toBe(source.id);
+  expect(edit?.listener).toBeUndefined();
 });
 
 it.each(["silent", "stopped", "handover"])(
@@ -436,6 +498,9 @@ it("runs a meeting and a voice note through only the person's agent", async () =
       .from(s.meeting)
       .where(eq(s.meeting.id, meeting.id)),
   ).toMatchObject([{ state: "ready", ownerId: person.id }]);
+  expect(await callOp(ctx(person), "inbox.list", {})).toContainEqual(
+    expect.objectContaining({ meetingId: meeting.id, listener: other.handle }),
+  );
   const file = await storeFile(ctx(person), {
     name: "memo.webm",
     mime: "audio/webm;codecs=opus",
@@ -621,9 +686,13 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   const [ai] = await database.db
     .select()
     .from(s.actor)
-    .where(eq(s.actor.handle, "zack-ki"));
+    .where(eq(s.actor.handle, "zack-ai"));
   expect(suggestions.every((r) => r.authorId === ai.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
+  expect(
+    (await callOp(ctx(owner), "suggestion.preview", { doc: "planting" }))
+      .suggestions,
+  ).toMatchObject([{ author: ai.handle, listener: first.handle }]);
 });
 
 it("keeps one owner notice across new jobs while earlier checks still wait", async () => {
@@ -777,6 +846,39 @@ it("credits the listener in history without using its correction as evidence", a
     ).data.state,
   ).toBe("done");
   const [suggestion] = await db.select().from(s.docSuggestion);
+  const preview = await callOp(ctx(owner), "suggestion.preview", {
+    doc: "confidential",
+  });
+  expect(preview.suggestions).toMatchObject([
+    { author: "zack-ai", listener: first.handle },
+  ]);
+  const history = await callOp(ctx(owner), "history.list", {
+    entityId: suggestion.id,
+  });
+  expect(history).toMatchObject([
+    { actor: first.handle, after: { authorId: suggestion.authorId } },
+  ]);
+  await callOp(
+    { ...ctx(owner), via: "system", now: new Date("2026-10-03T12:00:00Z") },
+    "sweep",
+    {},
+  );
+  for (const [readerLanguage, credit] of [
+    ["en", "Zack AI with @blue"],
+    ["de", "Zack AI mit @blue"],
+  ] as const) {
+    const inbox = await callOp(
+      { ...ctx(owner), readerLanguage },
+      "inbox.list",
+      {},
+    );
+    const digest = inbox.find((row) => row.kind === "memory_digest");
+    expect(digest?.digestSummary).toContain(credit);
+    expect(
+      digest?.digestLines?.find((line) => line.actionId === suggestion.id)
+        ?.label,
+    ).toContain(credit);
+  }
   const events = await db
     .select()
     .from(s.event)
