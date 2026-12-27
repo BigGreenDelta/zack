@@ -1779,6 +1779,11 @@ it.each(["answer", "files/text"])(
       expect(row?.body).toBe("?");
       expect(row?.metadata).not.toHaveProperty("_line");
     }
+    await database.db.execute(
+      sql`update relay_message set created_at = created_at - interval '3 days'`,
+    );
+    expect((await send(input)).data.id).toBe(sent.data.id);
+    expect((await bot("send", pick)).data.id).toBe(chosen.data.id);
     expect(JSON.stringify([logged, events])).not.toMatch(
       /private-choice|Early, Late/,
     );

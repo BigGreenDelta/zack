@@ -977,6 +977,7 @@ export async function runLine(options: LineOptions) {
       !!message.pick || !!lineCommandIn(message.text),
   ) {
     const pieces = [head];
+    const open = openQuestion(data, head.thread);
     if (head.text.length <= pieceLength) return pieces;
     for (let seen = 0; seen !== inThread(head).length && !reading.aborted; ) {
       seen = inThread(head).length;
@@ -993,6 +994,7 @@ export async function runLine(options: LineOptions) {
         hasFiles(next) ||
         !sameConversation(head, next) ||
         isCommand(next) ||
+        (open && repliesTo(head, open) !== repliesTo(next, open)) ||
         next.from !== head.from ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
@@ -1078,6 +1080,7 @@ export async function runLine(options: LineOptions) {
           !m.confirmed ||
           hasFiles(m) ||
           !sameConversation(head, m) ||
+          (open && repliesTo(m, open)) ||
           !isOld(m),
       );
       const old = queue.slice(0, next < 0 ? undefined : next);
@@ -1114,12 +1117,12 @@ export async function runLine(options: LineOptions) {
             if (seen.has(key)) continue;
             seen.add(key);
             if (!head.confirmed) continue;
+            const open = openQuestion(data, head.thread);
             const fresh =
               !hasFiles(head) &&
               !head.pick &&
-              !isOld(head) &&
+              (!isOld(head) || !!open) &&
               lineCommandIn(head.text) === "new";
-            const open = openQuestion(data, head.thread);
             if (
               !fresh &&
               open &&
@@ -1480,7 +1483,7 @@ export async function runLine(options: LineOptions) {
       !hasFiles(message) &&
       !message.pick &&
       lineCommandIn(message.text) === "stop" &&
-      !isOld(message)
+      (!isOld(message) || openQuestion(data, message.thread))
     ) {
       const current = active(running.get(message.thread ?? ""));
       current?.abort.abort();

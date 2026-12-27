@@ -415,7 +415,11 @@ export async function repeated(
       and(
         eq(s.relayMessage.senderId, senderId),
         recipientId ? eq(s.relayMessage.recipientId, recipientId) : undefined,
-        sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
+        // A question or pick can still be waiting for its receipt days later.
+        or(
+          sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
+          sql`${s.relayMessage.metadata} ? '_line'`,
+        ),
         sql`${s.relayMessage.metadata} @> ${JSON.stringify(marks)}::text::jsonb`,
       ),
     )

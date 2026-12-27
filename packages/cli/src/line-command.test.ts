@@ -1288,3 +1288,45 @@ it("recovers questions across kills after the manifest, during delivery and insi
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 90000);
+
+it("lets Codex ask, stops an unfinished list and continues only after the final choice", async () => {
+  door.files = "on";
+  door.events = door.question = true;
+  const line = zack(
+    "line",
+    "--agent=codex",
+    "--allow-broader-permissions",
+    "--program",
+    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+  );
+  const stopped = topic("1", "Ask twice. Hold here");
+  await vi.waitFor(() => stat(join(home, `${stopped}.asked`)), {
+    timeout: 20000,
+  });
+  door.event(stopped);
+  await until(() => answered(stopped));
+  expect(answered(stopped)?.text).toContain("Stopped");
+  const first = topic("1", "Ask twice");
+  const start = await attempt(first);
+  await until(() => door.answers.length === 3);
+  expect(door.answers[2]).toMatchObject({
+    replyTo: first,
+    question: { prompt: "When?" },
+  });
+  const typed = topic("1", "Friday");
+  await until(() => door.answers.length === 4);
+  expect(door.answers[3]).toMatchObject({
+    replyTo: typed,
+    question: { prompt: "Backup day?" },
+  });
+  const last = topic("1", "Monday");
+  const end = await attempt(last);
+  expect(end).toMatchObject({ session: start.session, resumed: true });
+  expect(end.prompt).toMatch(
+    /When\?[\s\S]*Friday[\s\S]*Backup day\?[\s\S]*Monday/,
+  );
+  await until(() => answered(last));
+  expect(door.answers).toHaveLength(5);
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60000);
