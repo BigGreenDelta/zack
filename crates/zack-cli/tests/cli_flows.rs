@@ -1024,7 +1024,7 @@ fn foreign_entries_and_broken_files_stay_untouched() {
     let v1 = r#"{"mcpServers":{"zack":{"command":"zack","args":["mcp","--profile","default"]}}}"#;
     let files = [
         home.write(".claude.json", v1),
-        home.write(".codex/config.toml", "[mcp_servers.zack]\ncommand = \"/usr/bin/node\"\nargs = [\"/x/zack\", \"mcp\", \"--profile\", \"default\"]\n"),
+        home.write(".codex/config.toml", "[mcp_servers.zack]\ncommand = \"/usr/bin/node\"\nargs = [\"/x/my-zack.js\", \"mcp\", \"--profile\", \"default\"]\n"),
         home.write(".cursor/mcp.json", r#"{"mcpServers":{"zack":{"url":"https://zack.example/mcp"}}}"#),
         home.write(".gemini/antigravity/mcp_config.json", "{ broken"),
         home.write(".config/opencode/opencode.json", r#"{"mcp":{"zack":{"type":"remote","url":"u"}}}"#),
@@ -3183,4 +3183,193 @@ async fn readiness_needs_the_expected_listener() {
         error.contains("something other than the listener"),
         "{error}"
     );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+/// Every file below, with its bytes.
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![root.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                found.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    found
+}
+/// A home as version 1 left it, mixed with the person's own entries.
+fn v1_home(home: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1-home");
+    for (name, to) in [
+        ("claude", ".claude"),
+        ("codex", ".codex"),
+        ("cursor", ".cursor"),
+        ("gemini", ".gemini"),
+        ("agents", ".agents"),
+        ("hermes", ".hermes"),
+        ("opencode", ".config/opencode"),
+    ] {
+        copy_tree(&from.join(name), &home.join(to));
+    }
+    fs::copy(from.join("claude.json"), home.join(".claude.json")).unwrap();
+}
+
+#[test]
+fn a_version_one_home_is_cleaned_and_connected() {
+    let bench = Bench::new();
+    let home = &bench.home.0;
+    v1_home(home);
+    let before = tree(home);
+    let homes = Homes::at(home);
+    let run = || {
+        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+        let cleaned = zack_cli::legacy::clean(&homes);
+        let skills = adapters::install_skills(&homes, &bench.store);
+        (reports, cleaned, skills)
+    };
+    let (reports, cleaned, skills) = run();
+    let names: Vec<_> = reports.iter().map(|r| r.name).collect();
+    assert_eq!(
+        names,
+        [
+            "Claude Code",
+            "Codex",
+            "Cursor",
+            "Antigravity",
+            "Gemini CLI",
+            "OpenCode",
+            "Hermes"
+        ]
+    );
+    assert!(reports.iter().chain(&skills).all(|r| r.ok()), "{reports:?}");
+    assert!(cleaned.iter().all(|c| c.kept.is_empty()), "{cleaned:?}");
+    let text = |path: &str| fs::read_to_string(home.join(path)).unwrap();
+    let after = tree(home);
+    for (path, bytes) in &after {
+        let old = String::from_utf8_lossy(bytes).contains("/.nvm/");
+        let backup = path.to_string_lossy().ends_with(".zack.bak");
+        assert!(backup || !old, "{} still starts version 1", path.display());
+        if backup {
+            let name = path.to_string_lossy().replace(".zack.bak", "");
+            assert_eq!(bytes, &before[Path::new(&name)], "the backup of {name}");
+            assert_eq!(mode(&home.join(path)), 0o600);
+        }
+    }
+    // What the person wrote is still there, down to the byte where only removals happened.
+    assert_eq!(
+        text(".claude/CLAUDE.md"),
+        "# My rules\n\nWrite short commits.\n\nNever touch `vendor/`.\n"
+    );
+    assert_eq!(text(".gemini/GEMINI.md"), "Answer in German.\n");
+    assert!(!home.join(".codex/AGENTS.md").exists());
+    assert!(!home.join(".cursor/rules/zack.mdc").exists());
+    assert!(!home.join(".agents/skills/zack-handoff").exists());
+    assert!(!home.join(".claude/skills/zack-handoff").exists());
+    let mine = Path::new(".claude/skills/mine/SKILL.md");
+    assert_eq!(after[mine], before[mine]);
+    let settings = text(".claude/settings.json");
+    let kept: Vec<&str> = std::str::from_utf8(&before[Path::new(".claude/settings.json")])
+        .unwrap()
+        .lines()
+        .filter(|l| {
+            ["guard.sh", "is my cat", "afplay", "line.sh", "Read("]
+                .iter()
+                .any(|k| l.contains(k))
+        })
+        .collect();
+    assert_eq!(kept.len(), 5);
+    assert!(
+        kept.iter().all(|line| settings.contains(line)),
+        "{settings}"
+    );
+    let value = zack_cli::jsonc::parse(&settings).unwrap().to_value();
+    let events: Vec<_> = value["hooks"].as_object().unwrap().keys().collect();
+    assert_eq!(events, ["PreToolUse", "Stop", "UserPromptSubmit"]);
+    let claude = zack_cli::jsonc::parse(&text(".claude.json"))
+        .unwrap()
+        .to_value();
+    assert_eq!(
+        claude["mcpServers"]["zack"]["command"],
+        "/opt/zack/bin/zack"
+    );
+    assert_eq!(
+        claude["projects"]["/home/ada/work/shop"]["mcpServers"]["zack"]["command"], "make",
+        "another project's own server"
+    );
+    assert!(text(".gemini/config/hooks.json").contains("npm run lint"));
+    assert!(text(".codex/hooks.json").contains("notify-send Codex done"));
+    assert!(text(".hermes/config.yaml").contains("  zack:\n    command: \"/opt/zack/bin/zack\"\n"));
+
+    // Again: nothing to do, no byte changes.
+    let (reports, cleaned, skills) = run();
+    assert!(
+        reports
+            .iter()
+            .chain(&skills)
+            .all(|r| r.outcome == Outcome::Unchanged)
+    );
+    assert!(cleaned.is_empty(), "{cleaned:?}");
+    assert_eq!(tree(home), after);
+
+    // Taking everything back leaves the person's files and nothing of ours.
+    let reports = adapters::remove_clients(&homes, &bench.store);
+    assert_eq!(reports.len(), 7, "{reports:?}");
+    let left = tree(home);
+    for (path, bytes) in &left {
+        let name = path.to_string_lossy();
+        assert!(
+            before.contains_key(path) || name.starts_with(".config/zack"),
+            "{name}"
+        );
+        assert!(!name.ends_with(".zack.bak"), "{name}");
+        assert!(
+            !String::from_utf8_lossy(bytes).contains("/opt/zack"),
+            "{name}"
+        );
+    }
+    let hermes = Path::new(".hermes/config.yaml");
+    assert_eq!(left[hermes], before[hermes]);
+    // Only the comma that JSONC allows after a last entry may differ.
+    let name = Path::new(".config/opencode/opencode.jsonc");
+    let plain = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("}, // docs", "} // docs");
+    assert_eq!(plain(&left[name]), plain(&before[name]));
+}
+
+#[test]
+fn an_edited_old_skill_and_a_foreign_hook_stay() {
+    let bench = Bench::new();
+    let home = &bench.home.0;
+    v1_home(home);
+    let skill = home.join(".claude/skills/zack-handoff/SKILL.md");
+    fs::write(&skill, "my own version").unwrap();
+    let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"command":"node /x/zack-report hook"}]}]}}"#;
+    let codex = bench.home.write(".codex/hooks.json", hooks);
+    let ledger = r#"{"skills":{"../../work":{"a":"0"}}}"#;
+    bench
+        .home
+        .write(".agents/skills/.zack-skills-ledger.json", ledger);
+    let work = bench.home.write("work/a", "mine");
+    let cleaned = zack_cli::legacy::clean(&Homes::at(home));
+    let claude = cleaned.iter().find(|c| c.name == "Claude Code").unwrap();
+    assert!(claude.kept[0].contains("zack-handoff") && claude.kept[0].contains("changed"));
+    assert_eq!(fs::read_to_string(skill).unwrap(), "my own version");
+    assert_eq!(fs::read_to_string(&codex).unwrap(), hooks);
+    assert_eq!(fs::read_to_string(work).unwrap(), "mine");
 }

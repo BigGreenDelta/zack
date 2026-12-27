@@ -1826,7 +1826,7 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             (Machine::Linux, "linux", "Linux"),
             (Machine::Windows, "windows", "Windows"),
         ];
-        body.push_str("<p class=\"more\">");
+        body.push_str("<p class=\"more\"><span>Other computers</span>");
         for (other, name, label) in others {
             if other != machine {
                 let _ = write!(body, "<a href=\"/download?for={name}\">{label}</a>");

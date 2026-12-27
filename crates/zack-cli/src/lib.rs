@@ -12,12 +12,14 @@ pub mod error;
 pub mod export;
 pub mod jsonc;
 pub mod keys;
+pub mod legacy;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;
 pub mod profile;
 pub mod proof;
 pub mod toml_section;
+pub mod yaml_entry;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use client::Client;

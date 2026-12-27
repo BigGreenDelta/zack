@@ -2,14 +2,16 @@
 use crate::{
     dir::{atomic_replace, atomic_write},
     error::{Context, Error, Result},
-    jsonc,
+    jsonc, legacy,
     profile::Store,
     toml_section::{self, Entry},
+    yaml_entry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     os::unix::fs::PermissionsExt,
@@ -79,6 +81,8 @@ pub struct Report {
     pub name: &'static str,
     pub path: PathBuf,
     pub outcome: Outcome,
+    /// Hooks of version 1 that went in the same edit.
+    pub removed: usize,
 }
 impl Report {
     pub fn ok(&self) -> bool {
@@ -105,7 +109,7 @@ impl fmt::Display for Report {
 }
 
 /// The command and arguments of a managed entry. An entry counts as ours only when it equals
-/// the one we recorded for that file, or the one we are about to write.
+/// the one we recorded for that file, the one we are about to write, or what version 1 wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
     pub command: String,
@@ -129,10 +133,10 @@ impl Launch {
     }
 }
 fn ours(current: Option<&Launch>, launch: &Launch, owned: Option<&Launch>) -> bool {
-    current.is_some() && (current == Some(launch) || current == owned)
+    current.is_some_and(|c| c == launch || Some(c) == owned || legacy::is_server(c))
 }
 
-enum Edit {
+pub enum Edit {
     Write(String, Outcome),
     Collision(String),
 }
@@ -216,6 +220,17 @@ fn toml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit
     Ok(Edit::Write(text, outcome))
 }
 
+fn yaml_edit(text: &str, launch: &Launch, owned: Option<&Launch>) -> Result<Edit, String> {
+    let outcome = match yaml_entry::read(text)? {
+        yaml_entry::Entry::Absent => Outcome::Installed,
+        yaml_entry::Entry::Found(current) if ours(current.as_ref(), launch, owned) => {
+            Outcome::Updated
+        }
+        yaml_entry::Entry::Found(_) => return Ok(Edit::Collision("mcp_servers.zack".into())),
+    };
+    Ok(Edit::Write(yaml_entry::write(text, launch)?, outcome))
+}
+
 fn read_text(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -224,7 +239,7 @@ fn read_text(path: &Path) -> Result<Option<String>> {
     }
 }
 /// Edits a config in place of its final target, so dotfile links survive.
-fn edit_file(path: &Path, edit: impl Fn(&str) -> Result<Edit, String>) -> Result<Outcome> {
+pub fn edit_file(path: &Path, edit: impl Fn(&str) -> Result<Edit, String>) -> Result<Outcome> {
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.into());
     for _ in 0..3 {
         let before = read_text(path)?;
@@ -269,52 +284,99 @@ pub fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Callers hold the `lock_clients` lock.
-pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Report> {
-    let record_name = "installed-clients.json";
-    // Without a readable record, only an entry equal to the new one counts as ours.
-    let mut record: BTreeMap<PathBuf, Launch> = store
-        .home()
-        .read_private(record_name)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let before = record.clone();
-    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.into());
+#[derive(Clone, Copy)]
+enum Form {
+    /// `command` and `args` below this section.
+    Json(&'static str),
+    /// One `command` list below this section.
+    Argv(&'static str),
+    Toml,
+    Yaml,
+}
+struct Target {
+    name: &'static str,
+    path: PathBuf,
+    form: Form,
+}
+/// The configuration file of every client that is on this machine.
+fn targets(homes: &Homes) -> Vec<Target> {
     let opencode = homes.config.join("opencode");
     let opencode_file = ["opencode.jsonc", "opencode.json"]
         .map(|name| opencode.join(name))
         .into_iter()
         .find(|p| p.exists())
         .unwrap_or_else(|| opencode.join("opencode.json"));
-    let antigravity = homes.home.join(".gemini/antigravity");
-    let cursor = homes.home.join(".cursor");
-    let targets = [
+    let gemini = homes.home.join(".gemini");
+    let antigravity = gemini.join("antigravity");
+    let (cursor, hermes) = (homes.home.join(".cursor"), homes.home.join(".hermes"));
+    let servers = Form::Json("mcpServers");
+    let shared = gemini.join("config/mcp_config.json");
+    let cli = gemini.join("settings.json");
+    [
         (
             "Claude Code",
             homes.claude_json.clone(),
             &homes.claude,
-            "mcpServers",
+            servers,
         ),
-        ("Codex", homes.codex.join("config.toml"), &homes.codex, ""),
-        ("Cursor", cursor.join("mcp.json"), &cursor, "mcpServers"),
+        (
+            "Codex",
+            homes.codex.join("config.toml"),
+            &homes.codex,
+            Form::Toml,
+        ),
+        ("Cursor", cursor.join("mcp.json"), &cursor, servers),
         (
             "Antigravity",
             antigravity.join("mcp_config.json"),
             &antigravity,
-            "mcpServers",
+            servers,
         ),
-        ("OpenCode", opencode_file, &opencode, "mcp"),
-    ];
-    let mut reports: Vec<Report> = targets
+        // Newer releases share one file between the editor and its command line.
+        ("Antigravity", shared.clone(), &shared, servers),
+        ("Gemini CLI", cli.clone(), &cli, servers),
+        ("OpenCode", opencode_file, &opencode, Form::Argv("mcp")),
+        ("Hermes", hermes.join("config.yaml"), &hermes, Form::Yaml),
+    ]
+    .into_iter()
+    .filter(|(_, path, marker, _)| path.exists() || marker.is_dir())
+    .map(|(name, path, _, form)| Target { name, path, form })
+    .collect()
+}
+const CLIENTS: &str = "installed-clients.json";
+const SKILLS: &str = "installed-skills.json";
+type Record = BTreeMap<PathBuf, Launch>;
+/// Without a readable record, only an entry equal to the new one counts as ours.
+fn load_record<T: Default + serde::de::DeserializeOwned>(store: &Store, name: &str) -> T {
+    let bytes = store.home().read_private(name).ok();
+    bytes
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
+/// Callers hold the `lock_clients` lock.
+pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Report> {
+    let mut record: Record = load_record(store, CLIENTS);
+    let before = record.clone();
+    let mut reports: Vec<Report> = targets(homes)
         .into_iter()
-        .filter(|(_, path, marker, _)| path.exists() || marker.is_dir())
-        .map(|(name, path, _, section)| {
+        .map(|Target { name, path, form }| {
             let owned = record.get(&real(&path)).cloned();
             let owned = owned.as_ref();
-            let result = edit_file(&path, |text| match name {
-                "Codex" => toml_edit(text, launch, owned),
-                _ => json_edit(text, section, launch, owned, name == "OpenCode"),
+            let removed = Cell::new(0);
+            let result = edit_file(&path, |text| match form {
+                // One edit, so that the backup is the file as it was.
+                Form::Json(section) => {
+                    let (text, n) = jsonc::prune(text, &legacy::old_hooks)?;
+                    removed.set(n);
+                    json_edit(&text, section, launch, owned, false)
+                }
+                Form::Argv(section) => json_edit(text, section, launch, owned, true),
+                Form::Toml => toml_edit(text, launch, owned),
+                Form::Yaml => yaml_edit(text, launch, owned),
             });
             if matches!(
                 result,
@@ -325,6 +387,10 @@ pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Rep
             Report {
                 name,
                 path,
+                removed: match &result {
+                    Ok(Outcome::Installed | Outcome::Updated) => removed.get(),
+                    _ => 0,
+                },
                 outcome: result.unwrap_or_else(|e| Outcome::Failed(e.to_string())),
             }
         })
@@ -332,30 +398,28 @@ pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Rep
     if record != before {
         let saved = serde_json::to_vec(&record)
             .map_err(|_| Error::invalid("record encoding"))
-            .and_then(|bytes| store.home().write(record_name, &bytes, 0o600));
+            .and_then(|bytes| store.home().write(CLIENTS, &bytes, 0o600));
         if let Err(e) = saved {
             reports.push(Report {
                 name: "Record of installed entries",
-                path: store.root().join(record_name),
+                path: store.root().join(CLIENTS),
                 outcome: Outcome::Failed(e.to_string()),
+                removed: 0,
             });
         }
     }
     reports
 }
 
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
 /// Installs the base skill once per distinct root. A file with other content stays as it is
 /// unless an earlier `zack connect` wrote exactly that content.
 pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
-    let manifest_name = "installed-skills.json";
-    let mut manifest: BTreeMap<PathBuf, String> = store
-        .home()
-        .read_private(manifest_name)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let mut manifest: BTreeMap<PathBuf, String> = load_record(store, SKILLS);
     let skill = zack_proto::BASE_SKILL_MD.as_bytes();
-    let digest = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
     let gemini = homes.home.join(".gemini");
     let mut seen = BTreeSet::new();
     let mut reports = vec![];
@@ -402,17 +466,89 @@ pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
                 name,
                 path,
                 outcome,
+                removed: 0,
             }),
             Err(e) => reports.push(Report {
                 name,
                 path: root.join("zack/SKILL.md"),
                 outcome: Outcome::Failed(Error::to_string(&e)),
+                removed: 0,
             }),
         }
     }
     if let Ok(bytes) = serde_json::to_vec(&manifest) {
         // Losing the record only means a later release leaves the skill alone.
-        let _ = store.home().write(manifest_name, &bytes, 0o600);
+        let _ = store.home().write(SKILLS, &bytes, 0o600);
+    }
+    reports
+}
+
+/// Takes back every entry, skill and backup that `zack connect` made here. An entry or skill
+/// that someone changed since stays. Callers hold the `lock_clients` lock.
+pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Report> {
+    let record: Record = load_record(store, CLIENTS);
+    let mut reports = vec![];
+    let mut edited = legacy::files(homes);
+    for Target { name, path, form } in targets(homes) {
+        let owned = record.get(&real(&path)).cloned();
+        let result = edit_file(&path, |text| {
+            let Some(launch) = &owned else {
+                return Ok(Edit::Write(text.into(), Outcome::Unchanged));
+            };
+            let old = Some(launch);
+            let mine = match form {
+                Form::Json(section) => json_edit(text, section, launch, old, false)?,
+                Form::Argv(section) => json_edit(text, section, launch, old, true)?,
+                Form::Toml => toml_edit(text, launch, old)?,
+                Form::Yaml => yaml_edit(text, launch, old)?,
+            };
+            if !matches!(mine, Edit::Write(_, Outcome::Updated)) {
+                return Ok(Edit::Write(text.into(), Outcome::Unchanged));
+            }
+            let text = match form {
+                Form::Json(s) | Form::Argv(s) => {
+                    jsonc::prune(text, &|path: &[&str], _: &Value| path == [s, "zack"])?.0
+                }
+                Form::Toml => {
+                    toml_section::remove(text, &["mcp_servers", "zack"], "# zack connect: MCP")?
+                }
+                Form::Yaml => yaml_entry::remove(text)?,
+            };
+            Ok(Edit::Write(text, Outcome::Updated))
+        });
+        match result {
+            Ok(Outcome::Unchanged) => {}
+            Ok(outcome) => reports.push(Report {
+                name,
+                path: path.clone(),
+                outcome,
+                removed: 0,
+            }),
+            Err(e) => {
+                reports.push(Report {
+                    name,
+                    path,
+                    outcome: Outcome::Failed(e.to_string()),
+                    removed: 0,
+                });
+                // Its backup may still be needed.
+                continue;
+            }
+        }
+        edited.push(path);
+    }
+    for path in edited {
+        let _ = fs::remove_file(backup_path(&real(&path)));
+    }
+    for (path, hash) in load_record::<BTreeMap<PathBuf, String>>(store, SKILLS) {
+        if fs::read(&path).is_ok_and(|bytes| digest(&bytes) == hash) {
+            let _ = fs::remove_file(&path);
+            // Only an empty folder goes.
+            let _ = path.parent().map(fs::remove_dir);
+        }
+    }
+    for name in [CLIENTS, SKILLS] {
+        let _ = store.home().remove(name);
     }
     reports
 }

@@ -90,6 +90,7 @@ blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;c
 .logo{width:56px;height:56px;margin-bottom:16px;background:url(/icon-192.png) center/contain no-repeat}
 .line{-webkit-user-select:all;user-select:all;cursor:text;color:var(--ink);border:1px solid var(--field);white-space:pre-wrap;overflow-wrap:anywhere}
 .more{display:flex;flex-wrap:wrap;gap:0 16px;margin-top:12px}
+.more span{display:flex;align-items:center;font-size:14px;color:var(--ink3)}
 .more a,summary{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink2);text-decoration:none}
 p code{font-size:.93em}
 p b{color:var(--ink);font-weight:500}
