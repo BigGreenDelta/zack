@@ -1,5 +1,5 @@
 {
-  "id": "2beac37f-9531-4d06-aa24-f821cc3c54b7",
+  "id": "be9df0ed-0a76-447b-b566-bb1cba2a19e6",
   "prevId": "a457823e-a04c-4ff0-a32e-7f9af9681428",
   "version": "7",
   "dialect": "postgresql",
@@ -588,8 +588,8 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.ours_line_file": {
-      "name": "ours_line_file",
+    "public.ours_project_grouping": {
+      "name": "ours_project_grouping",
       "schema": "",
       "columns": {
         "id": {
@@ -599,165 +599,27 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "link_id": {
-          "name": "link_id",
+        "project_id": {
+          "name": "project_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "agent_id": {
-          "name": "agent_id",
+        "field_id": {
+          "name": "field_id",
           "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "direction": {
-          "name": "direction",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "ref": {
-          "name": "ref",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "part": {
-          "name": "part",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "message_id": {
-          "name": "message_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mime": {
-          "name": "mime",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "size": {
-          "name": "size",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "data": {
-          "name": "data",
-          "type": "bytea",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "caption": {
-          "name": "caption",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "forwarded": {
-          "name": "forwarded",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
         }
       },
-      "indexes": {
-        "ours_line_file_part": {
-          "name": "ours_line_file_part",
-          "columns": [
-            {
-              "expression": "link_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "direction",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "ref",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "part",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "ours_line_file_message": {
-          "name": "ours_line_file_message",
-          "columns": [
-            {
-              "expression": "message_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "ours_line_file_expiry": {
-          "name": "ours_line_file_expiry",
-          "columns": [
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
-        "ours_line_file_link_id_ours_telegram_link_id_fk": {
-          "name": "ours_line_file_link_id_ours_telegram_link_id_fk",
-          "tableFrom": "ours_line_file",
-          "tableTo": "ours_telegram_link",
+        "ours_project_grouping_project_id_project_id_fk": {
+          "name": "ours_project_grouping_project_id_project_id_fk",
+          "tableFrom": "ours_project_grouping",
+          "tableTo": "project",
           "columnsFrom": [
-            "link_id"
+            "project_id"
           ],
           "columnsTo": [
             "id"
@@ -765,25 +627,12 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "ours_line_file_agent_id_actor_id_fk": {
-          "name": "ours_line_file_agent_id_actor_id_fk",
-          "tableFrom": "ours_line_file",
-          "tableTo": "actor",
+        "ours_project_grouping_field_id_ours_task_field_id_fk": {
+          "name": "ours_project_grouping_field_id_ours_task_field_id_fk",
+          "tableFrom": "ours_project_grouping",
+          "tableTo": "ours_task_field",
           "columnsFrom": [
-            "agent_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "ours_line_file_message_id_relay_message_id_fk": {
-          "name": "ours_line_file_message_id_relay_message_id_fk",
-          "tableFrom": "ours_line_file",
-          "tableTo": "relay_message",
-          "columnsFrom": [
-            "message_id"
+            "field_id"
           ],
           "columnsTo": [
             "id"
@@ -793,18 +642,17 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "ours_line_file_kind": {
-          "name": "ours_line_file_kind",
-          "value": "\"ours_line_file\".\"kind\" in ('photo', 'document')"
-        },
-        "ours_line_file_size": {
-          "name": "ours_line_file_size",
-          "value": "\"ours_line_file\".\"size\" = octet_length(\"ours_line_file\".\"data\") and\n        ((\"ours_line_file\".\"direction\" = 'in' and \"ours_line_file\".\"size\" between 1 and 20971520) or\n         (\"ours_line_file\".\"direction\" = 'out' and \"ours_line_file\".\"size\" between 1 and 52428800))"
+      "uniqueConstraints": {
+        "ours_project_grouping_project_id_unique": {
+          "name": "ours_project_grouping_project_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "project_id"
+          ]
         }
       },
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.ours_task_field": {

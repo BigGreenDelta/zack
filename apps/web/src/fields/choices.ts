@@ -32,3 +32,13 @@ export function choiceChanges(before: string[], rows: ChoiceRow[]) {
     },
   };
 }
+
+export function groupingChoices(line: string) {
+  const { choices, distinct } = choiceChanges([], choiceRows(line.split(",")));
+  const problem = !choices.length
+    ? "fields.choicesMissing"
+    : distinct
+      ? null
+      : "fields.choicesDistinct";
+  return { choices, problem } as const;
+}

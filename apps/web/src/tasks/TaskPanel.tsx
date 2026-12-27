@@ -3,6 +3,7 @@ import { fieldLimits } from "@zack/core/text-limits";
 import {
   type CSSProperties,
   type ReactNode,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,7 +15,7 @@ import { useRights } from "../groups/rights";
 import { slot, useLanguage, useT } from "../i18n";
 import { RequestLog } from "../inbox/RequestCards";
 import { useShortcut } from "../keyboard/registry";
-import { ApiError, errorText } from "../lib/api";
+import { errorText } from "../lib/api";
 import StaticText from "../markdown/StaticText";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe, useProjects } from "../shell/data";
@@ -72,8 +73,8 @@ import {
   daysLeft,
   dueLabel,
   expiryPhrase,
+  showsSides,
   type TaskDetail,
-  taskId,
 } from "./model";
 import {
   CommentComposer,
@@ -88,7 +89,14 @@ import { Links } from "./panel/Links";
 import { hasStand, TaskStand } from "./panel/Stand";
 import { TaskTags } from "./panel/Tags";
 import { type FieldKind, PickerCommand, useApplyField } from "./pickers";
-import { useTask } from "./queries";
+import { taskGone, useTask } from "./queries";
+import {
+  DisplayControl,
+  FullPage,
+  TaskKey,
+  useTaskDisplay,
+} from "./TaskDisplay";
+import { TaskSections } from "./TaskSections";
 import { ViewTask } from "./ViewTask";
 import { VoiceMemo } from "./VoiceMemo";
 
@@ -101,7 +109,8 @@ export function PanelBody({ num }: { num: number }) {
   const language = useLanguage();
   const { data: task, error } = useTask(num);
   const { mayEdit } = useRights();
-  if (!task)
+  const gone = taskGone(error);
+  if (!task || gone)
     return (
       <>
         <PanelHeader num={num} />
@@ -121,9 +130,7 @@ export function PanelBody({ num }: { num: number }) {
         )}
         {error && (
           <p className="px-5 py-10 text-center text-body text-text-2">
-            {error instanceof ApiError && error.code === "not_found"
-              ? t("webTasks.taskNotFound", { taskId: taskId(num) })
-              : errorText(error, language)}
+            {gone ? t("webTasks.taskNotFound") : errorText(error, language)}
           </p>
         )}
       </>
@@ -143,27 +150,31 @@ function PanelHeader({
   actions?: ReactNode;
 }) {
   const t = useT();
+  const full = useContext(FullPage);
   return (
     <div className="relative flex min-h-[60px] shrink-0 items-center gap-2 pr-4 pl-4 max-sm:min-h-14 max-sm:pr-3 max-sm:pl-3.5">
       {children ?? (
         <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-2">
-          {taskId(num)}
+          <TaskKey num={num} />
         </span>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         {actions}
-        <SheetClose
-          render={
-            <Button
-              variant="ghost"
-              square
-              aria-label={t("common.close")}
-              title={t("webUi.closeEsc")}
-              className="-mr-1 max-sm:size-11 pointer-coarse:size-11"
-              icon={<IconClose />}
-            />
-          }
-        />
+        <DisplayControl num={num} />
+        {!full && (
+          <SheetClose
+            render={
+              <Button
+                variant="ghost"
+                square
+                aria-label={t("common.close")}
+                title={t("webUi.closeEsc")}
+                className="-mr-1 max-sm:size-11 pointer-coarse:size-11"
+                icon={<IconClose />}
+              />
+            }
+          />
+        )}
       </div>
     </div>
   );
@@ -259,7 +270,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   const tracked = task.time.seconds > 0;
   const canTime = !!timer && (myTimer || (!!task.project && !draft && !closed));
   const showProject = !!project;
-  const showSide = project?.tier === "produkt" && !!task.side;
+  const showSide = showsSides(project) && !!task.side;
   const showPlan = !draft && !closed && !!task.plannedOn;
   const showDue = !!task.dueOn;
   const showPriority = task.priority !== "mid";
@@ -279,7 +290,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
     (!draft && !closed && !showPlan) ||
     !showDue ||
     !showProject ||
-    (project?.tier === "produkt" && !showSide) ||
+    (showsSides(project) && !showSide) ||
     !showPriority ||
     !showWeight;
   const expiring =
@@ -453,7 +464,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
           },
         ];
 
+  const display = useTaskDisplay(task.num);
   const moreItems: MenuEntry[] = [
+    {
+      label: display.label,
+      shortcut: "task.fullPage",
+      onSelect: display.toggle,
+    },
     ...(!draft && !closed
       ? [
           {
@@ -558,7 +575,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           />
         }
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="task-status flex min-w-0 items-center gap-1.5">
           {/* Dedicated, unmistakable done ring — separate from the status dropdown. */}
           {!draft && !trash && (
             <button
@@ -640,13 +657,13 @@ function PanelContent({ task }: { task: TaskDetail }) {
               </span>
             </Button>
           )}
-          <span className="shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
-            {taskId(task.num)}
+          <span className="task-key shrink-0 pl-1 font-mono whitespace-nowrap text-meta text-text-3 max-sm:hidden">
+            <TaskKey num={task.num} />
           </span>
         </div>
       </PanelHeader>
 
-      <div className="scroll-fade relative flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-6 pt-1 pb-8 max-sm:px-5">
+      <TaskSections>
         <div
           className={cx(
             "flex items-center gap-2",
@@ -654,7 +671,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           )}
         >
           <span className="hidden font-mono text-[12px] text-text-3 max-sm:inline">
-            {taskId(task.num)}
+            <TaskKey num={task.num} />
           </span>
           {task.routine && (
             <Link
@@ -885,7 +902,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         )}
 
         {/* One calm metadata bar: only what is set, plus a single "+" for everything else. */}
-        <div className="flex flex-col gap-2">
+        <div data-task-fields className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Popover
               open={field === "assignee"}
@@ -1056,7 +1073,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                       onClick={() => setField("project")}
                     />
                   )}
-                  {project?.tier === "produkt" && !showSide && (
+                  {showsSides(project) && !showSide && (
                     <AddMenuItem
                       icon={<IconFolder size={14} />}
                       label={t("webTasks.sideEllipsis")}
@@ -1167,7 +1184,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
         <RequestLog task={task.num} />
         <TaskRunHistory task={task.num} />
         <History num={task.num} />
-      </div>
+      </TaskSections>
       <CommentComposer
         fields={text.fields}
         num={task.num}

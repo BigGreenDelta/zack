@@ -19,7 +19,7 @@ import { useNewTask } from "../shell/new-task";
 import { useShell } from "../shell/shell-state";
 import { useDayShown, useNavTarget } from "../shell/start";
 import { tierKey } from "../tasks/labels";
-import { type Project, tiers } from "../tasks/model";
+import { type Project, showsSides, tiers } from "../tasks/model";
 import {
   dropClass,
   type TaskDrop,
@@ -145,7 +145,7 @@ function ProjectLink({
   const t = useT();
   const { hue } = useProjects();
   const focus =
-    project.tier === "produkt" && project.focus === "sales"
+    showsSides(project) && project.focus === "sales"
       ? t("labels.sideSales")
       : null;
   const drop = useTaskDrop<HTMLAnchorElement>({

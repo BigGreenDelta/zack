@@ -127,7 +127,9 @@ export function commentBlocksShortcut(
     !event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
-    !!document.querySelector("[role='dialog'] [data-comment-draft]")
+    !!document.querySelector(
+      ":is([role='dialog'], .task-page) [data-comment-draft]",
+    )
   );
 }
 

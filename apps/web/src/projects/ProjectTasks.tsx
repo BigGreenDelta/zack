@@ -15,7 +15,12 @@ import { useMe } from "../shell/data";
 import { useShell } from "../shell/shell-state";
 import { useTaskActions } from "../tasks/actions";
 import { sideKey } from "../tasks/labels";
-import type { Project, Side, TaskCard } from "../tasks/model";
+import {
+  type Project,
+  type Side,
+  showsSides,
+  type TaskCard,
+} from "../tasks/model";
 import { TaskList, type TaskSection } from "../tasks/TaskList";
 import { type BatchDrop, useDropByKey } from "../tasks/task-drag";
 import { cx } from "../ui/cx";
@@ -26,6 +31,7 @@ import { toast } from "../ui/Toast";
 import { FilterBar } from "../views/FilterBar";
 import type { AlleSearch } from "../views/filters";
 import { useRememberedFilters } from "../views/remember";
+import { GroupedTasks } from "./GroupedTasks";
 import { projectTasksQuery } from "./queries";
 import { useTaskSideDrag } from "./task-side-drag";
 
@@ -78,6 +84,7 @@ export function ProjectTasks({
   subprojects: Project[];
 }) {
   const me = useMe();
+  const { mayEdit } = useRights();
   const t = useT();
   const client = useQueryClient();
   const actions = useTaskActions();
@@ -158,14 +165,32 @@ export function ProjectTasks({
     filtered ? "webRoutes.allEmptyFiltered" : "webLeftovers.noOpenTasks",
   );
 
-  if (project.tier !== "produkt")
+  if (project.grouping)
+    return (
+      <>
+        {bar}
+        <GroupedTasks {...{ project, loading, tasks: data }} />
+      </>
+    );
+
+  if (!showsSides(project))
     return (
       <>
         {bar}
         {isPending ? (
           <div className="min-h-48" />
         ) : (
-          <TaskList sections={sections(groups)} hideProject empty={none} />
+          <TaskList
+            sections={sections(groups)}
+            hideProject
+            empty={none}
+            footer={
+              project.tier === "produkt" &&
+              mayEdit(project.slug) && (
+                <AddTask project={project.slug} side="produkt" />
+              )
+            }
+          />
         )}
       </>
     );

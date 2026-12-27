@@ -9,6 +9,12 @@ This is a fork of [Zack](https://github.com/duozokker/zack). The author releases
 - Do not edit the author's workflows. Ours start with `ours-` in `.github/workflows`.
 - The fork is public. Use invented names and data in code, tests and commits.
 
+## Task pages
+
+Click the task key in the panel or choose `Open full page` in its menu. Use `Shift+F` to switch between the page and the panel. Browser Back returns to the original view. The key is a link, so the browser can also open it in another tab or copy its address.
+
+Both `/tasks/Z-12` and `/t/z-12` open a page. The prefix is required. `/tasks` opens the list and `/?t=12` still opens the panel. Extend `taskNumber` in `apps/web/src/tasks/task-link.ts` for new project prefixes. The page renders the same `PanelBody` as the drawer. `TaskSections` places the fields, handover and history on the right when there is room.
+
 ## Proposed tasks, ideas and wiki pages
 
 People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for that state and `webTasks.draftBy` for its author. Unpublished text and unstarted experiments still use `Draft`.
@@ -42,7 +48,7 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 | Read tasks and pages, suggest changes | yes | yes | yes |
 | Create and change tasks and pages, set values of fields, set the project's status | no | yes | yes |
 | Rename the project, change its settings and its place | no | no | yes |
-| Add, change and archive custom fields | no | no | yes |
+| Add, change and archive custom fields or group by a choice field | no | no | yes |
 | Archive, restore and delete the project, create subprojects | no | no | yes |
 | Choose which groups have it, with which level | no | no | yes |
 
@@ -140,6 +146,17 @@ PostgreSQL itself hides projects from people and agents who may not see them. A 
 - The author's own tests expect that everybody may do everything: `db/testing.ts` replaces `acl.standard()` for them in one place. Tests of the rules take that back with `hideProjects`. The demo data shares its projects in `scripts/share-demo.ts`.
 - A start with nothing to migrate replaces the rules in one step, so another server on the same database keeps working. A start that migrates takes them off first: stop the other server before it.
 - Before you restore a dump on a new server, run `create role zack_member nologin;`.
+
+## Project sections
+
+An Admin can open **Edit** in a project's menu and choose **Group the project by**. Pick a choice field or choose **New field** to start with Epic and a comma-separated list of names. The menu of each choice field under **Custom fields** also turns grouping on or off. **Nothing** returns to the ordinary list. Products with Sales tasks keep their two columns when ungrouped, including when a filter hides those tasks. Grouping never overwrites a task's side.
+
+- Sections follow the order in the field editor. Select the heading to fold it for your account in this browser. **Add task** opens the composer with that section selected.
+- Filters and sort order apply to the rows. Progress always counts all visible tasks in the section, including completed work and excluding trash (cancelled or rejected tasks).
+- Subprojects participate through a choice field of the same name. Missing or incompatible fields go under **No Epic** (or the name of the field). Values outside the parent's list keep their sections after the current choices while work remains. Unassigned tasks come last.
+- With Edit, drag one task or a selection to another section. Shift + Left and Shift + Right move between compatible sections. **Move to another section** is in the actions menu, also on phones. Undo with Z or the toast. A task stays in its own project.
+- The signed-in app sets the field with `field.group` (Admin, `ours_project_grouping`, migration `0014`). The field ID survives a rename. Archiving the field suspends grouping until the field is restored or another is chosen. Agents still use `task.update` with `customFields`.
+- `ops/project-layouts.ts` supplies the signed-in app's layout and totals with `project.list`. `projects/GroupedTasks.tsx` uses the shared task list and drag layer. The native client does not manage custom fields yet.
 
 ## Who is editing a wiki page or task description
 
