@@ -35,6 +35,7 @@ export type LineMessage = {
   at: string;
   replyTo: { id: string; text: string } | null;
   from?: "telegram" | "zack";
+  thread?: string;
   linkId?: string;
   files?: LineAttachment[];
   expiresAt?: string;

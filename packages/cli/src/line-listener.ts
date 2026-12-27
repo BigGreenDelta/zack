@@ -12,6 +12,7 @@ import {
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
+import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
   type FileTurn,
@@ -318,6 +319,9 @@ export async function runLine(options: LineOptions) {
       }
       const final =
         Object.hasOwn(finals, error.reason) && finals[error.reason]();
+      // An optional route can disappear during a server update.
+      if (path === "event" && ["no_door", "listening"].includes(error.reason))
+        throw error;
       if (final) fail(final);
       throw error;
     }
@@ -372,7 +376,37 @@ export async function runLine(options: LineOptions) {
 
   // work ---------------------------------------------------------------------
 
-  let current: { ids: string[]; abort: AbortController } | undefined;
+  type Run = {
+    id: string;
+    startedAt: string;
+    messages: Queued[];
+    abort: AbortController;
+  };
+  const running = new Map<string, Run>();
+  let events: ReturnType<typeof lineEvents> | undefined;
+  function openEvents() {
+    return lineEvents({
+      instance: data.instance,
+      program: agent.name === "Codex" ? "codex" : "claude",
+      runs: () =>
+        Array.from(running.values(), ({ id, startedAt }) => ({
+          id,
+          startedAt,
+        })),
+      backoff,
+      async post(body, stop) {
+        const response = await lineJson(await post("event", body, stop));
+        if (response?.ok !== true || typeof response.data?.sent !== "boolean")
+          throw new NetworkError("Zack did not confirm the event.");
+      },
+    });
+  }
+  function ended(run: Run) {
+    const key = run.messages[0].thread ?? "";
+    if (running.get(key) !== run) return;
+    running.delete(key);
+    events?.changed();
+  }
   const own = (key: PlainKey) => t(data.language, key);
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
@@ -475,9 +509,15 @@ export async function runLine(options: LineOptions) {
 
   async function answer(messages: Queued[], summary?: string) {
     const [head] = messages;
-    const ids = messages.map((m) => m.id);
     const abort = new AbortController();
-    current = { ids, abort };
+    const current = {
+      id: messages[messages.length - 1].id,
+      startedAt: new Date().toISOString(),
+      messages,
+      abort,
+    };
+    running.set(head.thread ?? "", current);
+    events?.changed();
     const limit = AbortSignal.timeout(options.minutes * 60_000);
     const expires = hasFiles(head)
       ? Math.min(Date.parse(head.at) + day, Date.parse(head.expiresAt ?? ""))
@@ -537,7 +577,7 @@ export async function runLine(options: LineOptions) {
         signal: stop,
         env: {
           ZACK_LINE_SESSION: session.id,
-          ZACK_LINE_MESSAGE: ids[ids.length - 1],
+          ZACK_LINE_MESSAGE: current.id,
         },
       });
       stop.throwIfAborted();
@@ -581,12 +621,15 @@ export async function runLine(options: LineOptions) {
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
       await turn?.close().catch(() => log("could not clear a turn folder"));
-      current = undefined;
     }
     // A stop has its own answer. A shutdown leaves the turn on disk.
     if (stop.aborted || (hasFiles(head) && !head.fileError && expired())) {
       if (file) await workspace?.remove(file.key);
-      if (signal.aborted || abort.signal.aborted) return;
+      if (signal.aborted || abort.signal.aborted) {
+        await store.saved();
+        ended(current);
+        return;
+      }
       file = undefined;
       text =
         expired() || deadline?.aborted
@@ -594,6 +637,7 @@ export async function runLine(options: LineOptions) {
           : t(data.language, "listener.tooLong", { minutes: options.minutes });
     }
     await finish(messages, text, file, unsafe);
+    ended(current);
   }
 
   /** The rest of a long text that was cut on its way here, waited for. */
@@ -801,6 +845,7 @@ export async function runLine(options: LineOptions) {
     agent?: { id?: string };
     person?: { id?: string; language?: string };
     files?: number;
+    events?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -843,8 +888,12 @@ export async function runLine(options: LineOptions) {
     if (changed) {
       link.abort();
       link = new AbortController();
-      if (current?.ids.some((id) => dropped.some((m) => m.id === id)))
-        current.abort.abort();
+      for (const run of running.values()) {
+        if (run.messages.some((message) => dropped.includes(message))) {
+          run.abort.abort();
+          ended(run);
+        }
+      }
     }
     enabled = !!workspace && row.files === 1;
     linkId = next;
@@ -867,6 +916,13 @@ export async function runLine(options: LineOptions) {
       for (const part of staleParts) if (part.file) await remove(part.file);
       if (dropped.length)
         toConfirm = data.queue.findLast((m) => !m.confirmed)?.id;
+    }
+    if (workspace && row.events === 1) {
+      events ??= openEvents();
+      events.now();
+    } else {
+      events?.close();
+      events = undefined;
     }
     ready = true;
     ring("confirm");
@@ -892,24 +948,26 @@ export async function runLine(options: LineOptions) {
       lineCommandIn(message.text) === "stop" &&
       !isOld(message)
     ) {
-      const running = current;
-      running?.abort.abort();
+      const current = Array.from(running.values()).find((run) =>
+        data.queue.includes(run.messages[0]),
+      );
+      current?.abort.abort();
       // All that waits came before this. A /new among it still counts.
       const waiting = data.queue.filter(
         (m) =>
-          !running?.ids.includes(m.id) &&
+          !current?.messages.includes(m) &&
           (hasFiles(m) || lineCommandIn(m.text) !== "new"),
       );
       const said = waiting.length
-        ? running || waiting.some((m) => m.runs)
+        ? current || waiting.some((m) => m.runs)
           ? "listener.stoppedAll"
           : "listener.stoppedWaiting"
-        : running
+        : current
           ? "listener.stopped"
           : "listener.nothingRuns";
       await store.change((state) => {
         const ids = [
-          ...(running?.ids ?? []),
+          ...(current?.messages.map((m) => m.id) ?? []),
           ...waiting.map((m) => m.id),
           message.id,
         ];
@@ -917,6 +975,7 @@ export async function runLine(options: LineOptions) {
         state.done.push(...ids);
         state.outbox.push(...parts(message, own(said)));
       });
+      if (current) ended(current);
       ring("send");
     } else
       await store.change((state) => {
@@ -949,7 +1008,10 @@ export async function runLine(options: LineOptions) {
       let since: number | undefined;
       try {
         const query = new URLSearchParams({ instance: data.instance });
-        if (workspace) query.set("files", "1");
+        if (workspace) {
+          query.set("files", "1");
+          query.set("events", "1");
+        }
         if (options.take && first) query.set("take", "1");
         const response = await call(
           `stream?${query}`,
@@ -1030,6 +1092,8 @@ export async function runLine(options: LineOptions) {
         clearInterval(watchdog);
         await taking.catch(() => undefined);
         ready = false;
+        events?.close();
+        events = undefined;
       }
       if (signal.aborted) break;
       // At once after a good connection: its sign-in ran out, or Zack restarts.
