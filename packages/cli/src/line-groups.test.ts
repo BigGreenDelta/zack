@@ -77,6 +77,8 @@ async function start(
       runs.push(input);
       await input.beforeInput?.(process.pid);
       await input.onSession(input.session.id);
+      // Stop can arrive during the state writes, before the stand-in listens.
+      input.signal.throwIfAborted();
       return reply(input);
     },
     minutes: options.minutes ?? 1,
