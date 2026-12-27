@@ -51,6 +51,7 @@ function zack(...args: string[]) {
     env: {
       PATH: `${join(home, "bin")}:${process.env.PATH}`,
       HOME: home,
+      SHELL: "/bin/bash",
       ZACK_KEYCHAIN: "off",
     },
   });
@@ -251,6 +252,7 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain(`"--convert=${converter} --markdown"`);
     expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain('"--own-setup"');
+    expect(unit).toContain('"SHELL=/bin/bash"');
     expect(unit).toContain('"--permission-mode=plan"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
@@ -2380,20 +2382,47 @@ it("takes only marked messages of the current link for private and loses no answ
   door.sets = false;
   door.drop();
   await until(() => door.streams > streams);
+  // Same link and chat, but this connection no longer confirms private delivery.
+  const addition = topic("3", "Keep separate");
+  await until(() => door.taken().includes(addition));
   await release(held);
   const later = topic("5", "Later");
   await release(waiting);
   await until(() => answered(later));
   expect((await attempt(later)).own).toBe(false);
+  expect(await attempt(addition)).toMatchObject({ own: false });
   expect(answered(held)).toBeUndefined();
   expect(answered(waiting)).toBeUndefined();
   door.sets = true;
   door.drop();
-  await until(() => answered(held) && answered(waiting));
+  await until(() => answered(held) && answered(waiting) && answered(addition));
   for (const id of [held, waiting])
     expect(answered(id)).toMatchObject({ text: "Done", private: true });
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
+}, 60000);
+
+it("checks the sender of every saved answer before resuming a private question", async () => {
+  door.chat = "private";
+  door.sets = door.question = true;
+  const first = launchThreads("--own-setup");
+  topic("2", "Ask twice");
+  await until(() => door.answers.length === 2);
+  topic("2", "Today");
+  await until(() => door.answers.length === 3);
+  first.child.kill("SIGTERM");
+  await first.ended;
+  const store = await LineStore.open(
+    join(home, ".local/state/zack/line/default"),
+  );
+  await store.change(({ scope }) => {
+    const replies = scope?.questions?.["2"].replies[0] ?? expect.fail();
+    replies.push({ ...replies[0], id: crypto.randomUUID(), from: "zack" });
+  });
+  launchThreads("--own-setup");
+  const last = topic("2", "Tomorrow");
+  await until(() => answered(last));
+  expect((await attempt(last)).own).toBe(false);
 }, 60000);
 
 it("keeps private steps generic, takes private additions and refuses an unconfirmed permission", async () => {

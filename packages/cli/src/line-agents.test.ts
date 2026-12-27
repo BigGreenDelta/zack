@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { manifest } from "@zack/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  AgentFailed,
   agentFolder,
   claudeAgent,
   claudeArgs,
@@ -386,6 +387,7 @@ it("checks its flags", async () => {
 
 it("writes a service that needs no shell settings", () => {
   const env = serviceEnv(["/opt/ai/claude", "/opt/node/node"], {
+    SHELL: "/bin/bash",
     PATH: "/usr/bin:relative:/opt/ai",
     ANTHROPIC_API_KEY: "invented-key",
     HTTPS_PROXY: "http://proxy.example.com:8080",
@@ -668,6 +670,12 @@ it("recognizes sign-in and usage diagnostics without copying their text", async 
 });
 
 it("omits arbitrary program output from failure details", async () => {
+  expect(
+    new AgentFailed("listener.notStarted", "exit 1: private input").logDetail,
+  ).toBe("");
+  expect(new AgentFailed("listener.notStarted", "exit 1").logDetail).toBe(
+    ": exit 1",
+  );
   await expect(
     replay(claudeAgent, [
       init,
@@ -893,13 +901,15 @@ it.runIf(process.platform === "linux")(
     await writeFile(
       shim,
       `#!/usr/bin/env node
-import {spawn} from "node:child_process";
+import {execFileSync,spawn} from "node:child_process";
 import {readFileSync} from "node:fs";
 const wait=readFileSync(0,"utf8")==="startup";
 const worker=spawn("/bin/sh",["-c",wait?"touch started; trap '' TERM; sleep 1; touch late":"sleep 2; touch background"],{detached:wait,stdio:wait?"ignore":"inherit"});
 worker.unref();
 if(wait)setTimeout(()=>{},30000);
 else{
+// Job control gives this child another process group in the same session.
+execFileSync("/bin/bash",["-c","set -m; (sleep 2; touch other-group) >/dev/null 2>&1 &"],{stdio:"ignore"});
 console.log(JSON.stringify({type:"system",subtype:"init",tools:["Bash"]}));
 console.log(JSON.stringify({type:"result",is_error:false,result:"Done"}));
 }`,
@@ -924,7 +934,7 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"Done"}));
     await expect(pending).rejects.toThrow();
     expect(await run("background", AbortSignal.timeout(8000))).toBe("Done");
     await new Promise((resolve) => setTimeout(resolve, 2200));
-    for (const path of ["late", "background"])
+    for (const path of ["late", "background", "other-group"])
       await expect(readFile(join(folder, path))).rejects.toThrow("ENOENT");
   },
   20000,
