@@ -378,7 +378,7 @@ Choose `Replace and drop` on your agent's card or in Settings under your own pro
 
 - The signed-in apps read counts with `actor.mentions_preview`. The write `actor.mentions` scans again under the write lock. The list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
 - Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
-- The workspace owner can replace mentions in anyone's ordinary comments. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
+- The workspace owner can replace mentions in anyone's comments, including status notes, blockers and answers. Current task blockers, answers and their choices also count. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
 - Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
 - Migration `0019_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
 

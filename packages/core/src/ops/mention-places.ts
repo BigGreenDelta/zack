@@ -7,7 +7,6 @@ import { readAreas } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { agentRules, textDraft } from "../db/schema-ours.ts";
 import { fieldLimits } from "../text-limits.ts";
-import { ordinaryComment } from "./comment-edit.ts";
 import type { RunContext } from "./define.ts";
 import { docPlaybookSchema } from "./memory-core.ts";
 import { updateDoc } from "./projects.ts";
@@ -56,20 +55,29 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
   return asServer(db, async () => {
     const places: Place[] = [];
     const t = s.task;
-    for (const row of await db
-      .select({ id: t.id, title: t.title, body: t.body })
+    // Answers must still match their choices after a rename.
+    const taskFields = {
+      title: t.title,
+      body: t.body,
+      blocker: t.blocker,
+      answer: t.answer,
+      options: t.options,
+      selections: t.selections,
+    };
+    for (const { id, fields } of await db
+      .select({ id: t.id, fields: taskFields })
       .from(t)
-      .where(contains(t.title, t.body)))
+      .where(contains(...Object.values(taskFields))))
       places.push({
         kind: "task",
-        id: row.id,
+        id,
         allowed: true,
-        fields: { title: row.title, body: row.body },
+        fields,
         save: (values) =>
           db
             .update(t)
             .set({ ...values, updatedAt: at })
-            .where(eq(t.id, row.id)),
+            .where(eq(t.id, id)),
       });
     for (const idea of [false, true]) {
       const c = idea ? s.ideaComment : s.comment;
@@ -83,7 +91,7 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
           s.actor,
           and(eq(s.actor.id, c.authorId), eq(s.actor.kind, "agent")),
         )
-        .where(and(ordinaryComment(idea), contains(c.body)));
+        .where(contains(c.body));
       for (const { row, ownerId } of rows)
         places.push({
           kind: idea ? "ideaComment" : "comment",

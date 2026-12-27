@@ -232,14 +232,11 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
     id: task.num,
     text: "Hello @finch",
   });
-  const receipt = await callOp(ctx, "comment.add", {
+  await callOp(as(member), "task.status", {
     id: task.num,
-    text: "Finished @finch",
+    status: "done",
+    note: "Finished @finch",
   });
-  await test.db
-    .update(s.event)
-    .set({ op: "task.status" })
-    .where(eq(s.event.entityId, receipt.id));
   const doc = await callOp(ctx, "doc.create", {
     slug: "nest",
     title: "@finch",
@@ -268,7 +265,7 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
   const old = await versions();
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
   expect(changed.events).toHaveLength(1);
-  expect(changed.data).toMatchObject([{ handles: [], replaced: 6, denied: 0 }]);
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 7, denied: 0 }]);
   expect(await messages()).toEqual(sent);
   expect(await versions()).toEqual([
     ...old,
@@ -294,7 +291,7 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
         body: "Hello @bird-anna",
         editedAt: null,
       }),
-      expect.objectContaining({ id: receipt.id, body: "Finished @finch" }),
+      expect.objectContaining({ body: "Finished @bird-anna" }),
     ]),
   );
   const id = changed.events?.[0] ?? "";
@@ -314,6 +311,46 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
     agentNotes: "@Finch",
   });
   expect(await messages()).toEqual(sent);
+});
+
+it("counts and undoes blockers and answers by another person", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "robin", "tern");
+  const task = await callOp(ctx, "task.create", {
+    title: "Choose",
+    assignee: null,
+    options: ["Ask @robin", "Wait"],
+  });
+  const id = task.num;
+  await callOp(as(member), "task.answer", { id, answer: "Ask @robin" });
+  await callOp(as(member), "task.block", { id, text: "Waiting @robin" });
+  const read = () =>
+    test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
+  const comments = () =>
+    test.db.query.comment.findMany({ where: eq(s.comment.taskId, task.id) });
+  const before = await comments();
+  expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
+    expect.objectContaining({ id: replace.id, mentions: 5, places: 3 }),
+  );
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(await read()).toMatchObject({
+    answer: "Ask @tern-anna",
+    options: ["Ask @tern-anna", "Wait"],
+    blocker: "Waiting @tern-anna",
+  });
+  expect(await comments()).toEqual(
+    before.map((row) => ({
+      ...row,
+      body: row.body.replace("@robin", "@tern-anna"),
+    })),
+  );
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  expect(await comments()).toEqual(before);
+  expect(await read()).toMatchObject({
+    answer: "Ask @robin",
+    options: ["Ask @robin", "Wait"],
+    blocker: "Waiting @robin",
+  });
 });
 
 it("renames ordinary comments by author and preserves metadata in the trash", async () => {
