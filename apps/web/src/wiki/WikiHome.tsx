@@ -13,6 +13,7 @@ import { useWikiActions } from "./actions";
 import { SearchResults, useSections } from "./DocTree";
 import { MemoryViewPage } from "./MemoryViews";
 import { type DocItem, parseTime } from "./model";
+import { SavedLink } from "./saved/SavedList";
 
 const sectionTitle = "pb-1 text-meta font-medium text-text-2";
 
@@ -99,8 +100,12 @@ export function WikiHome({
   return (
     <PageColumn>
       <PageHeader
-        title={t("areas.wikiName")}
-        meta={t("webWiki.pageCount", { count: docs.length })}
+        title={t(view === "saved" ? "saved.title" : "areas.wikiName")}
+        meta={
+          view === "saved"
+            ? undefined
+            : t("webWiki.pageCount", { count: docs.length })
+        }
         actions={
           <>
             {/* An empty wiki offers "Erste Seite anlegen" instead. */}
@@ -155,6 +160,7 @@ export function WikiHome({
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-8 pt-2">
+          <SavedLink className="-mx-2 -mb-4 min-[1200px]:hidden" />
           {pinned.length > 0 && (
             <section aria-labelledby="wiki-pinned">
               <h2 id="wiki-pinned" className={sectionTitle}>

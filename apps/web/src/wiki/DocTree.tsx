@@ -52,6 +52,7 @@ import {
 } from "./model";
 import { ReportMissing } from "./ReportDialog";
 import { RowWindow } from "./RowWindow";
+import { SavedLink } from "./saved/SavedList";
 import { leaveSearch, useShowCurrent } from "./show-current";
 
 const COLLAPSED_KEY = "zack.wiki.collapsed";
@@ -630,6 +631,7 @@ export function DocTree({
         </label>
       </div>
 
+      {!trimmed && <SavedLink onNavigate={onNavigate} className="mx-2 mb-2" />}
       <div ref={listRef} data-doc-tree className="flex min-h-0 flex-1 flex-col">
         {trimmed ? (
           <SearchResults

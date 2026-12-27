@@ -7,7 +7,8 @@ export type PaletteCategory =
   | "task-verb"
   | "project"
   | "action"
-  | "result";
+  | "result"
+  | "saved";
 
 export type RankableItem = {
   id: string;
@@ -31,6 +32,8 @@ const categoryBase: Record<PaletteCategory, number> = {
   "person-task": 550,
   action: 520,
   result: 480,
+  // Ours: whatever its title, below every page of the wiki.
+  saved: 60,
 };
 
 function normalize(value: string): string {

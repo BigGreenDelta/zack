@@ -23,7 +23,8 @@ export type Target =
   | { to: "task"; num: number }
   | { to: "doc"; slug: string }
   | { to: "project"; slug: string; timeline?: boolean }
-  | { to: "idea"; num: number };
+  | { to: "idea"; num: number }
+  | { to: "saved"; id: string };
 
 export type Description = {
   /** What happened, after the actor's name: "completed Z-12" / "hat Z-12 erledigt". */
@@ -239,6 +240,12 @@ export function describe(
       ? ({ slug: row.slug, name: str(row.name) } as Project)
       : undefined);
 
+  /** A stored source has a page of its own (ours). */
+  const savedTarget: Target | undefined =
+    event.entity === "source" && after && event.entityId
+      ? { to: "saved", id: event.entityId }
+      : undefined;
+
   /** What the changed thing is called, and where it belongs. */
   const about = (): Omit<Description, "text"> => {
     const linked = lookup.task(row.taskId);
@@ -266,7 +273,7 @@ export function describe(
         ? { to: "task", num: linked.num }
         : event.entity === "doc" && typeof row.slug === "string" && after
           ? { to: "doc", slug: row.slug }
-          : undefined,
+          : savedTarget,
     };
   };
 
@@ -786,10 +793,12 @@ export function describe(
         return task(t("webHistory.taskCreate", { ref }));
       return {
         text: t("webHistory.sourceIngest", { title: quote(row.title) }),
+        target: savedTarget,
       };
     case "source.retry":
       return {
         text: t("webHistory.sourceRetry", { title: quote(row.title) }),
+        target: savedTarget,
       };
     case "idea.create":
     case "idea.update":

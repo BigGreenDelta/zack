@@ -105,7 +105,11 @@ function useCards(items: InboxItem[]): Card[] {
           : google
             ? toMeetings
             : item.action === "source-secrets"
-              ? undefined
+              ? () =>
+                  void navigate({
+                    to: "/wiki/saved/$id",
+                    params: { id: String(item.meta?.source) },
+                  })
               : () =>
                   openSettingsAt(
                     item.action === "telegram" ? "telegram" : "background-ai",

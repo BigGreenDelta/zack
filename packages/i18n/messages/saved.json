@@ -1,0 +1,20 @@
+{
+  "saved.title": { "de": "Gespeichert", "en": "Saved" },
+  "saved.waiting": { "de": "Wartet", "en": "Waiting" },
+  "saved.sorting": { "de": "Wird einsortiert", "en": "Being sorted" },
+  "saved.sorted": { "de": "Einsortiert", "en": "Sorted" },
+  "saved.failed": { "de": "Nicht fertig geworden", "en": "Could not finish" },
+  "saved.pages": { "de": "Eingeflossen in", "en": "Went into" },
+  "saved.noPages": {
+    "de": "Daraus ging nichts in eine Seite.",
+    "en": "Nothing from it went into a page."
+  },
+  "saved.empty": {
+    "de": "Noch keine gespeicherten Chats.",
+    "en": "No saved chats yet."
+  },
+  "saved.missing": {
+    "de": "Diesen gespeicherten Chat gibt es nicht, oder du darfst ihn nicht sehen.",
+    "en": "This saved chat does not exist, or you may not see it."
+  }
+}
