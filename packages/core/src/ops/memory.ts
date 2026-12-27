@@ -704,7 +704,7 @@ type ModelWork = {
 
 /**
  * Runs a model job after the pass has committed, outside the write lock, then
- * writes its result in a short transaction as "Zack KI": a suggestion or a
+ * writes its result in a short transaction as "Zack AI": a suggestion or a
  * digest line, never a change to a published page. Whatever it writes is
  * rolled back together on failure. Only manual runs can create a fallback task. Every
  * queued source check ends in exactly one counted outcome.
@@ -1911,7 +1911,7 @@ async function upkeepPass(
   };
 }
 
-/** Whether an agent other than Zack KI can pick up upkeep work: it has a live token. */
+/** Whether an agent other than Zack AI can pick up upkeep work: it has a live token. */
 async function hasConnectedAgent(ctx: RunContext) {
   const [row] = await ctx.db
     .select({ id: s.actor.id })

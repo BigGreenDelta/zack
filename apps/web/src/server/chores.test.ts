@@ -543,7 +543,7 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   const [ai] = await database.db
     .select()
     .from(s.actor)
-    .where(eq(s.actor.handle, "zack-ki"));
+    .where(eq(s.actor.handle, "zack-ai"));
   expect(suggestions.every((r) => r.authorId === ai.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });

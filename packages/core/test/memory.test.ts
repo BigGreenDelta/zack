@@ -1088,7 +1088,7 @@ describe("rollout and upkeep", () => {
       .where(eq(schema.doc.draft, true));
   });
 
-  it("asks the model for a Stand after the pass and files it as Zack KI's suggestion", async () => {
+  it("asks the model for a Stand after the pass and files it as Zack AI's suggestion", async () => {
     await callOp(ctx(owner, atDays(40)), "doc.create", {
       slug: "drift",
       title: "Driftende Seite",
@@ -1127,7 +1127,7 @@ describe("rollout and upkeep", () => {
         eq(schema.actor.id, schema.docSuggestion.authorId),
       )
       .where(eq(schema.docSuggestion.docId, row.id));
-    expect(suggestion.author).toBe("zack-ki");
+    expect(suggestion.author).toBe("zack-ai");
     expect(suggestion.sg.standSources).toHaveLength(3);
     expect(suggestion.sg.recipientId).toBe(owner.id);
 

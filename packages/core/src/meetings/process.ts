@@ -146,7 +146,7 @@ export async function extractMeeting(
         projects: projects.map(({ id: _id, ...project }) => project),
         project: projects.find((project) => project.id === meeting.projectId)
           ?.slug,
-        uploader: "zack-ki",
+        uploader: handles.get(source.createdBy) ?? ctx.actor.handle,
         recipientLanguage: await resolvedWorkspaceLanguage(ctx.db),
         meetingDate: meeting.startedAt,
         meeting: {
