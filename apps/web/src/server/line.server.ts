@@ -62,6 +62,7 @@ import {
   instanceId,
 } from "../../../../packages/core/src/line-events";
 import { LineFileError } from "../../../../packages/core/src/line-files";
+import { botWork } from "../../../../packages/core/src/line-work";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
 import {
@@ -154,7 +155,7 @@ const bearer = (request: Request) =>
 
 const withChat = z.object({
   chat: z.object({
-    // A group has rules of its own, which do not exist yet.
+    // Groups use the work routes.
     kind: z.literal("private"),
     id: z.string().regex(/^[1-9]\d{0,19}$/),
   }),
@@ -198,6 +199,10 @@ const noRoute = () =>
 async function botRoute(ctx: LineContext, request: Request, route: string) {
   const credential = bearer(request);
   if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
+  if (route.startsWith("POST work/"))
+    return ok(
+      await botWork(ctx, credential, route, await body(request, z.unknown())),
+    );
   if (route.startsWith("POST files/"))
     return fileResult(await botFile(ctx, request, route, credential));
   const { db } = ctx;

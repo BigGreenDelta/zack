@@ -194,8 +194,18 @@ type Open = {
 };
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
-  bot?: Open & { forward?: Forward };
-  agents: Map<string, Open & { feed?: AgentFeed; threads?: boolean }>;
+  bot?: Open & { forward?: Forward; groups?: () => void };
+  agents: Map<
+    string,
+    Open & {
+      feed?: AgentFeed;
+      threads?: boolean;
+      work?: {
+        valid: (db: Db) => Promise<boolean>;
+        notify: (run: string) => void;
+      };
+    }
+  >;
   /** Agents that were connected since the start of this server. */
   returned: Set<string>;
   /** Last disconnect by agent id or "bot". Zero for a text-only peer. */

@@ -1,0 +1,272 @@
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
+import { actorHandle } from "./agent-handles.ts";
+import { type Db, writeTransaction } from "./db/index.ts";
+import { actor } from "./db/schema.ts";
+import { telegramLink as link, lineWork as work } from "./db/schema-ours.ts";
+import {
+  type Chat,
+  isLineCredential,
+  type LineContext,
+  LineError,
+  lineOpen,
+  noCredential,
+} from "./line.ts";
+import { eventsEnabled } from "./line-events.ts";
+import { scrubSecrets } from "./relay.ts";
+
+export const workEnabled = () =>
+  eventsEnabled() && process.env.ZACK_LINE_WORK !== "off";
+const unknown = () => new LineError("unknown", "Group or work not found.");
+const busy = () => new LineError("slow_down", "Too many requests.");
+const foreign = () =>
+  new LineError("not_yours", "Choose your own group and agent.");
+const chat = z.strictObject({
+  kind: z.literal("private"),
+  id: z.string().regex(/^[1-9]\d{0,19}$/),
+});
+const text = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .refine(
+      (value) =>
+        !/[\ud800-\udfff]/u.test(value) && Array.from(value).length <= max,
+    );
+const setup = z.strictObject({
+  chat,
+  group: z.string().regex(/^-[1-9]\d{0,18}$/),
+  title: text(100),
+  agent: z
+    .string()
+    .max(80)
+    .regex(/^@?[a-z0-9][a-z0-9-]*$/i),
+});
+const disconnect = z.strictObject({ link: z.guid() });
+const send = disconnect.extend({
+  chat,
+  ref: z.string().regex(/^\d{1,16}$/),
+  thread: z
+    .string()
+    .regex(/^[1-9]\d{0,18}$/)
+    .nullish(),
+  text: text(4096),
+});
+const done = z.strictObject({ run: z.guid() });
+
+function parse<T extends z.ZodType>(shape: T, value: unknown) {
+  const result = shape.safeParse(value);
+  // A strict schema can name the rejected field. Keep it out of errors.
+  if (!result.success) throw new LineError("input", "Invalid work request.");
+  return result.data;
+}
+
+const active = and(isNull(actor.disabledAt), isNull(actor.removedAt));
+async function privateLink(db: Db, { id }: Chat) {
+  const [row] = await db
+    .select({ id: link.id, member: link.actorId })
+    .from(link)
+    .innerJoin(actor, eq(actor.id, link.actorId))
+    .where(
+      and(
+        eq(link.kind, "private"),
+        eq(link.chatId, id),
+        eq(actor.kind, "human"),
+        active,
+      ),
+    );
+  if (!row) throw new LineError("not_linked", "Private chat not connected.");
+  return row;
+}
+
+const owner = alias(actor, "owner");
+const home = alias(link, "home");
+const group = eq(link.kind, "group");
+
+/** Only the pinned agent of a still linked owner. Never pick a fallback. */
+function groups(db: Db, id?: string) {
+  return db
+    .select({
+      link: link.id,
+      group: link.chatId,
+      agentId: link.agentId,
+      handle: actor.handle,
+      name: actor.name,
+      owner: sql<string>`${home.chatId}`.as("owner_chat"),
+    })
+    .from(link)
+    .innerJoin(owner, eq(owner.id, link.actorId))
+    .innerJoin(home, and(eq(home.actorId, owner.id), eq(home.kind, "private")))
+    .innerJoin(
+      actor,
+      and(eq(actor.id, link.agentId), eq(actor.ownerId, owner.id)),
+    )
+    .where(
+      and(
+        group,
+        id ? eq(link.id, id) : undefined,
+        eq(owner.kind, "human"),
+        isNull(owner.removedAt),
+        isNull(owner.disabledAt),
+        eq(actor.kind, "agent"),
+        active,
+      ),
+    );
+}
+
+export async function workListener(db: Db, id: string) {
+  const stream = lineOpen.agents.get(id);
+  if (
+    stream?.work &&
+    (await stream.work.valid(db)) &&
+    lineOpen.agents.get(id) === stream
+  )
+    return stream.work;
+}
+
+async function linkGroup(db: Db, input: z.output<typeof setup>) {
+  const { member } = await privateLink(db, input.chat);
+  const [agent] = await db
+    .select({
+      id: actor.id,
+      owner: actor.ownerId,
+      name: actor.name,
+      handle: actor.handle,
+    })
+    .from(actor)
+    .where(
+      and(
+        eq(actor.kind, "agent"),
+        active,
+        actorHandle(input.agent.replace(/^@/, "").toLowerCase()),
+      ),
+    );
+  if (!agent) throw unknown();
+  const [old] = await db
+    .select({ actorId: link.actorId, id: link.id })
+    .from(link)
+    .where(and(group, eq(link.chatId, input.group)));
+  if (agent.owner !== member || (old && old.actorId !== member))
+    throw foreign();
+  if (!(await workListener(db, agent.id)))
+    throw new LineError("no_agent", "Connect a listener with group support.");
+  if (old) await db.delete(link).where(eq(link.id, old.id));
+  else if ((await db.$count(link, group)) >= 100) throw busy();
+  const [row] = await db
+    .insert(link)
+    .values({
+      kind: "group",
+      chatId: input.group,
+      name: scrubSecrets(input.title),
+      actorId: member,
+      agentId: agent.id,
+      morning: null,
+      linkedAt: sql`clock_timestamp()`,
+      placeAt: sql`clock_timestamp()`,
+      placeId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    })
+    .returning({ link: link.id });
+  return { ...row, agent: { handle: agent.handle, name: agent.name } };
+}
+
+export const expireWork = (db: Db) =>
+  db.delete(work).where(sql`${work.expiresAt} <= clock_timestamp()`);
+
+async function sendWork(db: Db, input: z.output<typeof send>) {
+  await expireWork(db);
+  const from = await privateLink(db, input.chat);
+  const [target] = await groups(db, input.link);
+  if (!target?.agentId) throw unknown();
+  const listener = await workListener(db, target.agentId);
+  const key = `m.${input.ref}`;
+  const [old] = await db
+    .select({ run: work.id, from: work.fromLinkId })
+    .from(work)
+    .where(and(eq(work.linkId, target.link), eq(work.key, key)));
+  if (old) {
+    if (old.from !== from.id) throw unknown();
+    return { data: { run: old.run, online: !!listener } };
+  }
+  const waiting = await db.$count(
+    work,
+    and(eq(work.linkId, target.link), isNull(work.answer), isNull(work.doneAt)),
+  );
+  const recent = await db.$count(
+    work,
+    and(
+      eq(work.fromLinkId, from.id),
+      gt(work.createdAt, sql`clock_timestamp() - interval '1 minute'`),
+    ),
+  );
+  if (waiting >= 20 || recent >= 10) throw busy();
+  const [row] = await db
+    .insert(work)
+    .values({
+      kind: "group",
+      linkId: target.link,
+      agentId: target.agentId,
+      fromLinkId: from.id,
+      ref: input.ref,
+      key,
+      thread: input.thread,
+      input: { text: scrubSecrets(input.text) },
+    })
+    .returning({ run: work.id });
+  return {
+    data: { ...row, online: !!listener },
+    notify: () => listener?.notify(row.run),
+  };
+}
+
+/** Capture the open stream under the same lock as replay. Wake it after commit. */
+export async function botWork(
+  ctx: LineContext,
+  credential: string,
+  route: string,
+  body: unknown,
+) {
+  const result = await writeTransaction(ctx.db, async (db) => {
+    if (!(await isLineCredential(db, credential))) throw noCredential();
+    if (!workEnabled()) throw unknown();
+    switch (route) {
+      case "POST work/link":
+        return {
+          data: await linkGroup(db, parse(setup, body)),
+          notify: lineOpen.bot?.groups,
+        };
+      case "POST work/unlink": {
+        const input = parse(disconnect, body);
+        const gone = await db
+          .delete(link)
+          .where(and(group, eq(link.id, input.link)))
+          .returning({ id: link.id });
+        return {
+          data: { unlinked: true },
+          notify: gone.length ? lineOpen.bot?.groups : undefined,
+        };
+      }
+      case "POST work/send":
+        return sendWork(db, parse(send, body));
+      case "POST work/done": {
+        const { run } = parse(done, body);
+        await db
+          .update(work)
+          .set({
+            input: null,
+            answer: null,
+            doneAt: sql`clock_timestamp()`,
+            expiresAt: sql`clock_timestamp() + interval '48 hours'`,
+          })
+          .where(
+            and(eq(work.id, run), eq(work.kind, "group"), isNull(work.doneAt)),
+          );
+        return { data: { done: true } };
+      }
+      default:
+        throw unknown();
+    }
+  });
+  if ("notify" in result) result.notify?.();
+  return result.data;
+}
