@@ -29,6 +29,7 @@ import { scrubSecrets } from "./credential.ts";
 import { resultRows } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, found, OpError, validation } from "./errors.ts";
+import { withoutVoiceNote } from "./line-voice-note.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
@@ -387,7 +388,7 @@ export async function readRelayMessage(
 }
 
 function shortText(body: string, length = 140) {
-  const line = body.replace(/\s+/g, " ").trim();
+  const line = withoutVoiceNote(body).replace(/\s+/g, " ").trim();
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
 }
 
