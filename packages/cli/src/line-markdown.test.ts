@@ -64,3 +64,34 @@ it("does not expose a closing fence at a hard cut", () => {
   expect(parts.map((part) => part.slice(4, -4)).join("")).toBe(code);
   for (const part of parts) expect(part.slice(4, -4)).not.toBe("```");
 });
+
+it.each(["```", "~~~"])(
+  "bounds the part count for long runs of %s",
+  (marker) => {
+    const body = `${marker[0].repeat(20000)}x`;
+    const parts = splitMarkdown([marker, body, marker].join("\n"));
+    expect(parts.length).toBeLessThanOrEqual(8);
+    expect(parts.join("").replaceAll("\n", "")).toBe(marker + body + marker);
+  },
+);
+
+it.each(["1. ", "    ", "- 2) "])(
+  "continues a list fence with prefix %j",
+  (prefix) => {
+    const indent = " ".repeat(prefix.length);
+    const code = "x".repeat(130);
+    const end = `${indent}\`\`\``;
+    const parts = splitMarkdown(
+      [`${prefix}\`\`\`ts`, code, end, "after"].join("\n"),
+      45,
+    );
+    expect(parts.length).toBeGreaterThan(1);
+    const lines = parts.join("\n").split("\n");
+    expect(lines.pop()).toBe("after");
+    expect(lines.shift()).toBe(`${prefix}\`\`\`ts`);
+    expect(lines.pop()).toBe(end);
+    expect(
+      lines.join("\n").split(`\n\`\`\`\n${indent}\`\`\`ts\n`).join(""),
+    ).toBe(code);
+  },
+);

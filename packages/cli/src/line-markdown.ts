@@ -44,10 +44,13 @@ export function splitMarkdown(answer: string, limit = partLimit) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const marker = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1];
+    const marker =
+      /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})/.exec(
+        line,
+      )?.[1];
     if (marker) {
       const closes = new RegExp(
-        `^ {0,3}${marker[0]}{${marker.length},}[ \\t]*$`,
+        `^[ \\t]*${marker[0]}{${marker.length},}[ \\t]*$`,
       );
       const start = ++i;
       while (i < lines.length && !closes.test(lines[i])) i++;
@@ -55,12 +58,13 @@ export function splitMarkdown(answer: string, limit = partLimit) {
       const body = lines.slice(start, i).join("\n");
       const room =
         limit - line.length - Math.max(marker.length, end.length) - 2;
-      if (room < 2) {
+      if (room < 2 || body.includes(marker[0].repeat(room))) {
         // A delimiter longer than the message cannot be wrapped.
         for (const raw of lines.slice(start - 1, i + 1)) add(raw);
         continue;
       }
       let rest = body;
+      let open = line;
       while (rest.length > room) {
         const newline = rest.lastIndexOf("\n", room);
         let at = newline < 0 ? cut(rest, room) : newline;
@@ -72,11 +76,12 @@ export function splitMarkdown(answer: string, limit = partLimit) {
           if (closes.test(rest.slice(0, at))) at = marker.length - 1;
           if (!at) at = cut(rest, room);
         }
-        add(`${line}\n${rest.slice(0, at)}\n${marker}`);
+        add(`${open}\n${rest.slice(0, at)}\n${marker}`);
+        open = line.replace(/^[^`~]*/, (lead) => " ".repeat(lead.length));
         flush();
         rest = rest.slice(at + Number(newline >= 0));
       }
-      add(start === i ? `${line}\n${end}` : `${line}\n${rest}\n${end}`);
+      add(start === i ? `${line}\n${end}` : `${open}\n${rest}\n${end}`);
       continue;
     }
 
