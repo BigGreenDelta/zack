@@ -795,3 +795,20 @@ it("offers a wiki check to the next pick after two unusable answers", async () =
     "done",
   );
 });
+
+it("pauses for an hour when the reported usage reset is stale", async () => {
+  await pick(first, 0);
+  await next(first);
+  await night();
+  const lease = await next(first);
+  const start = Date.now();
+  await post(first, `${lease.data.id}/failed`, {
+    reason: "limit",
+    until: new Date(start - 1000).toISOString(),
+  });
+  const [agent] = await database.db.select().from(choreAgent);
+  const reset = Date.parse(agent.pauseUntil ?? "");
+  expect(reset).toBeGreaterThanOrEqual(start + 3600_000);
+  expect(reset).toBeLessThanOrEqual(Date.now() + 3600_000);
+  expect((await next(first)).status).toBe(204);
+});

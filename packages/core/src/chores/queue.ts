@@ -206,7 +206,10 @@ export async function answerChore(
       await db
         .update(choreAgent)
         .set({
-          pauseUntil: input.until ?? new Date(+now + 3600_000).toISOString(),
+          pauseUntil:
+            input.until && Date.parse(input.until) > +now
+              ? input.until
+              : new Date(+now + 3600_000).toISOString(),
         })
         .where(eq(choreAgent.agentId, actor.id));
     }
