@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
 import { languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
+import { OldHandles } from "../agents/OldHandles";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { useSignOut } from "../lib/sign-out";
@@ -139,6 +140,7 @@ function SettingsForm({ close, only }: Shown) {
             />
           </div>
           <HandleHint handle={handle.trim()} />
+          {only === "profile" && <OldHandles id={me.id} />}
           <FieldMessage id={errorId}>{error}</FieldMessage>
         </div>
         <div className="flex justify-end">

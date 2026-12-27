@@ -220,7 +220,7 @@ const known: Known[] = [
     /^Project slug "[^"]+" is already used by "(.+)"\./,
     (m, t) => t("errors.projectNameTaken", { name: m[1] }),
   ],
-  [/^This handle belonged to an agent/, "serverErrors.reservedHandle"],
+  [/^This handle remains reserved/, "serverErrors.reservedHandle"],
   [/^A record already uses that identifier/, "errors.identifierTaken"],
   [/^Other records depend on this change/, "errors.dependents"],
   [/^This address was removed from the workspace/, "errors.addressRemoved"],

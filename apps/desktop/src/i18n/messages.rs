@@ -11309,7 +11309,7 @@ pub fn server_errors_meeting_participants_in<T0: std::fmt::Display>(l: Lang, v_n
 pub fn server_errors_meeting_participants<T0: std::fmt::Display>(v_names: T0) -> String { server_errors_meeting_participants_in(lang(), v_names) }
 pub fn server_errors_meeting_slack_not_configured_short_in(l: Lang) -> &'static str { match l { Lang::En => "Slack is not set up on this server.", Lang::De => "Slack ist auf diesem Server nicht eingerichtet." } }
 pub fn server_errors_meeting_slack_not_configured_short() -> &'static str { server_errors_meeting_slack_not_configured_short_in(lang()) }
-pub fn server_errors_reserved_handle_in(l: Lang) -> &'static str { match l { Lang::En => "This handle belonged to an agent and remains reserved for its owner.", Lang::De => "Dieser Benutzername gehörte einem Agenten und bleibt für dessen Besitzer reserviert." } }
+pub fn server_errors_reserved_handle_in(l: Lang) -> &'static str { match l { Lang::En => "This handle remains reserved for its former owner.", Lang::De => "Dieses Kürzel bleibt für seinen bisherigen Besitzer reserviert." } }
 pub fn server_errors_reserved_handle() -> &'static str { server_errors_reserved_handle_in(lang()) }
 pub fn server_errors_run_cancelled_check_state_in(l: Lang) -> &'static str { match l { Lang::En => "Run cancelled. Check the current state.", Lang::De => "Lauf abgebrochen. Prüfe den letzten Stand." } }
 pub fn server_errors_run_cancelled_check_state() -> &'static str { server_errors_run_cancelled_check_state_in(lang()) }
@@ -13546,6 +13546,34 @@ pub fn web_agents_machines() -> &'static str { web_agents_machines_in(lang()) }
 pub fn web_agents_manual_connect_in(l: Lang) -> &'static str { match l { Lang::En => "Connect manually", Lang::De => "Von Hand verbinden" } }
 pub fn web_agents_manual_connect() -> &'static str { web_agents_manual_connect_in(lang()) }
 #[allow(unused_variables)]
+pub fn web_agents_mention_count_in(l: Lang, v_count: i64, v_places: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " mention".to_string()].concat() } else { [int(l, v_count), " mentions".to_string()].concat() } }, " in ".to_string(), { if v_places.abs() == 1 { [int(l, v_places), " place".to_string()].concat() } else { [int(l, v_places), " places".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " Erwähnung".to_string()].concat() } else { [int(l, v_count), " Erwähnungen".to_string()].concat() } }, " an ".to_string(), { if v_places.abs() == 1 { [int(l, v_places), " Stelle".to_string()].concat() } else { [int(l, v_places), " Stellen".to_string()].concat() } }].concat() } }
+pub fn web_agents_mention_count(v_count: i64, v_places: i64) -> String { web_agents_mention_count_in(lang(), v_count, v_places) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_denied_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " is in a record you cannot edit.".to_string()].concat() } else { [int(l, v_count), " are in records you cannot edit.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " steht in einem Eintrag, den du nicht bearbeiten kannst.".to_string()].concat() } else { [int(l, v_count), " stehen in Einträgen, die du nicht bearbeiten kannst.".to_string()].concat() } }].concat() } }
+pub fn web_agents_mentions_denied(v_count: i64) -> String { web_agents_mentions_denied_in(lang(), v_count) }
+pub fn web_agents_mentions_done_in(l: Lang) -> &'static str { match l { Lang::En => "Old handles released.", Lang::De => "Frühere Kürzel freigegeben." } }
+pub fn web_agents_mentions_done() -> &'static str { web_agents_mentions_done_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_history_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["cleaned up old mentions of @".to_string(), v_handle.to_string()].concat(), Lang::De => ["hat alte Erwähnungen von @".to_string(), v_handle.to_string(), " bereinigt".to_string()].concat() } }
+pub fn web_agents_mentions_history<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_mentions_history_in(lang(), v_handle) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_left_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " left.".to_string()].concat(), Lang::De => [v_count.to_string(), " übrig.".to_string()].concat() } }
+pub fn web_agents_mentions_left<T0: std::fmt::Display>(v_count: T0) -> String { web_agents_mentions_left_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_long_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " would exceed the text limit.".to_string()].concat() } else { [int(l, v_count), " would exceed the text limit.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " würde die Textlänge überschreiten.".to_string()].concat() } else { [int(l, v_count), " würden die Textlänge überschreiten.".to_string()].concat() } }].concat() } }
+pub fn web_agents_mentions_long(v_count: i64) -> String { web_agents_mentions_long_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_others_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " is in someone else's comment.".to_string()].concat() } else { [int(l, v_count), " are in comments by others.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " steht in einem fremden Kommentar.".to_string()].concat() } else { [int(l, v_count), " stehen in fremden Kommentaren.".to_string()].concat() } }].concat() } }
+pub fn web_agents_mentions_others(v_count: i64) -> String { web_agents_mentions_others_in(lang(), v_count) }
+pub fn web_agents_mentions_owner_in(l: Lang) -> &'static str { match l { Lang::En => "A workspace owner can replace mentions in those comments.", Lang::De => "Wer den Arbeitsbereich besitzt, kann Erwähnungen in diesen Kommentaren ersetzen." } }
+pub fn web_agents_mentions_owner() -> &'static str { web_agents_mentions_owner_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_typing_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " is being edited.".to_string()].concat() } else { [int(l, v_count), " are being edited.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " wird gerade bearbeitet.".to_string()].concat() } else { [int(l, v_count), " werden gerade bearbeitet.".to_string()].concat() } }].concat() } }
+pub fn web_agents_mentions_typing(v_count: i64) -> String { web_agents_mentions_typing_in(lang(), v_count) }
+#[allow(unused_variables)]
+pub fn web_agents_mentions_uncertain_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { [int(l, v_count), " possible mention needs a manual check.".to_string()].concat() } else { [int(l, v_count), " possible mentions need a manual check.".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { [int(l, v_count), " mögliche Erwähnung muss von Hand geprüft werden.".to_string()].concat() } else { [int(l, v_count), " mögliche Erwähnungen müssen von Hand geprüft werden.".to_string()].concat() } }].concat() } }
+pub fn web_agents_mentions_uncertain(v_count: i64) -> String { web_agents_mentions_uncertain_in(lang(), v_count) }
+#[allow(unused_variables)]
 pub fn web_agents_missed_dispatch_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["Missed · ".to_string(), v_name.to_string(), " still has the task open".to_string()].concat(), Lang::De => ["Verpasst · ".to_string(), v_name.to_string(), " hat die Aufgabe noch offen".to_string()].concat() } }
 pub fn web_agents_missed_dispatch<T0: std::fmt::Display>(v_name: T0) -> String { web_agents_missed_dispatch_in(lang(), v_name) }
 pub fn web_agents_mode_approval_in(l: Lang) -> &'static str { match l { Lang::En => "With approval", Lang::De => "Mit Freigabe" } }
@@ -13606,6 +13634,9 @@ pub fn web_agents_notified_via<T0: std::fmt::Display, T1: std::fmt::Display>(v_c
 pub fn web_agents_offline_in(l: Lang) -> &'static str { match l { Lang::En => "Offline", Lang::De => "Offline" } }
 pub fn web_agents_offline() -> &'static str { web_agents_offline_in(lang()) }
 #[allow(unused_variables)]
+pub fn web_agents_old_handles_in<T0: std::fmt::Display>(l: Lang, v_names: T0) -> String { match l { Lang::En => ["Old handles: ".to_string(), v_names.to_string(), ".".to_string()].concat(), Lang::De => ["Frühere Kürzel: ".to_string(), v_names.to_string(), ".".to_string()].concat() } }
+pub fn web_agents_old_handles<T0: std::fmt::Display>(v_names: T0) -> String { web_agents_old_handles_in(lang(), v_names) }
+#[allow(unused_variables)]
 pub fn web_agents_one_time_token_in<T0: std::fmt::Display>(l: Lang, v_variable: T0) -> String { match l { Lang::En => ["The token is shown only once. Give it to the agent through ".to_string(), v_variable.to_string(), " and keep it out of chat.".to_string()].concat(), Lang::De => ["Der Token wird nur jetzt angezeigt. Gib ihn dem Agent über ".to_string(), v_variable.to_string(), ", nie im Chat.".to_string()].concat() } }
 pub fn web_agents_one_time_token<T0: std::fmt::Display>(v_variable: T0) -> String { web_agents_one_time_token_in(lang(), v_variable) }
 pub fn web_agents_online_in(l: Lang) -> &'static str { match l { Lang::En => "Online", Lang::De => "Online" } }
@@ -13648,6 +13679,8 @@ pub fn web_agents_rename() -> &'static str { web_agents_rename_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_rename_title_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => ["Rename @".to_string(), v_handle.to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " umbenennen".to_string()].concat() } }
 pub fn web_agents_rename_title<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_rename_title_in(lang(), v_handle) }
+pub fn web_agents_replace_drop_in(l: Lang) -> &'static str { match l { Lang::En => "Replace and drop", Lang::De => "Ersetzen und freigeben" } }
+pub fn web_agents_replace_drop() -> &'static str { web_agents_replace_drop_in(lang()) }
 pub fn web_agents_resume_in(l: Lang) -> &'static str { match l { Lang::En => "Resume", Lang::De => "Fortsetzen" } }
 pub fn web_agents_resume() -> &'static str { web_agents_resume_in(lang()) }
 pub fn web_agents_revoke_in(l: Lang) -> &'static str { match l { Lang::En => "Revoke", Lang::De => "Widerrufen" } }

@@ -17,6 +17,8 @@ export type Actor = typeof actor.$inferSelect;
 export type OpContext = {
   /** User-supplied agent handles at the API boundary. */
   externalAgentCreation?: boolean;
+  typingAt?: (kind: string, id: string) => boolean;
+  refreshDraft?: (kind: string, id: string) => void;
   db: Db;
   actor: Actor;
   via: (typeof via.enumValues)[number];

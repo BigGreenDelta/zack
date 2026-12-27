@@ -14,6 +14,7 @@ import {
   actorHandle,
   mentionFallbacks,
   mentionName,
+  mentionPattern,
 } from "../agent-handles.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
@@ -654,9 +655,8 @@ export async function addComment(
       : [],
   );
   const handles = new Set(
-    Array.from(
-      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
-      (match) => match[1].toLowerCase(),
+    Array.from(values.body.matchAll(mentionPattern), (match) =>
+      match[1].toLowerCase(),
     ),
   );
   const free = await mentionFallbacks(ctx.db, [...handles]);

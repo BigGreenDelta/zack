@@ -62,6 +62,7 @@ import { lineOps } from "./line.ts";
 import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
+import { mentions, mentionsPreview } from "./mentions.ts";
 import { pageReviewOps } from "./page-review.ts";
 import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
@@ -148,6 +149,8 @@ export const operations = [
   ...allPagesOps,
   ...groupOps,
   ...agentProjectOps,
+  mentionsPreview,
+  mentions,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
