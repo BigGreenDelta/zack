@@ -3,11 +3,14 @@ import {
   type Language,
   nobody,
   readFor,
-  referencesIn,
-  textReference,
+  visibleReferences,
 } from "@zack/core";
 import type { AgentCard } from "@zack/core/agent";
 import { t } from "@zack/i18n";
+
+// Even a key next to punctuation or inside a URL can disclose a project.
+// Linking still uses the stricter prose boundaries in blocks.ts.
+const audienceKey = /\b(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}\b/gi;
 
 /** A channel can include people outside the requester's projects. Check
  * generated keys again at delivery, including on a retry of a saved turn.
@@ -27,15 +30,16 @@ export async function forAudience(
         : `${card.label}\n${card.detail ?? ""}`,
     ),
   ].join("\n");
-  const own = corpus.match(textReference)
-    ? await readFor(db, requester, (db) => referencesIn(db, corpus))
+  const candidates = corpus.match(audienceKey) ?? [];
+  const own = candidates.length
+    ? await readFor(db, requester, (db) => visibleReferences(db, candidates))
     : new Map<string, { num: number; key: string }>();
   const refs =
     direct || !own.size
       ? own
-      : await readFor(db, nobody, (db) => referencesIn(db, corpus));
+      : await readFor(db, nobody, (db) => visibleReferences(db, candidates));
   const redact = (value: string) =>
-    value.replace(textReference, (word) => {
+    value.replace(audienceKey, (word) => {
       const ref = word.toUpperCase();
       return own.has(ref) && !refs.has(ref) ? "…" : word;
     });

@@ -135,6 +135,15 @@ it("finds the original Slack mention after an ambiguous reply", async () => {
     expect(shared.reply("de")).toBe(
       "… … COVID-19\nFahre in einer Direktnachricht fort.",
     );
+    const prose = "Done.SHOP-1 ...shop-1 SHOP-1.pdf SHOP-1.Next SHOP-1@home";
+    const ordinary = { ...card, label: "UTF-8 and COVID-19" };
+    const mixed = await forAudience(database.db, actor.id, false, prose, [
+      ...prose.split(" ").map((label) => ({ ...card, label })),
+      { ...ordinary, detail: "SHOP-1.pdf" },
+      ordinary,
+    ]);
+    expect(mixed.redact(prose)).toBe("Done.… ...… ….pdf ….Next …@home");
+    expect(mixed.cards).toEqual([ordinary]);
     const dm = await forAudience(database.db, actor.id, true, answer, [card]);
     expect(dm.cards).toEqual([card]);
     expect(dm.reply("en")).toBe(answer);
