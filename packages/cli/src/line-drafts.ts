@@ -271,12 +271,12 @@ export function lineDrafts(
     body: DraftAnswer,
     signal: AbortSignal,
   ) => Promise<Response>,
-  shutdown: AbortSignal,
 ) {
   let link: string | undefined;
   let active: { run: string; abort: AbortController } | undefined;
   let settled = Promise.resolve();
   return {
+    /** The current private link. None without a connection that has drafts. */
     ready(next?: string) {
       if (link !== next) active?.abort.abort();
       link = next;
@@ -288,7 +288,7 @@ export function lineDrafts(
       }
       return false;
     },
-    take(frame: string, connection: AbortSignal) {
+    take(frame: string) {
       const row = parseFrame(frame);
       if (row?.kind !== "draft") return false;
       const parsed = draftTurn.safeParse(row);
@@ -299,7 +299,7 @@ export function lineDrafts(
       active?.abort.abort();
       const abort = new AbortController();
       active = { run, abort };
-      const cancel = AbortSignal.any([abort.signal, shutdown, connection]);
+      const cancel = abort.signal;
       // The server ends a draft after two minutes.
       const timeout = AbortSignal.timeout(110_000);
       settled = settled

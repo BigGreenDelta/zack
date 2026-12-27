@@ -572,7 +572,7 @@ export async function runLine(options: LineOptions) {
 
   const drafts =
     groups && options.draftProgram
-      ? lineDrafts(options.draftProgram, post, signal)
+      ? lineDrafts(options.draftProgram, post)
       : undefined;
 
   // confirm ------------------------------------------------------------------
@@ -2229,8 +2229,7 @@ export async function runLine(options: LineOptions) {
           if (frame.event === "work") {
             if (since && groups) {
               taking = taking.then(() => {
-                if (!drafts?.take(frame.data, connection.signal))
-                  return groups.take(frame.data);
+                if (!drafts?.take(frame.data)) return groups.take(frame.data);
               });
               taking.catch(fail);
             }

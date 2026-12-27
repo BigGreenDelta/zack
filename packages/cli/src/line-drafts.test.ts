@@ -415,6 +415,23 @@ it("drops a draft with its connection and starts nothing again", async () => {
   }
 });
 
+it("runs a repeated order once", async () => {
+  const line = await listen();
+  try {
+    const row = order(line.door.linkId, "marker-one");
+    line.door.offer(row);
+    const { pid } = await line.started("marker-one");
+    line.door.offer(row);
+    await line.go();
+    await vi.waitFor(() =>
+      expect(line.door.replies.get(row.run)).toEqual(answered(row)),
+    );
+    expect((await line.started("marker-one")).pid).toBe(pid);
+  } finally {
+    await line.stop();
+  }
+});
+
 it("does not repeat a lost answer", async () => {
   const line = await listen();
   try {
