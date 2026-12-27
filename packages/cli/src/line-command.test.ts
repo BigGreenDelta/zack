@@ -2391,8 +2391,11 @@ it("takes only marked messages of the current link for private and loses no answ
   await until(() => answered(later));
   expect((await attempt(later)).own).toBe(false);
   expect(await attempt(addition)).toMatchObject({ own: false });
+  // The later answer in the same thread does not wait for the held one.
+  await until(() => answered(addition));
   expect(answered(held)).toBeUndefined();
   expect(answered(waiting)).toBeUndefined();
+  expect(line.output()).toContain("private answers wait");
   door.sets = true;
   door.drop();
   await until(() => answered(held) && answered(waiting) && answered(addition));

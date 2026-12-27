@@ -1558,12 +1558,25 @@ export async function runLine(options: LineOptions) {
   async function sendLoop() {
     const busy = new Map<string | undefined, Promise<void>>();
     let uploads = 0;
+    let told = false;
     while (!signal.aborted) {
       if (ready) {
+        if (sets) told = false;
         const seen = new Set(busy.keys());
+        const held = new Set<string | undefined>();
         for (const part of data.outbox) {
           const { thread, file } = part;
-          if (seen.has(thread)) continue;
+          // An older server refuses the mark and publishes unmarked text in
+          // the DM. Keep the whole reply and let later ones pass.
+          if (part.private && !sets) {
+            held.add(part.replyTo);
+            if (!told)
+              log(
+                "private answers wait: this Zack server cannot deliver them. Update it.",
+              );
+            told = true;
+          }
+          if (held.has(part.replyTo) || seen.has(thread)) continue;
           seen.add(thread);
           // Only the first part in a thread may send. Files load into memory.
           if (file && uploads >= 2) continue;
@@ -1590,12 +1603,11 @@ export async function runLine(options: LineOptions) {
       : Infinity;
     let failures = 0;
     while (!signal.aborted && data.outbox.includes(part)) {
-      // An older server refuses the mark and publishes unmarked text in the DM.
-      // Wait for a compatible connection without holding up other threads.
-      if (!ready || (part.private && !sets)) {
+      if (!ready) {
         await bells.send.promise;
         continue;
       }
+      if (part.private && !sets) return;
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
       if (

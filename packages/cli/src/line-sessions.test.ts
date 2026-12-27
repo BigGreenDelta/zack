@@ -21,7 +21,12 @@ import { transcript } from "./line-history.ts";
 import { askInstruction, questionPrompts } from "./line-questions.ts";
 import { lineSessions } from "./line-sessions.ts";
 import { childOwner, type LineMessage, LineStore } from "./line-state.ts";
-import { cutOffNote, plainPrompt } from "./line-text.ts";
+import {
+  cutOffNote,
+  instruction,
+  plainPrompt,
+  slashPrefix,
+} from "./line-text.ts";
 
 let root: string,
   home: string,
@@ -674,7 +679,8 @@ it("reads the messages Codex stores as completed items, also behind a long start
     [
       { type: "session_meta", payload: { id: session.id, cwd: folder } },
       other(80_000),
-      said("UserMessage", "Question"),
+      // A personal turn carries the listener's instructions in the prompt.
+      said("UserMessage", `${instruction(true, true)}\n\nQuestion`),
       said("AgentMessage", "Answer"),
       other(150_000),
     ]
@@ -707,6 +713,30 @@ it("shows a message without what the listener added to it", async () => {
   expect(await data("history", { session: id, count: 5 })).toEqual({
     messages: [{ from: "person", text: "My words" }],
   });
+});
+
+it("shows a message with a leading slash as the person wrote it", async () => {
+  const { id } = await conversation(folder, `${slashPrefix}/etc/hosts?`);
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "/etc/hosts?",
+  });
+});
+
+it("cuts what the listener added behind a text that ends with a line break", async () => {
+  const files: TurnFiles = {
+    inputs: [],
+    images: [],
+    manifest: "turn-sample/send.json",
+  };
+  for (const text of ["First\n", "First\n\n\n", "Sent by Tom:\n> First\n"]) {
+    const { id } = await conversation(
+      folder,
+      `${plainPrompt({ text } as LineMessage, files)}\n\n${askInstruction("turn-sample/questions.json")}`,
+    );
+    const shown = await transcript(folder, id, { count: 1 });
+    expect(shown?.messages[0].text.trimEnd()).toBe(text.trimEnd());
+    expect(shown?.title).toBe(text.trim());
+  }
 });
 
 it("leaves only the answers in a prompt with questions, kept files and a converted copy", async () => {
