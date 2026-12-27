@@ -22,6 +22,8 @@ it("leaves nothing of an answer that is only the silent word", () => {
     "[[no-reply]",
     "[[no-[[no-reply]]reply]]",
     "[[no-[[no-re",
+    "[[no reply]].",
+    "[[no-[[no-reply]]reply]]!",
     "[[no-re",
     "[[no-re\n",
     "[[",
@@ -33,6 +35,7 @@ it("takes the word out of a text and keeps every other word", () => {
   for (const [text, rest] of [
     ["Here it is. `[[No-Reply]]`", "Here it is. "],
     ["Done [[no-re", "Done "],
+    ["Done \\[\\[no-reply\\]\\]", "Done "],
     ["\u{1f44d} [[no-reply]]", "\u{1f44d} "],
     ["Write to [no-reply](https://example.org)", undefined],
     ["The sender is no-reply", undefined],
