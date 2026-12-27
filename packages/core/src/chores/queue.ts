@@ -167,7 +167,8 @@ export async function answerChore(
     .set({ seenAt: now.toISOString() })
     .where(eq(choreAgent.agentId, actor.id));
   if (stopped) {
-    await release(db, { ...row, attempts: row.attempts - 1 }, now);
+    if (+now - Date.parse(row.createdAt) <= 86_400_000) row.attempts--;
+    await retry(db, row, now);
     return done;
   }
   const problem =

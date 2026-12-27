@@ -161,6 +161,26 @@ it("returns live leases on switch or scope removal and counts a dead computer", 
   expect(await rows()).toMatchObject([{ state: "waiting", attempts: 1 }]);
 });
 
+it("charges stops only after the first day and ends a restart loop", async () => {
+  await queue();
+  await database.db.update(chore).set({ createdAt: new Date().toISOString() });
+  const stop = async () => {
+    const lease = await next(a);
+    expect(await post(a, `${lease.id}/failed`, { reason: "stopped" })).toEqual({
+      state: "done",
+    });
+  };
+  vi.setSystemTime(new Date("2026-10-03T02:00:00Z"));
+  await stop();
+  expect(await rows()).toMatchObject([{ state: "waiting", attempts: 0 }]);
+  vi.setSystemTime(new Date("2026-10-03T02:00:01Z"));
+  for (let i = 0; i < 3; i++) await stop();
+  expect(await rows()).toMatchObject([
+    { state: "failed", attempts: 3, reason: "timeout", request: null },
+  ]);
+  expect(await next(a)).toBe(204);
+});
+
 async function exhaust(reason: "program" | "timeout" | "format") {
   for (let count = 1; count <= 3; count++) {
     const lease = await next(a);
