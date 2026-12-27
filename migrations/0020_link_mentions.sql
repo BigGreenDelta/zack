@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- A conservative index of names, including unresolved links. The Markdown parser
 -- still decides which links exist. A qualified target contributes both names.
 CREATE TABLE link_mentions (

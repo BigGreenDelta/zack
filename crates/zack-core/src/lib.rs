@@ -49,9 +49,52 @@ pub enum Output {
     SecretMap(SecretMap),
 }
 
-pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrateError> {
-    Migrator::new(path).await?.run(pool).await
+const MIGRATION_ATTEMPTS: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationFailure {
+    #[error(transparent)]
+    Sql(#[from] MigrateError),
+    #[error(
+        "could not acquire a migration lock in {MIGRATION_ATTEMPTS} attempts (2 s each). Retry after the competing transaction finishes. {0}"
+    )]
+    Busy(#[source] MigrateError),
 }
+
+pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrationFailure> {
+    let migrator = Migrator::new(path).await?;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        // A failed migration can leave SQLx's session advisory lock held.
+        // Never put this session, its timeout or its lock back in the pool.
+        let result = {
+            let mut conn = pool.acquire().await.map_err(MigrateError::from)?;
+            conn.close_on_drop();
+            sqlx::query("SET lock_timeout='2s'")
+                .execute(&mut *conn)
+                .await
+                .map_err(MigrateError::from)?;
+            migrator.run(&mut *conn).await
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let busy = matches!(&error, MigrateError::Execute(e)|MigrateError::ExecuteMigration(e,_)
+                    if e.as_database_error().and_then(|d| d.code()).as_deref()==Some("55P03"));
+                if !busy {
+                    return Err(error.into());
+                }
+                if attempts == MIGRATION_ATTEMPTS {
+                    return Err(MigrationFailure::Busy(error));
+                }
+                // Allow readers queued behind the DDL to run between attempts.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+    }
+}
+
 impl Core {
     pub fn new(pool: PgPool, root: Option<VaultRoot>) -> Self {
         Self {

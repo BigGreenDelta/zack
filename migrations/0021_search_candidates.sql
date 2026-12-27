@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- PostgreSQL cannot push @@ or pg_trgm operators below row security. Index
 -- equality on candidate keys instead. Exact matching and ranking stay on the
 -- original documents and always run after the usual permission checks.
@@ -25,25 +28,22 @@ CREATE TABLE search_sources (
 );
 CREATE INDEX search_pending ON search_sources(workspace_id,object_id) WHERE rev IS DISTINCT FROM document_rev;
 DO $$ DECLARE t text; BEGIN
-    FOREACH t IN ARRAY ARRAY['actors','projects','pages','issues','comments','memory_facts','memory_entities','search_documents'] LOOP
+    FOREACH t IN ARRAY ARRAY['actors','projects','pages','issues','comments','memory_facts'] LOOP
         EXECUTE format('ALTER TABLE %I NO FORCE ROW LEVEL SECURITY',t);
     END LOOP;
 END $$;
-INSERT INTO search_sources
-    SELECT o.workspace_id,o.kind,o.id,o.rev,d.source_rev FROM (
-        SELECT workspace_id,'actor' AS kind,id,rev FROM actors
-        UNION ALL SELECT workspace_id,'project',id,rev FROM projects
-        UNION ALL SELECT workspace_id,'issue',id,rev FROM issues
-        UNION ALL SELECT workspace_id,'comment',id,rev FROM comments
-        UNION ALL SELECT workspace_id,'page',id,rev FROM pages
-        UNION ALL SELECT workspace_id,'fact',id,rev FROM memory_facts
-    ) o LEFT JOIN memory_entities e ON e.workspace_id=o.workspace_id AND e.kind=o.kind AND e.object_id=o.id
-    LEFT JOIN search_documents d ON d.workspace_id=e.workspace_id AND d.entity_id=e.id AND d.source_rev=o.rev;
-INSERT INTO search_postings SELECT d.workspace_id,d.id,zack_search_terms(d) FROM search_documents d;
+-- Only collect source metadata while changing the source tables. The large
+-- posting build runs in a separate transaction, after releasing these locks.
+INSERT INTO search_sources(workspace_id,kind,object_id,rev)
+    SELECT workspace_id,'actor',id,rev FROM actors
+    UNION ALL SELECT workspace_id,'project',id,rev FROM projects
+    UNION ALL SELECT workspace_id,'issue',id,rev FROM issues
+    UNION ALL SELECT workspace_id,'comment',id,rev FROM comments
+    UNION ALL SELECT workspace_id,'page',id,rev FROM pages
+    UNION ALL SELECT workspace_id,'fact',id,rev FROM memory_facts;
 CREATE INDEX postings_by_document ON search_postings(workspace_id,document_id);
-CREATE INDEX postings_by_term ON search_postings(workspace_id,term,document_id);
 DO $$ DECLARE t text; BEGIN
-    FOREACH t IN ARRAY ARRAY['actors','projects','pages','issues','comments','memory_facts','memory_entities','search_documents'] LOOP
+    FOREACH t IN ARRAY ARRAY['actors','projects','pages','issues','comments','memory_facts'] LOOP
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
     END LOOP;
     FOREACH t IN ARRAY ARRAY['search_sources','search_postings'] LOOP

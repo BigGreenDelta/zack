@@ -33,6 +33,7 @@ const READY: &str = "SELECT (SELECT count(*) FROM workspaces WHERE false)=0
         AND has_table_privilege(to_regclass(t)::oid,'INSERT'),false)) FROM unnest($1::text[]) t)
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
+    AND to_regclass('postings_by_term') IS NOT NULL
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
         AND conname='connectors_type_check')";
 
