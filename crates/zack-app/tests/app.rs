@@ -573,6 +573,24 @@ fn a_next_step_is_an_ordinary_issue() {
 }
 
 #[test]
+fn a_name_in_the_palette_finds_the_person_first() {
+    let mut ui = scene("contacts-open");
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    ui.key(Key::Escape);
+    ui.0.update(|s, _| s.db.issues[0].title = "Sofia Marin: Send the offer".into());
+    for (typed, first) in [("sofia", "Sofia Marin, Marin Books"), ("offer", "Z-")] {
+        ui.press(Key::Command('k'), cmd);
+        ui.0.frame(1.0 / 60.0);
+        ui.keys(typed);
+        assert!(ui.label("pal-0").starts_with(first), "{typed}");
+        ui.key(Key::Escape);
+    }
+}
+
+#[test]
 fn a_contact_moves_and_keeps_notes_by_keyboard_and_undo_takes_each_back() {
     let mut ui = scene("contacts-list");
     // The first one of the list is Sofia, a lead.

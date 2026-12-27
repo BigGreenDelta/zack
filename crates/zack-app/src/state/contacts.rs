@@ -355,11 +355,17 @@ impl State {
             .flat_map(|(_, l)| l.into_iter().map(|c| c.id.clone()))
             .collect()
     }
-    pub(super) fn contact_results(&self, hit: &dyn Fn(&str) -> bool) -> Vec<PalItem> {
-        self.db
+    /// Contacts that match, the ones called `q` first.
+    pub(super) fn contact_results(&self, q: &str, hit: &dyn Fn(&str) -> bool) -> Vec<PalItem> {
+        let mut found: Vec<&Contact> = self
+            .db
             .contacts
             .iter()
             .filter(|c| hit(&format!("{} {} {}", c.name, c.company, c.email)))
+            .collect();
+        found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
+        found
+            .into_iter()
             .take(6)
             .map(|c| PalItem {
                 glyph: Glyph::Icon(&icons::USER),

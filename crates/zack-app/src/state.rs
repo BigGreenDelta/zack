@@ -2499,17 +2499,24 @@ impl State {
             .take(6)
             .map(|i| row(i, Act::Open(i.id.clone())))
             .collect();
-        if cmds
-            .first()
-            .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
-        {
+        let mut contacts = self.contact_results(&q, &hit);
+        let named = |items: &[PalItem]| {
+            items
+                .first()
+                .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
+        };
+        if named(&cmds) {
             group("Commands", cmds);
             group("Issues", issues);
         } else {
+            // Who types a name means the person, not the issues that mention them.
+            if named(&contacts) {
+                group("Contacts", std::mem::take(&mut contacts));
+            }
             group("Issues", issues);
             group("Commands", cmds);
         }
-        group("Contacts", self.contact_results(&hit));
+        group("Contacts", contacts);
         let projects = self.db.projects.iter().filter(|p| hit(&p.name));
         group(
             "Projects",
