@@ -23,6 +23,7 @@ it("leaves nothing of an answer that is only the silent word", () => {
     "[[no-[[no-reply]]reply]]",
     "[[no-[[no-re",
     "[[no-re",
+    "[[no-re\n",
     "[[",
   ])
     expect(withoutSilentWord(text), text).toBe("");

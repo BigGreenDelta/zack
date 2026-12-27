@@ -11,7 +11,7 @@ const word = `${open}no${gap}reply(?:\\s{0,4}\\\\?\\]){1,4}`;
 const marks = "[\"'`*_~]{1,3}";
 const whole = new RegExp(`(${marks})\\s{0,2}${word}\\s{0,2}\\1|${word}`, "giu");
 const cutOff = new RegExp(
-  `${open}(?:no?|no${gap}(?:r(?:e(?:p(?:ly?)?)?)?)?)?$`,
+  `${open}(?:no?|no${gap}(?:r(?:e(?:p(?:ly?)?)?)?)?)?\\s{0,4}$`,
   "iu",
 );
 const edge = "[\\s\\p{P}\\p{C}`~^|<>=+$]*";
