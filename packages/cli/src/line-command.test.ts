@@ -2806,3 +2806,23 @@ it("goes on in another folder with the same conversation and says when /new leav
   expect(answered(app)?.text).toContain("cannot use this");
   expect(line.output()).not.toContain(root);
 }, 60_000);
+
+it("offers project folders only to a server that knows them and forgets them on a new link", async () => {
+  door.sessions = true;
+  door.chat = "private";
+  const root = join(home, "work");
+  await mkdir(join(root, "sample"), { recursive: true });
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).toContain("folders");
+  expect(snapshots()[0].caps).not.toContain("projects");
+  expect(await liveAsk("projects", { page: 0 })).toMatchObject({ ok: true });
+  expect(Object.keys((await localState()).projectRefs)).toHaveLength(2);
+  door.linkId = "00000000-0000-4000-8000-000000000222";
+  door.rename("new-handle");
+  await vi.waitFor(async () =>
+    expect((await localState()).projectRefs).toBeUndefined(),
+  );
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60_000);

@@ -1292,3 +1292,47 @@ it("leaves a project whose parent became a link out of the root", async () => {
   expect(await ask("project", { ref })).toMatchObject({ reason: "folder" });
   expect((await browse()).items).toHaveLength(1);
 });
+
+it("takes a conversation out of a lost folder with its transcript and totals", async () => {
+  const thread = "6";
+  const { of } = await refs();
+  await data("bind", { thread, ref: of("sample") });
+  const session = store.session(thread);
+  const { id } = await conversation(project, "Began here");
+  menu.remember(session, id);
+  const total = { in: 9, cached: 0, out: 3 };
+  Object.assign(session, { id, started: true, total });
+  const terminal = await conversation(project, "Terminal");
+  await every({ thread });
+  await rename(project, join(root, "away"));
+  const open = (fields: object) =>
+    data("open", { all: true, own: true, ...fields });
+  await open({ thread, session: id });
+  expect(store.session(thread)).toMatchObject({ id, total });
+  await open({ thread: "7", session: terminal.id });
+  expect(await menu.check(store.session("7"), true)).toBeUndefined();
+  expect(await menu.resumePath(store.session("7"))).toBe(terminal.file);
+  await unlink(terminal.file);
+  await expect(menu.resumePath(store.session("7"))).rejects.toThrow();
+});
+
+it("closes the open question of a topic that moves and says when nothing is kept", async () => {
+  const thread = "6";
+  const { of } = await refs();
+  const { id } = await conversation();
+  for (const key of ["", thread]) {
+    const session = store.session(key);
+    menu.remember(session, session.id);
+    session.started = true;
+  }
+  Object.assign(store.session(), { id });
+  store.data.scope = {
+    questions: { [thread]: { list: [], replies: [] } },
+  } as unknown as typeof store.data.scope;
+  expect(await data("project", { thread, ref: of("sample") })).toMatchObject({
+    kept: true,
+  });
+  expect(store.data.scope?.questions).toEqual({});
+  const row = await data("project", { ref: of("sample") });
+  expect(row).not.toHaveProperty("kept");
+});

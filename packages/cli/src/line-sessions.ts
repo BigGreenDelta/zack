@@ -245,6 +245,7 @@ export function lineSessions(options: Options) {
         store.session(thread).place?.stamp === selected?.stamp
       )
         return;
+      if (id && other === thread) store.keepTotal(store.session(thread));
       const next = id
         ? { id, started: true, place: selected, total: owns(id)?.total }
         : newSession(selected);
