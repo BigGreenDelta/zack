@@ -29,7 +29,17 @@ const sessions = existsSync(known)
 const resumed = args.includes("--resume");
 const id = resumed ? flag("--resume") : flag("--session-id");
 if (resumed && !sessions[id]) {
-  console.error(`No conversation found with session ID: ${id}`);
+  const error = `No conversation found with session ID: ${id}`;
+  console.error(error);
+  if (args.includes("--input-format"))
+    console.log(
+      JSON.stringify({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: [error],
+      }),
+    );
   process.exit(1);
 }
 sessions[id] = [...(sessions[id] ?? []), text];
