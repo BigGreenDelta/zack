@@ -383,7 +383,7 @@ Choose `Replace and drop` on your agent's card or in Settings under your own pro
 - Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
 - The workspace owner can replace mentions in anyone's comments, including status notes, blockers and answers. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
 - A current blocker and its comment count separately. Replacement and undo change both together. A colleague's blocker does not prevent changes to the task title or description.
-- The task's own answer, options and selections stay as written and do not count. Runs and waiting agents need those exact words to match the answer to its history.
+- Task options, answers and selections stay as written so agents can match answers to their history. Picking an option posts a new comment, so mentions in options need a manual check and keep the handle reserved until the task is done or in the trash. Stored answers and selections do not count again.
 - Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
 - Migration `0019_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
 

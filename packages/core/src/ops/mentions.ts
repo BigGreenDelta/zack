@@ -11,7 +11,8 @@ import { actorRef, recordId } from "./fields.ts";
 import { mentionPlaces, type Place, restriction } from "./mention-places.ts";
 
 type Reversal = { key: string; patches: Record<string, Patch> };
-const group = (p: Place) => p.blockerKey ?? p.kind + p.id;
+const group = (p: Place) =>
+  p.save ? (p.blockerKey ?? p.kind + p.id) : `options:${p.id}`;
 const key = (p: Place) => p.draft ?? group(p);
 const app = (ctx: RunContext) => {
   if (!inPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
@@ -117,6 +118,10 @@ async function clean(
     const changes = rows.map((place) => {
       const { base, ...fields } = place.fields;
       const patch = rewrite(fields, handles, actor.handle, free);
+      if (!place.save) {
+        patch.uncertain.push(...patch.hits);
+        patch.hits = [];
+      }
       return { place, base, ...patch };
     });
     const hits = changes.flatMap((change) => change.hits);
@@ -151,7 +156,7 @@ async function clean(
         Object.assign(values, common.values);
         Object.assign(patches, common.patches);
       }
-      if (!Object.keys(values).length) continue;
+      if (!place.save || !Object.keys(values).length) continue;
       await place.save(values);
       edits.push({ key: key(place), patches });
     }
@@ -305,7 +310,7 @@ export async function undoMentions(
   for (const edit of edits) {
     const place = places.get(edit.key);
     if (
-      !place ||
+      !place?.save ||
       (await restriction(ctx, place)) ||
       ctx.typingAt?.(place.kind, place.id)
     )

@@ -334,10 +334,17 @@ it("renames answer comments and blockers without losing a person's instructions"
     });
   const before = await comments();
   expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
-    expect.objectContaining({ id: replace.id, mentions: 3, places: 3 }),
+    expect.objectContaining({
+      id: replace.id,
+      mentions: 4,
+      places: 4,
+      uncertain: 1,
+    }),
   );
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
-  expect(changed.data).toMatchObject([{ handles: [], replaced: 3 }]);
+  expect(changed.data).toMatchObject([
+    { handles: ["robin"], replaced: 3, uncertain: 1 },
+  ]);
   const current = await read();
   if (!current) throw new Error("Missing task");
   expect(current).toMatchObject({
@@ -383,7 +390,7 @@ it("keeps the asking agent's answer cursor and original selections", async () =>
   const { answerCursor } = await read();
   expect(answerCursor).toBeGreaterThan(0);
   expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
-    { handles: [], replaced: 1 },
+    { handles: ["puffin"], replaced: 1, uncertain: 1 },
   ]);
   expect(await read()).toMatchObject({
     answer: options[0],
@@ -393,13 +400,18 @@ it("keeps the asking agent's answer cursor and original selections", async () =>
   });
 });
 
-it("keeps unanswered options distinct and traceable to their author", async () => {
+it("keeps an option's mention working until the task is done", async () => {
   const ctx = as();
   const replace = await rename(ctx, "linnet", "redpoll");
-  const options = ["@linnet", `@${replace.handle}`];
+  const options = ["Ask @linnet", `Ask @${replace.handle}`];
+  const discarded = await callOp(ctx, "task.create", {
+    title: "Discard",
+    options,
+  });
+  await callOp(ctx, "task.status", { id: discarded.num, status: "trash" });
   const task = await callOp(ctx, "task.create", { title: "Pick", options });
   expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
-    { handles: [], replaced: 0 },
+    { handles: ["linnet"], replaced: 0, mentions: 1, uncertain: 1, places: 1 },
   ]);
   const answered = await callOp(ctx, "task.answer", {
     id: task.num,
@@ -407,6 +419,18 @@ it("keeps unanswered options distinct and traceable to their author", async () =
   });
   expect(answered.options).toEqual(options);
   expect((await runInstructions(ctx, answered)).answer).toBe(options[0]);
+  const signals = await test.db
+    .select()
+    .from(s.agentSignal)
+    .where(eq(s.agentSignal.taskId, task.id));
+  expect(signals).toContainEqual(
+    expect.objectContaining({ kind: "mention", agentId: replace.id }),
+  );
+  await callOp(ctx, "task.status", { id: task.num, status: "done" });
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: [], replaced: 1, mentions: 0 },
+  ]);
+  expect(await agentIdFor(test.db, "linnet")).toBeUndefined();
 });
 
 it("leaves a colleague's blocker and card together while renaming the task", async () => {

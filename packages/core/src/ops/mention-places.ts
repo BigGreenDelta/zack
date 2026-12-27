@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull, or, type SQLWrapper, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  isNull,
+  notInArray,
+  or,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import { asServer } from "../acl/identity.ts";
 import { levelsOf } from "../acl/levels.ts";
 import { mayEdit } from "../acl/recipients.ts";
@@ -32,7 +41,7 @@ export type Place = {
   allowed: boolean;
   comment?: { parent: string; otherAuthor: boolean };
   fits?: (values: s.Snapshot) => boolean;
-  save: (values: s.Snapshot) => Promise<unknown>;
+  save: ((values: s.Snapshot) => Promise<unknown>) | null;
 };
 
 const limits = (caps: Record<string, number>) => (values: s.Snapshot) =>
@@ -65,7 +74,19 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
       .where(and(eq(s.comment.taskId, t.id), eq(s.comment.kind, "blocker")))
       .orderBy(desc(s.comment.createdAt))
       .limit(1);
-    // Dispatch and answer cursors match choices and answers against history.
+    // Picking an option posts a new comment. Keep the original words for
+    // dispatch and answer cursors, but reserve mentions while it can be picked.
+    for (const { id, options } of await db
+      .select({ id: t.id, options: t.options })
+      .from(t)
+      .where(and(notInArray(t.status, ["done", "trash"]), contains(t.options))))
+      places.push({
+        kind: "task",
+        id,
+        fields: { options },
+        allowed: true,
+        save: null,
+      });
     const taskFields = {
       title: t.title,
       body: t.body,
@@ -121,7 +142,7 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
         )
         .where(contains(c.body));
       for (const { row, ownerId } of rows) {
-        const comment: Place = {
+        const comment = {
           kind: idea ? "ideaComment" : "comment",
           id: row.id,
           allowed: !idea || areas.ideas,
@@ -135,9 +156,9 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
           fields: { body: row.body },
           // Rename in place without marking the author's comment edited.
           save: (values) => db.update(c).set(values).where(eq(c.id, row.id)),
-        };
-        const current = !idea && blockers.get(row.id);
-        if (current && current.fields.blocker === row.body) {
+        } satisfies Place;
+        const current = idea ? undefined : blockers.get(row.id);
+        if (current?.save && current.fields.blocker === row.body) {
           current.blockerKey += `:${row.id}`;
           current.comment = comment.comment;
           current.fields.body = row.body;
