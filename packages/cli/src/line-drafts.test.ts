@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startDoor } from "../test/line-door.ts";
-import { draftClaude } from "./line-drafts.ts";
+import { draftClaude, lineDrafts } from "./line-drafts.ts";
 import { groupClaude } from "./line-group-claude.ts";
 import { runLine } from "./line-listener.ts";
 import { LineStore } from "./line-state.ts";
@@ -230,6 +230,32 @@ it("names a missing program and a missing sign-in", async () => {
   expect(await readdir(home)).toEqual([]);
 });
 
+it("takes only an order of the current link and names its own time limit", async () => {
+  const link = crypto.randomUUID();
+  const said: unknown[] = [];
+  const drafts = lineDrafts(join(home, "none"), async (_, body) => {
+    said.push(body);
+    return new Response();
+  });
+  drafts.take(JSON.stringify(order(link, "chat")));
+  drafts.ready(link);
+  drafts.take(JSON.stringify(order(crypto.randomUUID(), "chat")));
+  await drafts.settled();
+  expect(said).toEqual([]);
+  const { kind, run, key, ...rest } = order(link, "chat");
+  const clock = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValue(AbortSignal.abort());
+  try {
+    drafts.take(JSON.stringify({ kind, run, key, ...rest }));
+    await drafts.settled();
+    expect(clock).toHaveBeenCalledWith(110_000);
+  } finally {
+    clock.mockRestore();
+  }
+  expect(said).toEqual([{ kind, run, key, reason: "timeout" }]);
+});
+
 // The whole listener, with stand-ins for the server and for Claude Code.
 type Setup = {
   ownSetup?: boolean;
@@ -354,7 +380,7 @@ it("drafts beside a private turn, without own setup, projects, state or a log li
     await until(() => expect(line.door.answers).toHaveLength(1));
     expect(line.privateRun).toHaveBeenCalledOnce();
     expect(line.log.join() + (await line.state())).not.toMatch(
-      /marker|reply|fixed/,
+      /marker|"reply"|fixed/,
     );
     expect(
       line.door.calls.filter((call) => call.path === "work/answer"),

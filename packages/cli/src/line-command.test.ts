@@ -2657,6 +2657,48 @@ it("returns to the main conversation even if the project disappeared and retries
   });
 }, 60_000);
 
+it("gives drafts to a Claude listener only, whatever its own setup", async () => {
+  Object.assign(door, {
+    files: "on",
+    events: true,
+    work: true,
+    workDrafts: true,
+  });
+  const root = join(home, "work");
+  await mkdir(root);
+  const own = ["--own-setup", "--projects", root];
+  const codex = zack(
+    "line",
+    "--agent=codex",
+    "--allow-broader-permissions",
+    "--program",
+    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+  );
+  await until(() => door.streams === 1);
+  expect(door.requestedWorkDrafts).toBe(false);
+  codex.child.kill("SIGTERM");
+  expect(await codex.ended).toBe(0);
+
+  await mkdir(join(home, ".claude"), { recursive: true });
+  await writeFile(
+    join(home, ".claude", ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "invented" } }),
+  );
+  zack("line", "--agent", "claude", "--no-chores", ...own);
+  await until(() => door.streams === 2);
+  expect(door.requestedWorkDrafts).toBe(true);
+  const order = {
+    kind: "draft",
+    run: crypto.randomUUID(),
+    key: crypto.randomUUID(),
+  };
+  const texts = { link: door.linkId, prompt: "fixed", text: "chat marker" };
+  door.offer({ ...order, ...texts });
+  await until(() => door.replies.has(order.run));
+  // The stand-in does not start as closed as a draft wants it.
+  expect(door.replies.get(order.run)).toEqual({ ...order, reason: "unsafe" });
+}, 60_000);
+
 it("accepts group work only with a willing Claude listener and server", async () => {
   door.files = "on";
   door.events = true;
