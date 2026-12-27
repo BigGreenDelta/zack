@@ -19,10 +19,6 @@ const parts = sql`with part as materialized (select h.id, h.state, h.urgent, h.s
     and jsonb_typeof(x.meta->'session') = 'string' and x.meta->>'session' <> ''
     and jsonb_typeof(x.meta->'part') = 'number')`;
 
-/** Each pair of parts of one chat, the earlier one `e` and the later one `l`. */
-const pairs = sql`part e join part l
-  on l.person = e.person and l.session = e.session and e.place < l.place`;
-
 /** One that none of the person's agents may read would hold the rest forever. */
 const possible = () =>
   process.env.ZACK_ACL === "off"
@@ -34,13 +30,21 @@ const possible = () =>
     and case when e.project_id is null then not acl.own_set(a.id)
       else acl.may(a.id, 'project', e.project_id::text, 2) end))`;
 
+/** The parts of the same chat before this one, or after it in the other order.
+ * Not a join of the parts with themselves: that grows with the square. */
+const chat = (order: SQL) =>
+  sql`over (partition by e.person, e.session order by e.place ${order}
+    rows between unbounded preceding and 1 preceding)`;
+
 /** Whether an earlier part of the same chat is still to be filed. */
 export const held = (id: SQL) =>
-  sql`${id} in (${parts} select l.id from ${pairs} where ${possible()})`;
+  sql`${id} in (${parts} select id from (
+    select e.id, bool_or(${possible()}) ${chat(sql`asc`)} held from part e) l where held)`;
 
 /** An urgent part makes the ones it waits for urgent too. */
 export const pressing = (id: SQL) =>
-  sql`${id} in (${parts} select e.id from ${pairs} where l.urgent)`;
+  sql`${id} in (${parts} select id from (
+    select e.id, bool_or(e.urgent) ${chat(sql`desc`)} pressing from part e) l where pressing)`;
 
 export async function isHeld(db: Db, { id }: Pick<Chore, "id">) {
   const rows = await db.execute(sql`select 1 where ${held(sql`${id}::uuid`)}`);
