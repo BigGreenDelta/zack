@@ -9,7 +9,39 @@ func post(_ type: CGEventType, _ x: Double, _ y: Double, _ clicks: Int = 1, _ bu
     e.post(tap: .cghidEventTap)
     usleep(40_000)
 }
+func read(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+/// Everything on screen of a process, as a screen reader sees it.
+func walk(_ e: AXUIElement, _ depth: Int = 0, _ visit: (AXUIElement, Int, String, [String]) -> Bool) -> Bool {
+    let text = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue"].compactMap { read(e, $0) as? String }.filter { !$0.isEmpty }
+    var names: CFArray?
+    AXUIElementCopyActionNames(e, &names)
+    if visit(e, depth, text.joined(separator: " | "), names as? [String] ?? []) { return true }
+    for child in read(e, "AXChildren") as? [AXUIElement] ?? [] where depth < 30 {
+        if walk(child, depth + 1, visit) { return true }
+    }
+    return false
+}
 switch args.first {
+case "tree":
+    _ = walk(AXUIElementCreateApplication(pid_t(args[1])!)) { _, depth, text, actions in
+        print(String(repeating: "  ", count: depth) + text, actions.isEmpty ? "" : "\(actions)")
+        return false
+    }
+case "press":
+    // press <pid> <words>: the first element with that text, or an action of that name
+    let words = args[2]
+    let done = walk(AXUIElementCreateApplication(pid_t(args[1])!)) { e, _, text, actions in
+        if let own = actions.first(where: { $0.contains("Name:\(words)\n") }) {
+            return AXUIElementPerformAction(e, own as CFString) == .success
+        }
+        guard actions.contains("AXPress"), text.components(separatedBy: " | ").contains(words) else { return false }
+        return AXUIElementPerformAction(e, "AXPress" as CFString) == .success
+    }
+    print(done ? "pressed \(words)" : "no \(words)")
+    exit(done ? 0 : 1)
 case "window":
     // id x y width height of the frontmost normal window of a process id
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
@@ -54,5 +86,5 @@ case "modes", "mode":
         if args[0] == "mode" { fflush(stdout); pause() }
     }
 default:
-    fatalError("window <pid> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
+    fatalError("window <pid> | tree <pid> | press <pid> <words> | click x y [n] | right x y | move x y | drag x y x y | screen | mode")
 }
