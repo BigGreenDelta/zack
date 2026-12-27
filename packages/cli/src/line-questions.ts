@@ -45,6 +45,7 @@ export function enqueueQuestion(
     text: questionText(question),
   };
   if (scoped || hasFiles(parent)) {
+    if (parent.chat === "private") part.private = true;
     part.scopedText = part.text;
     part.text = "?";
   }

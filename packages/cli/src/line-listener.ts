@@ -56,6 +56,7 @@ import {
   type Part,
   type Queued,
 } from "./line-state.ts";
+import { privateStep } from "./line-steps.ts";
 import {
   cutOffNote,
   lineCommandIn,
@@ -570,6 +571,14 @@ export async function runLine(options: LineOptions) {
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
+  const privateChat = (message: LineMessage) =>
+    !!workspace &&
+    sets &&
+    !!linkId &&
+    message.linkId === linkId &&
+    message.from === "telegram" &&
+    message.chat === "private";
+
   function parts(
     parent: LineMessage,
     answer: string,
@@ -584,6 +593,9 @@ export async function runLine(options: LineOptions) {
       thread: parent.thread,
       replyTo: id,
       linkId,
+      ...(scoped &&
+        agent.ownSetup &&
+        parent.chat === "private" && { private: true as const }),
       ...(scoped
         ? { text: own("line.fileNotice"), scopedText: text }
         : { text }),
@@ -768,6 +780,10 @@ export async function runLine(options: LineOptions) {
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
     const session = store.session(head.thread);
+    const personal =
+      agent.ownSetup === true &&
+      messages.every(privateChat) &&
+      (!head.context || head.context.replies.flat().every(privateChat));
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
@@ -785,6 +801,7 @@ export async function runLine(options: LineOptions) {
       parent,
       taken: [],
       scoped:
+        personal ||
         privateSession ||
         native ||
         messages.some(hasFiles) ||
@@ -849,6 +866,7 @@ export async function runLine(options: LineOptions) {
           !events ||
           next.from !== "telegram" ||
           !sameConversation(head, next) ||
+          (personal && !privateChat(next)) ||
           isOld(next) ||
           next.runs ||
           next.pick ||
@@ -1012,6 +1030,7 @@ export async function runLine(options: LineOptions) {
         if (usageEnabled && head.from === "telegram" && head.linkId)
           current.usage = usage;
         return agent.run({
+          privateChat: personal,
           cwd,
           project: session.place?.path,
           beforeInput: async (pid) => {
@@ -1054,7 +1073,12 @@ export async function runLine(options: LineOptions) {
             // A summary can quote the name or caption of an attachment.
             if (!current.scoped) events.step(current.id, step);
             else if (!step.said)
-              events.step(current.id, { name: step.name, text: "" });
+              events.step(
+                current.id,
+                personal
+                  ? privateStep(step.name)
+                  : { name: step.name, text: "" },
+              );
           },
           onSession: async (id) => {
             if (!stop.aborted && store.session(head.thread) === session)
@@ -1465,7 +1489,7 @@ export async function runLine(options: LineOptions) {
                     .join(", "),
                 })
               : scopedText,
-            ...(part.missing && sets && { private: true }),
+            ...((part.private || (part.missing && sets)) && { private: true }),
             ...metadata,
           },
           stop,
@@ -1988,6 +2012,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.chat === "private" && { chat: "private" }),
             ...(row.from === "telegram" && {
               model: modelName.safeParse(row.model).data,
               effort: effortName.safeParse(row.effort).data,

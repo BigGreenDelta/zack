@@ -53,6 +53,7 @@ export type LineMessage = LinePick & {
   at: string;
   replyTo: { id: string; text: string } | null;
   from?: "telegram" | "zack";
+  chat?: "private";
   pick?: true;
   thread?: string;
   linkId?: string;
@@ -90,6 +91,7 @@ export type Part = {
   used?: LineUsed;
   linkId?: string;
   scopedText?: string;
+  private?: true;
   file?: SpoolFile;
   set?: LineFileSet;
   missing?: MissingFile[];

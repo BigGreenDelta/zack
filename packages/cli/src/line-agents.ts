@@ -18,6 +18,7 @@ import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import { codexSettings } from "./line-codex-settings.ts";
 import type { TurnFiles } from "./line-files.ts";
 import {
   claudeChoices,
@@ -34,7 +35,7 @@ import {
   codexText,
   type Step,
 } from "./line-steps.ts";
-import { lineInstruction, markdownInstruction } from "./line-text.ts";
+import { instruction } from "./line-text.ts";
 import type { turnUsage } from "./line-usage.ts";
 
 export type FollowUps = (
@@ -43,6 +44,8 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
+  /** True only for a message from the current private link. */
+  privateChat?: boolean;
   cwd?: string;
   project?: string;
   beforeInput?: (pid: number) => Promise<void>;
@@ -377,44 +380,58 @@ export function claudeArgs(
     zack: { type: "stdio", ...bridge, alwaysLoad: true },
     ...(web && { [web.name]: { type: "http", url: web.url } }),
   };
+  const limits = options.ownSetup
+    ? [
+        "--setting-sources",
+        "user,project,local",
+        ...(options.permissionMode
+          ? ["--permission-mode", options.permissionMode]
+          : []),
+        "--allowedTools",
+        ["mcp__zack", ...(web ? [`mcp__${web.name}`] : [])].join(","),
+        ...(web ? ["--disallowedTools", "WebFetch"] : []),
+      ]
+    : [
+        "--restricted",
+        "--setting-sources",
+        "",
+        "--settings",
+        JSON.stringify({ disableAllHooks: true }),
+        "--strict-mcp-config",
+        options.commands ? "--safe-mode" : "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        claudeTools(web).join(","),
+        "--allowedTools",
+        [
+          "Read(./**)",
+          "Edit(./**)",
+          "WebSearch",
+          ...(web ? [`mcp__${web.name}`] : ["WebFetch"]),
+          "mcp__zack",
+        ].join(","),
+      ];
   return [
     "-p",
     "--output-format",
     "stream-json",
     "--verbose",
-    "--restricted",
-    "--setting-sources",
-    "",
-    "--settings",
-    JSON.stringify({ disableAllHooks: true }),
-    "--strict-mcp-config",
-    "--mcp-config",
-    JSON.stringify({ mcpServers }),
-    options.commands ? "--safe-mode" : "--disable-slash-commands",
-    "--no-chrome",
-    "--permission-mode",
-    "dontAsk",
+    ...limits,
     "--permission-prompts",
     "none",
-    "--tools",
-    claudeTools(web).join(","),
-    "--allowedTools",
-    [
-      "Read(./**)",
-      "Edit(./**)",
-      "WebSearch",
-      ...(web ? [`mcp__${web.name}`] : ["WebFetch"]),
-      "mcp__zack",
-    ].join(","),
+    "--mcp-config",
+    JSON.stringify({ mcpServers }),
+    "--no-chrome",
     "--append-system-prompt",
-    markdown ? markdownInstruction : lineInstruction,
+    instruction(markdown, options.ownSetup),
     ...(model ? ["--model", model] : []),
     ...(options.effort ? ["--effort", options.effort] : []),
     session.started ? "--resume" : "--session-id",
     session.id,
   ];
 }
-export const claudeEnv = () =>
+export const claudeEnv = (ownSetup = false) =>
   agentEnv(
     [
       "CLAUDE_CONFIG_DIR",
@@ -423,16 +440,18 @@ export const claudeEnv = () =>
       "ANTHROPIC_AUTH_TOKEN",
       "ANTHROPIC_BASE_URL",
     ],
-    {
-      // Notes and rules it could write for itself are not read again.
-      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
-      // `@/some/file` in a message stays text and brings no file along.
-      CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
-      CLAUDE_CODE_DISABLE_ARTIFACT: "1",
-      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-      ENABLE_TOOL_SEARCH: "false",
-    },
+    ownSetup
+      ? {}
+      : {
+          // Notes and rules it could write for itself are not read again.
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+          CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+          // `@/some/file` in a message stays text and brings no file along.
+          CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+          CLAUDE_CODE_DISABLE_ARTIFACT: "1",
+          ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+          ENABLE_TOOL_SEARCH: "false",
+        },
   );
 
 /** What Claude Code says it offers, against what we allowed. */
@@ -475,7 +494,11 @@ function builtin(name: string, run: LineAgent["run"]): LineAgent {
       try {
         return await run(input);
       } catch (error) {
-        if (!input.files || error instanceof AgentFailed) throw error;
+        if (
+          error instanceof AgentFailed ||
+          (!input.files && !input.privateChat)
+        )
+          throw error;
         throw new AgentFailed("listener.notStarted");
       }
     },
@@ -486,6 +509,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
   const choices = claudeChoices(options.model);
   const once = async (input: RunInput) => {
+    const ownSetup = options.ownSetup === true && input.privateChat === true;
     const command =
       options.commands &&
       input.command &&
@@ -496,12 +520,18 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       {
         ...options,
         commands: command,
+        ownSetup,
         ...picked(choices, options, input, true),
       },
       bridge,
       input.session,
       input.markdown,
     );
+    // Disabling slash commands would also remove personal skills.
+    const literal = (text: string) =>
+      ownSetup && !command && text.trimStart().startsWith("/")
+        ? `Message from your person:\n${text}`
+        : text;
     const closed = new AbortController();
     const pending = new Map<string, () => void>();
     const answers: string[] = [];
@@ -512,7 +542,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       return `${JSON.stringify({
         type: "user",
         uuid,
-        message: { role: "user", content },
+        message: { role: "user", content: literal(content) },
       })}\n`;
     }
     if (input.followUps)
@@ -528,10 +558,10 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       {
         cwd: input.cwd ?? options.folder,
         beforeInput: input.beforeInput,
-        env: { ...claudeEnv(), ...input.env },
+        env: { ...claudeEnv(ownSetup), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
-          : input.prompt,
+          : literal(input.prompt),
         keepOpen: !!input.followUps,
         signal: input.signal,
       },
@@ -577,7 +607,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
           }
           if (row.type === "system" && row.subtype === "init") {
             // It says so before it thinks: a version that gives more ends here.
-            extra = unexpectedTools(row, options.web);
+            if (!ownSetup) extra = unexpectedTools(row, options.web);
             if (extra.length) {
               stop();
               return true;
@@ -689,6 +719,7 @@ export function codexArgs(
   session: { id: string; started: boolean },
   images: readonly string[] = [],
   markdown = false,
+  settings: string[] = [],
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -700,8 +731,7 @@ export function codexArgs(
   ).split(" ");
   return [
     "exec",
-    "--web-search",
-    "live",
+    ...(options.ownSetup ? [] : ["--web-search", "live"]),
     ...(session.started ? ["resume"] : []),
     // Fresh exec accepts a list, resume takes one file per flag. End the
     // list with another option before the session id and the stdin marker.
@@ -712,25 +742,27 @@ export function codexArgs(
     }),
     "--json",
     "--skip-git-repo-check",
-    "--ignore-user-config",
-    "--ignore-rules",
-    ...off.flatMap((name) => ["--disable", name]),
-    ...set("approval_policy", "never"),
-    ...set("default_permissions", "line"),
-    ...set("permissions.line.extends", ":workspace"),
-    "-c",
-    'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
-    ...set("permissions.line.network.enabled", false),
-    // Its shell gets no API key: by itself Codex would pass them on.
-    ...set("shell_environment_policy.inherit", "core"),
-    ...set("shell_environment_policy.ignore_default_excludes", false),
-    ...set("project_doc_max_bytes", 0),
-    "-c",
-    `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
-    ...set(
-      "developer_instructions",
-      markdown ? markdownInstruction : lineInstruction,
-    ),
+    ...settings,
+    ...(options.ownSetup
+      ? []
+      : [
+          "--ignore-user-config",
+          "--ignore-rules",
+          ...off.flatMap((name) => ["--disable", name]),
+          ...set("approval_policy", "never"),
+          ...set("default_permissions", "line"),
+          ...set("permissions.line.extends", ":workspace"),
+          "-c",
+          'permissions.line.filesystem={":root"="deny",":minimal"="read",":tmpdir"="deny",":slash_tmp"="deny"}',
+          ...set("permissions.line.network.enabled", false),
+          // Its shell gets no API key: by itself Codex would pass them on.
+          ...set("shell_environment_policy.inherit", "core"),
+          ...set("shell_environment_policy.ignore_default_excludes", false),
+          ...set("project_doc_max_bytes", 0),
+          "-c",
+          `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
+          ...set("developer_instructions", instruction(markdown)),
+        ]),
     ...set("mcp_servers.zack.command", bridge.command),
     ...set("mcp_servers.zack.args", bridge.args),
     ...set("mcp_servers.zack.default_tools_approval_mode", "approve"),
@@ -759,7 +791,14 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     options.model,
   );
   const agent = builtin("Codex", async (input) => {
+    const ownSetup = options.ownSetup === true && input.privateChat === true;
     const pick = picked(choices, options, input);
+    const folder = input.project ?? options.folder;
+    const settings = await codexSettings(
+      folder,
+      ownSetup,
+      input.session.started,
+    );
     let answer = "";
     let failed = "";
     let began = false;
@@ -768,11 +807,12 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, folder: input.project ?? options.folder, ...pick },
+        { ...options, folder, ownSetup, ...pick },
         bridge,
         input.session,
         input.files?.images,
         input.markdown,
+        settings,
       ),
       {
         cwd: input.cwd ?? options.folder,
@@ -781,7 +821,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,
         },
-        input: input.prompt,
+        // Keep the person's developer_instructions intact.
+        input: ownSetup
+          ? `${instruction(!!input.markdown, true)}\n\n${input.prompt}`
+          : input.prompt,
         signal: input.signal,
       },
       (child) =>

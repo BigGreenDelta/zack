@@ -8,11 +8,15 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { open } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import { instruction } from "./line-text.ts";
 
 export const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 type Message = { from: "person" | "agent"; at?: string; text: string };
 type Transcript = { title: string; at: string; messages: Message[] };
 const chunk = 64 * 1024;
+const personalPrompts = [true, false].map(
+  (markdown) => `${instruction(markdown, true)}\n\n`,
+);
 
 const project = (folder: string) =>
   resolve(claudeHome(), "projects", folder.replace(/[^a-z0-9]/gi, "-"));
@@ -226,6 +230,10 @@ export async function transcript(
             continue;
           from = part.type === "user_message" ? "person" : "agent";
           text = part.message;
+          if (from === "person") {
+            for (const prefix of personalPrompts)
+              if (text.startsWith(prefix)) text = text.slice(prefix.length);
+          }
         } else {
           if (row.sessionId !== undefined && row.sessionId !== id) continue;
           if (
