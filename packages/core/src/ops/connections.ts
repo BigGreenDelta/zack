@@ -866,7 +866,7 @@ const update = defineOp({
           wakeEnabled: agentWakeEnabled,
         });
     }
-    const updated = await ctx.audit.update("agent_connection", connection, {
+    const changes = {
       scopes: level === undefined ? undefined : scopesFor(level),
       expiresAt: span === undefined ? undefined : expiry(ctx, span),
       capabilities: capabilities && [...new Set(capabilities)],
@@ -884,7 +884,11 @@ const update = defineOp({
               ...(wakeCheck && { wakeCheck }),
             }
           : undefined,
-    });
+    };
+    // An agent-only change has no columns to set on this connection.
+    const updated = Object.values(changes).some((value) => value !== undefined)
+      ? await ctx.audit.update("agent_connection", connection, changes)
+      : connection;
     return {
       id,
       access: levelOf(updated.scopes),

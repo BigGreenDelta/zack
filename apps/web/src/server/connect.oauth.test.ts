@@ -1516,3 +1516,45 @@ it("uses the last authenticated CLI version per sign-in and writes only changes"
   await report("1.0.0");
   expect(await status()).toBe("cli_outdated");
 });
+
+it("saves each agent switch alone across sign-ins without changing machine settings", async () => {
+  const human = await humanContext();
+  await approve(await register("Codex on oak", "zack-cli"), {
+    name: "Grove",
+    access: "read",
+  });
+  await approve(await register("Codex on elm", "zack-cli"), {
+    agent: "grove-toni",
+    access: "admin",
+  });
+  const list = () => callOp(human, "connection.list", { agent: "grove-toni" });
+  const [first, second] = await list();
+  await callOp(human, "connection.update", {
+    id: first.id,
+    wakeEnabled: false,
+  });
+  await callOp(human, "connection.update", {
+    id: first.id,
+    agentWakeEnabled: false,
+  });
+  await callOp(human, "connection.update", {
+    id: second.id,
+    workFrom: "anyone",
+  });
+  expect(await list()).toMatchObject([
+    {
+      id: first.id,
+      agentWakeEnabled: false,
+      workFrom: "anyone",
+      wakeEnabled: false,
+      access: first.access,
+    },
+    {
+      id: second.id,
+      agentWakeEnabled: false,
+      workFrom: "anyone",
+      wakeEnabled: true,
+      access: second.access,
+    },
+  ]);
+});
