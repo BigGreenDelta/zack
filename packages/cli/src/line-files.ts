@@ -82,22 +82,23 @@ function raster(bytes: Buffer) {
     bytes.readUInt32BE(8) === 13 &&
     bytes.toString("latin1", 12, 16) === "IHDR" &&
     bytes.readUInt32BE(16) &&
-    bytes.readUInt32BE(20) &&
-    bytes.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex"))
+    bytes.readUInt32BE(20)
   ) {
-    for (let i = 33; i + 12 < bytes.length; ) {
+    let data = false;
+    for (let i = 33; i + 12 <= bytes.length; ) {
       const size = bytes.readUInt32BE(i);
-      if (i + 12 + size > bytes.length - 12) break;
-      if (size && bytes.toString("latin1", i + 4, i + 8) === "IDAT")
-        return "png";
+      if (i + 12 + size > bytes.length) break;
+      const type = bytes.toString("latin1", i + 4, i + 8);
+      if (type === "IEND") {
+        if (data && !size && bytes.readUInt32BE(i + 8) === 0xae426082)
+          return "png";
+        break;
+      }
+      if (size && type === "IDAT") data = true;
       i += 12 + size;
     }
   }
-  if (
-    bytes.length > 4 &&
-    bytes.readUInt16BE(0) === 0xffd8 &&
-    bytes.readUInt16BE(bytes.length - 2) === 0xffd9
-  ) {
+  if (bytes.length > 4 && bytes.readUInt16BE(0) === 0xffd8) {
     // Look for a frame with dimensions before the first scan.
     let frame = false;
     for (let i = 2; i + 4 < bytes.length && bytes[i] === 0xff; ) {
@@ -105,7 +106,12 @@ function raster(bytes: Buffer) {
       const length = bytes.readUInt16BE(i + 2);
       if (length < 2 || i + length + 2 > bytes.length) break;
       if (marker === 0xda) {
-        if (frame && length >= 8 && i + length + 4 < bytes.length) return "jpg";
+        if (
+          frame &&
+          length >= 8 &&
+          bytes.indexOf(Buffer.from([0xff, 0xd9]), i + length + 3) >= 0
+        )
+          return "jpg";
         break;
       }
       if (
@@ -136,8 +142,11 @@ function components(path: string) {
   return parts;
 }
 
-const identity = (info: BigIntStats) =>
-  `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+// A remount can change the device number. Use it only for live checks.
+const savedId = (info: BigIntStats) => `${info.ino}:${info.birthtimeNs}`;
+const identity = (info: BigIntStats) => `${info.dev}:${savedId(info)}`;
+const matches = (saved: string, info: BigIntStats) =>
+  saved.replace(/^\d+:(?=\d+:)/, "") === savedId(info);
 type Root = { path: string; info: BigIntStats };
 const inspect = (path: string) => lstat(path, { bigint: true });
 
@@ -362,13 +371,17 @@ export async function openLineFiles(folder: string, home: string) {
     const record = await checked(state, name, 1024, true);
     if (!record) return;
     const saved = JSON.parse(record.toString());
-    if (saved.root !== identity(work.info)) return;
+    if (!matches(saved.root, work.info)) return;
     await inDirectory(work, async (base, dir) => {
       const path = join(base, name);
       const info = await inspect(path).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") refused();
       });
-      if (info?.isDirectory() && identity(info) === saved.turn) {
+      if (
+        info?.isDirectory() &&
+        info.dev === work.info.dev &&
+        matches(saved.turn, info)
+      ) {
         await clearTurn(
           { path: join(folder, name), info },
           dir && (await mount(dir)),
@@ -389,7 +402,7 @@ export async function openLineFiles(folder: string, home: string) {
     await writePrivate(
       state,
       name,
-      JSON.stringify({ root: identity(work.info), turn: identity(turn.info) }),
+      JSON.stringify({ root: savedId(work.info), turn: savedId(turn.info) }),
     ).catch(async () => {
       await rmdir(path);
       refused();
@@ -487,7 +500,9 @@ export async function openLineFiles(folder: string, home: string) {
       const name = temp ? entry.slice(0, -4) : entry;
       const key = name.slice(5);
       if (!uuid.test(key)) continue;
-      if (name.startsWith("turn-") && !temp) await clean(name);
+      // Leave the record for another attempt. Other turns still need clearing.
+      if (name.startsWith("turn-") && !temp)
+        await clean(name).catch(() => undefined);
       else if (name.startsWith("file-") || name.startsWith("turn-")) {
         const path = join(state.path, entry);
         if (

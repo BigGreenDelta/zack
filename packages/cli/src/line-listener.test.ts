@@ -1078,3 +1078,22 @@ it("ends the transfer and cleans the turn when another listener takes over", asy
   expect(door.answers).toEqual([]);
   expect(runs).toEqual([]);
 });
+
+it("keeps the finished answer and snapshot if the turn cannot be cleared", async () => {
+  door.files = "on";
+  album();
+  reply = async (input) => {
+    await attach(input);
+    // Simulate a damaged private cleanup record after the turn was opened.
+    const [turn] = await turns();
+    await writeFile(join(home, turn), "bad record");
+    return "Finished";
+  };
+  const line = await start({ folder });
+  await until(() => door.uploads.length === 1);
+  expect(door.uploads).toEqual([fileContents]);
+  expect(texts()[0]).toBe("Finished");
+  expect(line.store.data.queue).toEqual([]);
+  expect(runs).toHaveLength(1);
+  expect(line.log.join("\n")).not.toContain("bad record");
+});

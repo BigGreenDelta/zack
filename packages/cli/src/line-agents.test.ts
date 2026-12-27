@@ -516,6 +516,7 @@ it("offers a fresh manifest for a negotiated text turn and never infers one from
   const prompt = plainPrompt(message, { manifest, inputs: [], images: [] });
   expect(prompt.startsWith(text)).toBe(true);
   expect(prompt).toContain(manifest);
+  expect(prompt).toContain("turn folder is deleted");
   expect(() =>
     codexArgs(
       { folder, program: "codex" },

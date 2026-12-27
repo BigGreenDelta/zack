@@ -568,7 +568,8 @@ export async function runLine(options: LineOptions) {
           log(`failed: ${error instanceof Error ? error.message : error}`);
       }
     } finally {
-      await turn?.close();
+      // A refusal during cleanup must not lose the answer or run it again.
+      await turn?.close().catch(() => log("could not clear a turn folder"));
       current = undefined;
     }
     // A stop has its own answer. A shutdown leaves the turn on disk.

@@ -78,6 +78,7 @@ export function plainPrompt(message: LineMessage, files?: TurnFiles) {
           ]
         : [message.text]),
       `To attach one file to this answer, write only {"path":"report.pdf"} with the file's relative path to ${files.manifest}. Otherwise leave that manifest absent. Never reuse a previous manifest.`,
+      "This turn folder is deleted after your answer. Keep anything you need elsewhere in your work folder.",
     ].join("\n\n")
   );
 }

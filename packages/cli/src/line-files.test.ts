@@ -333,11 +333,19 @@ it("uses the JPEG frame and scan, even for a document with the wrong extension",
   const header = `ffd8ffdb004300${"01".repeat(64)}ffc0000b080001000101011100`;
   const table = `01${"00".repeat(16)}`;
   const scan = `ffc4002600${table}10${table}ffda0008010100003f003f`;
-  for (const body of [header, header + scan]) {
-    const data = Buffer.from(`${body}ffd9`, "hex");
+  for (const body of [
+    `${header}ffd9`,
+    `${header}${scan}ffd9`,
+    `${header}${scan}ffd90102`,
+    header + scan,
+  ]) {
+    const data = Buffer.from(body, "hex");
     await turn.add({ ...input, size: data.length }, data);
   }
-  expect(turn.files.images).toEqual([turn.files.inputs[1].path]);
+  expect(turn.files.images).toEqual([
+    turn.files.inputs[1].path,
+    turn.files.inputs[2].path,
+  ]);
   expect(turn.files.images[0]).toMatch(/02\.jpg$/);
   await select(turn.files.images[0]);
   const photo = (await turn.snapshot()) ?? expect.fail();
@@ -345,6 +353,57 @@ it("uses the JPEG frame and scan, even for a document with the wrong extension",
   await files.remove(photo.key);
   await expect(files.read(photo)).rejects.toThrow(refused);
 });
+
+it("accepts trailing bytes after a complete PNG but still requires its end", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  for (const data of [Buffer.concat([png, one]), png.subarray(0, -1)]) {
+    await turn.add({ ...input, size: data.length }, data);
+  }
+  expect(turn.files.images).toEqual([turn.files.inputs[0].path]);
+  expect(turn.files.images[0]).toMatch(/01\.png$/);
+});
+
+it("recognizes an abandoned turn after a remount changed its device number", async () => {
+  const marker = join(home, dirname(turn.files.manifest));
+  const record = JSON.parse(await readFile(marker, "utf8"));
+  expect(record.root.split(":")).toHaveLength(2);
+  expect(record.turn.split(":")).toHaveLength(2);
+  await writeFile(
+    marker,
+    JSON.stringify({ root: `999:${record.root}`, turn: `999:${record.turn}` }),
+  );
+  await (await openLineFiles(folder, home)).sweep(new Set());
+  expect(await readdir(folder)).toEqual([]);
+  expect(await readdir(home)).toEqual([]);
+});
+
+it.runIf(process.platform === "linux")(
+  "skips one unremovable entry and clears other turns on each restart",
+  async () => {
+    const odd = Buffer.concat([
+      Buffer.from(`${dirname(manifest)}/`),
+      Buffer.from([0xff]),
+    ]);
+    await writeFile(odd, one);
+    try {
+      await expect(turn.close()).rejects.toThrow(refused);
+      for (let i = 0; i < 2; i++) {
+        await files.start();
+        const restart = await openLineFiles(folder, home);
+        await restart.sweep(new Set());
+        expect(await readdir(folder)).toEqual([dirname(turn.files.manifest)]);
+        expect(await readFile(odd)).toEqual(one);
+      }
+    } finally {
+      await unlink(odd);
+    }
+    await files.sweep(new Set());
+    expect(await readdir(folder)).toEqual([]);
+  },
+);
 
 it("leaves a replacement directory alone at cleanup", async () => {
   const path = dirname(manifest);
