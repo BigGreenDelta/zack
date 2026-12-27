@@ -1633,7 +1633,9 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 .find(|h| d["health"] == h.wire())
                 .unwrap_or(Health::Unknown),
             lead: person(&d["lead_id"]),
-            target: target.map(short).unwrap_or_default(),
+            target: target
+                .map(|d| d.format("%b %-d %Y").to_string())
+                .unwrap_or_default(),
             goal: s(&d["goal"]),
             product: d["tier"] == "produkt",
             from: d["start_date"]

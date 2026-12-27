@@ -834,6 +834,16 @@ impl State {
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
+            Prop::Target if self.live.is_some() => {
+                let today = chrono::Local::now().date_naive();
+                let mut options = vec![item(Glyph::Icon(&icons::CALENDAR), "No date", "")];
+                for months in 1..=3 {
+                    let date = today + chrono::Months::new(months);
+                    let label = date.format("%b %-d %Y").to_string();
+                    options.push(item(Glyph::Icon(&icons::CALENDAR), &label, &label));
+                }
+                ("Target date", options)
+            }
             Prop::Target => (
                 "Target date",
                 ["", "Jan 30", "Feb 27", "Mar 27"]
@@ -2356,11 +2366,15 @@ impl State {
         }
         let id = self.id("project-");
         let used: Vec<Bead> = self.db.projects.iter().map(|p| p.bead).collect();
+        let target = chrono::NaiveDate::parse_from_str(&d.target, "%b %d %Y").ok();
         let day = match d.target.as_str() {
             "Jan 30" => 90,
             "Feb 27" => 118,
             "Mar 27" => 146,
-            _ => 0,
+            _ => target.map_or(0, |date| {
+                self.db.timeline.today
+                    + (date - chrono::Local::now().date_naive()).num_days() as i32
+            }),
         };
         let goal = d.desc.text.trim().to_string();
         let project = Project {
@@ -2382,8 +2396,11 @@ impl State {
         };
         self.ov = None;
         self.change(format!("{name} created"), |db| db.projects.push(project));
-        let input = json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name,
+        let mut input = json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name,
             "goal": goal, "lead_id": self.person_id(&d.lead), "health": "unknown"});
+        if let Some(date) = target {
+            input["target_date"] = json!(date.to_string());
+        }
         self.send("project.save", None, input);
         if self.ptab != PTab::Roadmap || self.proj.is_some() {
             self.apply(Act::OpenProject(id));

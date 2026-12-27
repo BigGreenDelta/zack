@@ -183,7 +183,21 @@ async fn desktop_writes() {
 
     ui.state.apply(Act::NewProject);
     ui.state.draft.title.text = "Billing".into();
+    ui.state
+        .apply(Act::DraftMenu(zack_app::state::Prop::Target));
+    ui.state.apply(Act::MenuRun(2));
+    let target = ui.state.draft.target.clone();
+    let date = chrono::NaiveDate::parse_from_str(&target, "%b %d %Y").unwrap();
     act!(Act::CreateProject);
+    assert_eq!(ui.state.db.project("billing").unwrap().target, target);
+    let stored: String = sqlx::query_scalar(
+        "SELECT target_date::text FROM projects WHERE workspace_id=$1 AND slug='billing'",
+    )
+    .bind(stack.ws)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, date.to_string());
     ui.state.apply(Act::OpenProject("billing".into()));
     act!(Act::Health(Health::Risk));
     assert_eq!(ui.state.db.project("billing").unwrap().health, Health::Risk);
