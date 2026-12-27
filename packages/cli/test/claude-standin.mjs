@@ -14,6 +14,15 @@ if (args.includes("--help")) {
   );
   process.exit(0);
 }
+if (args[0] === "auth") {
+  const own =
+    process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME, ".claude");
+  const path = join(own, ".credentials.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  saved.claudeAiOauth.accessToken += "-renewed";
+  writeFileSync(path, JSON.stringify(saved));
+  process.exit(0);
+}
 const flag = (name) => args[args.indexOf(name) + 1];
 const text = await readPrompt(args);
 const home = process.env.HOME;

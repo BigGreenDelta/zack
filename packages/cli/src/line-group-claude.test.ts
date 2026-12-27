@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,15 @@ let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "closed-"));
   await mkdir(join(home, "topic"));
+  await mkdir(join(home, "config"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, "personal"));
+  vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
+  await mkdir(join(home, "personal"));
+  await writeFile(
+    join(home, "personal", ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "invented" } }),
+  );
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -29,7 +37,6 @@ function turn(prompt: string) {
 }
 
 it("opens only the group's tools and configuration with the user's sign-in", async () => {
-  vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, "personal"));
   vi.stubEnv("ZACK_KEYCHAIN", "off");
   vi.stubEnv("ZACK_URL", "unwanted");
   vi.stubEnv("CLAUDE_CODE_EXTRA", "unwanted");
@@ -52,6 +59,7 @@ it("opens only the group's tools and configuration with the user's sign-in", asy
   expect(flag("--settings")).toBe('{"disableAllHooks":true}');
   expect(flag("--setting-sources")).toBe("");
   expect(flag("--permission-prompts")).toBe("none");
+  expect(flag("--permission-mode")).toBe("dontAsk");
   expect(flag("--tools")).toBe("Read,Glob,Grep,Edit,Write,WebSearch");
   expect(flag("--allowedTools")).toBe("Read(./**),Edit(./**),WebSearch");
   expect(flag("--mcp-config")).toBe('{"mcpServers":{}}');
@@ -59,7 +67,9 @@ it("opens only the group's tools and configuration with the user's sign-in", asy
   expect(JSON.stringify(args)).not.toMatch(/zack|WebFetch|question/i);
   expect(env).toMatchObject({
     CLAUDE_CONFIG_DIR: join(home, "config"),
-    CLAUDE_SECURESTORAGE_CONFIG_DIR: join(home, "personal"),
+    // A stored sign-in would bring the account's email into the turn.
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: join(home, "config"),
+    CLAUDE_CODE_OAUTH_TOKEN: "invented-renewed",
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
@@ -73,6 +83,21 @@ it("opens only the group's tools and configuration with the user's sign-in", asy
   expect({ text, cwd }).toEqual({ text: input.prompt, cwd: input.cwd });
   input.session.started = true;
   expect(await run(input)).toBe("Message 2");
+});
+
+it("starts nothing without a token or with an account in the group configuration", async () => {
+  const run = groupClaude(program, join(home, "config"));
+  await writeFile(
+    join(home, "config", ".claude.json"),
+    JSON.stringify({ oauthAccount: { emailAddress: "a@example.invalid" } }),
+  );
+  await expect(run(turn("Member: question"))).rejects.toThrow();
+  await writeFile(join(home, "config", ".claude.json"), "{}");
+  await writeFile(join(home, "personal", ".credentials.json"), "{}");
+  await expect(run(turn("Member: question"))).rejects.toMatchObject({
+    logDetail: ": exit 1: Not signed in",
+  });
+  await expect(readFile(join(home, "last-run.json"))).rejects.toThrow();
 });
 
 it.each(["offer more", "extra server", "skip init"])(

@@ -45,6 +45,8 @@ beforeEach(async () => {
   fail.mockClear();
   program = async (input) => {
     await input.beforeInput?.(process.pid);
+    // A listener that starts after a crash waits for this child.
+    expect(store.data.children[input.session.id].pid).toBe(process.pid);
     await input.onSession(input.session.id);
     return "answer";
   };
