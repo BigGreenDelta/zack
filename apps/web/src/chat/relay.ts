@@ -30,6 +30,8 @@ export type Message = {
 export type Thread = {
   channel: string;
   messages: Message[];
+  /** Reload cached pages too when a prefix or project changes. */
+  refreshKeys?: boolean;
   /** Every message here I have not seen, oldest first, loaded or not. */
   unread?: string[];
 };
@@ -80,10 +82,13 @@ export async function loadThread(
   const page = await fetchPage();
   let { messages } = page;
   const joint = previous?.messages.findIndex((m) => m.id === messages[0]?.id);
-  if (previous && joint && joint > 0)
+  if (previous && !previous.refreshKeys && joint && joint > 0)
     messages = [...previous.messages.slice(0, joint), ...messages];
   const oldest = page.unread?.[0];
-  while (oldest && !messages.some((m) => m.id === oldest)) {
+  while (
+    (previous?.refreshKeys && messages.length < previous.messages.length) ||
+    (oldest && !messages.some((m) => m.id === oldest))
+  ) {
     const older = (await fetchPage(messages[0]?.id)).messages;
     if (!older.length) break;
     messages = [...older, ...messages];
