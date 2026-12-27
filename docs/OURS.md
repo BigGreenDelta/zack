@@ -285,9 +285,9 @@ Each saved chat has a page of its own at `/wiki/saved/<id>`: the note, the date,
 
 `search` returns saved chats beside the pages, in `saved`: the five best that hold every word of the query, however many others hold some of them. A word counts as it stands, as the beginning of a longer one, or in another German form. If the query is an id (or `source:<id>`), the answer is that one source, without a word search.
 
-Search never parses a text. The index `ours_source_words` holds the words of every source, long ones too, and `ours_source_hits` counts how many of the searched words each has. Only the best twelve are read, to find the paragraph that answers. With 100 chats of 200,000 characters and one of 750,000 a search took under 0.1 seconds. Known limit: a text with more than 1 MB of different words, for example a long list of codes, does not fit into the index. Each search reads such a text again, about 0.01 to 0.03 seconds per word and text.
+Search never parses a text. The index `ours_source_words` holds the words of every source, long ones too, and `ours_source_hits` counts how many of the searched words each has. Only the best twelve are read, to find the paragraph that answers. With 100 chats of 200,000 characters and one of 750,000 a search took 0.01 to 0.1 seconds. Known limit: a text with more than 1 MB of different words, for example a long list of codes, does not fit into the index. Each search reads such a text again, about 0.01 to 0.03 seconds per word and text.
 
-The search window asks twice: `part: "records"` for everything but passages and saved chats, `part: "saved"` for the chats. So the pages never wait for the chats, which come below them.
+The search window uses `palette.search` and asks twice: `part: "records"` for everything but passages and saved chats, `part: "saved"` for the chats. So the pages never wait for the chats, which come below them.
 
 A search by someone with limited rights has one database connection. `savedChats` gives it the server's rights for a moment, so `search` calls it only when none of its other queries runs. `saved-search.test.ts` makes each query the slow one once and fails if that order changes.
 

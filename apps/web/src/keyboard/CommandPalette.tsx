@@ -211,7 +211,7 @@ export function Palette({ close }: { close: () => void }) {
     ...(includeArchived ? { includeArchived: true } : {}),
   };
   const searchQuery = useQuery({
-    ...opQuery("search", { ...searchInput, part: "records" }),
+    ...opQuery("palette.search", { ...searchInput, part: "records" }),
     enabled: deferred.length > 0,
     placeholderData: (previous) => previous,
   });
@@ -219,7 +219,7 @@ export function Palette({ close }: { close: () => void }) {
     deferred.length > 0 && searchQuery.data ? searchQuery.data : undefined;
   // Ours: saved chats come on their own, so nothing above them waits.
   const savedQuery = useQuery({
-    ...opQuery("search", { ...searchInput, part: "saved" }),
+    ...opQuery("palette.search", { ...searchInput, part: "saved" }),
     enabled: deferred.length > 0,
     placeholderData: (previous) => previous,
   });

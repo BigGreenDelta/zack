@@ -17,9 +17,10 @@ const ctx = (actor: Actor) => ({
   now: new Date(),
   origin: "https://zack.example.test",
 });
-type Input = Parameters<typeof callOp<"search">>[2];
-const search = (query: string, more: Partial<Input> = {}, actor = ada) =>
-  callOp(ctx(actor), "search", { query, ...more });
+const search = (query: string, actor = ada) =>
+  callOp(ctx(actor), "search", { query });
+const half = (part: "records" | "saved", actor = ada) =>
+  callOp(ctx(actor), "palette.search", { query: "kiln", part });
 const found = async (query: string) =>
   (await search(query)).saved.map(({ title }) => title);
 /** The newest first: chat 0 is from today, chat 1 from yesterday. */
@@ -143,7 +144,7 @@ it("answers an id without a word search, and in parts for the search window", as
   }
 
   const sent = await database.statements(async () => {
-    const records = await search("kiln", { part: "records" });
+    const records = await half("records");
     expect(records.docs.map(({ slug }) => slug)).toEqual(["kiln"]);
     expect([records.saved, records.passages]).toEqual([[], []]);
   });
@@ -151,7 +152,7 @@ it("answers an id without a word search, and in parts for the search window", as
     [],
   );
   const chats = await database.statements(async () => {
-    const saved = await search("kiln", { part: "saved" });
+    const saved = await half("saved");
     expect(saved.saved.map((x) => x.id)).toEqual([id]);
     expect([saved.docs, saved.passages]).toEqual([[], []]);
   });
@@ -208,11 +209,11 @@ it("never has the server's rights while another query of the search runs", async
     }
   });
   try {
-    for (const part of [undefined, "saved"] as const) {
+    for (const run of [() => search("kiln", pia), () => half("saved", pia)]) {
       let total = 1;
       for (slow = -1; slow < total; slow++) {
         count = 0;
-        const { projects, saved } = await search("kiln", { part }, pia);
+        const { projects, saved } = await run();
         expect([projects, saved.length]).toEqual([[], 2]);
         total = count;
       }

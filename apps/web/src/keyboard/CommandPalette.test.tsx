@@ -58,7 +58,7 @@ it("shows the pages while the saved chats are still on their way", () => {
   } as never);
   const answer = (part: "records" | "saved", data: object) =>
     client.setQueryData(
-      opQuery("search", { query: "kiln", limit: 6, part }).queryKey,
+      opQuery("palette.search", { query: "kiln", limit: 6, part }).queryKey,
       { ...records, ...data } as never,
     );
   const html = () =>

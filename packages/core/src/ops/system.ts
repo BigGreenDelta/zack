@@ -1015,14 +1015,9 @@ const search = defineOp({
       .describe("Include dormant and archived."),
     project: projectRef.optional(),
     limit,
-    part: z
-      .enum(["records", "saved"])
-      .optional()
-      .describe(
-        "Only a part, for a list that fills as you type: records without passages, or only saved chats.",
-      ),
   }),
-  async handler(ctx, { query, includeArchived, project, limit, part }) {
+  async handler(ctx, { query, includeArchived, project, limit }) {
+    const part = ctx.searchPart;
     const max = limit ?? 20;
     const areas = await readAreas(ctx.db);
     const texts = {
@@ -1247,6 +1242,21 @@ const search = defineOp({
       saved: chats,
     };
   },
+});
+
+/** Ours: apart from `search`, so agents do not read about it with every request. */
+const paletteSearch = defineOp({
+  name: "palette.search",
+  summary:
+    "Half of a search, for the search window: everything but passages and saved chats, or only the saved chats.",
+  kind: "read",
+  mcp: "code-only",
+  positional: ["query"],
+  input: search.input.extend({
+    part: z.enum(["records", "saved"]).describe("Which half."),
+  }),
+  handler: (ctx, { part, ...input }) =>
+    search.handler({ ...ctx, searchPart: part }, input),
 });
 
 const cursor = alias(s.event, "cursor");
@@ -2342,4 +2352,11 @@ const sweep = defineOp({
   },
 });
 export const systemOps = (getManifest: () => readonly ManifestEntry[]) =>
-  [prime(getManifest), search, historyList, revert, sweep] as const;
+  [
+    prime(getManifest),
+    search,
+    paletteSearch,
+    historyList,
+    revert,
+    sweep,
+  ] as const;

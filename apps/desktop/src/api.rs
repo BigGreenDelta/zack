@@ -1741,13 +1741,13 @@ impl Api for Http {
         Ok(match page {
             Page::History(query) => Loaded::History(self.load_history(query)?),
             Page::Search(query, language) => {
-                let mut hits: Hits = self.call("search", json!({ "query": query, "part": "records" }))?;
+                let mut hits: Hits = self.call("palette.search", json!({ "query": query, "part": "records" }))?;
                 // A date the query names, as the web palette reads it; without it the rest stands.
                 hits.date = self.call("time.parse", json!({ "text": query, "locale": language.code() })).ok();
                 Loaded::Search(query.clone(), hits)
             }
             Page::SearchSaved(query) => {
-                let hits: Hits = self.call("search", json!({ "query": query, "part": "saved" }))?;
+                let hits: Hits = self.call("palette.search", json!({ "query": query, "part": "saved" }))?;
                 Loaded::SearchSaved(hits.saved)
             }
             Page::Agents(page) => Loaded::Agents(self.load_agents(page)?),
