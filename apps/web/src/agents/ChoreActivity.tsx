@@ -1,5 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type PlainKey, useT } from "../i18n";
+import { errorText, op } from "../lib/api";
+import { Button } from "../ui/Button";
+import { FieldMessage } from "../ui/Input";
 import { activity, type Dashboard, liveChores, personal } from "./chores";
 
 export function PersonalChores() {
@@ -7,6 +10,31 @@ export function PersonalChores() {
   const work = data?.work.filter((row) => personal(row.job));
   if (!work?.length) return null;
   return <ChoreActivity work={work} own />;
+}
+
+function Retry({ id }: { id: string }) {
+  const t = useT();
+  const client = useQueryClient();
+  const again = useMutation({
+    mutationFn: () => op("ai.chore_retry", { id }),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: liveChores.queryKey }),
+  });
+  if (again.data?.queued === false)
+    return <span className="text-text-2">{t("webAgents.choreChanged")}</span>;
+  return (
+    <>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={again.isPending}
+        onClick={() => again.mutate()}
+      >
+        {t("webInbox.tryAgain")}
+      </Button>
+      {again.isError && <FieldMessage>{errorText(again.error)}</FieldMessage>}
+    </>
+  );
 }
 
 const outcomes = {
@@ -67,7 +95,7 @@ export function ChoreActivity({
         return (
           <div
             key={row.key}
-            className="flex flex-wrap items-baseline justify-between gap-x-3 text-meta [overflow-wrap:anywhere]"
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-meta [overflow-wrap:anywhere]"
           >
             <span className="text-text">
               {row.count > 1 && <span className="tabular">{row.count} × </span>}
@@ -88,6 +116,7 @@ export function ChoreActivity({
                   </>
                 )}
             </span>
+            {!own && row.retryId && <Retry id={row.retryId} />}
           </div>
         );
       })}

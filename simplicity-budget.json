@@ -134,9 +134,9 @@
     }
   },
   "Operations": {
-    "limit": 198,
+    "limit": 199,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree and the owner's retry of a failed wiki check.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -278,6 +278,7 @@
       "ai.chores": 1,
       "ai.chore_switch": 1,
       "ai.chore_picks": 1,
+      "ai.chore_retry": 1,
       "ai.chore_request": 1,
       "ai.chore_decide": 1,
       "request.ask": 1,
@@ -882,14 +883,15 @@
     "baseline": {}
   },
   "Operations / ai": {
-    "limit": 6,
+    "limit": 7,
     "target": 1,
-    "why": "The app manages the AI budget, background work, opt-in, ordered choices, requests and decisions without adding agent tools.",
+    "why": "The app manages the AI budget, background work, opt-in, ordered choices, requests, decisions and retries without adding agent tools.",
     "baseline": {
       "ai.settings": 1,
       "ai.chores": 1,
       "ai.chore_switch": 1,
       "ai.chore_picks": 1,
+      "ai.chore_retry": 1,
       "ai.chore_request": 1,
       "ai.chore_decide": 1
     }

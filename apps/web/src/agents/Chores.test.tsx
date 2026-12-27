@@ -73,6 +73,7 @@ const work = {
   attempts: 1,
   reason: null,
   retried: false,
+  retryId: null,
   state: "done",
   agent: "sun",
   createdAt: "2026-11-01",
@@ -352,4 +353,17 @@ it("separates outcomes by reason and tries in both languages", () => {
     "rechtzeitig",
   ])
     expect(german).toContain(label);
+});
+
+it("gives each failed wiki check its own retry button", () => {
+  const failed = { ...work, state: "failed", reason: "program" as const };
+  const jobs = [
+    { ...failed, retryId: "a" },
+    { ...failed, retryId: "b" },
+    { ...failed, job: "source.extract" },
+  ];
+  expect(
+    render(<ChoreSettings />, { work: jobs }).match(/Try again/g),
+  ).toHaveLength(2);
+  expect(render(<PersonalChores />, { work: jobs })).not.toContain("Try again");
 });

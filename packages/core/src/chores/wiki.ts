@@ -52,13 +52,19 @@ export async function cancelWaitingWiki(ctx: RunContext, day: string) {
           sql`${chore.subject}->>'kind'='wiki' and ${chore.subject}->>'day'=${day}`,
         ),
       )
-      .returning({ job: chore.job }),
+      .returning({ job: chore.job, retryOf: chore.retryOf }),
   );
-  return rows.filter((row) => row.job === "memory.check").length;
+  return rows.filter((row) => row.job === "memory.check" && !row.retryOf)
+    .length;
 }
 
 /** Persist during the pass. Neither a listener nor a provider runs under its lock. */
-export async function scheduleWiki(ctx: RunContext, work: Work, day: string) {
+export async function scheduleWiki(
+  ctx: RunContext,
+  work: Work,
+  day: string,
+  retryOf?: string,
+) {
   return asServer(ctx.db, async () => {
     const { db } = ctx;
     const subject: Subject = {
@@ -85,7 +91,7 @@ export async function scheduleWiki(ctx: RunContext, work: Work, day: string) {
     if (existing) return false;
     const [row] = await db
       .insert(chore)
-      .values({ job, subject, request, projects })
+      .values({ job, subject, request, projects, retryOf })
       .returning();
     ctx.afterCommit.push((db) => runWiki(db, row.id));
     return true;
@@ -155,6 +161,7 @@ export async function finishWiki(
       doc: pages[0],
       duplicate: pages[1],
       obsolete: failure === "changed",
+      retry: !!row.retryOf,
     },
     value,
     undefined,

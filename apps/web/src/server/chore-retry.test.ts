@@ -220,8 +220,108 @@ it("reconsiders failed pairs the following night without a manual retry", async 
   await sweep();
   const jobs = await rows();
   expect(jobs.map((r) => r.state).sort()).toEqual(["failed", "waiting"]);
+  expect(
+    (await callOp(ctx(), "ai.chores", {})).work.every(
+      (w) => w.retryId === null,
+    ),
+  ).toBe(true);
   expect(jobs[0].subject).toMatchObject({ kind: "wiki" });
   expect(jobs[1].subject).toMatchObject({ kind: "wiki" });
   if (jobs[0].subject.kind === "wiki" && jobs[1].subject.kind === "wiki")
     expect(jobs[0].subject.pages).toEqual(jobs[1].subject.pages);
 });
+
+it("lets only the owner retry a failed check once from the current pages", async () => {
+  await queue();
+  await exhaust("program");
+  const [old] = await rows();
+  const { work } = await callOp(ctx(), "ai.chores", {});
+  expect(work[0].retryId).toBe(old.id);
+  const [member] = await database.db
+    .insert(s.actor)
+    .values({ kind: "human", name: "May", handle: "may" })
+    .returning();
+  expect((await callOp(ctx(member), "ai.chores", {})).work).toEqual([]);
+  for (const actor of [a, member])
+    await expect(
+      callOp(ctx(actor), "ai.chore_retry", { id: old.id }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp({ ...ctx(), via: "api" }, "ai.chore_retry", { id: old.id }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  at("02:04:00");
+  await callOp(ctx(), "doc.update", {
+    slug: "kiln-in-hall-1",
+    standMd: "Now electric.",
+  });
+  const retry = () => callOp(ctx(), "ai.chore_retry", { id: old.id });
+  expect(await retry()).toEqual({ queued: true });
+  while (pending.length) await pending.shift();
+  expect(await retry()).toEqual({ queued: false });
+  expect(await rows()).toHaveLength(2);
+  const lease = await next(a);
+  expect(lease.prompt).toContain("Now electric.");
+  expect(lease.prompt).not.toContain("Installed in 2021.");
+  expect(await post(a, `${lease.id}/answer`, valid)).toEqual({ state: "done" });
+  const current = await callOp(ctx(), "ai.chores", {});
+  expect(current.work.every((w) => w.retryId === null)).toBe(true);
+  expect(current.work).toContainEqual(
+    expect.objectContaining({ state: "done", attempts: 1, retried: true }),
+  );
+});
+
+it.each(["memory.check", "memory.stand"])(
+  "rebuilds %s with current entries and leaves the night totals alone",
+  async (job) => {
+    await callOp(ctx(), "doc.create", {
+      slug: "hours",
+      title: "Opening hours",
+      standMd: job === "memory.check" ? "Open Monday." : undefined,
+    });
+    const remember = (text: string) =>
+      callOp(ctx(), "doc.remember", { doc: "hours", text, source: "Schedule" });
+    for (let n = 1; n <= (job === "memory.check" ? 1 : 3); n++) {
+      at(`02:00:0${n}`);
+      await remember(`Open on day ${n}.`);
+    }
+    await sweep();
+    expect(await rows()).toMatchObject([{ job }]);
+    await exhaust("program");
+    const [old] = await rows();
+    at("02:05:00");
+    await remember("Open Saturday.");
+    const summary = async () =>
+      (await database.db.select().from(s.memoryUpkeepRun))[0].summary;
+    const before = await summary();
+    expect(await callOp(ctx(), "ai.chore_retry", { id: old.id })).toEqual({
+      queued: true,
+    });
+    while (pending.length) await pending.shift();
+    const lease = await next(a);
+    expect(lease.prompt).toContain("Open Saturday.");
+    const data = JSON.parse(lease.prompt.split("\n")[1]);
+    const answer =
+      job === "memory.check"
+        ? {
+            verdict: "supported",
+            passage: null,
+            replacement: null,
+            ref: null,
+            quote: null,
+            reason: "Confirmed.",
+            unsupported: null,
+          }
+        : {
+            standMd: "Open Saturday.",
+            standSources: [data.entries[0].id],
+            reason: "New hours.",
+          };
+    expect(
+      await post(a, `${lease.id}/answer`, { text: JSON.stringify(answer) }),
+    ).toEqual({ state: "done" });
+    expect((await rows()).find((r) => r.retryOf === old.id)?.state).toBe(
+      "done",
+    );
+    expect(await summary()).toEqual(before);
+  },
+);

@@ -7,6 +7,7 @@
       "operation ai.chores",
       "operation ai.chore_switch",
       "operation ai.chore_picks",
+      "operation ai.chore_retry",
       "operation ai.chore_request",
       "operation ai.chore_decide"
     ]

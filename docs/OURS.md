@@ -252,7 +252,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
-The weekly summary shows who worked and what is waiting. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
+The weekly summary shows who worked and what is waiting. A failed check shows the reason and the number of tries. A changed page shows `No longer needed`. Owners can choose `Try again` for a failed wiki check. This reads the current pages and sources and queues one new check. A failed pair also stays eligible for later nightly runs, subject to the usual limits. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
 
 ### Routing and access
 
@@ -269,12 +269,15 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
+| `ai.chore_retry` | Queue a failed wiki check by its `retryId` from the owner report. A newer check supersedes the button. |
 | `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
 | `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
-The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. Stopping the listener returns its lease with failure reason `stopped`. Removing its pick or disabling its switch returns affected wiki leases immediately. These returns cost no attempt. If the listener disappears silently, expiry counts as an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
-The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql` and `0017_chore_scope.sql`.
+An invalid answer gets one correction within the same lease. The note identifies the field and rule without quoting the reply. Only an explanation up to 60 characters over its limit may be shortened at a sentence boundary. Page text is never cut to fit. The listener sends the same answer again if the server restarts during delivery. The optional `x-zack-chore-round` header distinguishes redelivery of the first answer from the correction. Older listeners keep the original two-answer protocol. Older servers ignore the header and reject `stopped`, leaving the lease to expire.
+
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql`, `0017_chore_scope.sql` and `0019_chore_result.sql`.
 
 ## Nightly wiki check
 

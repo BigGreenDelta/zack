@@ -46,7 +46,15 @@ export const personal = (job: string) => !job.startsWith("memory.");
 
 export function activity(work: Dashboard["work"]) {
   const rows = groupBy(work, (r) =>
-    JSON.stringify([r.job, r.state, r.agent, r.reason, r.attempts, r.retried]),
+    JSON.stringify([
+      r.job,
+      r.state,
+      r.agent,
+      r.reason,
+      r.attempts,
+      r.retried,
+      r.retryId,
+    ]),
   );
   return Array.from(rows, ([key, items]) => ({
     ...items[0],
