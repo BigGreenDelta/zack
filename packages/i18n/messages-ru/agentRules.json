@@ -1,0 +1,15 @@
+{
+  "agentRules.title": "Наши правила для агентов",
+  "agentRules.hint": "Каждый агент читает это в начале сессии, в том числе агенты, которым открыта только часть проектов. Не пиши здесь того, чего им нельзя знать.",
+  "agentRules.placeholder": "Например: Пиши даты в виде 2026-12-10. Спроси перед релизом.",
+  "agentRules.count": "{used} из {limit} знаков",
+  "agentRules.save": "Сохранить правила",
+  "agentRules.saved": "Правила для агентов сохранены",
+  "agentRules.changedTitle": "Правила за это время изменились",
+  "agentRules.changedHint": "Этот текст появился, пока ты пишешь свой. Если сохранить твой, он заменит этот.",
+  "agentRules.changedEmpty": "Правила удалены.",
+  "agentRules.replace": "Заменить моим текстом",
+  "agentRules.budgetHint": "Месячный бюджет и модели для собственной работы Zack.",
+  "agentRules.history": "меняет правила для агентов",
+  "agentRules.historyRemoved": "удаляет правила для агентов"
+}
