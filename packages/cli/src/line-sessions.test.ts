@@ -1278,3 +1278,17 @@ it("reads only the latest of very many sessions of all folders", async () => {
   }
   expect(await every()).toMatchObject({ total: 256, pages: 43 });
 });
+
+it("leaves a project whose parent became a link out of the root", async () => {
+  const inner = join(project, "inner");
+  await mkdir(inner);
+  const { of } = await refs();
+  const [{ ref }] = (await browse(of("sample"))).items;
+  await data("bind", { thread: "9", ref });
+  expect(await menu.check(store.session("9"))).toBeUndefined();
+  await rename(project, join(root, "away"));
+  await symlink(join(root, "away"), project);
+  await expect(menu.check(store.session("9"))).rejects.toThrow();
+  expect(await ask("project", { ref })).toMatchObject({ reason: "folder" });
+  expect((await browse()).items).toHaveLength(1);
+});
