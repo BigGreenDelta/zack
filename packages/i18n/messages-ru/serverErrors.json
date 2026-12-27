@@ -49,7 +49,7 @@
   "serverErrors.meetingParticipantExternal": " (внешний гость)",
   "serverErrors.meetingSlackNotConfiguredShort": "Slack на этом сервере не настроен.",
   "serverErrors.meetingNamed": "На встрече звучит имя: @{handle}",
-  "serverErrors.meetingDiscussedAgain": "Снова обсуждалось на встрече {date}: «{quote}»",
+  "serverErrors.meetingDiscussedAgain": "Снова обсуждалось на встрече ({date}): «{quote}»",
   "serverErrors.meetingDeletedTitle": "Удалённая встреча",
   "serverErrors.runLostConnection": "Связь потеряна. Проверь, что сейчас, прежде чем запускать снова.",
   "serverErrors.runScopeChanged": "Запуск завершён: у задачи другой проект или исполнитель.",

@@ -29,7 +29,7 @@
   "publish.draft": "Черновик",
   "publish.publish": "Опубликовать",
   "publish.published": "Опубликовано",
-  "publish.changes": "Показать изменения",
+  "publish.changes": "Изменения",
   "publish.discard": "Отбросить",
   "publish.confirm": "Отбросить изменения? Авторы: {names}",
   "publish.discarded": "Черновик отброшен",
