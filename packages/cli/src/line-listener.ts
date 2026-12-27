@@ -330,6 +330,7 @@ export async function runLine(options: LineOptions) {
   let questionsEnabled = false;
   let usageEnabled = false;
   let sessionsEnabled = false;
+  let projectsEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -633,6 +634,7 @@ export async function runLine(options: LineOptions) {
       commands: usageEnabled ? agent.commands : undefined,
       sessions: sessionsEnabled,
       folders: sessionsEnabled && !!options.projects,
+      projects: projectsEnabled,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -907,9 +909,9 @@ export async function runLine(options: LineOptions) {
       messages.length === 1
         ? head.text
         : undefined;
+    const record = data.library[`${data.program}:${session.id}`];
     const privateSession =
-      !!session.place ||
-      !!data.library[`${data.program}:${session.id}`]?.terminal;
+      !!session.place || !!record?.terminal || !!record?.origin;
     const here = canUseProject(head);
     const pending = openQuestion(data, head.thread);
     const accepting =
@@ -1162,6 +1164,7 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
+      const resumePath = await sessions?.resumePath(session);
       const formatted = !!events && (!native || head.text === "/context");
       // App turns advance the same Codex totals even without a bot receipt.
       const invoke = (cwd?: string) => {
@@ -1207,7 +1210,7 @@ export async function runLine(options: LineOptions) {
               ? `${cutOffNote}\n\n${prompt}`
               : prompt,
           files,
-          session: { ...session },
+          session: { ...session, resumePath },
           onLive:
             live &&
             !native &&
@@ -1450,12 +1453,14 @@ export async function runLine(options: LineOptions) {
   async function reset(head: Queued) {
     // A folder that cannot be used here must not hold the next conversation.
     const { place } = store.session(head.thread);
-    await store.freshSession(
-      head.thread,
-      !place || (canUseProject(head) && !!(await sessions?.valid(place))),
-    );
+    const keep =
+      !place || (canUseProject(head) && !!(await sessions?.valid(place)));
+    await store.freshSession(head.thread, keep);
     if (data.queue.includes(head))
-      await finish([head], own("listener.newConversation"));
+      await finish(
+        [head],
+        own(keep ? "listener.newConversation" : "listener.newInOwnFolder"),
+      );
   }
 
   async function work(head: Queued) {
@@ -1878,6 +1883,7 @@ export async function runLine(options: LineOptions) {
     question?: number;
     used?: number;
     sessions?: number;
+    projects?: number;
     work?: number;
     workEvents?: number;
     workFiles?: number;
@@ -1946,6 +1952,7 @@ export async function runLine(options: LineOptions) {
     promptsEnabled = row.events === 1 && row.prompts === 1;
     live = row.events === 1 && row.live === 1;
     sets = !!workspace && row.events === 1 && row.sets === 1;
+    projectsEnabled = row.projects === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
@@ -1963,6 +1970,7 @@ export async function runLine(options: LineOptions) {
           state.session = newSession();
           state.sessions = {};
           state.library = {};
+          delete state.projectRefs;
           sessions?.clear();
         }
         if (isLanguage(language)) state.language = language;

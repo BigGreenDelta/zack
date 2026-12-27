@@ -925,3 +925,414 @@ it("shows the answer without quoted choices even when files are disabled", async
     ],
   });
 });
+
+async function browse(parent?: string, thread?: string, page = 0) {
+  return replyData.projects.parse(
+    await data("projects", { parent, thread, page }),
+  );
+}
+
+it("offers one private level at a time with stable refs and no paths", async () => {
+  const nested = join(project, "two words");
+  await mkdir(nested);
+  for (const name of [
+    ".private",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "vendor",
+  ])
+    await mkdir(join(project, name));
+  await symlink(folder, join(project, "outside"));
+  await symlink(nested, join(project, "alias"));
+  await mkdir(join(project, "state"));
+  menu = lineSessions({ ...options(), home: join(project, "state") });
+  // A parent that can reach listener state is protected too.
+  expect((await browse()).items).toMatchObject([{ own: true, current: true }]);
+  menu = lineSessions(options());
+  const first = await browse();
+  expect(first.items).toMatchObject([
+    { own: true, current: true },
+    { name: "sample" },
+  ]);
+  const [own, parent] = first.items;
+  expect(first.selected?.ref).toBe(own.ref);
+  const children = await browse(parent.ref);
+  expect(children.items.map((row) => row.name)).toEqual(["state", "two words"]);
+  expect(JSON.stringify([first, children])).not.toContain(root);
+  expect(await ask("projects", { parent: own.ref, page: 0 })).toEqual({
+    ok: false,
+    reason: "folder",
+  });
+  expect(() => query("projects", { parent: nested, page: 0 })).toThrow();
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  expect(await browse(parent.ref)).toEqual(children);
+  expect(await browse()).toEqual(first);
+  await rename(project, join(root, "moved"));
+  await mkdir(project);
+  expect(await ask("projects", { parent: parent.ref, page: 0 })).toMatchObject({
+    reason: "folder",
+  });
+  expect((await browse()).items[1].ref).not.toBe(parent.ref);
+  menu = lineSessions({ ...options(), projects: undefined });
+  expect(await ask("projects", { page: 0 })).toMatchObject({
+    reason: "folder",
+  });
+});
+
+it("bounds private folder scans, pages and depth", async () => {
+  for (let i = 0; i < 260; i++) await mkdir(join(project, String(i)));
+  let parent = (await browse()).items[1].ref;
+  expect(await browse(parent, undefined, 999)).toMatchObject({
+    page: 12,
+    pages: 13,
+    truncated: true,
+  });
+  expect((await browse(parent)).items).toHaveLength(20);
+  let path = join(projects, "deep");
+  await mkdir(path);
+  parent = (await browse()).items[1].ref;
+  for (let i = 1; i <= 12; i++) {
+    path = join(path, "next");
+    await mkdir(path);
+    const { items } = await browse(parent);
+    if (i === 12) expect(items).toEqual([]);
+    else parent = items[0].ref;
+  }
+});
+
+it("binds only an empty topic, once, without picking a previous conversation", async () => {
+  await data("folder", { name: "sample" });
+  const { id } = await conversation(project);
+  menu.remember(store.session(), id);
+  const thread = "17";
+  const [own, row] = (await browse()).items;
+  expect(() => query("bind", { ref: row.ref })).toThrow();
+  expect(await ask("bind", { thread, ref: crypto.randomUUID() })).toMatchObject(
+    { reason: "folder" },
+  );
+  menu = lineSessions({ ...options(), busy: () => true });
+  expect(await ask("bind", { thread, ref: row.ref })).toMatchObject({
+    reason: "busy",
+  });
+  expect(store.data.sessions).toEqual({});
+  menu = lineSessions(options());
+  const bind = () => data("bind", { thread, ref: row.ref });
+  expect(await Promise.all([bind(), bind()])).toEqual(
+    [row, row].map(({ name, ref }) => ({ name, ref })),
+  );
+  expect(store.session(thread).id).not.toBe(id);
+  const fresh = store.session(thread);
+  expect(fresh.started).toBe(false);
+  expect(fresh.place?.path).toBe(project);
+  Object.assign(fresh, { id, started: true });
+  await store.change(() => undefined);
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  const before = structuredClone(store.data);
+  await bind();
+  expect(await ask("bind", { thread, ref: own.ref })).toMatchObject({
+    reason: "busy",
+  });
+  expect(store.data).toEqual(before);
+  expect((await browse(undefined, thread)).selected?.ref).toBe(row.ref);
+});
+
+const every = async (fields: object = {}) =>
+  replyData.sessions.parse(
+    await data("sessions", { page: 0, all: true, ...fields }),
+  );
+const refs = async () => {
+  const [own, ...rest] = (await browse()).items;
+  return {
+    own: own.ref,
+    of: (name: string) => rest.find((r) => r.name === name)?.ref,
+  };
+};
+
+it("keeps a topic's conversation when its folder changes, also after a restart", async () => {
+  const thread = "21";
+  const { id, file } = await conversation(folder, "Began at home");
+  const session = store.session(thread);
+  menu.remember(session, id);
+  Object.assign(session, { id, started: true });
+  const { own, of } = await refs();
+  const go = (ref?: string) => data("project", { thread, ref });
+  // A conversation that is already there stays with whoever has it.
+  const there = await conversation(project);
+  menu.remember({ ...session, place: { path: project, stamp: "" } }, there.id);
+  expect(await menu.resumePath(session)).toBeUndefined();
+  menu = lineSessions({ ...options(), busy: () => true });
+  expect(await ask("project", { thread, ref: of("sample") })).toMatchObject({
+    reason: "busy",
+  });
+  menu = lineSessions(options());
+  expect(await go(of("sample"))).toEqual({
+    name: "sample",
+    ref: of("sample"),
+    kept: true,
+  });
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  const moved = store.session(thread);
+  expect(moved).toMatchObject({ id, started: true, place: { path: project } });
+  expect(await menu.check(moved, true)).toBeUndefined();
+  expect(await menu.resumePath(moved)).toBe(file);
+  const before = structuredClone(store.data);
+  expect(await go(of("sample"))).toMatchObject({ kept: true });
+  expect(store.data).toEqual(before);
+  menu.remember(moved, id);
+  expect(await data("status", { thread })).toMatchObject({
+    folder: "sample",
+    title: "Began at home",
+  });
+  const listed = async (where?: string) =>
+    (
+      (await data("sessions", { page: 0, thread: where })) as {
+        items: { id: string }[];
+      }
+    ).items.map((item) => item.id);
+  expect(await listed(thread)).toContain(id);
+  expect(await listed()).not.toContain(id);
+  await data("rename", { thread, title: "Named" });
+  expect(await readFile(file, "utf8")).toContain("Named");
+  expect(await go(own)).toMatchObject({ own: true, kept: true });
+  expect(await menu.resumePath(store.session(thread))).toBeUndefined();
+  // It can still quote the project. An older listener must not run it.
+  const saved = JSON.parse(await readFile(join(home, "state.json"), "utf8"));
+  expect(Object.keys(saved.projectSessions)).toEqual([`Claude Code:${thread}`]);
+  await unlink(file);
+  await go(of("sample"));
+  expect(await menu.check(store.session(thread), true)).toBe("missing");
+});
+
+it("lists the sessions of every folder and opens each in its own", async () => {
+  const other = join(projects, "other", "inner");
+  await mkdir(other, { recursive: true });
+  const at = async (path: string, text: string) => {
+    const made = await conversation(path, text);
+    menu.remember(
+      {
+        id: made.id,
+        started: true,
+        ...(path !== folder && { place: { path, stamp: "" } }),
+      },
+      made.id,
+    );
+    return made.id;
+  };
+  const home1 = await at(folder, "Home");
+  const one = await at(project, "One");
+  const two = await at(other, "Two");
+  const terminal = (await conversation(folder, "Terminal")).id;
+  // Without the mark the list is as it was.
+  const plain = (await data("sessions", { page: 0 })) as { items: object[] };
+  expect(plain.items).toHaveLength(2);
+  expect(plain.items.some((item) => "folder" in item || "ref" in item)).toBe(
+    false,
+  );
+  const { own, of } = await refs();
+  const rows = async () =>
+    Object.fromEntries(
+      (await every()).items.map(({ id, at: _at, title: _title, ...row }) => [
+        id,
+        row,
+      ]),
+    );
+  const label = { folder: "Agent's own folder", ref: own, own: true };
+  const first = await rows();
+  expect(first).toEqual({
+    [home1]: label,
+    [terminal]: label,
+    [one]: { folder: "sample", ref: of("sample") },
+    [two]: { folder: "inner", ref: expect.any(String) },
+  });
+  expect(JSON.stringify(await every())).not.toContain(root);
+  const open = (session: string, fields: object = {}) =>
+    ask("open", { session, all: true, ...fields });
+  // The main chat already has a folder and a conversation.
+  expect(await open(home1)).toMatchObject({ ok: true });
+  expect(await open(two)).toMatchObject({ data: { folder: "inner" } });
+  expect(store.session().place?.path).toBe(other);
+  expect(await ask("open", { session: one })).toMatchObject({ reason: "gone" });
+  expect(
+    await data("history", { session: one, count: 1, all: true }),
+  ).toMatchObject({
+    messages: [{ text: "One" }],
+  });
+  expect(await open(one, { thread: "5" })).toMatchObject({ ok: true });
+  expect(store.session("5")).toMatchObject({
+    id: one,
+    place: { path: project },
+  });
+  // A folder that is gone is named. Nothing moves until the person says so.
+  await rename(join(projects, "other"), join(root, "away"));
+  expect((await rows())[two]).toEqual({
+    folder: "inner",
+    missing: true,
+    current: true,
+  });
+  const before = structuredClone(store.data);
+  for (const [what, fields] of [
+    ["open", { session: two }],
+    ["status", {}],
+  ] as const)
+    expect(await ask(what, { ...fields, all: true })).toEqual({
+      ok: false,
+      reason: "folder",
+    });
+  expect(await ask("status")).toMatchObject({ reason: "gone" });
+  expect(await browse()).toMatchObject({ missing: true });
+  expect(store.data).toEqual(before);
+  await expect(menu.check(store.session(), true)).rejects.toThrow();
+  expect(await open(two, { own: true })).toMatchObject({
+    data: { id: two, folder: "agent" },
+  });
+  expect(store.session().place).toBeUndefined();
+  expect(await menu.check(store.session(), true)).toBeUndefined();
+  expect((await rows())[two]).toMatchObject({ own: true, current: true });
+});
+
+it("moves a topic out of a folder that is gone with its conversation", async () => {
+  const thread = "6";
+  const { own, of } = await refs();
+  await data("bind", { thread, ref: of("sample") });
+  const { id, file } = await conversation(project, "Began here");
+  const session = store.session(thread);
+  menu.remember(session, id);
+  Object.assign(session, { id, started: true });
+  await rename(project, join(root, "away"));
+  expect(await ask("project", { thread, ref: of("sample") })).toMatchObject({
+    reason: "folder",
+  });
+  await expect(menu.check(session, true)).rejects.toThrow();
+  expect(await data("project", { thread, ref: own })).toMatchObject({
+    kept: true,
+  });
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await menu.resumePath(session)).toBe(file);
+});
+
+it("picks up a folder made anew under the same name", async () => {
+  await data("folder", { name: "sample" });
+  const { id } = await conversation(project);
+  menu.remember(store.session(), id);
+  Object.assign(store.session(), { id, started: true });
+  await rename(project, join(root, "away"));
+  await mkdir(project);
+  await expect(menu.check(store.session())).rejects.toThrow();
+  await data("folder", { name: "sample" });
+  expect(store.session().id).toBe(id);
+  expect(await menu.check(store.session())).toBeUndefined();
+});
+
+it("keeps a moved Codex thread with the folder its rollout names", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  vi.stubEnv("CODEX_HOME", join(root, "codex"));
+  const now = new Date();
+  const dir = join(
+    root,
+    "codex",
+    "sessions",
+    String(now.getFullYear()),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  const thread = "8";
+  const session = store.session(thread);
+  await writeFile(
+    join(dir, `rollout-example-${session.id}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session.id, cwd: folder } },
+      {
+        type: "event_msg",
+        payload: { type: "user_message", message: "Example" },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  menu.remember(session, session.id);
+  session.started = true;
+  const { of } = await refs();
+  expect(await data("project", { thread, ref: of("sample") })).toMatchObject({
+    kept: true,
+  });
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await menu.resumePath(session)).toBeUndefined();
+  expect(await data("status", { thread })).toMatchObject({ title: "Example" });
+});
+
+it("reads only the latest of very many sessions of all folders", async () => {
+  for (let n = 0; n < 260; n++) {
+    const { id } = await conversation(project, String(n));
+    menu.remember(
+      { id, started: true, place: { path: project, stamp: "" } },
+      id,
+    );
+    store.data.library[`Claude Code:${id}`].at = new Date(n).toISOString();
+  }
+  expect(await every()).toMatchObject({ total: 256, pages: 43 });
+});
+
+it("leaves a project whose parent became a link out of the root", async () => {
+  const inner = join(project, "inner");
+  await mkdir(inner);
+  const { of } = await refs();
+  const [{ ref }] = (await browse(of("sample"))).items;
+  await data("bind", { thread: "9", ref });
+  expect(await menu.check(store.session("9"))).toBeUndefined();
+  await rename(project, join(root, "away"));
+  await symlink(join(root, "away"), project);
+  await expect(menu.check(store.session("9"))).rejects.toThrow();
+  expect(await ask("project", { ref })).toMatchObject({ reason: "folder" });
+  expect((await browse()).items).toHaveLength(1);
+});
+
+it("takes a conversation out of a lost folder with its transcript and totals", async () => {
+  const thread = "6";
+  const { of } = await refs();
+  await data("bind", { thread, ref: of("sample") });
+  const session = store.session(thread);
+  const { id } = await conversation(project, "Began here");
+  menu.remember(session, id);
+  const total = { in: 9, cached: 0, out: 3 };
+  Object.assign(session, { id, started: true, total });
+  const terminal = await conversation(project, "Terminal");
+  await every({ thread });
+  await rename(project, join(root, "away"));
+  const open = (fields: object) =>
+    data("open", { all: true, own: true, ...fields });
+  await open({ thread, session: id });
+  expect(store.session(thread)).toMatchObject({ id, total });
+  await open({ thread: "7", session: terminal.id });
+  expect(await menu.check(store.session("7"), true)).toBeUndefined();
+  expect(await menu.resumePath(store.session("7"))).toBe(terminal.file);
+  await unlink(terminal.file);
+  await expect(menu.resumePath(store.session("7"))).rejects.toThrow();
+});
+
+it("closes the open question of a topic that moves and says when nothing is kept", async () => {
+  const thread = "6";
+  const { of } = await refs();
+  const { id } = await conversation();
+  for (const key of ["", thread]) {
+    const session = store.session(key);
+    menu.remember(session, session.id);
+    session.started = true;
+  }
+  Object.assign(store.session(), { id });
+  store.data.scope = {
+    questions: { [thread]: { list: [], replies: [] } },
+  } as unknown as typeof store.data.scope;
+  expect(await data("project", { thread, ref: of("sample") })).toMatchObject({
+    kept: true,
+  });
+  expect(store.data.scope?.questions).toEqual({});
+  const row = await data("project", { ref: of("sample") });
+  expect(row).not.toHaveProperty("kept");
+});

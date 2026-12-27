@@ -904,6 +904,7 @@ async function agentStream(
           question: 1,
           used: 1,
           sessions: 1,
+          projects: 1,
           sets: 1,
         }),
         ...(work && { work: 1 }),

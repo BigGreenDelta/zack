@@ -23,6 +23,10 @@
     "en": "New conversation. I no longer know the old one.",
     "de": "Neues Gespräch. Das alte kenne ich nicht mehr."
   },
+  "listener.newInOwnFolder": {
+    "en": "New conversation. I cannot use the project folder from here, so this goes on in my own folder.",
+    "de": "Neues Gespräch. Den Projektordner kann ich von hier aus nicht benutzen, darum geht es in meinem eigenen Ordner weiter."
+  },
   "listener.conversationGone": {
     "en": "The previous conversation is gone. I started a new one.",
     "de": "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen."

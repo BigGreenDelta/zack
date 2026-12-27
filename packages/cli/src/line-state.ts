@@ -118,6 +118,8 @@ export type Session = {
 };
 export type Remembered = LinePick & {
   folder: string;
+  /** After a move the transcript still belongs to the original folder. */
+  origin?: string;
   created: string;
   at: string;
   title?: string;
@@ -153,6 +155,7 @@ export type LineData = {
   sessions: Record<string, Session>;
   groupFolders: Record<string, GroupFolder>;
   groups: Record<string, GroupSession>;
+  projectRefs?: Record<string, { stamp: string; ref: string }>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
   queue: Queued[];
@@ -182,13 +185,14 @@ function serialize(data: LineData) {
   const sessions = { ...data.sessions };
   for (const [key, session] of Object.entries(sessions)) {
     const program = key.slice(0, key.lastIndexOf(":"));
-    if (!session.place && !data.library[`${program}:${session.id}`]?.terminal)
-      continue;
+    const record = data.library[`${program}:${session.id}`];
+    if (!session.place && !record?.terminal && !record?.origin) continue;
     projectSessions[key] = session;
     delete sessions[key];
   }
   if (
     data.session.place ||
+    data.library[`${data.program}:${data.session.id}`]?.origin ||
     data.library[`${data.program}:${data.session.id}`]?.terminal
   )
     projectSessions[""] = data.session;
@@ -310,6 +314,7 @@ export class LineStore {
       sessions: { ...saved.sessions, ...projects },
       groups: saved.groups ?? {},
       groupFolders: saved.groupFolders ?? {},
+      projectRefs: saved.projectRefs,
       library: saved.library ?? {},
       children: saved.children ?? {},
       queue,
