@@ -62,6 +62,7 @@ async function start(
     parallel?: number;
     inbox?: boolean;
     convert?: string;
+    approvals?: boolean;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -76,6 +77,7 @@ async function start(
     folder: options.folder,
     agent: {
       name: "Stand-in",
+      ownSetup: options.approvals,
       run: async (input) => {
         runs.push(input);
         const answer = await reply(input);
@@ -87,6 +89,7 @@ async function start(
     parallel: options.parallel,
     inbox: options.inbox,
     convert: options.convert,
+    approvals: options.approvals,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -2647,4 +2650,55 @@ it("includes the private text file excerpt only after negotiation", async () => 
   expect(JSON.stringify([log, calls("event"), await saved()])).not.toContain(
     "private bytes",
   );
+});
+
+it("refuses a waiting call in time, also while Zack is away, and goes on", async () => {
+  Object.assign(door, {
+    files: "on",
+    events: true,
+    sets: true,
+    approvals: true,
+    chat: "private",
+  });
+  reply = async ({ onPermission, signal }) =>
+    (await onPermission?.({
+      tool: "Bash",
+      input: { command: "make" },
+      signal,
+    })) ?? "none";
+  const ask = () =>
+    door.say("Go", { from: "telegram", linkId: door.linkId ?? undefined });
+  const states = () =>
+    door.calls.flatMap(({ path, body }) => {
+      const state = body as { kind: string; approvals?: { id: string }[] };
+      return path === "event" && state.kind === "state" ? [state] : [];
+    });
+  await start({ folder, approvals: true, timings: { approval: 600 } });
+  ask();
+  await until(() => states().some((state) => state.approvals));
+  await until(() => texts().length === 1);
+  await until(() => !states().at(-1)?.approvals);
+  const shown = states().length;
+  ask();
+  await until(() =>
+    states()
+      .slice(shown)
+      .some((state) => state.approvals),
+  );
+  // Gone for longer than the call waits.
+  door.away = 502;
+  door.drop();
+  const call = states().findLast((state) => state.approvals)?.approvals?.[0];
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  door.away = undefined;
+  const lost = states().length;
+  await until(() => texts().length === 2);
+  door.approve(call?.id ?? "", "allow");
+  await settled();
+  expect(texts()).toEqual(["timeout", "timeout"]);
+  expect(
+    states()
+      .slice(lost)
+      .some((state) => state.approvals),
+  ).toBe(false);
 });

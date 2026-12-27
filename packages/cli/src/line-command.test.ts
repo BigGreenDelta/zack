@@ -2892,7 +2892,15 @@ const approvalLine = (...extra: string[]) => {
 };
 
 it("runs a call once after Allow, across lost connections, and none after Deny or Stop", async () => {
-  const line = approvalLine();
+  door.sessions = true;
+  const project = join(home, "work", "Sample");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = approvalLine("--projects", join(home, "work"));
+  await until(() => snapshots().length);
+  expect(
+    await liveAsk("folder", { thread: "2", name: "Sample" }),
+  ).toMatchObject({ ok: true });
   const first = topic("1", "Run: make one\nRun: make two");
   const call = await waitingCall("make one");
   expect(waitingCalls()).toEqual([
@@ -2906,8 +2914,11 @@ it("runs a call once after Allow, across lost connections, and none after Deny o
     },
   ]);
   // Another topic waits at the same time and is stopped.
-  const stopped = topic("2", "Run: make three");
-  await waitingCall("make three");
+  const stopped = topic("2", `Run: make ${project}/three`);
+  expect(await waitingCall("make \u2026/Sample/three")).toMatchObject({
+    run: stopped,
+    folder: "Sample",
+  });
   door.event(stopped);
   await until(() => answered(stopped));
   await until(() => waitingCalls().length === 1);
