@@ -11,7 +11,7 @@ const inside = new WeakSet<Db>();
 type Who = Pick<OpContext, "db" | "actor" | "via">;
 
 /** Reads that need the text indexes: see acl_read in install.ts. */
-const searches = new Set(["search", "palette.search", "prime"]);
+const searches = new Set(["search", "palette.search"]);
 
 /**
  * The scheduler works for everyone. ZACK_ACL=off is the emergency exit (see

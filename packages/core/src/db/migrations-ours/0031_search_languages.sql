@@ -53,7 +53,7 @@ DECLARE
 BEGIN
   -- One letter or digit stands for itself only.
   SELECT string_agg(part || CASE WHEN length(part) > 1 THEN ':*' ELSE '' END, ' & ')
-    INTO parts FROM regexp_split_to_table(plain, '[^[:alnum:]]+') part WHERE part <> '';
+    INTO parts FROM regexp_split_to_table(plain COLLATE pg_c_utf8, '[^[:alnum:]]+') part WHERE part <> '';
   IF parts IS NULL THEN RETURN NULL; END IF;
   found := to_tsquery('pg_catalog.simple', parts);
   IF to_tsvector('pg_catalog.german', plain) <> '' THEN
@@ -109,7 +109,13 @@ DECLARE
   hit_words int[] := '{}';
   hit_parts real[] := '{}';
   total bigint;
+  path text := current_setting('search_path');
 BEGIN
+  -- Under a policy Postgres would leave these indexes aside: see acl_read in install.ts.
+  -- "search" looks there already, "prime" does not.
+  IF row_security_active('public.doc') THEN
+    PERFORM set_config('search_path', 'acl_read, public', true);
+  END IF;
   IF what = 'page' THEN
     SELECT count(*) INTO total FROM doc;
     SELECT array_agg(f.a), array_agg(f.b), array_agg(f.c) INTO hit_ids, hit_words, hit_parts FROM (
@@ -149,10 +155,11 @@ BEGIN
         JOIN source s ON ours_words(s.text) @@ q
       UNION ALL SELECT s.id, n::int, 1 FROM source s CROSS JOIN unnest(words) WITH ORDINALITY u(w, n)
         WHERE ours_words(s.text) @@ '''!'''::tsquery
-          AND lower(s.text) ~ ('(^|[^[:alnum:]])' || regexp_replace(lower(w), '([^[:alnum:]])', '\\\1', 'g'))) f;
+          AND lower(s.text) COLLATE pg_c_utf8 ~ ('(^|[^[:alnum:]])' || regexp_replace(lower(w), '([^[:alnum:]])', '\\\1', 'g'))) f;
   ELSE
     RAISE EXCEPTION 'ours_hits: no such kind: %', what;
   END IF;
+  PERFORM set_config('search_path', path, true);
   RETURN QUERY
   WITH found AS (
     SELECT f.i, f.w, max(f.p) p FROM unnest(hit_ids, hit_words, hit_parts) f(i, w, p) GROUP BY f.i, f.w

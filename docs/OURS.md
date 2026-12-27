@@ -283,9 +283,9 @@ The person sees these chores with the name of the chat under Settings, `Backgrou
 
 Each saved chat has a page of its own at `/wiki/saved/<id>`: the note, the date, the state, the pages its facts went into (drafts are marked) and the whole text. `source.ingest`, `source.get` and the history lead to that address, and it stays the same when the chat is sorted. Whoever may read the source may open it. The wiki has the section "Saved" above the page tree (`/wiki?view=saved`): chats that wait or could not finish on top, urgent ones first, sorted ones below. Both read the stored sources, nothing is copied: `source.list` with `saved: true` gives the section in that order, `offset` the next part. A saved chat is a source with a filing chore, or one from a save script.
 
-`search` returns saved chats beside the pages, in `saved`: the five best that hold every word of the query, however many others hold some of them. A word counts as it stands, as the beginning of a longer one, or in another German form. If the query is an id (or `source:<id>`), the answer is that one source, without a word search.
+`search` returns saved chats beside the pages, in `saved`: the five best that hold every word of the query, or nearly all that tells the chats apart ([Search in three languages](#search-in-three-languages)). If the query is an id (or `source:<id>`), the answer is that one source, without a word search.
 
-Search never parses a text. The index `ours_source_words` holds the words of every source, long ones too, and `ours_source_hits` counts how many of the searched words each has. Only the best twelve are read, to find the paragraph that answers. With 100 chats of 200,000 characters and one of 750,000 a search took 0.01 to 0.1 seconds. Known limit: a text with more than 1 MB of different words, for example a long list of codes, does not fit into the index. Each search reads such a text again, about 0.01 to 0.03 seconds per word and text.
+Only the best twelve sources are read, to find the paragraph that answers. With 100 chats of 200,000 characters and one of 750,000 a search takes about 0.1 seconds or less. Known limit: a text with more than 1 MB of different words, for example a long list of codes, does not fit into the index. Each search reads such a text again, about 0.01 to 0.03 seconds per word and text.
 
 The search window uses `palette.search` and asks twice: `part: "records"` for everything but passages and saved chats, `part: "saved"` for the chats. So the pages never wait for the chats, which come after and below them.
 
@@ -319,6 +319,27 @@ The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/
 An invalid answer gets one correction within the same lease. The note identifies the field and rule without quoting the reply. Only an explanation up to 60 characters over its limit may be shortened at a sentence boundary. Page text is never cut to fit. The listener sends the same answer again if the server restarts during delivery. The optional `x-zack-chore-round` header distinguishes redelivery of the first answer from the correction. Older listeners keep the original two-answer protocol. Older servers ignore the header and reject `stopped`, leaving the lease to expire.
 
 The implementation lives in `packages/core/src/chores` (filing in `filing.ts`), `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql`, `0017_chore_scope.sql`, `0022_chore_result.sql` and `0028_source_filing.sql`.
+
+
+## Search in three languages
+
+The author's search reads a query as German, and a page has to have all of its words. People here write English and Russian too, and ask whole questions. So `search` and the topic of `prime` look for each word in German, English and Russian at once. Nothing guesses the language.
+
+| Rule | How |
+| --- | --- |
+| Which words count | Small words of any of the three languages do not ("can", "der", "наш"). In quotes or as the only word they do |
+| When a word matches | The same stem in one of the languages, or a word that begins with it. ё is е. A part of a file name, a link or a mail address is a word |
+| What is shown | Records with the most telling words. A rare word counts for more than one that many records have. Less than half of the best, or less than two fifths of everything, is left out |
+| Order | A word in the title or another name of a page counts three times, one in the summary twice |
+| Quotes and minus | A page or task must say a `"phrase"` exactly, and must not have a `-word` |
+| Saved chats | Every word, or at least three fifths by the same count |
+
+- Words are not meanings: "our car" in Russian does not find an English page. Another name of the page (`aliases`) helps.
+- The index `ours_doc_text` ends after 20,000 characters of a page, as the author's did.
+
+`ops/search-words.ts` takes the query apart. Migration `0031_search_languages` has the rest: `ours_words` makes the words of a text, ten indexes hold them, and `ours_hits` counts and weighs them without reading a text. `packages/core/test/search-languages` has an invented wiki with questions and the page that answers each. A third of the questions is marked `aside`: do not look at those while you adjust the weights.
+
+Migration 0031 drops ten indexes of the author's that nothing reads any more: `doc_search_*`, `doc_entry_search_*`, `task_search_*`, `timeline_entry_search_*` and `source_search_*` (each `_de` and `_simple`). `schema.ts` still names them. An older image still works, its searches only take about a second with 1,400 pages. If a release of the author's drops or renames one of them, write `IF EXISTS` into his migration during the merge.
 
 ## Nightly wiki check
 
