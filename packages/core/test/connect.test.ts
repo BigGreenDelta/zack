@@ -1861,6 +1861,10 @@ it("does not vouch for a device request made with a public client ID", async () 
   expect(
     await callOp(person, "connection.request", { code: "EDIT-WXYZ" }),
   ).toMatchObject({ signInName: null, clientName: "Editor" });
+  await database.db
+    .update(schema.agentConnection)
+    .set({ expiresAt: new Date(person.now.getTime() + 60000).toISOString() })
+    .where(eq(schema.agentConnection.id, id));
   const browser = () =>
     callOp(person, "connection.request", { authorization: "signed-query" });
   expect((await browser()).signInName).toBe("Upstairs");

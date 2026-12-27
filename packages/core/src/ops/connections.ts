@@ -374,7 +374,7 @@ const request = defineOp({
         known &&
         !known.revokedAt &&
         !known.hooks.lostAt &&
-        (!known.expiresAt || known.expiresAt > stamp(ctx))
+        (!known.expiresAt || Date.parse(known.expiresAt) > ctx.now.getTime())
           ? await knownName(ctx, known, info)
           : null,
       harness,
