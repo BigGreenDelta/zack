@@ -420,8 +420,8 @@
     "en": "{hours} h"
   },
   "webTime.beiZInArbeit": {
-    "de": "Bei Z-{num} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.",
-    "en": "Z-{num} is in progress. These entries stay as they are until the invoice number is recorded."
+    "de": "Bei {num} in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.",
+    "en": "{num} is in progress. These entries stay as they are until the invoice number is recorded."
   },
   "webTime.fuerEineRechnungReserviert": {
     "de": "Für eine Rechnung reserviert, bis die Rechnungsnummer eingetragen ist.",
@@ -1076,8 +1076,8 @@
     "en": "These entries are no longer available."
   },
   "webTime.kommentarZuZ": {
-    "de": "Kommentar zu Z-",
-    "en": "Comment on Z-"
+    "de": "Kommentar zu {key}",
+    "en": "Comment on {key}"
   },
   "webTime.kommentieren": {
     "de": "Kommentieren",

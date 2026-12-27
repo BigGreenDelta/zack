@@ -431,6 +431,7 @@ pub struct Invitations {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentsPage {
+    Mentions,
     Prompt(crate::i18n::Lang),
     Setup,
     Recent,
@@ -451,6 +452,7 @@ pub enum AgentsPage {
 
 #[derive(Clone, Debug)]
 pub enum AgentsData {
+    Mentions(Vec<Mentions>),
     Prompt(String),
     Setup(String),
     Recent(Vec<HistoryEvent>),
@@ -467,6 +469,7 @@ pub enum AgentsData {
 
 #[derive(Clone, Debug)]
 pub enum AgentsEdit {
+    ReplaceMentions { id: String, handle: String },
     Autonomy(&'static str),
     ActionPolicy { agent: String, kind: &'static str, mode: &'static str },
     Capability { agent: String, profile: CapabilityProfile },
@@ -521,6 +524,7 @@ impl Http {
                 .map_err(|_| ApiError::offline())
         };
         Ok(match page {
+            AgentsPage::Mentions => AgentsData::Mentions(self.call("actor.mentions_preview", json!({}))?),
             AgentsPage::Prompt(language) => {
                 let body: Value = self.client
                     .get(format!("{}/api/v1/onboarding.prompt", self.config.url))
@@ -578,6 +582,9 @@ impl Http {
     pub(super) fn edit_agents(&self, edit: AgentsEdit) -> Result<Outcome> {
         let mut outcome = Outcome::default();
         match edit {
+            AgentsEdit::ReplaceMentions { id, handle } => {
+                self.write("actor.mentions", json!({"replace": {"id": id, "handle": handle}}))?;
+            }
             AgentsEdit::Autonomy(preset) => {
                 self.write("agent.autonomy", json!({ "preset": preset }))?;
             }
@@ -706,4 +713,19 @@ mod tests {
         .unwrap();
         assert!(none.hooks.is_empty());
     }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mentions {
+    pub id: String,
+    pub handle: String,
+    pub handles: Vec<String>,
+    pub mentions: i64,
+    pub places: i64,
+    pub denied: i64,
+    pub typing: i64,
+    pub others: i64,
+    pub uncertain: i64,
+    pub too_long: i64,
 }

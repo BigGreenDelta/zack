@@ -1770,7 +1770,10 @@ impl State {
                     Submitted::Meetings(action) => self.meetings_edited(action, outcome, tx),
                     Submitted::Crm(action) => self.crm_edited(action, &outcome, tx),
                     Submitted::StopRequest(_) => self.request_stopped(),
-                    Submitted::Profile(_) => self.notice(messages::settings_saved(), false),
+                    Submitted::Profile(_) => {
+                        self.notice(messages::settings_saved(), false);
+                        self.load_mentions();
+                    }
                     Submitted::Language(_) => {},
                     Submitted::Project(action) => self.project_edited(action, tx),
                     Submitted::Graph(..) => { self.close_graph_editor(tx); }

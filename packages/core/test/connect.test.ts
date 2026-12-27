@@ -1691,6 +1691,7 @@ describe("start links and the standing block", () => {
   it("parses the three start kinds and nothing else", async () => {
     const { parseStart } = await import("../src/start.ts");
     expect(parseStart("Z-12")?.op).toBe("task.get");
+    expect(parseStart("home-12")?.input).toEqual({ id: "HOME-12" });
     expect(parseStart("i-3")?.input).toEqual({ id: 3 });
     expect(parseStart("next")?.op).toBe("task.next");
     expect(parseStart("../etc")).toBeNull();

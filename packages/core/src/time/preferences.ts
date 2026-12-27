@@ -18,6 +18,7 @@ import { languageOfActor } from "../language.ts";
 import { defineOp, type OpContext, type RunContext } from "../ops/define.ts";
 import { actorRef, datetime, recordId, stamp } from "../ops/fields.ts";
 import { configuredPush, sendPush } from "../push.ts";
+import { keyOf } from "../task-keys.ts";
 import { loadCalendarContexts } from "./absences.ts";
 import {
   checkEditable,
@@ -478,16 +479,18 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
     });
 
     const idleMinutes = Math.floor((nowMs - idleSince) / 60_000);
-    const contextHint = lastTask
-      ? `Z-${lastTask.num} · ${lastTask.title}`
-      : lastProject
-        ? lastProject.name
-        : null;
+
     // A reminder is a push and a quiet state on the shell timer, never an
     // Inbox item: it is about now, not something to work through later.
     if (push) {
-      ctx.afterCommit.push((db) =>
-        sendPush(db, push, person.id, (language) => ({
+      ctx.afterCommit.push(async (db) => {
+        const ref =
+          lastTask &&
+          (await readFor(db, person.id, (db) => keyOf(db, lastTask)));
+        const contextHint = lastTask
+          ? ref && `${ref} · ${lastTask.title}`
+          : lastProject?.name;
+        await sendPush(db, push, person.id, (language) => ({
           title: t(language, "serverPush.timeReminderTitle"),
           body: t(language, "serverPush.timeReminderBody", {
             minutes: idleMinutes,
@@ -496,8 +499,8 @@ export async function sweepTimeGuardrails(ctx: RunContext) {
           }),
           path: "/zeit",
           tag: `zack-time-reminder-${person.id}`,
-        })),
-      );
+        }));
+      });
     }
     await ctx.audit.flush(`Timer-Erinnerung für @${person.handle}.`);
     remindersSent++;

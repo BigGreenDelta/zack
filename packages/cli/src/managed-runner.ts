@@ -116,7 +116,12 @@ async function workspaceInput(
   task: Candidate,
   signal: AbortSignal,
 ) {
-  const { cwd, mapped } = await taskDirectory(config, task.num, task.project);
+  const { cwd, mapped } = await taskDirectory(
+    config,
+    task.num,
+    task.project,
+    task.key,
+  );
   const top = mapped ? await repoRoot(cwd).catch(() => undefined) : undefined;
   if (!top && task.previousRun?.branch)
     throw new Usage("Map the repository that contains the lost branch.");
@@ -379,7 +384,7 @@ export async function runManaged(
 
   async function supervise(
     run: Run,
-    task: number,
+    subject: { num: number; key?: string },
     requestStarted: number,
     prepare: (signal: AbortSignal) => Promise<{
       session: SessionSettings;
@@ -388,6 +393,7 @@ export async function runManaged(
     }>,
     setWake: (wake?: () => void) => void,
   ) {
+    const { num: task, key: taskKey } = subject;
     const id = run.id;
     const folder = join(root, "runs", id);
     const name = run.harness ?? run.executor;
@@ -500,7 +506,7 @@ export async function runManaged(
             (check) => !check.ok,
           );
         if (unavailable) deferDesktop(unavailable.detail);
-        await notifyDesktop(task, ownerLanguage, root, runSignal);
+        await notifyDesktop(task, ownerLanguage, root, runSignal, taskKey);
         if (await desktopPaused(root))
           deferDesktop(t(ownerLanguage, "desktopChecks.pausedNow"));
         localStop = setInterval(() => {
@@ -537,6 +543,7 @@ export async function runManaged(
                 ownerLanguage,
                 projectId: t3.projectId,
                 task,
+                taskKey,
                 lease: turnLeaseId,
                 prompt: redact(prepared.prompt).text,
                 previous: prepared.resume,
@@ -559,6 +566,7 @@ export async function runManaged(
                 ownerLanguage,
                 run: id,
                 task,
+                taskKey,
                 folder,
                 cwd: session.workspace.cwd,
                 branch: session.workspace.branch,
@@ -653,12 +661,12 @@ export async function runManaged(
 
   function track(
     run: Run,
-    task: number,
+    subject: { num: number; key?: string },
     requestStarted: number,
     prepare: Parameters<typeof supervise>[3],
   ) {
     const entry = { work: Promise.resolve(), wake: () => {} };
-    entry.work = supervise(run, task, requestStarted, prepare, (wake) => {
+    entry.work = supervise(run, subject, requestStarted, prepare, (wake) => {
       entry.wake = wake ?? (() => {});
     })
       .catch(() => undefined)
@@ -736,7 +744,8 @@ export async function runManaged(
       });
       if (!run?.externalRef || !(run.answer || ("signal" in run && run.signal)))
         continue;
-      track(run, waiting.task, requestStarted, async (runSignal) => {
+      const subject = { num: waiting.task, key: waiting.taskKey };
+      track(run, subject, requestStarted, async (runSignal) => {
         const saved: SessionSettings | null = await readJson(
           join(root, "runs", run.id, "session.json"),
         ).catch(() => {
@@ -832,7 +841,7 @@ export async function runManaged(
         throw error;
       });
       if (!run) continue;
-      track(run, task.num, requestStarted, async (runSignal) => {
+      track(run, task, requestStarted, async (runSignal) => {
         const session = {
           workspace: await workspace(
             local,

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useActors } from "../shell/data";
-import { humanDuration, type TaskDetail } from "../tasks/model";
+import { humanDuration, type TaskDetail, taskId } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconClock } from "../ui/icons";
@@ -146,7 +146,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
             className="max-sm:h-11 pointer-coarse:h-11"
             onClick={() => {
               setOpen(false);
-              timer?.openLine(`Z-${task.num} `);
+              timer?.openLine(`${taskId(task)} `);
             }}
           >
             {t("webTime.zeitNachtragen")}

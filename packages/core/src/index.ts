@@ -119,6 +119,8 @@ export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
 export { labelFor as signInLabel } from "./ops/sign-in-name.ts";
 export { resumeSources, startJobs } from "./ops/sources.ts";
 export type { SlackReceipt } from "./slack-health.ts";
+export { keyOf, taskLabels } from "./task-keys.ts";
+export { referencesIn, textReference } from "./task-text.ts";
 export {
   GERMAN_STATES,
   type GermanState,

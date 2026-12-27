@@ -1,5 +1,18 @@
 import { Marked, type Token, type TokenizerObject, type Tokens } from "marked";
 
+// A key in prose is only a candidate. Skip handles, URLs and compound words.
+export const textReference =
+  /(?<![\p{L}\p{N}_@./#-])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}])/giu;
+
+// Keep original offsets for the editor, including keys after a URL.
+export function textReferences(text: string) {
+  return text
+    .replace(/(?:https?:\/\/|www\.)[^\s<>]+/giu, (url) =>
+      " ".repeat(url.length),
+    )
+    .matchAll(textReference);
+}
+
 function literal(raw: string): Tokens.Text {
   return { type: "text", raw, text: raw };
 }

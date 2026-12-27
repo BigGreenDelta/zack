@@ -9,6 +9,11 @@ import { configuredOrigin } from "./relay.server";
 import { getRuntime } from "./runtime.server";
 
 const rooms = new Map<string, EditingRoom>();
+export const typingAt = (kind: string, id: string) =>
+  rooms
+    .get(kind + id)
+    ?.peers("")
+    .some((peer) => peer.typing > 0) ?? false;
 /** After commit only. Never put a draft on the general event bus. */
 export function draftChanged(input: unknown) {
   const { kind, id } = input as { kind: string; id?: string };

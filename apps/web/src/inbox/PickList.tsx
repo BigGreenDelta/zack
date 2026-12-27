@@ -80,7 +80,7 @@ export function PickList({
                 className={`${link} shrink-0 text-text-2`}
                 onClick={() => openTask(row.task as number)}
               >
-                {t("webInbox.open")} · {taskId(row.task)}
+                {t("webInbox.open")} · {row.taskKey ?? taskId(row.task)}
               </button>
             )}
           </li>

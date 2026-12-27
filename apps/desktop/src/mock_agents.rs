@@ -157,6 +157,7 @@ impl Mock {
     pub(super) fn load_agents(&self, page: &AgentsPage) -> Result<AgentsData> {
         let origin = "https://zack.farnquadrat.example";
         Ok(match page {
+            AgentsPage::Mentions => AgentsData::Mentions(Vec::new()),
             AgentsPage::Prompt(language) => AgentsData::Prompt(
                 crate::i18n::messages::agents_connect_prompt_in(*language, origin),
             ),
@@ -216,6 +217,7 @@ impl Mock {
     pub(super) fn edit_agents(&mut self, edit: AgentsEdit) -> Result<Outcome> {
         let mut outcome = Outcome::default();
         match edit {
+            AgentsEdit::ReplaceMentions { .. } => {}
             AgentsEdit::Autonomy(preset) => {
                 self.data.me.autonomy_preset = Some(preset.into());
                 if let Some(person) = self.data.actors.iter_mut().find(|row| row.id == self.data.me.id) {

@@ -103,7 +103,7 @@ function edits(instructions: OpOutput<"run.start">["instructions"]) {
 }
 
 export function runnerPrompt(
-  task: { num: number },
+  task: { num: number; key?: string },
   instructions: OpOutput<"run.start">["instructions"],
   url: string,
   deadline: string,
@@ -113,8 +113,8 @@ export function runnerPrompt(
 ) {
   return [
     hasWorktree
-      ? `Complete Zack task Z-${task.num} (${url}/?t=${task.num}) in the supplied worktree. Commit on the run branch; do not push.`
-      : `Complete Zack task Z-${task.num} (${url}/?t=${task.num}) in the supplied task directory.`,
+      ? `Complete Zack task ${task.key ?? `Z-${task.num}`} (${url}/?t=${task.num}) in the supplied worktree. Commit on the run branch; do not push.`
+      : `Complete Zack task ${task.key ?? `Z-${task.num}`} (${url}/?t=${task.num}) in the supplied task directory.`,
     `It is ${new Date().toISOString()}. This turn ends at ${deadline} (${minutes} minutes); then the runner stops the process, so ${hasWorktree ? "commit" : "finish"} before that.`,
     "Keep task.stand (goal, done, next, where, open) current. The server refuses to finish without it, and it is what the next agent or person reads.",
     "Do not take an irreversible step without a person's approval for that step. Keep passwords and tokens out of everything you write.",
@@ -195,7 +195,7 @@ export async function dispatch(
     ).catch(() => {
       if (!signal.aborted)
         console.error(
-          `Z-${task.num}: Cannot resolve the Git checkout for ${project}. Check the repository mapping and its HEAD commit.`,
+          `${task.key ?? `Z-${task.num}`}: Cannot resolve the Git checkout for ${project}. Check the repository mapping and its HEAD commit.`,
         );
       return null;
     });
@@ -355,12 +355,12 @@ export async function dispatch(
     }
   }
 
-  function track(task: number, monitorRun: Promise<void>) {
+  function track(task: number, monitorRun: Promise<void>, key?: string) {
     const work = monitorRun
       .catch((error) => {
         if (options.once) throw error;
         console.error(
-          `Could not reconcile run Z-${task}: ${(error as Error).message}`,
+          `Could not reconcile run ${key ?? `Z-${task}`}: ${(error as Error).message}`,
         );
       })
       .finally(() => {
@@ -386,7 +386,7 @@ export async function dispatch(
         (await execution.read(join(folder, "job.json"))) ||
         (await execution.read(join(folder, "result.json")))
       )
-        track(run.task, monitor(run, folder));
+        track(run.task, monitor(run, folder), run.taskKey);
     }
     const claimed = new Set(active.map((run) => run.task));
     if (running.size >= capacity) return;
@@ -417,7 +417,7 @@ export async function dispatch(
           ),
           infrastructureFailure: "launch",
         });
-        track(task.num, monitor({ ...run, task: task.num }, folder));
+        track(task.num, monitor({ ...run, task: task.num }, folder), task.key);
         continue;
       }
       const job: Job = {
@@ -454,7 +454,7 @@ export async function dispatch(
         ).then((result) => {
           waiter.result = result;
         });
-        track(task.num, monitor(activeRun, folder, waiter));
+        track(task.num, monitor(activeRun, folder, waiter), task.key);
         continue;
       }
       try {
@@ -465,7 +465,7 @@ export async function dispatch(
           infrastructureFailure: "launch",
         });
       }
-      track(task.num, monitor(activeRun, folder));
+      track(task.num, monitor(activeRun, folder), task.key);
     }
   }
 

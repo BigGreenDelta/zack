@@ -5,8 +5,16 @@ export function taskNumber(ref: string) {
   return num > 0 && num <= 2147483647 ? num : undefined;
 }
 
+/** A project number has meaning only with its prefix. Let task.get resolve aliases. */
+export function taskAddress(ref: string) {
+  const project = /^[A-Z][A-Z0-9]{1,9}-(\d{1,10})$/i.exec(ref);
+  return project && Number(project[1]) > 0 && Number(project[1]) <= 2147483647
+    ? ref.toUpperCase()
+    : taskNumber(ref);
+}
+
 export function taskPageNumber(path: string) {
-  return taskNumber(/^\/(?:alle|t)\/([^/]+)\/?$/.exec(path)?.[1] ?? "");
+  return taskAddress(/^\/(?:alle|tasks|t)\/([^/]+)\/?$/.exec(path)?.[1] ?? "");
 }
 
 export function plainClick(event: MouseEvent) {

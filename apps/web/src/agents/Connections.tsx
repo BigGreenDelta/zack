@@ -15,6 +15,7 @@ import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
 import { errorText, op, opKey } from "../lib/api";
 import { playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -137,6 +138,7 @@ export function Connections({
   own: boolean;
   hasSettings?: boolean;
 }) {
+  const keyFor = useTaskKeyLookup();
   const t = useT();
   const language = useLanguage();
   const format = useFormat();
@@ -214,7 +216,7 @@ export function Connections({
                     })}{" "}
                     · <code>{session.session.slice(0, 12)}</code>
                   </span>
-                  {session.taskNum ? ` · Z-${session.taskNum}` : ""}
+                  {session.taskNum ? ` · ${keyFor(session.taskNum)}` : ""}
                   {session.wakes?.map((wake) => (
                     <p key={wake.id}>
                       {t("agentsConnect.wake", {

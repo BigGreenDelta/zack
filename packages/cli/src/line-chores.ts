@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Credentials, fetchApi } from "./client.ts";
 import { mkdtemp, rm } from "./home-fs.ts";
-import { claudeEnv, jsonLines, runProgram } from "./line-agents.ts";
+import {
+  claudeEnv,
+  jsonLines,
+  limitReached,
+  runProgram,
+  signedOut,
+} from "./line-agents.ts";
 
 const models = { fast: "haiku", balanced: "sonnet", deep: "opus" };
 type Chore = {
@@ -75,7 +81,7 @@ export function claudeChores(program: string): ChoreProgram {
           signal,
         },
         (child, stop) =>
-          jsonLines(child, (row) => {
+          jsonLines(child, { signal }, (row) => {
             if (row.type === "system" && row.subtype === "init") {
               // Claude Code delivers --json-schema answers through StructuredOutput.
               const {
@@ -101,7 +107,8 @@ export function claudeChores(program: string): ChoreProgram {
                 row.permissionMode !== "dontAsk"
               ) {
                 unsafe = true;
-                return stop();
+                stop();
+                return true;
               }
               began = true;
             } else if (
@@ -129,11 +136,7 @@ export function claudeChores(program: string): ChoreProgram {
       if (ended.code === 0 && typeof text === "string" && text.trim())
         return { text };
       const detail = `${error}\n${ended.stderr}`;
-      if (
-        /rate[_ -]?limit|usage limit|hit your .*limit|out of .*usage|\b429\b/i.test(
-          detail,
-        )
-      ) {
+      if (limitReached.test(detail)) {
         const iso = detail.match(
           /\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/,
         )?.[0];
@@ -141,12 +144,7 @@ export function claudeChores(program: string): ChoreProgram {
           until = new Date(iso).toISOString();
         return { reason: "limit", until };
       }
-      if (
-        /authentication[_ -](failed|error)|not (signed|logged) in|signed out|invalid api key|\/login\b|\b401\b/i.test(
-          detail,
-        )
-      )
-        return { reason: "signed_out" };
+      if (signedOut.test(detail)) return { reason: "signed_out" };
       return { reason: "program" };
     },
   };

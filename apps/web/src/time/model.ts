@@ -215,10 +215,14 @@ export function gridMove(row: number, col: number, key: string, rows: number) {
   };
 }
 
-export function reviewTaskText(finding: Finding, language: Language) {
+export function reviewTaskText(
+  finding: Finding,
+  language: Language,
+  keyFor: (num: number) => string,
+) {
   return {
     title: translator(language)("webTime.zeiteintragPruefen"),
-    body: `${findingText(finding, language)}${finding.tasks[0] ? ` · Z-${finding.tasks[0]}` : ""}`,
+    body: `${findingText(finding, language)}${finding.tasks[0] ? ` · ${keyFor(finding.tasks[0])}` : ""}`,
   };
 }
 

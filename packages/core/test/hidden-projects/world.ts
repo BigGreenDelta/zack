@@ -393,6 +393,8 @@ async function fillTables(projectId: string, word: string, agent: Actor) {
         values[column.name] =
           `(select id from public."${column.target}" limit 1)`;
       else if (column.target) continue;
+      else if (table === "ours_project_prefix" && column.name === "prefix")
+        values[column.name] = `'${word.toUpperCase().slice(0, 10)}'`;
       else if (table === "crm_interaction" && column.name === "kind")
         values[column.name] = "'note'";
       else if (

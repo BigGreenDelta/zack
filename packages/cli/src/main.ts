@@ -129,9 +129,9 @@ function display(value: unknown): string {
   const item = value as Record<string, unknown>;
   if (typeof item.token === "string") return item.token;
   if (typeof item.num === "number")
-    return `${"stage" in item ? "I" : "Z"}-${item.num}  ${item.title ?? ""}${item.stage || item.status ? `  [${item.stage ?? item.status}]` : ""}`.trim();
+    return `${"stage" in item ? `I-${item.num}` : (item.key ?? `Z-${item.num}`)}  ${item.title ?? ""}${item.stage || item.status ? `  [${item.stage ?? item.status}]` : ""}`.trim();
   if (item.kind && item.task && typeof item.title === "string")
-    return `${item.id}  ${item.kind}  Z-${item.task}  ${item.title}${item.blocker ? ` · blocked: ${item.blocker}` : ""}`;
+    return `${item.id}  ${item.kind}  ${item.taskKey ?? `Z-${item.task}`}  ${item.title}${item.blocker ? ` · blocked: ${item.blocker}` : ""}`;
   if (typeof item.summary === "string" && item.op)
     return `${item.id}  ${item.op}  ${item.summary}`;
   if (typeof item.handle === "string")
@@ -314,7 +314,7 @@ function followUps(name: string, data: unknown) {
   if (name === "task.next" && !entry)
     return ["zack task list --status todo", "zack inbox list"];
   if (name.startsWith("task.") && entry && typeof entry.num === "number") {
-    const id = `Z-${entry.num}`;
+    const id = entry.key ?? `Z-${entry.num}`;
     if (name === "task.next")
       return [`zack claim ${id}`, `zack task get ${id}`];
     return [`zack task get ${id}`, `zack comment list ${id}`];
@@ -851,7 +851,7 @@ Example: ${builtin.example}`);
     } else {
       const refs = inputArgs.filter((value) => value !== "--url");
       if (refs.length > 1) throw new Usage("Use zack open [Z-12] [--url].");
-      const link = taskUrl(origin, refs[0]);
+      const link = await taskUrl(origin, refs[0]);
       if (!inputArgs.includes("--url") && !json) await openBrowser(link);
       print({ url: link }, "Zack link.", [], json, link);
     }

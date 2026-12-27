@@ -8,6 +8,7 @@ import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
+import { taskId } from "../tasks/model";
 import { toast } from "../ui/Toast";
 import type { CardOption, Card as InboxCard } from "./contract";
 
@@ -242,6 +243,7 @@ function keyFacts(
   t: Translate,
   language: Language,
   showKeys: boolean,
+  keyFor: (num: number) => string,
 ) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
@@ -272,7 +274,7 @@ function keyFacts(
     ),
   });
   if (card.task !== null)
-    facts.push({ name: t("webInbox.task"), value: `Z-${card.task}` });
+    facts.push({ name: t("webInbox.task"), value: keyFor(card.task) });
   return facts;
 }
 
@@ -309,6 +311,7 @@ export function keyGroups(card: Card, offered: string[], language: Language) {
  * the agent reads with a refusal. Nothing here can be undone from history.
  */
 export function keyReviewCard({
+  keyFor = taskId,
   base,
   review,
   card,
@@ -319,6 +322,7 @@ export function keyReviewCard({
   t,
   language,
 }: {
+  keyFor?: (num: number) => string;
   base: Omit<InboxCard, "title" | "options" | "eyebrow">;
   review: Review;
   card: Card;
@@ -452,7 +456,7 @@ export function keyReviewCard({
     title: keySentence(card, review.stage, me, language, true),
     why: t("webInbox.purpose", { reason: card.reason }),
     ask: [...priorLines, timing].join("\n"),
-    facts: keyFacts(card, t, language, !!extension),
+    facts: keyFacts(card, t, language, !!extension, keyFor),
     selection: extension
       ? undefined
       : {
@@ -513,6 +517,8 @@ export function useKeyReviewCard() {
     if (!review?.card) return undefined;
     const off = unticked[row.id] ?? [];
     return keyReviewCard({
+      keyFor: (num) =>
+        (num === row.task ? row.taskKey : undefined) ?? taskId(num),
       base,
       review,
       t,
