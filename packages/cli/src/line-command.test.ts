@@ -937,7 +937,11 @@ it("joins a slash word in a long question even with --no-follow-ups", async () =
   expect((await attempt(last)).prompt).toContain(`${long}\n/etc is a folder`);
 }, 60_000);
 
-function sendFile(thread: string, photo: boolean, hold = false) {
+function sendFile(
+  thread: string,
+  photo: boolean,
+  hold: boolean | string = false,
+) {
   const id = crypto.randomUUID();
   const data = photo
     ? Buffer.from(
@@ -959,7 +963,12 @@ function sendFile(thread: string, photo: boolean, hold = false) {
         name: photo ? "private.png" : "private.pdf",
         mime: photo ? "image/png" : "application/pdf",
         size: data.length,
-        caption: hold ? "Hold here" : "private caption",
+        caption:
+          typeof hold === "string"
+            ? hold
+            : hold
+              ? "Hold here"
+              : "private caption",
         forwarded: false,
       },
     ],
@@ -1061,6 +1070,44 @@ it.each(["unknown", "files_unavailable", "off"] as const)(
     expect((await localState()).done.sort()).toEqual(
       [first, photo, last].sort(),
     );
+  },
+  60_000,
+);
+
+it("sends the file of a finished answer even if a late round fails", async () => {
+  launchThreads();
+  await until(() => door.connected());
+  const first = sendFile(
+    "1",
+    false,
+    "Hold here. Return private file. Drain after result. Fail late",
+  );
+  await attempt(first);
+  topic("1", "Late");
+  await additions(first, 1);
+  await release(first);
+  await until(() => door.uploads.length === 1);
+  expect(answered(first)?.text).toBe("Done");
+  expect(door.answers[1].text).toContain("ended with an error");
+}, 60_000);
+
+it.each(["unknown", "files_unavailable", "off"] as const)(
+  "answers a text addition even if the file of the question is gone (%s)",
+  async (how) => {
+    const line = launchThreads();
+    await until(() => door.connected());
+    const photo = sendFile("1", true, true);
+    await attempt(photo);
+    const added = topic("1", "More");
+    await until(() => taken(photo)?.includes(added));
+    line.child.kill("SIGKILL");
+    await line.ended;
+    if (how !== "off") door.broken.push({ path: "files/get", how });
+    launchThreads();
+    if (how === "off") door.files = "off";
+    await until(() => answered(added));
+    expect(answered(added)?.text).toBe("Done");
+    expect((await localState()).done.sort()).toEqual([photo, added].sort());
   },
   60_000,
 );

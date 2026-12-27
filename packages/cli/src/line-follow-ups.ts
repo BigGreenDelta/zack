@@ -28,8 +28,8 @@ export function interruptedGroups(queue: Queued[]) {
   for (const ids of head.offered) {
     const group = queue.slice(at, at + ids.length);
     if (!ids.length || ids.some((id, i) => group[i]?.id !== id)) return;
-    // A missing file may end its own turn, never the question before it.
-    if (groups.length && group.some(hasFiles)) break;
+    // A missing file may end its own turn, never another question.
+    if (groups.length && (hasFiles(head) || group.some(hasFiles))) break;
     if (
       group.some(
         (m, i) =>
