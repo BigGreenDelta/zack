@@ -6,7 +6,8 @@ use crate::icons;
 use crate::model::*;
 use crate::state::contacts::{ContactAct, read_step, step_title};
 use crate::state::{Act, State, wiki_links};
-use rune::{Cx, El, TextEdit, TextStyle, col, el, row, text_input};
+use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, col, el, row, text_input};
+use std::rc::Rc;
 
 /// Where the list starts below the window's top: the panel's margin, its header and the add line.
 const BAR: f32 = 92.0;
@@ -55,7 +56,7 @@ pub fn header_end(s: &State, p: &Project, head: El) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let lists = s.stage_lists();
+    let lists = s.stage_rows();
     let body = if lists.iter().all(Vec::is_empty) {
         let hint = "Type a name above, or paste a line from an email.";
         scroll("contacts").child(empty(&s.t, "No contacts yet", hint, None))
@@ -109,18 +110,34 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
         fold: act(ContactAct::Fold(stage)),
     }
 }
-/// The step that is ahead, looked up once per frame for all rows.
-type Steps<'a> = std::collections::HashMap<&'a str, &'a Issue>;
-fn steps(s: &State) -> Steps<'_> {
-    s.db.issues
-        .iter()
-        .filter(|i| i.st != St::Done)
-        .map(|i| (i.id.as_str(), i))
-        .collect()
+type Rows = Vec<(usize, Option<usize>)>;
+/// Only what is near the window is built, so a frame costs the same with 20 contacts and with 2,000.
+fn rows(
+    l: Rows,
+    height: f32,
+    build: impl Fn(&State, &Contact, Option<&Issue>) -> El + 'static,
+) -> El {
+    let l = Rc::new(l);
+    let of = l.clone();
+    let name = move |s: &State, n: usize| {
+        let c = of.get(n).and_then(|x| s.db.contacts.get(x.0));
+        c.map(|c| format!("contact-{}", c.id)).unwrap_or_default()
+    };
+    col().growth(GrowthSpec::default()).virtual_rows(
+        l.len(),
+        height,
+        move |s: &State, n| name(s, n).into(),
+        move |s: &State, n| {
+            let Some((c, next)) = l.get(n) else {
+                return el();
+            };
+            let next = next.and_then(|i| s.db.issues.get(i));
+            s.db.contacts.get(*c).map_or_else(el, |c| build(s, c, next))
+        },
+    )
 }
 
-fn list(s: &State, cx: &mut Cx<State>, lists: [Vec<&Contact>; 5]) -> El {
-    let steps = steps(s);
+fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5]) -> El {
     let groups = Stage::ALL.into_iter().zip(lists).filter_map(|(stage, l)| {
         if l.is_empty() {
             return None;
@@ -129,7 +146,7 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Vec<&Contact>; 5]) -> El {
         let head = stage_head(&s.t, stage, l.len()).group(s, cx, BAR, 16.0, folded);
         let mut g = col().key(format!("contacts-{stage:?}")).child(head);
         if !folded {
-            g = g.children(l.into_iter().map(|c| contact_row(s, c, &steps)));
+            g = g.child(rows(l, 36.0, contact_row));
         }
         Some(g)
     });
@@ -190,7 +207,7 @@ fn lock(s: &State, c: &Contact) -> Option<El> {
     })
 }
 
-fn contact_row(s: &State, c: &Contact, steps: &Steps) -> El {
+fn contact_row(s: &State, c: &Contact, next: Option<&Issue>) -> El {
     let t = &s.t;
     let cur = s.contacts.cur == c.id;
     let mut e = row()
@@ -210,7 +227,6 @@ fn contact_row(s: &State, c: &Contact, steps: &Steps) -> El {
     if !c.company.is_empty() {
         who = who.child(cut(&c.company, BODY, t.ink3));
     }
-    let next = steps.get(c.next.as_str());
     // The names stand under the name of their stage.
     let e = e
         .child(el().w(16.0))
@@ -226,9 +242,8 @@ fn contact_row(s: &State, c: &Contact, steps: &Steps) -> El {
     interactive(e, s, c)
 }
 
-fn board(s: &State, width: f32, lists: [Vec<&Contact>; 5]) -> El {
+fn board(s: &State, width: f32, lists: [Rows; 5]) -> El {
     let t = &s.t;
-    let steps = steps(s);
     let rail = s.contacts.fold.contains(&Stage::Lost);
     let line = title_width(s, width, Stage::ALL.len(), rail);
     columns("contact-board").children(Stage::ALL.into_iter().zip(lists).map(|(stage, l)| {
@@ -253,13 +268,16 @@ fn board(s: &State, width: f32, lists: [Vec<&Contact>; 5]) -> El {
         if stage == Stage::Lost && rail {
             return head.rail(t, e);
         }
-        let cards = scroll(&format!("stage-cards-{stage:?}"))
-            .children(l.into_iter().map(|c| card(s, c, &steps, line)));
+        let cards =
+            scroll(&format!("stage-cards-{stage:?}")).child(rows(l, 66.0, move |s, c, next| {
+                // The card's own margin becomes part of the row.
+                col().child(card(s, c, next, line))
+            }));
         head.column(t, e, stage == Stage::Lost, cards)
     }))
 }
 
-fn card(s: &State, c: &Contact, steps: &Steps, line: f32) -> El {
+fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {
     let t = &s.t;
     let cur = s.contacts.cur == c.id;
     let mut e = blank_card(t).child(
@@ -279,7 +297,7 @@ fn card(s: &State, c: &Contact, steps: &Steps, line: f32) -> El {
     if !c.company.is_empty() {
         e = e.child(row().child(cut(&c.company, META, t.ink3)));
     }
-    if let Some(i) = steps.get(c.next.as_str()) {
+    if let Some(i) = next {
         e = e.child(step(s, c, i, META).mt(8.0));
     }
     let e = e
@@ -397,13 +415,14 @@ fn detail(
         .label(name)
         .placeholder("Empty", t.ink3)
         .color(t.ink)
+        .wrap()
         .on_edit(of)
         .on_submit(leave);
     row()
-        .h(28.0)
+        .py(4.0)
         .gap(8.0)
-        .items_center()
-        .child(txt(name, META, t.ink3).w(72.0))
+        .items_start()
+        .child(txt(name, META.lh(20.0), t.ink3).w(72.0))
         .child(input.grow(1.0).min_w(0.0))
 }
 

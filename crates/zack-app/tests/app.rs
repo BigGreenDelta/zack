@@ -535,6 +535,9 @@ fn a_project_shows_contacts_once_it_has_one() {
     // The next one goes the same way. The same address is no second contact.
     ui.keys("Ben");
     ui.key(Key::Enter);
+    ui.keys("Maximiliane von Hohenstein-Wittelsbach zu Oberammergau");
+    ui.key(Key::Enter);
+    assert!(ui.label("toast").ends_with("… added"));
     let count = ui.s().db.contacts.len();
     ui.keys("anna@example.com");
     ui.key(Key::Enter);
@@ -697,6 +700,16 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
             }
             let mut ui = Ui::of(s, w, h);
             ui.0.frame(0.0);
+            if open {
+                let all = ui.0.elements();
+                let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+                let [company, email] =
+                    ["contact-company", "contact-email"].map(|k| of(k).unwrap().rect);
+                assert!(
+                    company[1] + company[3] <= email[1],
+                    "the company runs into the address"
+                );
+            }
             for e in ui.0.elements() {
                 let key = e.key.as_deref().unwrap_or_default();
                 if key == "contact-lena" || key == "contact-name" || key == "contact-next" {
@@ -707,7 +720,8 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
     }
 }
 
-/// Not a test of right or wrong: prints how long one whole frame takes. Run it with `--release`.
+/// Not a test of right or wrong: prints what one whole frame costs, in CPU time, because a busy
+/// machine would only measure itself. Linux only. Run it with `--release`.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_frame_takes_with_two_thousand_contacts() {
@@ -730,12 +744,17 @@ fn how_long_a_frame_takes_with_two_thousand_contacts() {
     use zack_app::state::contacts::ContactAct::*;
     s.apply(Act::Contact(Tab(true)));
     let mut ui = Ui::of(s, 1440.0, 900.0);
+    let cpu = || {
+        let all = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+        let ns = all.split(' ').next().unwrap().parse::<f64>().unwrap();
+        ns / 1e6
+    };
     let time = |what: &str, ui: &mut Ui, f: &dyn Fn(&mut Ui, usize)| {
         let mut all: Vec<f64> = (0..60)
             .map(|n| {
-                let t = std::time::Instant::now();
+                let t = cpu();
                 f(ui, n);
-                t.elapsed().as_secs_f64() * 1000.0
+                cpu() - t
             })
             .collect();
         all.sort_by(f64::total_cmp);

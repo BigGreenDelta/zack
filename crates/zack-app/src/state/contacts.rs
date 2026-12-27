@@ -304,6 +304,13 @@ pub fn read_step(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>) {
 fn first(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+/// The name in a message. It leaves room for what happened.
+fn brief(name: &str) -> String {
+    match first(name, 32) {
+        s if s == name => s,
+        s => format!("{}…", s.trim_end()),
+    }
+}
 /// What stands in front of a next step in every list of issues.
 fn prefix(c: &Contact) -> String {
     format!("{}: ", first(&c.name, 60).trim_end())
@@ -324,25 +331,34 @@ impl State {
         }
         NaiveDate::from_ymd_opt(2026, 12, 27).unwrap_or_default()
     }
-    /// Contacts of the open project by stage. The nearest next step comes first.
-    pub fn stage_lists(&self) -> [Vec<&Contact>; 5] {
+    /// Contacts of the open project by stage, the nearest next step first: where each one stands in
+    /// the workspace, and where the issue of its next step does, unless that is done.
+    pub fn stage_rows(&self) -> [Vec<(usize, Option<usize>)>; 5] {
         let project = self.proj.as_deref().unwrap_or_default();
-        let days: HashMap<&str, i32> = self
+        let ahead: HashMap<&str, usize> = self
             .db
             .issues
             .iter()
-            .filter(|i| i.st != St::Done)
-            .filter_map(|i| Some((i.id.as_str(), i.due.as_ref()?.day)))
+            .enumerate()
+            .filter(|(_, i)| i.st != St::Done)
+            .map(|(n, i)| (i.id.as_str(), n))
             .collect();
-        let mut lists: [Vec<(i32, String, &Contact)>; 5] = Default::default();
-        for c in self.db.contacts.iter().filter(|c| c.project == project) {
-            let day = days.get(c.next.as_str()).copied().unwrap_or(i32::MAX);
-            lists[c.stage as usize].push((day, c.name.to_lowercase(), c));
+        let mut lists: [Vec<_>; 5] = Default::default();
+        let all = self.db.contacts.iter().enumerate();
+        for (n, c) in all.filter(|(_, c)| c.project == project) {
+            let next = ahead.get(c.next.as_str()).copied();
+            let due = next.and_then(|i| self.db.issues[i].due.as_ref());
+            let day = due.map_or(i32::MAX, |d| d.day);
+            lists[c.stage as usize].push(((day, c.name.to_lowercase(), &c.id), (n, next)));
         }
         lists.map(|mut l| {
-            l.sort_by(|a, b| (a.0, &a.1, &a.2.id).cmp(&(b.0, &b.1, &b.2.id)));
-            l.into_iter().map(|x| x.2).collect()
+            l.sort();
+            l.into_iter().map(|x| x.1).collect()
         })
+    }
+    pub fn stage_lists(&self) -> [Vec<&Contact>; 5] {
+        let of = |l: Vec<(usize, _)>| l.into_iter().map(|(n, _)| &self.db.contacts[n]).collect();
+        self.stage_rows().map(of)
     }
     /// Contact IDs in the order they are drawn, folded groups left out.
     pub fn contact_order(&self) -> Vec<String> {
@@ -412,7 +428,7 @@ impl State {
             return;
         }
         let [name, company, email, phone] = typed;
-        self.save_contact(&c, format!("{name} edited"), patch, move |c| {
+        self.save_contact(&c, format!("{} edited", brief(&name)), patch, move |c| {
             (c.name, c.company, c.email, c.phone) = (name, company, email, phone);
         });
     }
@@ -505,7 +521,7 @@ impl State {
         if let Some((id, name)) = known.map(|c| (c.id.clone(), c.name.clone())) {
             self.contact(ContactAct::Open(id));
             self.contacts.focus = None;
-            return self.say(format!("{name} is already here"), ToastAct::None);
+            return self.say(format!("{} is already here", brief(&name)), ToastAct::None);
         }
         let mut c = Contact {
             id: uuid::Uuid::new_v4().to_string(),
@@ -540,7 +556,9 @@ impl State {
         }
         self.contacts.cur = c.id.clone();
         let new = c.clone();
-        self.change(format!("{} added", c.name), |db| db.contacts.push(new));
+        self.change(format!("{} added", brief(&c.name)), |db| {
+            db.contacts.push(new)
+        });
         self.send_contact(&c, input);
         if let Some(n) = &note {
             self.send_note(&c.id, n, None);
@@ -747,7 +765,7 @@ impl State {
                 };
                 self.save_contact(
                     &c,
-                    format!("{} moved to {}", c.name, to.name()),
+                    format!("{} moved to {}", brief(&c.name), to.name()),
                     json!({"stage": to.wire()}),
                     |c| c.stage = to,
                 );
@@ -772,7 +790,7 @@ impl State {
                 let Some(c) = self.db.contact(&id).filter(|c| c.owner != who).cloned() else {
                     return;
                 };
-                let msg = format!("{} belongs to {}", c.name, self.db.name(&who));
+                let msg = format!("{} belongs to {}", brief(&c.name), self.db.name(&who));
                 let patch = json!({"owner": self.person_id(&who)});
                 self.save_contact(&c, msg, patch, |c| c.owner = who);
             }
@@ -806,9 +824,9 @@ impl State {
                     return;
                 };
                 let (msg, scope) = if on {
-                    (format!("Only you see {}", c.name), "private")
+                    (format!("Only you see {}", brief(&c.name)), "private")
                 } else {
-                    (format!("Everyone sees {}", c.name), "workspace")
+                    (format!("Everyone sees {}", brief(&c.name)), "workspace")
                 };
                 self.save_contact(&c, msg, json!({ "scope": scope }), |c| c.private = on);
             }
@@ -818,7 +836,7 @@ impl State {
                 };
                 self.commit_contact();
                 self.contacts.open = None;
-                self.change(format!("{} removed", c.name), |db| {
+                self.change(format!("{} removed", brief(&c.name)), |db| {
                     db.contacts.retain(|x| x.id != id)
                 });
                 self.repair_contacts();
