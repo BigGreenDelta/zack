@@ -21,6 +21,7 @@ import {
 import { draftAnswer, draftFields } from "./line-draft.ts";
 import { answerDraft, cancelDraft, sendDraft } from "./line-drafts.ts";
 import { eventsEnabled } from "./line-events.ts";
+import { lineUsed } from "./line-model.ts";
 import { lineQuestion } from "./line-question.ts";
 import { bindWorkFiles, workAttachments } from "./line-work-files.ts";
 import { scrubSecrets } from "./relay.ts";
@@ -65,6 +66,10 @@ const send = disconnect.extend({
     .nullish(),
   text: message(4096),
   replyTo: z.guid().toLowerCase().optional(),
+  add: z.guid().toLowerCase().optional(),
+  own: z.literal(true).optional(),
+  quiet: z.literal(true).optional(),
+  resume: z.guid().toLowerCase().optional(),
   run: z.guid().toLowerCase().optional(),
   items: z
     .array(
@@ -118,7 +123,7 @@ const isDraft = (body: unknown) =>
   (body as { kind?: unknown } | null)?.kind === "draft";
 const done = z.strictObject({ run: z.guid() });
 const stop = done.extend({ chat });
-const fresh = send.pick({ chat: true, link: true, thread: true });
+const fresh = send.pick({ chat: true, link: true, thread: true, own: true });
 
 function parse<T extends z.ZodType>(shape: T, value: unknown) {
   const result = shape.safeParse(value);
@@ -311,14 +316,37 @@ export async function workTarget(db: Db, input: { chat: Chat; link: string }) {
   return { link: target.link, agentId: target.agentId, sourceId: from.id };
 }
 
-// Only one card is current per topic. Once answered, a delivered card
+/** The shared conversation of a topic, or one person's own beside it. */
+type Conversation = {
+  link: string;
+  thread?: string | null;
+  own?: string | false | null;
+};
+const inConversation = ({ link, thread, own }: Conversation) =>
+  and(
+    eq(work.linkId, link),
+    thread ? eq(work.thread, thread) : isNull(work.thread),
+    eq(work.own, !!own),
+    own ? eq(work.fromLinkId, own) : undefined,
+  );
+export const conversationOf = (row: {
+  link: string;
+  thread: string | null;
+  own: boolean;
+  sourceId: string | null;
+}): Conversation => ({
+  link: row.link,
+  thread: row.thread,
+  own: row.own && row.sourceId,
+});
+export const sameConversation = (a: Conversation, b: Conversation) =>
+  a.link === b.link &&
+  (a.thread ?? null) === (b.thread ?? null) &&
+  (a.own || null) === (b.own || null);
+
+// Only one card is current per conversation. Once answered, a delivered card
 // becomes an ordinary short-lived receipt again.
-async function closeQuestion(
-  db: Db,
-  link: string,
-  thread?: string | null,
-  source?: string,
-) {
+async function closeQuestion(db: Db, where: Conversation, source?: string) {
   const [closed] = await db
     .update(work)
     .set({
@@ -327,8 +355,7 @@ async function closeQuestion(
     })
     .where(
       and(
-        eq(work.linkId, link),
-        thread ? eq(work.thread, thread) : isNull(work.thread),
+        inConversation(where),
         eq(work.questionOpen, true),
         source ? eq(work.fromLinkId, source) : undefined,
       ),
@@ -454,19 +481,30 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
   await expireWork(db);
   if (
     !!input.run !== !!input.items ||
-    (input.replyTo && (input.run || !lineOpen.bot?.workQuestions))
+    (input.replyTo && (input.run || !lineOpen.bot?.workQuestions)) ||
+    (input.add && !lineOpen.bot?.workAdd) ||
+    ((input.own || input.quiet || input.resume) && !lineOpen.bot?.workTalk) ||
+    [input.replyTo, input.add, input.resume].filter(Boolean).length > 1 ||
+    (input.quiet && (input.replyTo || input.resume)) ||
+    (input.resume && input.run)
   )
     throw new LineError("input", "Invalid work request.");
   const target = await workTarget(db, input);
   const listener = await workListener(db, target.agentId);
   const online = input.replyTo ? !!listener?.questions : !!listener;
-  const key = input.replyTo ? `pick.${input.ref}` : `m.${input.ref}`;
+  const key = input.replyTo
+    ? `pick.${input.ref}`
+    : input.resume
+      ? `go.${input.resume}`
+      : `m.${input.ref}`;
   const [old] = await db
     .select({
       run: work.id,
       from: work.fromLinkId,
       replyTo: work.replyTo,
       thread: work.thread,
+      addTo: work.addTo,
+      done: work.doneAt,
     })
     .from(work)
     .where(and(eq(work.linkId, target.link), eq(work.key, key)));
@@ -483,7 +521,49 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       (input.run && old.thread !== (input.thread ?? null))
     )
       throw unknown();
-    return { data: { run: old.run, online } };
+    const add = old.addTo
+      ? old.done
+        ? "joined"
+        : "sent"
+      : listener && !listener.adds
+        ? "off"
+        : "late";
+    return { data: { run: old.run, online, ...(input.add && { add }) } };
+  }
+  // A listener that cannot tell these apart would answer in the shared
+  // conversation, or answer talk that was not meant for it.
+  if (
+    (input.own && listener && !listener.talk) ||
+    (input.quiet && !listener?.talk)
+  )
+    throw new LineError("no_agent", "Update the listener of this group.");
+  let own = !!input.own;
+  if (input.resume) {
+    const cut = await currentWork(db, input.resume, target.agentId);
+    if (!cut?.resume || cut.link !== target.link) throw unknown();
+    if (
+      cut.sourceId !== target.sourceId ||
+      cut.thread !== (input.thread ?? null)
+    )
+      throw foreign();
+    own = cut.own;
+  }
+  let add: "sent" | "late" | "off" | undefined;
+  if (input.add) {
+    const turn = await currentWork(db, input.add, target.agentId);
+    add =
+      listener && !listener.adds
+        ? "off"
+        : turn &&
+            !turn.answer &&
+            !turn.done &&
+            sameConversation(conversationOf(turn), {
+              link: target.link,
+              thread: input.thread,
+              own: own && target.sourceId,
+            })
+          ? "sent"
+          : "late";
   }
   if (input.replyTo) {
     const question = await currentWork(db, input.replyTo, target.agentId);
@@ -494,7 +574,8 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       question.thread !== (input.thread ?? null)
     )
       throw foreign();
-    await closeQuestion(db, target.link, input.thread);
+    own = question.own;
+    await closeQuestion(db, conversationOf(question));
   }
   if (input.run && (await db.$count(work, eq(work.id, input.run))))
     throw unknown();
@@ -526,6 +607,8 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       kind: "group",
       id: input.run,
       replyTo: input.replyTo,
+      addTo: add === "sent" ? input.add : undefined,
+      own,
       linkId: target.link,
       agentId: target.agentId,
       fromLinkId: target.sourceId,
@@ -536,6 +619,7 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
         text: cleanText(input.text, 4096),
         ...(context && { context }),
         ...(files && { files }),
+        ...(input.quiet && { quiet: true as const }),
       },
     })
     .returning({ run: work.id });
@@ -553,6 +637,7 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
     data: {
       ...row,
       online,
+      ...(add && { add }),
     },
     notify: () => listener?.notify(row.run),
   };
@@ -563,7 +648,7 @@ async function controlTarget(
   db: Db,
   input: z.output<typeof stop> | z.output<typeof fresh>,
 ) {
-  await privateLink(db, input.chat);
+  const { id: source } = await privateLink(db, input.chat);
   if ("run" in input) {
     const row = await currentWork(db, input.run);
     if (
@@ -574,17 +659,19 @@ async function controlTarget(
     )
       return {
         agentId: row.agentId,
-        link: row.link,
-        thread: row.thread,
         source: row.sourceId,
+        where: conversationOf(row),
       };
   } else {
     const [target] = await groups(db, input.link);
     if (target?.agentId)
       return {
         agentId: target.agentId,
-        link: target.link,
-        thread: input.thread,
+        where: {
+          link: target.link,
+          thread: input.thread,
+          own: input.own && source,
+        },
       };
   }
 }
@@ -610,8 +697,13 @@ export async function botWork(
       case "POST work/new": {
         const input =
           route === "POST work/stop" ? parse(stop, body) : parse(fresh, body);
+        const own = "own" in input && !!input.own;
+        if (own && !lineOpen.bot?.workTalk)
+          throw new LineError("input", "Invalid work request.");
         const target = await controlTarget(db, input);
-        const feed = target && (await workListener(db, target.agentId))?.events;
+        const listener = target && (await workListener(db, target.agentId));
+        // An older listener would reset the shared conversation.
+        const feed = target && (!own || listener?.talk) && listener?.events;
         return {
           data: { sent: false },
           control:
@@ -632,11 +724,18 @@ export async function botWork(
                 )
                   stopped.question = await closeQuestion(
                     tx,
-                    target.link,
-                    target.thread,
+                    target.where,
                     target.source,
                   );
-                else await closeQuestion(tx, target.link, target.thread);
+                else await closeQuestion(tx, target.where);
+                // A new conversation knows nothing of a turn cut short before.
+                if (!("run" in input))
+                  await tx
+                    .update(work)
+                    .set({ resume: false })
+                    .where(
+                      and(inConversation(target.where), eq(work.resume, true)),
+                    );
                 return "run" in input
                   ? emit("workStop", {
                       run: input.run.toLowerCase(),
@@ -645,6 +744,7 @@ export async function botWork(
                   : emit("workNew", {
                       link: input.link.toLowerCase(),
                       thread: input.thread ?? null,
+                      ...(target.where.own && { own: target.where.own }),
                     });
               })),
         };
@@ -689,6 +789,8 @@ export async function botWork(
           .set({
             input: null,
             answer: null,
+            used: null,
+            addTo: null,
             doneAt: sql`clock_timestamp()`,
             expiresAt: sql`case when ${work.kind} = 'job' then ${receiptEnd} when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
           })
@@ -783,6 +885,10 @@ export async function currentWork(db: Db, run: string, agentId?: string) {
       sourceId: work.fromLinkId,
       questionOpen: work.questionOpen,
       replyTo: work.replyTo,
+      addTo: work.addTo,
+      own: work.own,
+      resume: work.resume,
+      used: work.used,
       thread: work.thread,
       ref: work.ref,
       at: work.createdAt,
@@ -908,6 +1014,14 @@ async function jobEvent(db: Db, run: string, agentId?: string) {
     };
 }
 
+export type WorkCaps = {
+  workFiles: boolean;
+  workQuestions: boolean;
+  workJobs: boolean;
+  workAdd?: boolean;
+  workTalk?: boolean;
+  prompts?: boolean;
+};
 export async function workEvent(
   db: Db,
   run: string,
@@ -917,8 +1031,10 @@ export async function workEvent(
     workFiles: files,
     workQuestions: questions,
     workJobs: jobs,
+    workAdd: adds = false,
+    workTalk: talk = false,
     prompts = false,
-  } = {
+  }: WorkCaps = {
     workFiles: false,
     workQuestions: false,
     workJobs: false,
@@ -930,7 +1046,12 @@ export async function workEvent(
   const { link, thread, from, input, answer, at, group, chat, ref } = row;
   if (agentId) {
     if (!answer && input) {
-      if ((input.files && !files) || (row.replyTo && !questions)) return;
+      if (
+        (input.files && !files) ||
+        (row.replyTo && !questions) ||
+        ((row.own || input.quiet) && !talk)
+      )
+        return;
       const lines = withContext ? input.context : undefined;
       const people = lines?.length
         ? await authors(
@@ -955,6 +1076,14 @@ export async function workEvent(
           text: input.text,
           ...(questions && lineOpen.bot?.workQuestions && { workQuestions: 1 }),
           ...(row.replyTo && { replyTo: row.replyTo }),
+          ...(adds &&
+            lineOpen.bot?.workAdd && {
+              workAdd: 1,
+              ...(row.addTo && { add: row.addTo }),
+            }),
+          ...(talk && lineOpen.bot?.workTalk && { workTalk: 1 }),
+          ...(row.own && { own: row.sourceId }),
+          ...(input.quiet && { quiet: true }),
           ...(files && lineOpen.bot?.workFiles && { workFiles: 1 }),
           ...(input.files &&
             prompts &&
@@ -967,6 +1096,15 @@ export async function workEvent(
       };
     }
   } else if (answer) {
+    // An answer without words needs a bot that knows it is one.
+    if (!answer.length && !talk) return;
+    const joined = adds
+      ? await db
+          .select({ run: work.id, ref: work.ref })
+          .from(work)
+          .where(and(eq(work.addTo, run), isNotNull(work.doneAt)))
+          .orderBy(work.createdAt, work.id)
+      : [];
     return {
       name: "workAnswer",
       data: {
@@ -976,6 +1114,12 @@ export async function workEvent(
         thread,
         chat: { kind: "private", id: chat },
         ref,
+        ...(joined.length && { joined }),
+        ...(talk && {
+          ...(!answer.length && { silent: true }),
+          ...(row.resume && { resume: true }),
+          ...(row.used && { used: row.used }),
+        }),
         parts: await Promise.all(
           answer.map(async ({ files: ids, question, ...part }) => ({
             ...part,
@@ -989,6 +1133,10 @@ export async function workEvent(
 }
 
 const answer = done.extend({
+  joined: z.array(z.guid().toLowerCase()).max(32).optional(),
+  silent: z.literal(true).optional(),
+  resume: z.literal(true).optional(),
+  used: lineUsed.optional(),
   parts: z
     .array(
       z.strictObject({
@@ -998,7 +1146,6 @@ const answer = done.extend({
         files: z.array(z.guid().toLowerCase()).min(1).max(10).optional(),
       }),
     )
-    .min(1)
     .max(12)
     .refine((parts) =>
       parts.every(
@@ -1022,7 +1169,9 @@ export async function answerWork(
       return answerDraft(db, listener, reply);
     });
   }
-  const { run, parts } = parse(answer, body);
+  const { run, parts, joined, silent, resume, used } = parse(answer, body);
+  if (!parts.length !== !!silent)
+    throw new LineError("input", "Invalid work request.");
   const notify = await writeTransaction(ctx.db, async (db) => {
     await verify(db);
     if (!workEnabled()) throw unknown();
@@ -1032,9 +1181,12 @@ export async function answerWork(
       const job = await currentJob(db, run, listener.agent.id);
       if (!job) throw unknown();
       if (job.answer || job.done) return;
-      if (parts.some((part) => part.files || part.question))
+      if (silent || parts.some((part) => part.files || part.question))
         throw new LineError("input", "Jobs accept text only.");
     } else if (row.answer || row.done) return;
+    // Somebody who asked always gets a word back.
+    if (silent && !row?.input?.quiet)
+      throw new LineError("input", "Only talk can go without an answer.");
     const questionOpen = !!parts.at(-1)?.question;
     if (row && questionOpen) {
       if (
@@ -1042,17 +1194,45 @@ export async function answerWork(
         !lineOpen.bot?.workQuestions
       )
         throw new LineError("input", "Questions are unavailable.");
-      await closeQuestion(db, row.link, row.thread);
+      await closeQuestion(db, conversationOf(row));
     }
     const ids = parts.flatMap((part) => part.files ?? []);
     if (ids.length) {
       if (!row?.sourceId) throw unknown();
       await bindWorkFiles(db, run, row.agentId, row.link, row.sourceId, ids);
     }
+    if (row && joined?.length) {
+      const taken = await db
+        .update(work)
+        .set({
+          input: null,
+          doneAt: sql`clock_timestamp()`,
+          expiresAt: sql`clock_timestamp() + interval '48 hours'`,
+        })
+        .where(
+          and(
+            inArray(work.id, joined),
+            eq(work.addTo, run),
+            eq(work.agentId, row.agentId),
+            isNull(work.answer),
+            isNull(work.doneAt),
+          ),
+        )
+        .returning({ id: work.id });
+      if (taken.length)
+        await db.delete(lineFile).where(
+          inArray(
+            lineFile.workId,
+            taken.map(({ id }) => id),
+          ),
+        );
+    }
     await db
       .update(work)
       .set({
         questionOpen,
+        addTo: null,
+        ...(row && { resume: !!resume, used }),
         answer: parts.map(({ question, ...part }) => ({
           ...part,
           ...(question && {

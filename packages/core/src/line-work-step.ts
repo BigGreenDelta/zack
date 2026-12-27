@@ -1,5 +1,8 @@
 import { scrubSecrets } from "./credential.ts";
 
+/** The whole answer to talk that was not meant for the agent. Never shown. */
+export const silentWord = "[[no-reply]]";
+
 const tools = new Set(["Read", "Glob", "Grep", "Edit", "Write", "WebSearch"]);
 
 // Even a basename or a tool argument can give away a private file.
