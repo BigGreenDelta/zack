@@ -405,7 +405,9 @@ it("only reports the general access count for hidden comments", async () => {
     id: idea.num,
     text: "Ask @cranelet and @cranelet.Please",
   });
+  const preview = await callOp(ctx, "actor.mentions_preview", {});
   const result = await callOp(ctx, "actor.mentions", { replace });
+  expect(preview.find((row) => row.id === replace.id)).toEqual(result[0]);
   expect(result).toMatchObject([
     {
       handles: ["cranelet"],
