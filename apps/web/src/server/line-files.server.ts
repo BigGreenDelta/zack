@@ -74,7 +74,12 @@ const send = z.strictObject({
 });
 const get = z.strictObject({ linkId: uuid, messageId: uuid, id: uuid });
 const botGet = get.extend({ chat });
-const answer = { linkId: uuid, replyTo: uuid, ref: answerInput.shape.ref };
+const answer = {
+  linkId: uuid,
+  replyTo: uuid,
+  ref: answerInput.shape.ref,
+  used: answerInput.shape.used,
+};
 const attachment = z
   .strictObject({ ...answer, ...file })
   .refine(({ ref, replyTo }) => ref === `${replyTo}.file`);

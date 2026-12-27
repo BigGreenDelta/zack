@@ -34,7 +34,7 @@ import {
   type LineUpload,
   stageLineFile,
 } from "./line-files.ts";
-import type { LinePick } from "./line-model.ts";
+import type { LinePick, LineUsed } from "./line-model.ts";
 import type { LineQuestion } from "./line-question.ts";
 import { dmChannel, scrubSecrets } from "./relay.ts";
 
@@ -49,7 +49,7 @@ type TextAnswer = {
   format?: "md";
   question?: LineQuestion;
 };
-type Answer = { linkId: string; ref: string; replyTo: string };
+type Answer = { linkId: string; ref: string; replyTo: string; used?: LineUsed };
 type Route = { agentId: string; replyTo?: string };
 type Receipt = Awaited<ReturnType<typeof lineReceipt>> & { parts: string[] };
 
@@ -404,6 +404,7 @@ async function answer(
             parts: file ? "1" : undefined,
             // A scoped answer can quote an attachment or show account usage.
             privateText: !file,
+            used: input.used,
             question: file ? undefined : input.question,
             format: file ? undefined : input.format,
             resume: file ? undefined : input.resume,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
-import type { LinePick } from "@zack/core/line-model";
+import type { LinePick, LineUsed } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
@@ -78,6 +78,7 @@ export type Part = {
   resume?: boolean;
   format?: "md";
   question?: LineQuestion;
+  used?: LineUsed;
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;

@@ -27,6 +27,7 @@ import {
   type Step,
 } from "./line-steps.ts";
 import { lineInstruction, markdownInstruction } from "./line-text.ts";
+import type { turnUsage } from "./line-usage.ts";
 
 export type FollowUps = (
   write: (prompt: string, taken: () => void) => boolean,
@@ -35,6 +36,7 @@ export type FollowUps = (
 
 export type RunInput = LinePick & {
   command?: boolean;
+  usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
   onReplay?: () => void;
   /** Finished answers to keep if a later round fails. */
@@ -514,6 +516,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         pipe?.once("error", () => closed.abort());
         child.once("exit", () => closed.abort());
         jsonLines(child, input, (row) => {
+          input.usage?.claude(row, !input.session.started);
           if (
             command &&
             row.type === "system" &&
@@ -722,6 +725,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     options.model,
   );
   const agent = builtin("Codex", async (input) => {
+    const pick = picked(choices, options, input);
     let answer = "";
     let failed = "";
     const shown = new Set<string>();
@@ -729,7 +733,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, ...picked(choices, options, input) },
+        { ...options, ...pick },
         bridge,
         input.session,
         input.files?.images,
@@ -746,6 +750,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       },
       (child) =>
         jsonLines(child, input, (row) => {
+          input.usage?.codex(row, pick.model);
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"

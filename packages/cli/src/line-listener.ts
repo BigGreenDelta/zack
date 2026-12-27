@@ -64,6 +64,7 @@ import {
   receipt,
   uploadHeaders,
 } from "./line-transfer.ts";
+import { turnUsage } from "./line-usage.ts";
 import { sseFrames } from "./relay-command.ts";
 
 const day = 24 * 60 * 60_000;
@@ -461,6 +462,7 @@ export async function runLine(options: LineOptions) {
     messages: Queued[];
     abort: AbortController;
     said: string[];
+    usage?: ReturnType<typeof turnUsage>;
   };
   const running = new Map<string, Run>();
   let events: ReturnType<typeof lineEvents> | undefined;
@@ -535,6 +537,7 @@ export async function runLine(options: LineOptions) {
       resume,
       markdown,
       questions,
+      usage,
     }: {
       parent?: Queued;
       file?: SpoolFile;
@@ -542,6 +545,7 @@ export async function runLine(options: LineOptions) {
       resume?: boolean;
       markdown?: string;
       questions?: LineQuestion[];
+      usage?: Run["usage"];
     } = {},
   ) {
     const outgoing = parts(
@@ -576,6 +580,8 @@ export async function runLine(options: LineOptions) {
           outgoing.length + 1,
           !!unsafe || !!file,
         );
+      const last = state.outbox.at(-1);
+      if (usage && last?.replyTo === parent.id) last.used = usage.read();
     });
     ring("send");
   }
@@ -853,7 +859,10 @@ export async function runLine(options: LineOptions) {
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       const formatted = !!events && !native;
+      if (usageEnabled && head.from === "telegram" && head.linkId)
+        current.usage = turnUsage();
       const result = await agent.run({
+        usage: current.usage,
         command: native,
         model: head.model,
         effort: head.effort,
@@ -984,6 +993,7 @@ export async function runLine(options: LineOptions) {
         resume,
         markdown,
         questions,
+        usage: current.usage,
       });
       ended(current);
     } finally {
@@ -1221,6 +1231,7 @@ export async function runLine(options: LineOptions) {
     const metadata = events
       ? {
           resume: part.resume,
+          ...(usageEnabled && { used: part.used }),
           format: part.format,
           ...(questionsEnabled && { question: part.question }),
         }
@@ -1259,7 +1270,9 @@ export async function runLine(options: LineOptions) {
         "files/answer",
         {
           method: "POST",
-          headers: uploadHeaders(part),
+          headers: uploadHeaders(
+            usageEnabled ? part : { ...part, used: undefined },
+          ),
           body,
           signal: AbortSignal.any([stop, expiry]),
         },
@@ -1351,6 +1364,7 @@ export async function runLine(options: LineOptions) {
         if (part.file && !stale(reason)) {
           notice = {
             ref: `${part.replyTo}.${part.noticeNumber ?? 1}`,
+            used: part.used,
             thread: part.thread,
             text: own("line.fileNotice"),
             scopedText: own(fileNotice(reason, true)),
@@ -1495,6 +1509,7 @@ export async function runLine(options: LineOptions) {
       run.abort.abort();
       await finish(run.messages, own("listener.stopped"), {
         parent: run.parent,
+        usage: run.usage,
         unsafe: run.scoped,
         markdown: run.said.join("\n\n"),
       });
@@ -1558,7 +1573,10 @@ export async function runLine(options: LineOptions) {
             ),
           );
         }
-        state.outbox.push(...parts(message, own(said)));
+        const notice = parts(message, own(said));
+        if (current?.usage && message.from === "telegram" && message.linkId)
+          notice[notice.length - 1].used = current.usage.read();
+        state.outbox.push(...notice);
       });
       if (current) ended(current);
       ring("send");

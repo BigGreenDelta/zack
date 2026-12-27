@@ -17,7 +17,12 @@ import {
   LineFileError,
   lineFileMetadata,
 } from "./line-files.ts";
-import { type LinePick, linePick } from "./line-model.ts";
+import {
+  type LinePick,
+  type LineUsed,
+  linePick,
+  lineUsed,
+} from "./line-model.ts";
 import { type LineQuestion, lineQuestion } from "./line-question.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
@@ -429,7 +434,11 @@ export async function repeated(
 }
 
 // Private line data shares the DM's transaction, visibility and replay cursor.
-function content(row: Message): { text: string; question?: LineQuestion } {
+function content(row: Message): {
+  text: string;
+  question?: LineQuestion;
+  used?: LineUsed;
+} {
   return row.metadata._line
     ? JSON.parse(row.metadata._line)
     : { text: row.body };
@@ -450,6 +459,7 @@ export async function store(
     thread?: string | null;
     question?: LineQuestion;
     privateText?: boolean;
+    used?: LineUsed;
     resume?: boolean;
     format?: "md";
   },
@@ -460,17 +470,20 @@ export async function store(
       input.privateText ||
       input.question ||
       (via === fromTelegram && input.replyTo && /^pick\.\d+$/.test(input.ref));
-    const payload = privateText
-      ? JSON.stringify({ text, question: input.question }, (_, value) =>
-          typeof value === "string" ? scrubSecrets(value) : value,
-        )
-      : undefined;
+    const payload =
+      privateText || input.used
+        ? JSON.stringify(
+            { text, question: input.question, used: input.used },
+            (_, value) =>
+              typeof value === "string" ? scrubSecrets(value) : value,
+          )
+        : undefined;
     return await sendRelayMessage(
       { ...ctx, actor: from, via: via as OpContext["via"] },
       {
         channel: dmChannel(from.id, to),
         // "[redacted]" can be longer than what it replaces.
-        body: payload ? "?" : text,
+        body: privateText ? "?" : text,
         replyToId: input.replyTo,
         metadata: {
           ref: input.ref,
@@ -662,6 +675,7 @@ async function isTaken(db: Db, agentId: string, id: string) {
 }
 
 export const answerInput = z.object({
+  used: lineUsed.optional(),
   // Never echo a rejected key, label or value in a validation error.
   question: z
     .custom<LineQuestion>((value) => lineQuestion.safeParse(value).success)
@@ -687,7 +701,7 @@ export function sendToPerson(
       ? await messageById(ctx.db, input.replyTo)
       : undefined;
     if (
-      input.question &&
+      (input.question || input.used) &&
       (parent?.metadata.via !== fromTelegram ||
         parent.senderId !== person.id ||
         parent.recipientId !== agent.id)
@@ -717,6 +731,7 @@ export function sendToPerson(
           text: input.text,
           ref: input.ref,
           question: input.question,
+          used: input.used,
           resume: input.resume,
           format: input.format,
           replyTo: input.replyTo,
@@ -760,7 +775,7 @@ export async function forMember(
       await project(db, rows, parents, member.id, "out", options, link.id)
     ).map(({ row, parent, extra }) => {
       const agent = byId.get(row.senderId) as LineAgent;
-      const { text, question } = content(row);
+      const { text, question, used } = content(row);
       return {
         place: { at: row.createdAt, id: row.id },
         data: {
@@ -769,6 +784,7 @@ export async function forMember(
           ...(options?.events && {
             thread: telegramThread(parent),
             ...(question && { question }),
+            ...(used && { used }),
             ...(parent &&
               row.metadata.via === fromListener &&
               row.metadata.ref === `${parent.id}.waiting` && { waiting: true }),
