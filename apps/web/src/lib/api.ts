@@ -14,7 +14,7 @@ import type {
 } from "@zack/core";
 import { t } from "@zack/i18n";
 import { useEffect } from "react";
-import { channelsQuery, threadUnread } from "../chat/relay";
+import { channelsQuery, type Thread, threadUnread } from "../chat/relay";
 import { secondYes } from "../groups/second-yes";
 import { documentLanguage } from "../i18n";
 import { translateError } from "./errors";
@@ -159,18 +159,26 @@ export function useLiveInvalidation() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let work = false;
     let chat = false;
+    let keys = false;
     const flush = () => {
       if (queries.isMutating() > 0) {
         timer = setTimeout(flush, 150);
         return;
       }
       timer = undefined;
+      if (keys)
+        queries.setQueriesData<Thread>(
+          { queryKey: ["relay", "messages"] },
+          (thread) => thread && { ...thread, refreshKeys: true },
+        );
       // A trashed task takes its unread chat along.
       if (
         chat ||
         (work && threadUnread(queries.getQueryData(channelsQuery.queryKey)))
       )
         void queries.invalidateQueries({ queryKey: ["relay"] });
+      else if (keys)
+        void queries.invalidateQueries({ queryKey: ["relay", "messages"] });
       if (work) {
         void queries.invalidateQueries({ queryKey: ["op"] });
         // The 24h pulse is a plain GET, not an op: a finished agent task or a
@@ -179,16 +187,15 @@ export function useLiveInvalidation() {
         // Contacts read their next step from its task.
         void queries.invalidateQueries({ queryKey: ["crm"] });
       }
-      work = chat = false;
+      work = chat = keys = false;
     };
     const schedule = () => {
       timer ??= setTimeout(flush, 80);
     };
     const stream = new EventSource("/api/v1/stream");
     stream.addEventListener("message", (event) => {
-      // A chat message changes no work, and work changes no chat, except that
-      // a task or project taken back brings its unread chat back.
-      const { entity, op } = JSON.parse(event.data);
+      const { entity, op, taskKeysChanged } = JSON.parse(event.data);
+      if (taskKeysChanged) keys = true;
       if (entity !== "relay") work = true;
       if (
         ["relay.", "task.restore", "history.revert"].some((x) =>

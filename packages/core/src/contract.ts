@@ -38,6 +38,7 @@ export type LiveEvent = {
   actorId: string | null;
   taskId?: string;
   accessChanged?: boolean;
+  taskKeysChanged?: boolean;
   runId?: string;
   /** Only these actors may receive the event (fixed when it was written: a meeting's owner). */
   audience?: string[];

@@ -10,6 +10,7 @@ import {
 import {
   type Actor,
   callOp,
+  EventBus,
   type OpContext,
   schema as s,
 } from "../src/index.ts";
@@ -224,6 +225,23 @@ it("validates prefixes, suggests a free spelling, and previews only inheriting t
   );
   await set("house", "HOME");
   expect(await keyOf(ctx().db, a)).toBe("HOME-1");
+});
+
+it("signals key changes for moves and prefix changes but not title edits", async () => {
+  await project("river", "RIV");
+  await project("bank", undefined, "river");
+  const item = await task("river", "Check water");
+  const bus = new EventBus();
+  const c = { ...ctx(), bus };
+  const changes: string[] = [];
+  bus.subscribe((event) => {
+    if (event.taskKeysChanged) changes.push(event.op);
+  });
+  await callOp(c, "task.update", { id: item.num, title: "Check level" });
+  await callOp(c, "project.update", { slug: "river", prefix: "RIVER" });
+  await callOp(c, "task.update", { id: item.num, project: "bank" });
+  await callOp(c, "project.update", { slug: "bank", parent: null });
+  expect(changes).toEqual(["project.update", "task.update", "project.update"]);
 });
 
 it("restores old keys on moves, including a whole subproject and undo of a rename", async () => {
