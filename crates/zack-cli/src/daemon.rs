@@ -818,27 +818,55 @@ fn service(store: &Store, id: &str, exe: &Path, homes: &Homes, restart: bool) ->
     }
     Ok(path)
 }
-/// One line for the connect report.
-pub async fn ensure_running(store: &Store, id: &str, exe: &Path, homes: &Homes) -> String {
-    const LATER: &str = "New outcomes arrive with the next session.";
+/// An error says what is missing, for the connect report. A listener that starts on its own is
+/// the normal case and needs no words.
+pub async fn ensure_running(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+) -> std::result::Result<(), String> {
+    const LATER: &str = "New answers arrive when an agent starts its next session.";
     if homes.isolated {
-        return match install_service(store, id, exe, homes) {
-            Ok(path) => format!("Listener unit written, not started ({})", path.display()),
-            Err(e) => format!("Listener not installed. {e}"),
-        };
+        return install_service(store, id, exe, homes)
+            .map(drop)
+            .map_err(|e| format!("The listener is not installed. {LATER} {e}"));
     }
     let socket = store.socket(id);
     let outdated = matches!(status(store, id, &socket).await, Ok(Listener::Outdated));
-    let service = service(store, id, exe, homes, outdated);
+    let service = match cfg!(target_os = "macos") {
+        true => Err(Error::invalid("")),
+        false => service(store, id, exe, homes, outdated),
+    };
     let ready = match &service {
         Ok(_) => wait_ready(store, id, &socket).await,
         // No user service manager here. A detached listener lasts until sign-out.
         Err(_) => start_detached(store, id, exe, None).await.ok(),
     };
     match (service, ready) {
-        (Ok(_), Some(_)) => "Listener running and starts with your session".into(),
-        (Err(e), Some(_)) => format!("Listener running until you sign out. {e}"),
-        (Ok(_), None) => format!("Listener installed but not answering. {LATER}"),
-        (Err(e), None) => format!("Listener not running. {LATER} {e}"),
+        (_, Some(_)) => Ok(()),
+        (Ok(_), None) => Err(format!("The listener does not answer. {LATER}")),
+        (Err(e), None) => Err(format!("The listener does not run. {LATER} {e}")),
+    }
+}
+/// Stops and removes the unit. A listener without one ends when its profile is gone.
+pub fn remove_service(id: &str, homes: &Homes) {
+    let name = format!("zack-{id}.service");
+    let path = homes.config.join("systemd/user").join(&name);
+    if !path.exists() {
+        return;
+    }
+    let systemctl = |args: &[&str]| {
+        let _ = std::process::Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output();
+    };
+    if !homes.isolated {
+        systemctl(&["disable", "--now", &name]);
+    }
+    let _ = std::fs::remove_file(path);
+    if !homes.isolated {
+        systemctl(&["daemon-reload"]);
     }
 }

@@ -357,6 +357,13 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
+/// Whether the entries on this machine start the two-tool surface.
+pub fn uses_code(store: &Store, profile: &str) -> bool {
+    load_record::<Record>(store, CLIENTS)
+        .values()
+        .any(|l| l.args.iter().any(|a| a == "--code") && l.args.iter().any(|a| a == profile))
+}
+
 /// Callers hold the `lock_clients` lock.
 pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Report> {
     let mut record: Record = load_record(store, CLIENTS);

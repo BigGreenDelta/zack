@@ -38,7 +38,7 @@ pub(crate) fn now() -> Time {
 #[command(
     name = "zack",
     version,
-    about = "Start with zack connect --url https://zack.artesiana.de",
+    about = "Start with zack connect",
     after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops --names\nFields of one operation: zack issue update --help"
 )]
 pub struct Cli {
@@ -53,8 +53,15 @@ pub struct Cli {
 pub enum Command {
     /// Sign in and set up every agent client on this machine.
     Connect {
+        /// Server to use. Default: the one this computer is connected to.
         #[arg(long)]
-        url: String,
+        url: Option<String>,
+        /// Sign in with another account.
+        #[arg(long)]
+        switch: bool,
+        /// Report progress as one JSON object per line.
+        #[arg(long)]
+        json: bool,
         /// Install the two-tool MCP surface.
         #[arg(long)]
         code: bool,
@@ -65,6 +72,10 @@ pub enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    /// Check the setup on this computer and repair it.
+    Doctor,
+    /// Sign this computer out and remove Zack from every agent client.
+    Disconnect,
     /// Wake registered local agent sessions when an outcome arrives.
     Daemon {
         #[arg(long)]
@@ -358,20 +369,47 @@ pub async fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Connect {
             url,
+            switch,
+            json,
             code,
             no_daemon,
             label,
         } => {
             let options = connect::Options {
                 url,
+                mode: if switch {
+                    connect::Mode::Switch
+                } else {
+                    connect::Mode::Connect
+                },
                 code,
                 daemon: !no_daemon,
                 label,
                 exe: exe()?,
                 homes: adapters::Homes::from_env()?,
+                json,
                 second: Duration::from_secs(1),
             };
             connect::run(&Store::from_env()?, options).await?;
+        }
+        Command::Doctor => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let options = connect::Options {
+                url: Some(store.load(&id)?.origin.clone()),
+                mode: connect::Mode::Repair,
+                code: adapters::uses_code(&store, &id),
+                daemon: true,
+                label: None,
+                exe: exe()?,
+                homes: adapters::Homes::from_env()?,
+                json: false,
+                second: Duration::from_secs(1),
+            };
+            connect::run(&store, options).await?;
+        }
+        Command::Disconnect => {
+            connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
         }
         Command::Daemon {
             foreground,
@@ -582,6 +620,10 @@ mod tests {
     #[test]
     fn command_shapes() {
         for args in [
+            "connect",
+            "connect --switch --json",
+            "doctor",
+            "disconnect",
             "connect --url https://example.org",
             "connect --url https://example.org --code --no-daemon --label laptop",
             "daemon --foreground --socket /tmp/z.sock",

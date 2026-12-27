@@ -1,30 +1,52 @@
-//! One command from nothing to a signed-in profile with every local agent client set up.
+//! One command from nothing to a signed-in profile with every local agent client set up. It also
+//! repairs that state, and takes it back.
 use crate::{
-    adapters::{self, Homes, Launch, Report},
+    adapters::{self, Homes, Launch, Outcome, Report},
     client::{
         CLIENT_ID, Client, Posted, TokenReply, backoff, http_client, normalize_origin, post_oauth,
     },
     commands, daemon,
     error::{Context, Error, Result},
-    profile::{Profile, Store, new_profile_id},
+    legacy::{self, Cleaned},
+    profile::{Profile, ProfileLock, Store, new_profile_id},
     proof::{ProofKey, pkce},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{io::IsTerminal, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     time::Instant,
 };
 use zack_proto::{ErrorCode, Id, Seq};
+use zeroize::Zeroizing;
 
+/// Where a new installation signs in when nothing names another server.
+pub const DEFAULT_ORIGIN: &str = "https://zack.artesiana.de";
+const APP_CLIENT: &str = "zack-app";
+/// Holds the person's own sign-in for the app, apart from the profiles that agents use.
+pub const APP_DIR: &str = "app";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Sign in if necessary, then set everything up.
+    Connect,
+    /// Sign in anew, for another account.
+    Switch,
+    /// Set everything up again and never ask for a sign-in.
+    Repair,
+}
 pub struct Options {
-    pub url: String,
+    /// Default: the server of the current profile, else `DEFAULT_ORIGIN`.
+    pub url: Option<String>,
+    pub mode: Mode,
     pub code: bool,
     pub daemon: bool,
     pub label: Option<String>,
     pub exe: PathBuf,
     pub homes: Homes,
+    /// One JSON object per line instead of text, for the app.
+    pub json: bool,
     /// Length of one protocol second. Tests shorten it.
     pub second: Duration,
 }
@@ -36,64 +58,246 @@ struct Device {
     #[serde(default = "default_interval")]
     interval: u32,
     expires_in: u32,
+    /// The server decides this request together with the one it was sent `with`.
+    #[serde(default)]
+    linked: bool,
 }
 const fn default_interval() -> u32 {
     5
 }
 
 pub async fn run(store: &Store, options: Options) -> Result<()> {
-    let origin = normalize_origin(&options.url)?;
-    let id = match reusable(store, &origin).await? {
+    let origin = normalize_origin(&match &options.url {
+        Some(url) => url.clone(),
+        None => match store.select(None) {
+            Ok(id) => store.load(&id)?.origin.clone(),
+            Err(_) => DEFAULT_ORIGIN.into(),
+        },
+    })?;
+    let say = |event: Value, text: String| {
+        commands::print_line(&if options.json {
+            event.to_string()
+        } else {
+            text
+        })
+    };
+    let mut offline = None;
+    let known = match reusable(store, &origin).await {
+        _ if options.mode == Mode::Switch => None,
+        // The files on this machine can be repaired without the server.
+        Err(Error::Network(why)) if options.mode == Mode::Repair => {
+            offline = Some(why);
+            signed_in(store, &origin)?.into_iter().next()
+        }
+        known => known?,
+    };
+    let id = match known {
         Some(id) => id,
+        None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
         None => sign_in(store, &origin, &options).await?,
     };
     store.set_default(&id)?;
     let client = Client::open(store.clone(), &id)?;
-    let profile = client.profile();
-    println!(
-        "Connected to {origin} as {} ({id})",
-        actor_name(&client).await
-    );
-    println!(
-        "Workspace {}  Connection {}",
-        profile.workspace_id, profile.connection_id
-    );
+    let name = match offline {
+        None => actor_name(&client).await,
+        Some(_) => client.profile().label.clone(),
+    };
+    say(
+        json!({"event":"signed_in","origin":origin,"name":name}),
+        format!("\nConnected to {origin} as {name}"),
+    )?;
 
     let launch = Launch::new(&options.exe, &id, options.code)?;
-    let mut reports: Vec<Report>;
-    {
+    let lines = {
         let _lock = store.lock_clients().await?;
-        reports = adapters::install_clients(&options.homes, store, &launch);
-        reports.extend(adapters::install_skills(&options.homes, store));
+        let reports = adapters::install_clients(&options.homes, store, &launch);
+        let cleaned = legacy::clean(&options.homes);
+        let skills = adapters::install_skills(&options.homes, store);
+        summary(&reports, &cleaned, &skills)
+    };
+    let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
+    for Line { name, ok, text } in &lines {
+        say(
+            json!({"event":"client","name":name,"ok":ok,"text":text}),
+            format!("  {name:width$}  {text}"),
+        )?;
     }
-    for report in &reports {
-        println!("{report}");
+    if lines.is_empty() {
+        say(
+            json!({"event":"no_clients"}),
+            "No agent found on this computer. Install one, then run zack connect again.".into(),
+        )?;
     }
-    if reports.is_empty() {
-        println!("No supported agent client found. Install one and run this command again.");
-    }
-    match verify(&launch, store, options.code).await {
-        Ok(()) => println!("MCP server answers"),
-        Err(e) => println!("MCP server check failed. {e}"),
+    let mut problems = vec![];
+    if let Err(e) = verify(&launch, store, options.code).await {
+        problems.push(format!("The Zack server for agents does not start. {e}"));
     }
     if options.daemon {
-        println!(
-            "{}",
-            daemon::ensure_running(store, &id, &options.exe, &options.homes).await
+        problems.extend(
+            daemon::ensure_running(store, &id, &options.exe, &options.homes)
+                .await
+                .err(),
         );
-    } else {
-        println!("Listener not started. New outcomes arrive with the next session.");
+    }
+    problems
+        .extend(offline.map(|why| format!("{why} Everything here is ready for when it is back.")));
+    for text in problems {
+        say(json!({"event":"problem","text":text}), text.clone())?;
+    }
+    if options.json {
+        return commands::print_line(&json!({"event":"done"}).to_string());
+    }
+    // An agent that runs this wants to know what waits. A person in a terminal sees the app.
+    if options.mode == Mode::Repair || std::io::stdout().is_terminal() {
+        return Ok(());
     }
     commands::prime(&client, commands::Since::Last, None).await
 }
 
-/// A profile that still authenticates. Only a definitive sign-out leads to a new sign-in.
-async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
+/// What a person reads about one client.
+struct Line {
+    name: &'static str,
+    ok: bool,
+    text: String,
+}
+fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Line> {
+    let mut names: Vec<&'static str> = vec![];
+    for name in reports
+        .iter()
+        .map(|r| r.name)
+        .chain(cleaned.iter().map(|c| c.name))
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let mine = || reports.iter().filter(|r| r.name == name);
+            let cleaned = || cleaned.iter().filter(|c| c.name == name);
+            let changed =
+                mine().any(|r| matches!(r.outcome, Outcome::Installed | Outcome::Updated));
+            let mut parts: Vec<String> = mine()
+                .filter(|r| !r.ok())
+                .map(|r| match &r.outcome {
+                    Outcome::Collision(what) => format!(
+                        "not connected: {} has its own {what}. Remove it, then run zack connect",
+                        r.path.display()
+                    ),
+                    Outcome::Failed(why) => {
+                        format!("not connected: {}: {why}", r.path.display())
+                    }
+                    _ => String::new(),
+                })
+                .collect();
+            let ok = parts.is_empty();
+            if mine().next().is_some() && ok {
+                parts.push(
+                    if changed {
+                        "connected"
+                    } else {
+                        "already connected"
+                    }
+                    .into(),
+                );
+            }
+            let removed = mine().map(|r| r.removed).sum::<usize>()
+                + cleaned().map(|c| c.removed).sum::<usize>();
+            match removed {
+                0 => {}
+                1 => parts.push("1 old entry removed".into()),
+                n => parts.push(format!("{n} old entries removed")),
+            }
+            let mut text = parts.join(", ");
+            let skill = format!("{name} skill");
+            let own = skills.iter().filter(|r| r.name == skill && !r.ok());
+            for note in cleaned()
+                .flat_map(|c| c.kept.iter().cloned())
+                .chain(own.map(|r| match &r.outcome {
+                    Outcome::Failed(why) => format!("The skill was not written: {why}"),
+                    _ => format!("{} is your own version, so it stayed", r.path.display()),
+                }))
+            {
+                text += &format!(". {note}");
+            }
+            Line { name, ok, text }
+        })
+        .collect()
+}
+
+/// Ends the sign-ins of this computer and removes everything `zack connect` put on it.
+pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
+    let app = store.home().child(APP_DIR).ok();
+    let mut profiles: Vec<Profile> = store
+        .list()?
+        .iter()
+        .filter_map(|id| store.load(id).ok())
+        .collect();
+    let own = app.and_then(|dir| dir.read_private("profile.json").ok());
+    profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
+    for profile in profiles.iter().filter(|p| p.signed_in()) {
+        if let Err(e) = revoke(profile).await {
+            commands::print_line(&format!(
+                "{} still lists this computer. End it there under Connections. {e}",
+                profile.origin
+            ))?;
+        }
+    }
+    for id in store.list()? {
+        daemon::remove_service(&id, homes);
+    }
+    {
+        let _lock = store.lock_clients().await?;
+        for report in adapters::remove_clients(homes, store) {
+            match report.outcome {
+                Outcome::Failed(why) => commands::print_line(&format!(
+                    "{} still has its Zack entry. {}: {why}",
+                    report.name,
+                    report.path.display()
+                ))?,
+                _ => commands::print_line(&format!("{} disconnected", report.name))?,
+            }
+        }
+    }
+    let home = store.home();
+    for name in home.names()? {
+        let text = name.to_string_lossy();
+        let ours = ["profiles", APP_DIR, "default-profile", "clients.lock"].contains(&&*text)
+            || text.starts_with("daemon-") && text.ends_with(".sock");
+        if ours && home.remove(&name).is_err() {
+            home.remove_tree(&name)?;
+        }
+    }
+    // Goes only when nothing else is in it.
+    let _ = std::fs::remove_dir(store.root());
+    commands::print_line("This computer is signed out of Zack.")
+}
+async fn revoke(profile: &Profile) -> Result<()> {
+    let http = http_client(&profile.origin)?;
+    let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
+    let token = &*profile.refresh_token;
+    let pairs = [("client_id", CLIENT_ID), ("token", token)];
+    match post_oauth::<Value>(&http, &profile.origin, "/oauth/revoke", &pairs, &key, token).await? {
+        Posted::Ok(_) => Ok(()),
+        Posted::Refused(e) => Err(Error::invalid(e.reason())),
+    }
+}
+
+/// Profiles of this server that hold a sign-in.
+fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
+    let mut found = vec![];
     for id in store.list()? {
         let profile = store.load(&id)?;
-        if profile.origin != origin || !profile.signed_in() {
-            continue;
+        if profile.origin == origin && profile.signed_in() {
+            found.push(id);
         }
+    }
+    Ok(found)
+}
+/// A profile that still authenticates. Only a definitive sign-out leads to a new sign-in.
+async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
+    for id in signed_in(store, origin)? {
         let client = Client::open(store.clone(), &id)?;
         match client.call_op("prime", &json!({}), None).await {
             Ok(_) => return Ok(Some(id)),
@@ -145,61 +349,88 @@ fn sign_in_link(text: &str, origin: &str) -> Option<reqwest::Url> {
         && url.fragment().is_none();
     (route && plain && url.origin().ascii_serialization() == origin).then_some(url)
 }
-async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
-    let label = options.label.clone().unwrap_or_else(device_label);
-    let http = http_client(origin)?;
+/// One sign-in request on its way to approval.
+struct Request {
+    client: &'static str,
+    label: String,
+    key: ProofKey,
+    verifier: Zeroizing<String>,
+    device: Device,
+    deadline: Instant,
+}
+fn reconnect(origin: &str, why: &str) -> Error {
+    Error::invalid(format!("{why} Run:\nzack connect --url {origin}"))
+}
+async fn ask(
+    origin: &str,
+    client: &'static str,
+    label: String,
+    with: Option<&str>,
+    second: Duration,
+) -> Result<Request> {
     let key = ProofKey::generate();
     let public = key.public_b64();
     let (verifier, challenge) = pkce();
-    let reconnect = |why: &str| Error::invalid(format!("{why} Run:\nzack connect --url {origin}"));
-    let pairs = [
-        ("client_id", CLIENT_ID),
-        ("label", &label),
-        ("proof_public_key", &public),
-        ("code_challenge", &challenge),
+    let mut pairs = vec![
+        ("client_id", client),
+        ("label", &*label),
+        ("proof_public_key", &*public),
+        ("code_challenge", &*challenge),
         ("code_challenge_method", "S256"),
     ];
+    pairs.extend(with.map(|code| ("with", code)));
+    let http = http_client(origin)?;
     let device: Device =
         match post_oauth(&http, origin, "/oauth/device/code", &pairs, &key, "").await? {
             Posted::Ok(device) => device,
             Posted::Refused(e) => {
-                return Err(reconnect(&format!("Sign-in was refused: {}.", e.reason())));
+                let why = format!("Sign-in was refused: {}.", e.reason());
+                return Err(reconnect(origin, &why));
             }
         };
-    let link = sign_in_link(&device.verification_uri_complete, origin)
-        .ok_or_else(|| reconnect("The server sent a sign-in link that is not its own."))?;
-    let code: String = device
-        .user_code
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
-    println!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.");
-
-    let deadline = Instant::now() + options.second * device.expires_in;
-    let mut interval = options.second * device.interval.max(1);
+    Ok(Request {
+        client,
+        key,
+        verifier,
+        deadline: Instant::now() + second * device.expires_in,
+        device,
+        label,
+    })
+}
+/// Waits until a person decided on this request.
+async fn decided(origin: &str, request: &Request, second: Duration) -> Result<TokenReply> {
+    let device = &request.device;
+    let mut interval = second * device.interval.max(1);
     let mut wait = interval;
     let mut failures = 0;
     let pairs = [
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ("client_id", CLIENT_ID),
+        ("client_id", request.client),
         ("device_code", &device.device_code),
-        ("code_verifier", &verifier),
+        ("code_verifier", &request.verifier),
     ];
-    let mut token: TokenReply = loop {
-        if Instant::now() + wait >= deadline {
-            return Err(reconnect("The code expired."));
+    let http = http_client(origin)?;
+    loop {
+        if Instant::now() + wait >= request.deadline {
+            return Err(reconnect(origin, "The code expired."));
         }
         tokio::time::sleep(wait).await;
-        match post_oauth(&http, origin, "/oauth/token", &pairs, &key, "").await {
-            Ok(Posted::Ok(token)) => break token,
+        match post_oauth(&http, origin, "/oauth/token", &pairs, &request.key, "").await {
+            Ok(Posted::Ok(token)) => return Ok(token),
             Ok(Posted::Refused(e)) => {
                 failures = 0;
-                match &*e.code {
-                    "authorization_pending" => {}
-                    "slow_down" | "rate_limited" => interval += options.second * 5,
-                    "access_denied" => return Err(reconnect("Sign-in was declined.")),
-                    "expired_token" | "expired" => return Err(reconnect("The code expired.")),
-                    _ => return Err(reconnect(&format!("Sign-in failed: {}.", e.reason()))),
+                let why = match &*e.code {
+                    "authorization_pending" => "",
+                    "slow_down" | "rate_limited" => {
+                        interval += second * 5;
+                        ""
+                    }
+                    "access_denied" => "Sign-in was declined.",
+                    "expired_token" | "expired" => "The code expired.",
+                    _ => &format!("Sign-in failed: {}.", e.reason()),
+                };
+                if !why.is_empty() {
+                    return Err(reconnect(origin, why));
                 }
                 wait = interval.max(e.retry_after.unwrap_or_default());
             }
@@ -209,50 +440,158 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
             }
             Err(e) => return Err(e),
         }
+    }
+}
+async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
+    let label = options.label.clone().unwrap_or_else(device_label);
+    let agents = ask(origin, CLIENT_ID, label, None, options.second).await?;
+    // One approval can serve the app too, so a person with the app signs in once.
+    let app = if wants_app(store, options) {
+        let label = format!(
+            "Zack for {}",
+            if cfg!(target_os = "macos") {
+                "Mac"
+            } else {
+                "Linux"
+            }
+        );
+        let with = Some(&*agents.device.device_code);
+        let app = ask(origin, APP_CLIENT, label, with, options.second).await;
+        app.ok().filter(|app| app.device.linked)
+    } else {
+        None
     };
+    let device = &app.as_ref().unwrap_or(&agents).device;
+    let link = sign_in_link(&device.verification_uri_complete, origin).ok_or_else(|| {
+        reconnect(
+            origin,
+            "The server sent a sign-in link that is not its own.",
+        )
+    })?;
+    let code = device.user_code.chars().filter(|c| !c.is_control());
+    let code: String = code.collect();
+    commands::print_line(&if options.json {
+        // The parent process asks for its own sign-in with this code, and shows that one.
+        json!({"event":"waiting","origin":origin,"link":link.as_str(),"code":code,
+            "device_code":agents.device.device_code})
+        .to_string()
+    } else if std::io::stdout().is_terminal() && !options.homes.isolated && open_browser(&link) {
+        format!(
+            "Your browser shows the sign-in page. If not, open this link on any device:\n  {link}\nCode {code}\nWaiting for your approval. This continues on its own."
+        )
+    } else {
+        format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
+    })?;
+    let token = decided(origin, &agents, options.second).await?;
+    let id = keep(store, origin, &agents, token).await?;
+    if let Some(app) = app {
+        // Decided in the same moment, so this answers at once. Without it the app asks itself.
+        let kept = async {
+            let token = decided(origin, &app, options.second).await?;
+            let profile = profile(origin, &app, token, new_profile_id(origin))?;
+            let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
+            let dir = store.home().private_child(APP_DIR)?;
+            dir.write("profile.json", &bytes, 0o600)
+        };
+        if let Err(e) = kept.await {
+            commands::print_line(&format!("The app will ask you to sign in. {e}"))?;
+        }
+    }
+    Ok(id)
+}
+/// The app is next to this binary, a person is at this screen, and it has no sign-in yet.
+fn wants_app(store: &Store, options: &Options) -> bool {
+    let beside = options.exe.parent().is_some_and(|bin| {
+        bin.join("zack-app").is_file() || bin.join("../../MacOS/zack-app").is_file()
+    });
+    let signed_in = || {
+        let dir = store.home().child(APP_DIR).ok()?;
+        let bytes = dir.read_private("profile.json").ok()?;
+        Some(serde_json::from_slice::<Profile>(&bytes).ok()?.signed_in())
+    };
+    beside
+        && !options.json
+        && !options.homes.isolated
+        && has_screen()
+        && (options.mode == Mode::Switch || signed_in() != Some(true))
+}
+fn has_screen() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let local = !set("SSH_CONNECTION") && !set("SSH_TTY");
+    local && (cfg!(target_os = "macos") || set("DISPLAY") || set("WAYLAND_DISPLAY"))
+}
+fn open_browser(link: &reqwest::Url) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    has_screen()
+        && std::process::Command::new(opener)
+            .arg(link.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+}
+fn profile(
+    origin: &str,
+    request: &Request,
+    mut token: TokenReply,
+    profile_id: String,
+) -> Result<Profile> {
     let (Some(workspace_id), Some(actor_id), Some(connection_id)) =
         (token.workspace_id, token.actor_id, token.connection_id)
     else {
-        return Err(reconnect(
-            "The server did not name the signed-in connection.",
-        ));
+        let why = "The server did not name the signed-in connection.";
+        return Err(reconnect(origin, why));
     };
-    let known = previous(store, origin, workspace_id, actor_id)?;
-    let id = known
-        .as_ref()
-        .map_or_else(|| new_profile_id(origin), |p| p.profile_id.clone());
-    let lock = store.lock(&id).await?;
-    // Read again under the lock, because a running listener may just have moved a cursor.
-    let known = known.and_then(|_| lock.load().ok());
-    let same = known
-        .as_ref()
-        .is_some_and(|p| p.connection_id == connection_id);
-    if !same {
-        // Results fetched through the previous connection end with it.
-        crate::mcp_stdio::purge_offloads(lock.dir(), Duration::ZERO);
-    }
-    lock.save(&Profile {
-        profile_id: id.clone(),
+    Ok(Profile {
+        profile_id,
         origin: origin.into(),
-        label,
+        label: request.label.clone(),
         workspace_id,
         actor_id,
         connection_id,
         access_token: std::mem::take(&mut token.access_token),
         refresh_token: std::mem::take(&mut token.refresh_token),
         token_expires_at: crate::now() + chrono::Duration::seconds(token.expires_in),
-        proof_private_key_b64: key.private_b64(),
-        proof_public_key_b64: public,
-        replica_seq: known.as_ref().map_or(Seq::ZERO, |p| p.replica_seq),
-        briefing_seq: known.as_ref().map_or(Seq::ZERO, |p| p.briefing_seq),
-        // Signals are acknowledged per connection, so a new one starts from the beginning.
-        signal_seq: known
-            .as_ref()
-            .filter(|_| same)
-            .map_or(Seq::ZERO, |p| p.signal_seq),
+        proof_private_key_b64: request.key.private_b64(),
+        proof_public_key_b64: request.key.public_b64(),
+        replica_seq: Seq::ZERO,
+        briefing_seq: Seq::ZERO,
+        signal_seq: Seq::ZERO,
         refresh_unknown_since: None,
-    })?;
-    Ok(id)
+    })
+}
+/// Saves the agents' sign-in under the profile id this actor had before, if any.
+async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply) -> Result<String> {
+    let mut new = profile(origin, request, token, String::new())?;
+    let known = previous(store, origin, new.workspace_id, new.actor_id)?;
+    new.profile_id = known
+        .as_ref()
+        .map_or_else(|| new_profile_id(origin), |p| p.profile_id.clone());
+    let lock: ProfileLock = store.lock(&new.profile_id).await?;
+    // Read again under the lock, because a running listener may just have moved a cursor.
+    let known = known.and_then(|_| lock.load().ok());
+    let same = known
+        .as_ref()
+        .is_some_and(|p| p.connection_id == new.connection_id);
+    if !same {
+        // Results fetched through the previous connection end with it.
+        crate::mcp_stdio::purge_offloads(lock.dir(), Duration::ZERO);
+    }
+    if let Some(known) = known {
+        new.replica_seq = known.replica_seq;
+        new.briefing_seq = known.briefing_seq;
+        // Signals are acknowledged per connection, so a new one starts from the beginning.
+        if same {
+            new.signal_seq = known.signal_seq;
+        }
+    }
+    lock.save(&new)?;
+    Ok(new.profile_id.clone())
 }
 /// Signing in again keeps the profile id, so client entries and the briefing cursor stay valid.
 fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Option<Profile>> {
@@ -288,7 +627,7 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
     let exchange = async {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":crate::mcp_stdio::VERSIONS[0],"capabilities":{},
-            "clientInfo":{"name":"zack-connect","version":env!("CARGO_PKG_VERSION")}}});
+            "clientInfo":{"name":crate::mcp_stdio::CHECK,"version":env!("CARGO_PKG_VERSION")}}});
         let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         stdin

@@ -1600,6 +1600,60 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
     assert!(result(&lines, 2).0.contains("zack connect --url"));
 }
 
+/// A session starts with what waits, and without it when the server is slow, away or has nothing.
+#[tokio::test]
+async fn a_session_starts_with_what_waits() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
+    let ids: Vec<String> = (1..=5).map(|n| Id::from_u128(n).to_string()).collect();
+    let instructions = |lines: Vec<String>| {
+        let hello: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(hello["result"]["serverInfo"]["name"], "zack");
+        hello["result"]["instructions"].clone()
+    };
+    for (open, unread, slow, expected) in [
+        (0, 0, false, Value::Null),
+        (4, 1, true, Value::Null),
+        (
+            4,
+            1,
+            false,
+            json!(format!(
+                "Waiting in Zack: 1 unread request (request.list): {}. 4 open issues assigned to you (issue.get): {}, {}, {}.",
+                ids[0], ids[0], ids[1], ids[2]
+            )),
+        ),
+    ] {
+        let bench = Bench::new();
+        let (open, unread) = (ids[..open].to_vec(), ids[..unread].to_vec());
+        let mock = bench
+            .mock(move |_| {
+                if slow {
+                    return Answer::Hangup;
+                }
+                ok(
+                    json!({"actor":Id::from_u128(2),"through":"9","open":open,"unread":unread,
+                    "changes":[],"more":false}),
+                )
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let start = Instant::now();
+        let lines = rpc(&bench, &["mcp"], std::slice::from_ref(&init)).await;
+        assert_eq!(instructions(lines), expected);
+        assert!(start.elapsed() < Duration::from_secs(8));
+        // Reading what waits is no acknowledgement and moves no cursor.
+        assert!(
+            mock.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| c.target.ends_with("/prime"))
+        );
+        assert_eq!(bench.store.load(PROFILE).unwrap().briefing_seq, Seq::ZERO);
+    }
+}
+
 #[tokio::test]
 async fn large_results_go_to_a_private_file() {
     let bench = Bench::new();
@@ -2033,12 +2087,14 @@ async fn a_large_batch_result_is_read_before_its_session_ends() {
 
 fn options(url: &str, home: &Temp, second: Duration) -> connect::Options {
     connect::Options {
-        url: url.into(),
+        url: Some(url.into()),
+        mode: connect::Mode::Connect,
         code: false,
         daemon: true,
         label: Some("test laptop".into()),
         exe: BIN.into(),
         homes: Homes::at(&home.0),
+        json: false,
         second,
     }
 }
@@ -2416,10 +2472,7 @@ async fn word_commands_reach_their_operations() {
     assert!(out(&run(&["issue", "update", "--help"]).await).contains("--title <value>"));
     assert!(err(&run(&["issue", "nope"]).await).contains("transition"));
     assert!(err(&run(&["conect"]).await).contains("zack --help"));
-    assert!(
-        out(&run(&["--help"]).await)
-            .starts_with("Start with zack connect --url https://zack.artesiana.de")
-    );
+    assert!(out(&run(&["--help"]).await).starts_with("Start with zack connect\n"));
     assert_eq!(
         mock.calls.lock().unwrap().len(),
         before,
@@ -3372,4 +3425,59 @@ fn an_edited_old_skill_and_a_foreign_hook_stay() {
     assert_eq!(fs::read_to_string(skill).unwrap(), "my own version");
     assert_eq!(fs::read_to_string(&codex).unwrap(), hooks);
     assert_eq!(fs::read_to_string(work).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn connect_reports_as_json_and_takes_everything_back() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    v1_home(&home.0);
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => tokens(1),
+        "/oauth/revoke" => Answer::Json(200, json!({})),
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    // Version 1 ran where the person's own shell finds it. Nothing here starts it.
+    let args = ["connect", "--url", &mock.origin, "--json", "--no-daemon"];
+    let output = bench.zack(&args, "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let events: Vec<Value> = out(&output)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[..2], ["waiting", "signed_in"]);
+    assert_eq!(kinds[2..9], ["client"; 7]);
+    assert_eq!(kinds[9..], ["done"]);
+    assert!(events[0]["device_code"].is_string() && events[0]["link"].is_string());
+    assert_eq!(events[2]["name"], "Claude Code");
+    assert_eq!(events[2]["text"], "connected, 13 old entries removed");
+    assert!(
+        !out(&output).contains("at-1"),
+        "no token leaves the profile"
+    );
+
+    // Repairing needs no sign-in and says when there is nothing to do.
+    let output = bench.zack(&["doctor"], "").await;
+    assert!(
+        out(&output).contains("Claude Code  already connected\n"),
+        "{}",
+        out(&output)
+    );
+    assert_eq!(mock.to("/oauth/device/code").len(), 1);
+
+    let output = bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(out(&output).ends_with("This computer is signed out of Zack.\n"));
+    assert_eq!(mock.to("/oauth/revoke").len(), 1);
+    assert!(bench.store.list().unwrap_or_default().is_empty());
+    let output = bench.zack(&["doctor"], "").await;
+    assert!(!output.status.success() && err(&output).contains("zack connect"));
 }
