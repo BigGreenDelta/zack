@@ -88,6 +88,14 @@ const send = disconnect.extend({
     )
     .optional(),
 });
+const prompt = message(2000).refine((value) => !value.includes("\0"));
+const payload = message(4000).refine((value) => !value.includes("\0"));
+// A missing or malformed payload must never promote a webhook to a schedule.
+const schedule = z.strictObject({ source: z.literal("schedule"), prompt });
+const storedJob = z.union([
+  schedule,
+  z.strictObject({ source: z.literal("webhook"), prompt, text: payload }),
+]);
 const job = send.pick({ chat: true, link: true, thread: true }).extend({
   kind: z.literal("job"),
   agent: setup.shape.agent,
@@ -96,7 +104,8 @@ const job = send.pick({ chat: true, link: true, thread: true }).extend({
     .min(1)
     .max(128)
     .regex(/^[ -~]+$/),
-  text: message(4000).refine((value) => !value.includes("\0")),
+  prompt,
+  text: payload.optional(),
 });
 const done = z.strictObject({ run: z.guid() });
 const stop = done.extend({ chat });
@@ -408,7 +417,12 @@ async function sendJob(db: Db, input: z.output<typeof job>) {
       agentId: agent.id,
       key,
       thread: input.thread,
-      input: { text: cleanText(input.text, 4000) },
+      input: {
+        prompt: cleanText(input.prompt, 2000),
+        ...(input.text === undefined
+          ? { source: "schedule" as const }
+          : { source: "webhook" as const, text: cleanText(input.text, 4000) }),
+      },
     })
     .returning({ run: work.id });
   return {
@@ -790,12 +804,37 @@ async function currentJob(db: Db, run: string, agentId?: string) {
   return row;
 }
 
+// A queued schedule may have lost its pin or been withdrawn since the frame.
+export async function privateSchedule(
+  db: Db,
+  listener: Listener,
+  body: unknown,
+) {
+  const { run, link } = parse(done.extend({ link: z.guid() }), body);
+  const id = listener.agent.id;
+  if (!workEnabled() || !(await workListener(db, id))?.jobs) throw unknown();
+  const row = await currentJob(db, run, id);
+  if (
+    !row ||
+    row.link !== link ||
+    row.kind !== "private" ||
+    row.done ||
+    row.answer
+  )
+    throw unknown();
+  const result = schedule.safeParse(row.input);
+  if (!result.success) throw unknown();
+  return { prompt: result.data.prompt };
+}
+
 async function jobEvent(db: Db, run: string, agentId?: string) {
   const row = await currentJob(db, run, agentId);
   if (!row || row.done || !lineOpen.bot?.workJobs) return;
   const { link, thread, input, answer, expiresAt } = row;
   if (agentId) {
-    if (input && !answer)
+    const parsed = storedJob.safeParse(input);
+    if (parsed.success && !answer) {
+      const { source, ...content } = parsed.data;
       return {
         name: "work",
         data: {
@@ -803,10 +842,11 @@ async function jobEvent(db: Db, run: string, agentId?: string) {
           run,
           link,
           target: row.kind,
-          text: input.text,
+          ...content,
           expiresAt: new Date(expiresAt).toISOString(),
         },
       };
+    }
   } else if (answer)
     return {
       name: "workAnswer",

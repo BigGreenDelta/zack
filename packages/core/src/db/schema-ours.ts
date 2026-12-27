@@ -345,7 +345,9 @@ export const lineWork = pgTable(
     questionOpen: boolean("question_open").notNull().default(false),
     replyTo: uuid("reply_to"),
     input: jsonb("input").$type<{
-      text: string;
+      source?: "schedule" | "webhook";
+      prompt?: string;
+      text?: string;
       context?: { link: string; text: string }[];
       files?: string[];
     }>(),

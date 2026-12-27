@@ -69,6 +69,7 @@ import {
   botWork,
   expireWork,
   groupList,
+  privateSchedule,
   waitingJobs,
   workEnabled,
   workEvent,
@@ -403,6 +404,11 @@ async function listenerRoute(
           await body(request, z.unknown(), 16 * 1024),
         ),
       );
+    }
+    case "POST agent/work/schedule": {
+      const input = await body(request, z.unknown(), 1024);
+      await verify();
+      return ok(await privateSchedule(ctx.db, listener, input));
     }
     case "POST agent/work/answer":
       return ok(

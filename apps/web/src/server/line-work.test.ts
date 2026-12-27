@@ -1481,6 +1481,7 @@ const job = (link: string, key = "m.42") => ({
   link,
   agent: "desk",
   key,
+  prompt: "ownerMarker Bearer abcdefghijkl",
   text: "privateMarker Bearer abcdefghijkl",
 });
 
@@ -1506,6 +1507,7 @@ it("routes jobs only over opted-in work streams, with a private owner and no fak
       run,
       link: target,
       target: target === link ? "group" : "private",
+      prompt: "ownerMarker [redacted]",
       text: "privateMarker [redacted]",
       expiresAt: expect.any(String),
     });
@@ -1564,8 +1566,83 @@ it("routes jobs only over opted-in work streams, with a private owner and no fak
   expect((await bot("work/send", { ...turn(link), chat: home })).status).toBe(
     200,
   );
-  expect(stream.state.raw).not.toMatch(/privateMarker|abcdefghijkl/);
+  expect(stream.state.raw).not.toMatch(
+    /ownerMarker|privateMarker|abcdefghijkl/,
+  );
   for (const side of [agent, stream]) expect(side.of("message")).toEqual([]);
+});
+
+const schedule = (link: string, key = "scheduled") => ({
+  ...job(link, key),
+  text: undefined,
+});
+const checkSchedule = (run: string, link: string, who = token) =>
+  post(who, "agent/work/schedule", { run, link });
+
+it("rechecks a private schedule before launch and never approves a group or webhook", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await jobAgent();
+  await jobBot();
+  const group = await setupGroup();
+  const prompt = "😀".repeat(1000);
+  const { run } = (await bot("work/send", { ...schedule(linkId), prompt }))
+    .data;
+  const other = (await bot("work/send", schedule(group))).data;
+  const hook = (await bot("work/send", job(linkId))).data;
+  await agent.until(() => agent.of("work").length === 3);
+  const frame = agent.of("work").find((row) => row.run === run);
+  expect(frame).toEqual({
+    kind: "job",
+    run,
+    link: linkId,
+    target: "private",
+    prompt,
+    expiresAt: expect.any(String),
+  });
+  expect((await checkSchedule(run, linkId)).data).toEqual({ prompt });
+  for (const [id, link] of [
+    [run, group],
+    [other.run, group],
+    [hook.run, linkId],
+  ])
+    expect((await checkSchedule(id, link)).error.reason).toBe("unknown");
+  expect((await bot("work/send", schedule(linkId, "m.42"))).data).toMatchObject(
+    { run: hook.run, duplicate: true },
+  );
+  expect((await checkSchedule(hook.run, linkId)).error.reason).toBe("unknown");
+  await answer(run);
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+  const pending = (await bot("work/send", schedule(linkId, "next"))).data;
+  await bot("unlink", { chat: home });
+  expect((await checkSchedule(pending.run, linkId)).error.reason).toBe(
+    "unknown",
+  );
+});
+
+it("never replays old or damaged job bodies as schedules", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const invalid = [
+    { text: "old data" },
+    { prompt: "no source" },
+    { source: "webhook" as const, prompt: "lost data" },
+    { source: "schedule" as const, prompt: "mixed", text: "webhook" },
+  ];
+  const ids = [];
+  for (const [index, input] of invalid.entries()) {
+    const { run } = (await bot("work/send", job(linkId, String(index)))).data;
+    ids.push(run);
+    await database.db
+      .update(lineWork)
+      .set({ input })
+      .where(eq(lineWork.id, run));
+  }
+  const last = (await bot("work/send", job(linkId))).data;
+  const agent = await jobAgent();
+  await agent.until(() => agent.of("work").some((row) => row.run === last.run));
+  expect(agent.of("work").map((row) => row.run)).toEqual([last.run]);
+  for (const run of ids)
+    expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
 });
 
 it("refuses foreign job routes, pin changes and attempts to add capabilities", async () => {
@@ -1590,12 +1667,22 @@ it("refuses foreign job routes, pin changes and attempts to add capabilities", a
     { chat: peer, link, agent: "foreign" },
     { chat: peer, agent: "foreign" },
   ])
-    await refuse("work/send", { ...job(linkId), ...patch }, "not_yours");
+    await refuse("work/send", { ...schedule(linkId), ...patch }, "not_yours");
   for (const patch of [
     { key: "" },
     { key: "x\n" },
     { key: "ą" },
     { key: "x".repeat(129) },
+    { prompt: undefined },
+    { prompt: "" },
+    { prompt: null },
+    { prompt: "😀".repeat(1001) },
+    { prompt: "\0" },
+    { prompt: "\ud800" },
+    { source: "schedule" },
+    { target: "private" },
+    { text: null },
+    { text: "\ud800" },
     { text: "" },
     { text: "a".repeat(4001) },
     { text: "\0" },
@@ -1610,13 +1697,17 @@ it("refuses foreign job routes, pin changes and attempts to add capabilities", a
   ])
     await refuse("work/send", { ...job(linkId), ...patch }, "input");
   expect(await runs()).toHaveLength(0);
-  const { run } = (await bot("work/send", job(linkId))).data;
+  const { run } = (await bot("work/send", schedule(linkId))).data;
   await agent.until(() => agent.of("work").length === 1);
+  expect((await checkSchedule(run, linkId, second)).error.reason).toBe(
+    "unknown",
+  );
   expect((await answer(run, "hidden", second)).error.reason).toBe("unknown");
   expect(
     (await bot("settings", { chat: home, set: { agent: "second" } })).status,
   ).toBe(200);
-  await refuse("work/send", job(linkId), "not_yours");
+  await refuse("work/send", schedule(linkId), "not_yours");
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
   expect((await answer(run)).error.reason).toBe("unknown");
   const group = (await bot("work/send", job(link))).data;
   await agent.until(() => agent.of("work").length === 2);
