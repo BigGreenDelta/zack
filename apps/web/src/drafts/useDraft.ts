@@ -3,6 +3,7 @@ import type { OpInput, OpOutput } from "@zack/core";
 import { mergeMarkdown } from "@zack/core/merge-markdown";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,6 +17,7 @@ import {
 } from "../wiki/editor/useSharedMarkdown";
 
 import { additions, afterDiscard } from "./recovery";
+import { LocalWords } from "./UnsavedText";
 
 export type Target = OpInput<"draft.get">;
 export type Snapshot = OpOutput<"draft.get">;
@@ -69,7 +71,8 @@ export function useDraft<Row extends Text>({
   const client = useQueryClient();
   const { kind, id } = target;
   const query = useMemo(() => opQuery("draft.get", { kind, id }), [kind, id]);
-  const { data } = useQuery({
+  const store = useContext(LocalWords);
+  const { data, error, isFetchedAfterMount } = useQuery({
     ...query,
     enabled: !manual,
     staleTime: 0,
@@ -109,6 +112,14 @@ export function useDraft<Row extends Text>({
   const shared = useSharedMarkdown<WithDraft<Row>>({
     ...options,
     value: live,
+    local: manual
+      ? undefined
+      : {
+          store,
+          key: `${kind}:${id ?? ""}`,
+          ready: !!snapshot && isFetchedAfterMount && !error,
+          error,
+        },
     recover: (old, source, next) =>
       old.snapshot?.draft && next.snapshot?.draft === null
         ? (mine) => afterDiscard(source, mine, text(next))
@@ -219,6 +230,7 @@ export function useDraft<Row extends Text>({
     anchors,
     refresh,
     draft: {
+      discardRestored: shared.discardRestored,
       target,
       snapshot,
       remember,

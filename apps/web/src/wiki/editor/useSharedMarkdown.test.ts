@@ -491,3 +491,129 @@ it("writes against the last applied source across consecutive saves", async () =
   expect(page.currentMarkdown()).toBe("Replacement");
   expect([...sources]).toEqual(["First", "Replacement"]);
 });
+
+it.each([
+  ["Other\n\nEnd", "Other\n\nMine", false],
+  ["Top\n\nOther", "Top\n\nMine", true],
+  ["Top\n\nMine", undefined, false],
+  ["Other\n\nMine", undefined, false],
+] as const)(
+  "restores against %j through the normal merge",
+  async (server, expected, clash) => {
+    vi.stubGlobal("document", new EventTarget());
+    vi.stubGlobal("window", new EventTarget());
+    const { editor } = editing(server);
+    const write = vi.fn(async (base: string, body?: string) => ({
+      saved: body ?? base,
+    }));
+    const page = useSharedMarkdown<string>({
+      editor,
+      initial: server,
+      value: server,
+      text: String,
+      version: String,
+      write,
+      local: {
+        key: "page:p",
+        ready: true,
+        error: null,
+        store: () => ({
+          close: vi.fn(),
+          schedule: vi.fn(),
+          flush: vi.fn(),
+          failed: vi.fn(),
+          restore: (apply) =>
+            apply({ base: "Top\n\nEnd", mine: "Top\n\nMine" }),
+        }),
+      },
+    });
+    expect(page.pending()).toBe(expected);
+    expect(page.blocked.current).toBe(clash);
+    expect(write).not.toHaveBeenCalled();
+    if (!clash && expected) {
+      await page.save();
+      expect(write).toHaveBeenCalledWith(server, expected);
+      expect(page.pending()).toBeUndefined();
+    }
+  },
+);
+
+it("advances the local baseline without losing keys typed during a write", async () => {
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const { editor, dispatch } = editing("Start");
+  let stored: unknown;
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial: "Start",
+    value: "Start",
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+    local: {
+      key: "task:t",
+      ready: true,
+      error: null,
+      store: (_, current) => ({
+        flush: () => {
+          stored = current();
+          return !!stored;
+        },
+        close: vi.fn(),
+        schedule: vi.fn(),
+        restore: vi.fn(),
+        failed: vi.fn(),
+      }),
+    },
+  });
+  dispatch(editor.state.tr.insertText(" saved"));
+  page.schedule(editor);
+  const first = page.save();
+  dispatch(editor.state.tr.insertText(" final"));
+  page.schedule(editor);
+  await first;
+  expect(stored).toEqual({ base: "Start saved", mine: "Start saved final" });
+  await page.save();
+  expect(stored).toBeUndefined();
+});
+
+it("checkpoints a large page from the same Markdown as its save", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("window", new EventTarget());
+  const initial = "a".repeat(20_000);
+  const { editor, dispatch } = editing(initial);
+  const flush = vi.fn();
+  const schedule = vi.fn();
+  const page = useSharedMarkdown<string>({
+    editor,
+    initial,
+    value: initial,
+    text: String,
+    version: String,
+    write: async (base, body) => ({ saved: body ?? base }),
+    local: {
+      key: "page:p",
+      ready: true,
+      error: null,
+      store: () => ({
+        flush,
+        schedule,
+        close: vi.fn(),
+        restore: vi.fn(),
+        failed: vi.fn(),
+      }),
+    },
+  });
+  dispatch(editor.state.tr.insertText("!"));
+  page.schedule(editor);
+  expect(schedule).toHaveBeenCalledWith(true);
+  const first = page.save();
+  expect(flush).toHaveBeenCalledWith({ base: initial, mine: `${initial}!` });
+  dispatch(editor.state.tr.insertText("?"));
+  page.schedule(editor);
+  await first;
+  expect(flush).toHaveBeenCalledTimes(1);
+  await page.save();
+  expect(flush).toHaveBeenLastCalledWith();
+});

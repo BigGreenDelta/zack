@@ -1051,6 +1051,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "publish.remove": (p: { agent: string | number }) => `Remove access for @${p.agent}`,
   "publish.removed": (p: { agent: string | number }) => `@${p.agent} can no longer read this draft.`,
   "publish.restored": "The restored version is published. You are still editing the draft.",
+  "publish.restoredWords": "Restored words that had not been saved",
   "publish.revoked": "Edit access ended. Copy your unsaved text before leaving.",
   "publish.rulesVersion": (p: { date: string | number }) => `Agents still get the version from ${p.date}.`,
   "publish.status": (p: { names: string | number; time: string | number }) => `Still in draft: changes by ${p.names} since ${p.time}`,
