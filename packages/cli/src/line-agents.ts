@@ -65,6 +65,7 @@ export type RunInput = LinePick & {
   env: Record<string, string>;
 };
 export type LineAgent = {
+  ownSetup?: boolean;
   choices?: LineChoices;
   commands?: string[];
   followUps?: boolean;
@@ -94,6 +95,8 @@ export type AgentOptions = LinePick & {
   folder: string;
   program: string;
   commands?: boolean;
+  ownSetup?: boolean;
+  permissionMode?: string;
   web?: WebServer;
 };
 
@@ -637,6 +640,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   });
   return {
     ...agent,
+    ownSetup: options.ownSetup,
     choices,
     commands: options.commands ? claudeCommands : undefined,
     followUps: true,
@@ -830,7 +834,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       failureDetail(ended.code, `${ended.stderr}\n${failed}`),
     );
   });
-  return { ...agent, choices };
+  return { ...agent, ownSetup: options.ownSetup, choices };
 }
 
 /** Any program: text on standard input, answer on standard output. */

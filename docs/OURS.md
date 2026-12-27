@@ -513,6 +513,24 @@ zack line --exec './answer.sh'     # any program: message in, answer out
 zack line install --agent claude    # the same as a user service (systemd)
 ```
 
+### Using your own setup
+
+**Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. Local hooks, plugins and servers can run code too.
+
+```sh
+zack line --agent claude --own-setup
+zack line install --agent claude --own-setup --permission-mode plan
+zack line --agent codex --allow-broader-permissions --own-setup
+```
+
+- Off by default. The switch applies only to messages from your current private Telegram link, including its topics. Messages from the app, older servers without a private chat marker and background chores keep their usual limits. Custom programs cannot use this switch.
+- Claude Code reads user, project and local settings, including skills, plugins, hooks, MCP servers and CLAUDE.md. Its permissions apply. Override them with `--permission-mode manual` (also called `default`), `acceptEdits`, `plan`, `dontAsk`, `auto` or `bypassPermissions`. The last mode bypasses permission checks. Requests for human approval are refused.
+- Codex uses its own configuration, rules and sandbox. Its normal project trust and hook checks still apply. Approvals that need a human are refused. Keep `--allow-broader-permissions` for Codex.
+- Use the same account and configuration folders as the terminal. The service keeps `PATH`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and, with this switch, `SHELL`. The listener still passes only selected variables. Configure any other programs you need in the agent's own settings.
+- To switch back, restart the listener or install the service again without `--own-setup` and `--permission-mode`. The conversation stays, including what the agent has already seen. Use `/new` for a fresh conversation.
+
+### Listener files and limits
+
 | What | Where, in `packages/cli/src` |
 | --- | --- |
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
@@ -552,10 +570,10 @@ zack line install --agent claude    # the same as a user service (systemd)
 - Claude Code 2.1.358 resumed a print session made without `--restricted` under the listener's restrictions and recalled its test word. With the JSONL removed, it exited with code 1 and reported no conversation. A named session wrote `custom-title` rows with `sessionId` and `customTitle`. A later title can be appended without rewriting the conversation.
 - Loopback checks with disposable homes showed that Claude Code 2.1.358 loads skills with `--setting-sources user,project,local`. Both `--safe-mode` and `--disable-slash-commands` hide them. With `--permission-prompts none`, a refused shell command appeared in `permission_denials` even when the program returned a normal answer.
 - Codex 0.180.0 remembers a named permission profile on resume. Switching away from the listener's `line` profile needs an explicit permission selection. Its noninteractive `exec` rejects requests for human approval. `--ignore-user-config` still lists personal skills unless they are disabled in `skills.config`. Changing settings leaves previous conversation text in both programs.
-- Claude Code starts from nothing: `--restricted`, no settings files of the member, no hooks, plugins, skills or other MCP servers, and only the tools named in `claudeArgs`. It may use Zack as this agent, read the web, and use files in the selected folder (default `~/zack-line/<profile>`). It has no shell. If it reports another tool at its start, the run is ended. Settings that an administrator manages for the computer still apply. The flags follow the documentation of Claude Code; the tests check that we pass them, not that Claude Code keeps to them.
-- The default work folder must be new, empty, or one that this profile's listener had before. Those are noted in `folders.json` beside the state, out of the agent's reach. A link counts as its target. `--exec` takes any folder, because its program has your rights anyway.
+- By default Claude Code starts from nothing: `--restricted`, no settings files of the member, no hooks, plugins, skills or other MCP servers, and only the tools named in `claudeArgs`. It may use Zack as this agent, read the web, and use files in the selected folder (default `~/zack-line/<profile>`). It has no shell. If it reports another tool at its start, the run is ended. Settings that an administrator manages for the computer still apply. The flags follow the documentation of Claude Code; the tests check that we pass them, not that Claude Code keeps to them.
+- The default work folder must be new, empty, or one that this profile's listener had before. Those are noted in `folders.json` beside the state. A link counts as its target. `--exec` takes any folder, because its program has your rights anyway.
 - The agent's sign-in is not handed over. Claude Code starts `zack mcp --code --profile <name>`, and that program reads the saved sign-in itself, as after `zack connect`. No file, argument or environment variable of ours holds it; `ZACK_TOKEN` in the environment is refused.
-- Codex keeps a shell, and we cannot check its limits from outside. We tell it to give that shell no API keys. It needs `--allow-broader-permissions`.
+- Codex keeps a shell, and we cannot check its limits from outside. By default we tell it to give that shell no API keys. It needs `--allow-broader-permissions`.
 - Claude Code connects Zack before its first turn and opens a subscription (`subscriptions/listen`), whose answer is a stream that does not end. `zack mcp --code` passes each message on as it comes (`code-bridge.ts`, the author's file, tested in `code-bridge.test.ts`). When it held them back until the end, every start waited 27 seconds. If answers get slow, look at the time until the `init` event first: it is about 0.2 seconds.
 - `lineInstruction` in `line-text.ts` holds one ready lookup, the person's open tasks. It saves the agent most of its searches, and keeps it from `mine: true`, which lists the agent's own tasks. It also says when the list is cut at 100, and names the projects of an agent limited to some, so that it answers "none that I can see". After a merge, check that it still runs in `execute`; a test checks only the names of its operations. Claude Code keeps the instruction a conversation began with, so a changed one counts after `/new`.
 - With events and a workspace, the listener asks for normal Markdown. Start a new conversation with `/new` to pick up the instruction.

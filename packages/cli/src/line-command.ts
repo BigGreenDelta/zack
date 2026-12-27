@@ -48,15 +48,22 @@ Waits for messages of this agent's person and answers in order in each thread.
 It answers missed messages at startup and lists those older than 24 hours.
 In each thread, /new starts a new conversation and /stop ends its running answer.
 
-  --agent claude   Claude Code, with its own sign-in on this computer. It may
+  --agent claude   Claude Code with its own sign-in. By default it may
                    use everything in Zack that this agent may, read the web,
                    and read and write in its own folder. It has no shell and
                    no other folder, and your own Claude settings, hooks,
                    plugins and MCP servers do not count.
-  --agent codex    Codex. These limits cannot be promised for it: it keeps a
-                   shell, which Codex itself confines to the folder with a
+  --agent codex    Codex keeps a shell. By default, Codex itself confines the
+                   shell to the folder with a
                    beta feature, and zack line cannot check that. Therefore it
                    needs --allow-broader-permissions.
+  --own-setup      Use your settings, skills, MCP servers and shell for your
+                   linked private Telegram chat only. Off by default. Whoever
+                   controls that account can run commands on this computer.
+  --permission-mode <mode>  Override your Claude Code mode with --own-setup.
+                   Modes: manual (alias default), acceptEdits, plan, dontAsk, auto,
+                   bypassPermissions. Otherwise your settings decide.
+                   Requests for human approval are refused.
   --exec <program> Any program, run in a shell with your own rights. Message on
                    standard input, answer on standard output. ZACK_LINE_SESSION
                    names the conversation and changes with /new. The answer
@@ -90,6 +97,7 @@ const valued = [
   "model",
   "web",
   "program",
+  "permission-mode",
 ] as const;
 type Valued = (typeof valued)[number];
 
@@ -108,6 +116,7 @@ export function parseLineArgs(args: string[]) {
     } else if (
       [
         "take",
+        "own-setup",
         "json",
         "no-chores",
         "no-own-sessions",
@@ -136,9 +145,31 @@ function checked({ flags, switches }: Parsed) {
     throw new Usage("--projects and --no-own-sessions belong to --agent.");
   if (flags.exec && (flags.web || flags.model || flags.program))
     throw new Usage("--web, --model and --program belong to --agent.");
+  const ownSetup = switches.has("own-setup");
+  if (ownSetup && flags.exec)
+    throw new Usage("--own-setup belongs to --agent.");
+  const permissionMode = flags["permission-mode"];
+  if (permissionMode) {
+    if (!ownSetup || flags.agent !== "claude")
+      throw new Usage("--permission-mode needs --agent claude --own-setup.");
+    if (
+      ![
+        "manual",
+        "default",
+        "acceptEdits",
+        "plan",
+        "dontAsk",
+        "auto",
+        "bypassPermissions",
+      ].includes(permissionMode)
+    )
+      throw new Usage(
+        "Unknown Claude Code permission mode. See zack line --help.",
+      );
+  }
   if (flags.agent === "codex" && !switches.has("allow-broader-permissions"))
     throw new Usage(
-      "Codex cannot be limited like Claude Code: it keeps a shell, which only Codex itself confines to the agent's folder. If you accept that, add --allow-broader-permissions.",
+      "Codex keeps a shell. Its limits depend on Codex and your settings. If you accept that, add --allow-broader-permissions.",
     );
   const minutes = Number(flags.minutes ?? 15);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)
@@ -166,6 +197,8 @@ function checked({ flags, switches }: Parsed) {
   return {
     minutes,
     parallel,
+    ownSetup,
+    permissionMode,
     web,
     folder: resolve(flags.folder ?? defaultFolder()),
   };
@@ -173,7 +206,14 @@ function checked({ flags, switches }: Parsed) {
 
 async function prepare(parsed: Parsed) {
   const { flags } = parsed;
-  const { minutes, parallel, web, folder: wanted } = checked(parsed);
+  const {
+    minutes,
+    parallel,
+    ownSetup,
+    permissionMode,
+    web,
+    folder: wanted,
+  } = checked(parsed);
   if (flags.exec) {
     await mkdir(wanted, { recursive: true, mode: 0o700 });
     const folder = await realpath(wanted);
@@ -190,6 +230,8 @@ async function prepare(parsed: Parsed) {
     folder,
     program,
     model: flags.model,
+    ownSetup,
+    permissionMode,
     web,
     commands,
   });
@@ -221,6 +263,7 @@ function serviceFlags(
       const value = all[name];
       return value ? [`--${name}=${value}`] : [];
     }),
+    ...(switches.has("own-setup") ? ["--own-setup"] : []),
     ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
     ...(switches.has("no-inbox") ? ["--no-inbox"] : []),
@@ -308,7 +351,11 @@ export async function runLineCommand(
     const { agent, minutes, parallel, folder, program, projects } =
       await prepare(parsed);
     const store = await LineStore.open(home);
-    log("the agent folder is ready");
+    if (agent.ownSetup)
+      log(
+        `own setup on for private Telegram chats (${agent.name}, ${parsed.flags["permission-mode"] ?? "your settings"}). Whoever controls the linked account can run commands on this computer.`,
+      );
+    else log("the agent folder is ready. Own setup off.");
     await untilStopped((signal) =>
       runLine({
         store,
