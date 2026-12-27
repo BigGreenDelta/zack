@@ -10,7 +10,8 @@ import { t } from "@zack/i18n";
 
 // Even a key next to punctuation or inside a URL can disclose a project.
 // Linking still uses the stricter prose boundaries in blocks.ts.
-const audienceKey = /\b(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}\b/gi;
+const audienceKey =
+  /(?<![a-z0-9])(?:Z|[a-z][a-z0-9]{1,9})-\d{1,10}(?![a-z0-9])/gi;
 
 /** A channel can include people outside the requester's projects. Check
  * generated keys again at delivery, including on a retry of a saved turn.
