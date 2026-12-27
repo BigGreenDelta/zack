@@ -157,6 +157,10 @@ const hour = (h: number, part = "") => {
 const time = (h: number, m = "00") =>
   h < 24 ? `${String(h).padStart(2, "0")}:${m}` : undefined;
 
+/** The end of "14.01", "14.01.2027", "14/01", "2027-01-14". */
+const figures =
+  "(?:\\d{1,2}(?:\\.\\d{1,2}|[/-](?:0[1-9]|1[0-2]))(?:[./-](?:\\d{4}|\\d{2})?)?|\\d{4}-\\d{2}-\\d{2})";
+
 type Rule = [
   pattern: string,
   english: (groups: string[], besideDay: () => boolean) => string | undefined,
@@ -234,8 +238,9 @@ const rules: Rule[] = [
   [`(?:в|во|на|к|ко|до)\\s+(${day})`, ([name]) => `on ${find(weekdays, name)}`],
   // Alone, "среда" is also an environment: it counts only as the whole text.
   // After a number "вт" is watts and "пт" points; after a time it is a day.
+  // Right after a date in figures ("14.01 чт") it only repeats that date.
   [
-    "(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|чт|сб|вс|(?<!(?<![\\d:])\\d+\\s*)(?:вт|пт))\\.?)",
+    `(?<!${figures}[\\s,(]+)(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|чт|сб|вс|(?<!(?<![\\d:])\\d+\\s*)(?:вт|пт))\\.?)`,
     ([name]) => find(weekdays, name),
   ],
   // Times. "3 дня" and "2 ночи" alone are lengths, and so is "на 3 дня".
@@ -285,7 +290,7 @@ const otherDay =
   "\\d{1,2}\\.\\d{1,2}\\.(?:\\d{4}|\\d{2})?|today|tomorrow|heute|(?:über)?morgen|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch";
 /** "28.12" right beside a time; "версия 2.10" and "цену до 9.05" are none. */
 const bareDate =
-  "(?<!(?:(?:верси|релиз|сборк|цен)\\p{L}*|version|release)\\s+(?:(?:в|на|к|до)\\s+)?)(?:(?:в|на|к|до)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
+  "(?<!(?:верс(?:и\\p{L}*)?[\\s.:№]+|(?:(?:релиз|сборк|цен)\\p{L}*|version|release|ubuntu|debian|android|ios|macos|node(?:\\.js)?|python|php|postgres(?:ql)?)\\s+)(?:(?:в|на|к|до)\\s+)?)(?:(?:в|на|к|до)\\s+)?([0-3]?\\d)\\.(0[1-9]|1[0-2])";
 const beside = (pattern: string) =>
   [
     new RegExp(`(?<![\\p{L}\\d.])(?:${pattern})(?=[\\s,]*$)`, "iu"),
