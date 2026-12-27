@@ -17,6 +17,7 @@ pub(crate) fn line(state: &State, actor: &Actor) -> Option<El> {
     ];
     if row.denied > 0 { parts.push(messages::web_agents_mentions_denied(row.denied)); }
     if row.typing > 0 { parts.push(messages::web_agents_mentions_typing(row.typing)); }
+    if row.uncertain > 0 { parts.push(messages::web_agents_mentions_uncertain(row.uncertain)); }
     if row.too_long > 0 { parts.push(messages::web_agents_mentions_long(row.too_long)); }
     let id = row.id.clone();
     let handle = row.handle.clone();

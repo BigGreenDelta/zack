@@ -723,5 +723,6 @@ pub struct Mentions {
     pub places: i64,
     pub denied: i64,
     pub typing: i64,
+    pub uncertain: i64,
     pub too_long: i64,
 }

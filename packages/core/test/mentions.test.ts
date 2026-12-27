@@ -59,6 +59,45 @@ it("matches whole names in prose and leaves addresses and code verbatim", () => 
   expect(restore(result.values, result.patches, "new")).toEqual(before);
 });
 
+it("counts delivery spellings and keeps ambiguous names reserved", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "plum", "peach");
+  const literals = [
+    "`@plum` <code>@plum</code> [link](/@plum)",
+    "me@plum.test example.test?q=@plum https://example.test/@plum?q=@plum",
+    "~~~\n@plum\n~~~",
+  ].join("\n\n");
+  const body = [
+    "cc @lee/@plum and @plum.Please",
+    "if x<5 ask @PLUM or y>3",
+    "<div>\n@plum\n</div>",
+    literals,
+  ].join("\n\n");
+  const task = await callOp(ctx, "task.create", { title: "Fruit", body });
+  const read = () =>
+    test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
+  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+    expect.objectContaining({
+      id: replace.id,
+      mentions: 4,
+      places: 1,
+      uncertain: 2,
+    }),
+  );
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.data).toMatchObject([
+    { handles: ["plum"], replaced: 2, mentions: 2, uncertain: 2, places: 1 },
+  ]);
+  expect((await read())?.body).toBe(
+    body
+      .replace("@lee/@plum", "@lee/@peach-anna")
+      .replace("@PLUM", "@peach-anna"),
+  );
+  expect(await agentIdFor(ctx.db, "plum")).toBe(replace.id);
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  expect((await read())?.body).toBe(body);
+});
+
 it("replaces 500 occurrences, keeps new ones and frees the old handle until undone", async () => {
   const ctx = as();
   const replace = await rename(ctx, "swift", "fast");

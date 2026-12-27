@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
 import { marked } from "marked";
-import { mentionName } from "./agent-handles.ts";
+import { mentionName, mentionPattern } from "./agent-handles.ts";
 import type { Snapshot } from "./db/schema.ts";
 import { conflict } from "./errors.ts";
 
-// Addresses, link destinations and code are literals, even when they
-// contain a token which looks just like a handle.
-const token =
-  /(?:https?:\/\/|www\.|mailto:)[^\s<>]+|\]\([^)]*\)|<[^>\n]+>|(?<![\p{L}\p{N}\p{M}_@.+/\\-])@([a-z0-9][a-z0-9-]*)(?![\p{L}\p{N}\p{M}_@-]|\.[\p{L}\p{N}])/giu;
+// Delivery accepts punctuation and ASCII boundaries. Keep a reservation
+// when that might be a path, part of a longer word or a domain name.
+function ambiguous(text: string, at: number, end: number) {
+  const before = text.slice(0, at);
+  return (
+    /[\p{L}\p{N}\p{M}\\]$/u.test(before) ||
+    (before.endsWith("/") &&
+      !/(?<![\w@.+-])@[a-z0-9][a-z0-9-]*\/$/i.test(before)) ||
+    /^(?:[\p{L}\p{N}\p{M}@]|\.[\p{L}\p{N}])/u.test(text.slice(end))
+  );
+}
 
 type Edit = { at: number; was: string };
 export type Patch = { digest: string; edits: Edit[][] };
@@ -34,6 +41,7 @@ export function rewrite(
   const values: Snapshot = {};
   const patches: Record<string, Patch> = {};
   const hits: string[] = [];
+  const uncertain: string[] = [];
   for (const [key, value] of Object.entries(fields)) {
     const edits: Edit[][] = [];
     const changed = strings(value, (text) => {
@@ -43,10 +51,14 @@ export function rewrite(
       // Tag candidates first so that even nested lists, quotes and
       // repeated words map back to their precise original offsets.
       const candidates = [];
-      for (const m of text.matchAll(token)) {
-        if (!m[1]) continue;
+      for (const m of text.matchAll(mentionPattern)) {
         const handle = mentionName(m[1].toLowerCase(), free);
-        if (handles.has(handle)) candidates.push({ at: m.index + 1, handle });
+        if (handles.has(handle))
+          candidates.push({
+            at: m.index + 1,
+            handle,
+            unclear: ambiguous(text, m.index, m.index + m[0].length),
+          });
       }
       if (!candidates.length) return text;
       let marker = "zackmention";
@@ -59,19 +71,33 @@ export function rewrite(
         tagged += `${text.slice(offset, at)}${marker}${i}-`;
         offset = at;
       }
-      marked.walkTokens(marked.lexer(tagged + text.slice(offset)), (block) => {
+      tagged += text.slice(offset);
+      for (const m of tagged.matchAll(
+        /(?:\b[a-z][\w+.-]*:\/\/|www\.|mailto:|\b[\w-]+\.[a-z]{2,}[/?#])[^\s<>]+|<code\b[^>]*>[\s\S]*?<\/code>/gi,
+      ))
+        for (const item of m[0].matchAll(tag)) literals.add(Number(item[1]));
+      marked.walkTokens(marked.lexer(tagged), (block) => {
+        if (block.type === "html") {
+          for (const m of block.raw.matchAll(tag))
+            candidates[Number(m[1])].unclear = true;
+          return;
+        }
         const raw =
           block.type === "link" || block.type === "image"
             ? block.href
-            : ["code", "codespan", "html", "def"].includes(block.type)
+            : ["code", "codespan", "def"].includes(block.type)
               ? block.raw
               : "";
         for (const m of raw.matchAll(tag)) literals.add(Number(m[1]));
       });
       offset = 0;
       let result = "";
-      for (const [i, { at, handle }] of candidates.entries()) {
+      for (const [i, { at, handle, unclear }] of candidates.entries()) {
         if (literals.has(i)) continue;
+        if (unclear) {
+          uncertain.push(handle);
+          continue;
+        }
         result += text.slice(offset, at);
         list.push({
           at: result.length,
@@ -88,7 +114,7 @@ export function rewrite(
       patches[key] = { digest: digest(changed), edits };
     }
   }
-  return { values, patches, hits };
+  return { values, patches, hits, uncertain };
 }
 
 /** Exact inverse without keeping the surrounding text in history. */

@@ -24,6 +24,9 @@ export function OldHandles({ id }: { id: string }) {
   const reasons = [
     row.denied ? t("webAgents.mentionsDenied", { count: row.denied }) : "",
     row.typing ? t("webAgents.mentionsTyping", { count: row.typing }) : "",
+    row.uncertain
+      ? t("webAgents.mentionsUncertain", { count: row.uncertain })
+      : "",
     row.tooLong ? t("webAgents.mentionsLong", { count: row.tooLong }) : "",
   ].filter(Boolean);
   return (

@@ -2187,6 +2187,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAgents.mentionsHistory": (p: { handle: string | number }) => `cleaned up old mentions of @${p.handle}`,
   "webAgents.mentionsLong": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} would exceed the text limit.`, "other": `${h.num(p.count)} would exceed the text limit.` })}`,
   "webAgents.mentionsTyping": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} is being edited.`, "other": `${h.num(p.count)} are being edited.` })}`,
+  "webAgents.mentionsUncertain": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} possible mention needs a manual check.`, "other": `${h.num(p.count)} possible mentions need a manual check.` })}`,
   "webAgents.missedDispatch": (p: { name: string | number }) => `Missed · ${p.name} still has the task open`,
   "webAgents.modeApproval": "With approval",
   "webAgents.modeNever": "Never",

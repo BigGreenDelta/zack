@@ -2187,6 +2187,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAgents.mentionsHistory": (p: { handle: string | number }) => `hat alte Erwähnungen von @${p.handle} bereinigt`,
   "webAgents.mentionsLong": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} würde die Textlänge überschreiten.`, "other": `${h.num(p.count)} würden die Textlänge überschreiten.` })}`,
   "webAgents.mentionsTyping": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} wird gerade bearbeitet.`, "other": `${h.num(p.count)} werden gerade bearbeitet.` })}`,
+  "webAgents.mentionsUncertain": (p: { count: number }) => `${h.plural(p.count, { "one": `${h.num(p.count)} mögliche Erwähnung muss von Hand geprüft werden.`, "other": `${h.num(p.count)} mögliche Erwähnungen müssen von Hand geprüft werden.` })}`,
   "webAgents.missedDispatch": (p: { name: string | number }) => `Verpasst · ${p.name} hat die Aufgabe noch offen`,
   "webAgents.modeApproval": "Mit Freigabe",
   "webAgents.modeNever": "Nie",

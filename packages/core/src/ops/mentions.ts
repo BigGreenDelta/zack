@@ -96,6 +96,7 @@ async function clean(
     denied: 0,
     typing: 0,
     tooLong: 0,
+    uncertain: 0,
     replaced: 0,
   };
   const remaining = new Set<string>();
@@ -117,7 +118,8 @@ async function clean(
       return { place, base, ...patch };
     });
     const hits = changes.flatMap((change) => change.hits);
-    if (!hits.length) continue;
+    const uncertain = changes.flatMap((change) => change.uncertain);
+    if (!hits.length && !uncertain.length) continue;
     let reason: "denied" | "typing" | "tooLong" | undefined;
     for (const { place, values } of changes) {
       if (!(await canChange(ctx, place))) {
@@ -127,9 +129,14 @@ async function clean(
       if (ctx.typingAt?.(place.kind, place.id)) reason = "typing";
       else if (place.fits && !place.fits(values)) reason = "tooLong";
     }
-    if (reason || !apply) {
-      report.mentions += hits.length;
-      report.places += changes.filter((change) => change.hits.length).length;
+    const pending = reason || !apply;
+    report.places += changes.filter(
+      (c) => c.uncertain.length || (pending && c.hits.length),
+    ).length;
+    report.mentions += uncertain.length + (pending ? hits.length : 0);
+    report[reason === "denied" ? reason : "uncertain"] += uncertain.length;
+    for (const name of uncertain) remaining.add(name);
+    if (pending) {
       if (reason) report[reason] += hits.length;
       for (const name of hits) remaining.add(name);
       continue;
