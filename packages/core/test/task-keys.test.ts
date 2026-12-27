@@ -16,6 +16,8 @@ import {
 import { formatResult } from "../src/output.ts";
 import {
   dmChannel,
+  listRelayMessages,
+  relayBacklog,
   resolveRelayTarget,
   sendRelayMessage,
 } from "../src/relay.ts";
@@ -678,4 +680,33 @@ it("only links readable comment references and preserves the author's text", asy
     { ref: `Z-${plant.num}`, num: plant.num, key: "GROW-1" },
   ]);
   expect(await read(member)).toBeUndefined();
+});
+
+it("resolves relay references separately for the sender and each reader", async () => {
+  await project("apple-farm", "APPLE");
+  const { num } = await task("apple-farm", "Pick apples");
+  const channel = "room:fruit";
+  const body = `APPLE-1 Z-${num} UTF-8 COVID-19 ISO-9001 @max-2 gpt-6`;
+  const sent = await sendRelayMessage(ctx(), { channel, body });
+  expect(sent.taskRefs).toEqual([
+    { ref: "APPLE-1", num, key: "APPLE-1" },
+    { ref: `Z-${num}`, num, key: "APPLE-1" },
+  ]);
+  const reply = await sendRelayMessage(ctx(member), { channel, body });
+  expect(reply.taskRefs).toBeUndefined();
+  for (const actor of [owner, member]) {
+    await readAs(ctx(actor), async (db) => {
+      const reader = { ...ctx(actor), db };
+      const { messages } = await listRelayMessages(reader, { channel });
+      const stream = await relayBacklog(reader, { channel, since: sent.id });
+      for (const message of [...messages, ...stream]) {
+        expect(message.body).toBe(body);
+        expect(message.taskRefs).toEqual(
+          actor === owner ? sent.taskRefs : undefined,
+        );
+      }
+      expect(messages).toHaveLength(2);
+      expect(stream).toHaveLength(1);
+    });
+  }
 });

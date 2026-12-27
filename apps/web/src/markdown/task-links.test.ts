@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { renderStored } from "./StaticText";
 import { taskLinks } from "./task-links";
 
-const refs = [{ ref: "HOME-12", key: "YARD-3" }];
+const refs = [{ ref: "HOME-12", num: 42, key: "YARD-3" }];
 
 it("links only visible prose in a comment, leaving code and existing links alone", () => {
   const source =

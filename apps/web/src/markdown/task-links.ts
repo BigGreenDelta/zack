@@ -1,17 +1,18 @@
 import type { JSONContent } from "@tiptap/core";
 import { textReferences } from "@zack/core/markdown-text";
 
-export type TaskRefs = readonly { ref: string; key: string }[];
+export type TaskRefs = readonly { ref: string; num: number; key: string }[];
 
 export function taskLinks(refs: TaskRefs, pages?: string[]) {
-  const keys = new Map(refs.map(({ ref, key }) => [ref.toUpperCase(), key]));
+  const keys = new Map(refs.map((task) => [task.ref.toUpperCase(), task]));
   const slugs = pages && new Set(pages.map((slug) => slug.toUpperCase()));
   return function* links(text: string) {
     if (!keys.size) return;
     for (const match of textReferences(text)) {
       const ref = match[0].toUpperCase();
-      const key = keys.get(ref);
-      if (!key) continue;
+      const task = keys.get(ref);
+      if (!task) continue;
+      const { key, num } = task;
       const from = match.index;
       if (slugs) {
         // A project target or the label of another wiki link is not a task.
@@ -24,7 +25,7 @@ export function taskLinks(refs: TaskRefs, pages?: string[]) {
         )
           continue;
       }
-      yield { from, to: from + ref.length, key, href: `/tasks/${key}` };
+      yield { from, to: from + ref.length, key, num, href: `/tasks/${key}` };
     }
   };
 }

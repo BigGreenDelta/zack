@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
@@ -13,9 +12,9 @@ import {
   useState,
 } from "react";
 import { useLanguage } from "../i18n";
+import { taskLinks } from "../markdown/task-links";
 import { useOpenTask } from "../shell/shell-state";
 import { useTaskKeyLookup } from "../tasks/key-index";
-import { taskAddress } from "../tasks/task-link";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -139,41 +138,26 @@ function dayLabel(iso: string, language: string) {
   });
 }
 
-/** Z-12 in a message is a small pill that opens the task. */
-function Body({ text }: { text: string }) {
+/** Only references resolved for this reader can open a task. */
+export function Body({ body, taskRefs }: Pick<Message, "body" | "taskRefs">) {
   const openTask = useOpenTask();
-  const navigate = useNavigate();
-  const keyFor = useTaskKeyLookup(/\bZ-\d/i.test(text));
   const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of text.matchAll(
-    /\b(?:Z|[A-Z][A-Z0-9]{1,9})-\d{1,10}\b/gi,
-  )) {
-    const at = match.index ?? 0;
-    if (at > last) parts.push(text.slice(last, at));
-    const num = taskAddress(match[0]);
-    if (!num) {
-      parts.push(match[0]);
-      last = at + match[0].length;
-      continue;
-    }
+  for (const { from, to, key, num } of taskLinks(taskRefs ?? [])(body)) {
+    if (from > last) parts.push(body.slice(last, from));
     parts.push(
       <button
-        key={`${at}-${num}`}
+        key={from}
         type="button"
-        onClick={() =>
-          typeof num === "number"
-            ? openTask(num)
-            : void navigate({ to: "/alle/$ref", params: { ref: num } })
-        }
+        onClick={() => openTask(num)}
         className="press mx-px inline-flex h-[1.45em] items-center rounded-full bg-strom/14 px-1.5 align-[0.06em] font-mono text-[0.86em] font-medium text-strom-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-strom)_32%,transparent)] outline-none transition-[background-color,transform] duration-150 ease-out hover-fine:bg-strom/24 focus-visible:outline-solid"
       >
-        {typeof num === "number" ? keyFor(num) : match[0]}
+        {key}
       </button>,
     );
-    last = at + match[0].length;
+    last = to;
   }
-  if (last < text.length) parts.push(text.slice(last));
+  if (last < body.length) parts.push(body.slice(last));
   return (
     <p className="text-body whitespace-pre-wrap text-text wrap-anywhere">
       {parts}
@@ -641,7 +625,7 @@ function MessageRow({
             </time>
           </span>
         )}
-        <Body text={message.body} />
+        <Body body={message.body} taskRefs={message.taskRefs} />
       </div>
       {joinTop && (
         <time

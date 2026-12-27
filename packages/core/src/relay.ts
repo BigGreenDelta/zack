@@ -26,6 +26,7 @@ import type { Actor, OpContext } from "./ops/define.ts";
 import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
 import { keyOf, projectKey, taskLabels, taskNum } from "./task-keys.ts";
+import { commentReferences } from "./task-text.ts";
 
 /**
  * The relay: people and agents write to each other through the server.
@@ -74,6 +75,7 @@ export type RelayMessage = {
   /** The linked task's number (Z-12), if any. */
   task: number | null;
   taskKey?: string;
+  taskRefs?: { ref: string; num: number; key: string }[];
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -336,7 +338,7 @@ async function loadMessages(
     ctx.db,
     rows.map((row) => row.task),
   );
-  return rows.map(
+  const messages = rows.map(
     ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
       id: message.id,
       channel: message.channel,
@@ -351,6 +353,7 @@ async function loadMessages(
         message.channel.startsWith("task:") && { taskKey: key(task) }),
     }),
   );
+  return commentReferences(ctx.db, messages);
 }
 
 /**
@@ -498,7 +501,9 @@ export async function sendRelayMessage(
     return row;
   });
   const message = found(
-    await readRelayMessage(ctx, ctx.actor.id, stored.id),
+    await readFor(ctx.db, ctx.actor.id, (db) =>
+      readRelayMessage({ db }, ctx.actor.id, stored.id),
+    ),
     "Message",
   );
 
