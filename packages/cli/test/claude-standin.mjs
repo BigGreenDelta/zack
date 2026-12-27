@@ -14,6 +14,15 @@ if (args.includes("--help")) {
   );
   process.exit(0);
 }
+if (args[0] === "auth") {
+  const own =
+    process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME, ".claude");
+  const path = join(own, ".credentials.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  saved.claudeAiOauth.accessToken += "-renewed";
+  writeFileSync(path, JSON.stringify(saved));
+  process.exit(0);
+}
 const flag = (name) => args[args.indexOf(name) + 1];
 const text = await readPrompt(args);
 const home = process.env.HOME;
@@ -53,9 +62,18 @@ writeFileSync(
   JSON.stringify({ args, env: process.env, cwd: process.cwd(), text }),
 );
 const say = (row) => console.log(JSON.stringify(row));
-const tools = [...flag("--tools").split(","), "mcp__zack__run"];
+const tools = flag("--tools").split(",");
+if (JSON.parse(flag("--mcp-config")).mcpServers.zack)
+  tools.push("mcp__zack__run");
 if (text.includes("offer more")) tools.push("Bash");
-say({ type: "system", subtype: "init", tools, permissionMode: "dontAsk" });
+if (!text.includes("skip init"))
+  say({
+    type: "system",
+    subtype: "init",
+    tools,
+    permissionMode: "dontAsk",
+    mcp_servers: text.includes("extra server") ? [{ name: "other" }] : [],
+  });
 if (text.includes("hang") || text.includes("offer more")) {
   setTimeout(() => {}, 60_000);
 } else if (text.includes("break")) {

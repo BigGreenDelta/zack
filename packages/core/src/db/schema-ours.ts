@@ -284,8 +284,7 @@ export const line = pgTable(
 );
 
 /**
- * A member's chat with the bot. `place` is the last message the bot has
- * delivered. The kind leaves room for groups; today every chat is private.
+ * A private chat or an owned group. Only private chats use the delivery place.
  */
 export const telegramLink = pgTable(
   "ours_telegram_link",
@@ -299,7 +298,7 @@ export const telegramLink = pgTable(
       .references(() => actor.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     username: text("username"),
-    /** The agent that answers; null: the first one that listened. */
+    /** Null means the first listener in private and no agent in a group. */
     agentId: uuid("agent_id").references(() => actor.id, {
       onDelete: "set null",
     }),
@@ -316,6 +315,50 @@ export const telegramLink = pgTable(
     uniqueIndex("ours_telegram_link_actor")
       .on(t.actorId)
       .where(sql`${t.kind} = 'private'`),
+  ],
+);
+
+/** A group turn never enters the relay. Delivery leaves just a receipt. */
+export const lineWork = pgTable(
+  "ours_line_work",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().default(sql`clock_timestamp()`),
+    expiresAt: time("expires_at")
+      .notNull()
+      .default(sql`clock_timestamp() + interval '24 hours'`),
+    kind: text("kind", { enum: ["group", "job"] }).notNull(),
+    linkId: uuid("link_id")
+      .notNull()
+      .references(() => telegramLink.id, { onDelete: "cascade" }),
+    fromLinkId: uuid("from_link_id").references(() => telegramLink.id, {
+      onDelete: "cascade",
+    }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => actor.id, { onDelete: "cascade" }),
+    thread: text("thread"),
+    ref: text("ref"),
+    key: text("key").notNull(),
+    input: jsonb("input").$type<{ text: string }>(),
+    answer: jsonb("answer").$type<{ text: string; format?: "md" }[]>(),
+    doneAt: time("done_at"),
+  },
+  (t) => [
+    uniqueIndex("ours_line_work_key").on(t.linkId, t.key),
+    index("ours_line_work_expiry").on(t.expiresAt),
+    index("ours_line_work_sender").on(t.fromLinkId, t.createdAt),
+    index("ours_line_work_agent").on(t.agentId, t.createdAt),
+    check(
+      "ours_line_work_source",
+      sql`${t.kind} = 'job' or
+      (${t.kind} = 'group' and ${t.fromLinkId} is not null and ${t.ref} is not null)`,
+    ),
+    check(
+      "ours_line_work_content",
+      sql`(${t.doneAt} is null and ${t.input} is not null) or
+      (${t.doneAt} is not null and ${t.input} is null and ${t.answer} is null)`,
+    ),
   ],
 );
 

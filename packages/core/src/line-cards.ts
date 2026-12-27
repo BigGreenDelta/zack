@@ -51,6 +51,7 @@ const asMember = (
         .where(
           and(
             eq(ours.telegramLink.id, link.id),
+            eq(ours.telegramLink.kind, "private"),
             isNull(s.actor.disabledAt),
             isNull(s.actor.removedAt),
           ),

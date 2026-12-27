@@ -169,6 +169,13 @@
       "when": 1798337492451,
       "tag": "0023_ai_author",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798356681560,
+      "tag": "0024_line_group_work",
+      "breakpoints": true
     }
   ]
 }

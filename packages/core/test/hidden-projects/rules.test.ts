@@ -393,6 +393,7 @@ it("lets no limited caller read or change who may see what", async () => {
     "ours_file_ref",
     "ours_line",
     "ours_line_agent",
+    "ours_line_work",
     "ours_telegram_link",
     "ours_telegram_code",
   ])

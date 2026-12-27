@@ -97,6 +97,9 @@ const decisions: Record<string, Decision> = {
   "ours_chore.request": "own",
   "ours_chore.subject": "server",
   "ours_chore.answer": "server",
+  // Only the group streams use these after checking both links.
+  "ours_line_work.input": "server",
+  "ours_line_work.answer": "server",
   "ours_text_draft.help_until": "row",
   "playbook.steps": "row",
   "portfolio_suggestion.base": "names",

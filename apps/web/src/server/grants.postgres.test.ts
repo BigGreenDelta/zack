@@ -300,4 +300,65 @@ describe.skipIf(!admin)("agent grants on a Postgres pool", () => {
     );
     expect(written.status).toBe(200);
   }, 60_000);
+
+  it("answers many group requests at once for an agent signed in with OAuth", async () => {
+    const { chat, doorOf } = await import("./line-test");
+    const { post, listen } = doorOf(
+      () => state.runtime as ReturnType<Parameters<typeof doorOf>[0]>,
+    );
+    const client = await register({
+      client_name: "Listener",
+      grant_types: [
+        "urn:ietf:params:oauth:grant-type:device_code",
+        "refresh_token",
+      ],
+    });
+    const { access_token } = await connectDevice(client);
+    const agent = (await op({ bearer: access_token }, "me", {})).body.data;
+    const { secret } = (await op({ cookie: toni }, "line.credential", {})).body
+      .data;
+    const bot = (path: string, body: unknown) => post(secret, path, body);
+    await bot("bot", { username: "example_bot" });
+    const home = chat("101");
+    const peer = chat("202");
+    for (const [cookie, to] of [
+      [toni, home],
+      [mia, peer],
+    ] as const) {
+      const { link } = (await op({ cookie }, "line.connect", {})).body.data;
+      await bot("link", {
+        chat: to,
+        code: new URL(link).searchParams.get("start"),
+        name: "Account",
+      });
+    }
+    const listener = await listen(
+      access_token,
+      "agent/stream?instance=group-test&files=1&events=1&work=1",
+    );
+    const setup = { chat: home, group: "-10", title: "Group" };
+    await vi.waitFor(async () => {
+      const made = await bot("work/link", { ...setup, agent: agent.handle });
+      expect(made.status).toBe(200);
+      Object.assign(setup, { link: made.data.link });
+    });
+    const { link } = setup as unknown as { link: string };
+    // More than the pool has connections: each check stays on its own.
+    const sent = await soon(
+      Promise.all(
+        Array.from({ length: 14 }, (_, n) =>
+          bot("work/send", {
+            chat: n % 2 ? home : peer,
+            link,
+            ref: String(n + 1),
+            text: "request",
+          }),
+        ),
+      ),
+      "a group request",
+    );
+    expect(sent.map(({ data }) => data?.online)).toEqual(Array(14).fill(true));
+    await listener.until(() => listener.of("work").length === 14);
+    await listener.close();
+  }, 60_000);
 });

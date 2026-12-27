@@ -107,6 +107,7 @@ beforeAll(() => {
 
 beforeEach(async () => {
   vi.stubEnv("ZACK_LINE_EVENTS", undefined);
+  vi.stubEnv("ZACK_LINE_WORK", undefined);
   vi.stubEnv("ZACK_LINE_FILES", undefined);
   database = await createTestDb();
   // As if this server had been running for long.
@@ -148,6 +149,7 @@ beforeEach(async () => {
     username: "example_zack_bot",
     files: 1,
     events: 1,
+    work: 1,
     textLimit: 4000,
     heartbeatMs: 20_000,
     awayMs: 10_000,

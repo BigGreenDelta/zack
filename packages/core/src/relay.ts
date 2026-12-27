@@ -25,6 +25,7 @@ import {
 import { isAiAuthor } from "./agent-name.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
+import { scrubSecrets } from "./credential.ts";
 import { resultRows } from "./db/index.ts";
 import * as s from "./db/schema.ts";
 import { forbidden, found, OpError, validation } from "./errors.ts";
@@ -33,6 +34,8 @@ import { wakeText } from "./ops/request-text.ts";
 import { configuredPush, sendPush } from "./push.ts";
 import { keyOf, projectKey, taskLabels, taskNum } from "./task-keys.ts";
 import { commentReferences } from "./task-text.ts";
+
+export { scrubSecrets };
 
 /**
  * The relay: people and agents write to each other through the server.
@@ -88,10 +91,6 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const handlePattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/i;
 const taskRef = /^(?:z-|task:)\d{1,9}$/i;
-// Credentials in chat are replaced, not refused: a pasted log stays sendable.
-const credential =
-  /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)|\b(?:Bearer\s+[\w.\-/+=]{12,}|(?:zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w-]{12,})|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S{8,}|(?<=:\/\/)[^\s/:@]+:[^\s/@]+(?=@)/gi;
-
 export type ChannelRef =
   | { kind: "dm"; handle: string }
   | { kind: "dm"; ids: [string, string] }
@@ -144,10 +143,6 @@ function visibleTo(actorId: string): SQL {
     eq(s.relayMessage.senderId, actorId),
     eq(s.relayMessage.recipientId, actorId),
   ) as SQL;
-}
-
-export function scrubSecrets(text: string) {
-  return text.replace(credential, "[redacted]");
 }
 
 function cleanBody(raw: unknown) {

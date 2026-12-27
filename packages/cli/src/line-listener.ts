@@ -36,6 +36,8 @@ import {
   maxTaken,
   promptFor,
 } from "./line-follow-ups.ts";
+import type { GroupProgram } from "./line-group-claude.ts";
+import { lineGroups } from "./line-groups.ts";
 import { splitMarkdown } from "./line-markdown.ts";
 import { claudeCommand } from "./line-model.ts";
 import {
@@ -109,6 +111,7 @@ export type LineOptions = {
   ownSessions?: boolean;
   agent: LineAgent;
   chores?: ChoreProgram;
+  groups?: (config: string) => GroupProgram;
   minutes: number;
   parallel?: number;
   inbox?: boolean;
@@ -460,7 +463,10 @@ export async function runLine(options: LineOptions) {
       const final =
         Object.hasOwn(finals, error.reason) && finals[error.reason]();
       // An optional route can disappear during a server update.
-      if (path === "event" && ["no_door", "listening"].includes(error.reason))
+      if (
+        (path === "event" || path === "work/answer") &&
+        ["no_door", "listening"].includes(error.reason)
+      )
         throw error;
       if (final) fail(final);
       throw error;
@@ -473,6 +479,19 @@ export async function runLine(options: LineOptions) {
       body: JSON.stringify(body),
       signal: signalForPost,
     });
+
+  const groups =
+    options.groups && options.folder && agent.name === "Claude Code"
+      ? await lineGroups({
+          ...options,
+          folder: options.folder,
+          make: options.groups,
+          signal,
+          fail,
+          post,
+          backoff,
+        })
+      : undefined;
 
   // confirm ------------------------------------------------------------------
 
@@ -1729,6 +1748,7 @@ export async function runLine(options: LineOptions) {
     question?: number;
     used?: number;
     sessions?: number;
+    work?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1829,6 +1849,7 @@ export async function runLine(options: LineOptions) {
     }
     if (!ready) readyAt = performance.now();
     ready = true;
+    groups?.ready(row.events === 1 && row.work === 1);
     ring("confirm");
     ring("work");
     ring("send");
@@ -2004,6 +2025,7 @@ export async function runLine(options: LineOptions) {
           query.set("files", "1");
           query.set("events", "1");
           query.set("threads", "1");
+          if (groups) query.set("work", "1");
         }
         if (options.take && first) query.set("take", "1");
         const response = await call(
@@ -2018,6 +2040,13 @@ export async function runLine(options: LineOptions) {
           throw new NetworkError("Zack returned an empty event stream.");
         const feed = sseFrames((frame) => {
           if (frame.event === "replaced") return fail(finals.replaced());
+          if (frame.event === "work") {
+            if (since && groups) {
+              taking = taking.then(() => groups.take(frame.data));
+              taking.catch(fail);
+            }
+            return;
+          }
           if (frame.event === "event") {
             if (!since || !workspace) return;
             const row = JSON.parse(frame.data);
@@ -2111,6 +2140,7 @@ export async function runLine(options: LineOptions) {
         await taking.catch(() => undefined);
         connectedMs = connectedTime();
         ready = false;
+        groups?.ready(false);
         events?.close();
         events = undefined;
       }
@@ -2141,6 +2171,7 @@ export async function runLine(options: LineOptions) {
       ).catch(fail),
     );
   await Promise.all(loops);
+  await groups?.settled();
   for (const timer of timers.values()) clearTimeout(timer);
   await status({ connected: false });
   if (fatal) throw fatal;
