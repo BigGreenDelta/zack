@@ -1514,7 +1514,7 @@ it("restarts the state sequence with an empty snapshot if work ended offline", a
     seq: 1,
     instance: line.store.data.instance,
     program: "claude",
-    caps: [],
+    caps: ["threads"],
     runs: [],
   });
   expect(states()[1]).toMatchObject({

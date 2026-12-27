@@ -27,25 +27,30 @@ export function lineEvents({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let announced: Run[] = [];
-  let batch: { run: string; steps: Step[] } | undefined;
+  const batches = new Map<string, Step[]>();
   let sendingSteps = false;
   let nextSteps = 0;
   let stepTimer: ReturnType<typeof setTimeout> | undefined;
 
   function scheduleSteps() {
-    if (!batch || sendingSteps || signal.aborted || stepTimer) return;
-    if (!announced.some(({ id }) => id === batch?.run)) return;
+    if (sendingSteps || signal.aborted || stepTimer) return;
+    if (!announced.some(({ id }) => batches.has(id))) return;
     stepTimer = setTimeout(sendSteps, Math.max(0, nextSteps - Date.now()));
   }
 
   async function sendSteps() {
     stepTimer = undefined;
-    if (!batch || signal.aborted) return;
-    const sending = batch;
-    batch = undefined;
+    if (signal.aborted) return;
+    // Oldest batch first. New steps for this run go to the back.
+    const run = Array.from(batches.keys()).find((key) =>
+      announced.some(({ id }) => id === key),
+    );
+    if (!run) return;
+    const steps = batches.get(run);
+    batches.delete(run);
     sendingSteps = true;
     nextSteps = Date.now() + 1000;
-    await post({ kind: "steps", instance, ...sending }, signal).catch(
+    await post({ kind: "steps", instance, run, steps }, signal).catch(
       () => undefined,
     );
     sendingSteps = false;
@@ -70,7 +75,7 @@ export function lineEvents({
           instance,
           seq: ++seq,
           program,
-          caps: [],
+          caps: ["threads"],
           runs: snapshot,
         },
         signal,
@@ -100,16 +105,16 @@ export function lineEvents({
     now,
     step(run: string, step: Step) {
       if (signal.aborted) return;
-      if (batch?.run !== run) batch = { run, steps: [] };
-      batch.steps.push(step);
-      if (batch.steps.length > 8) batch.steps.shift();
+      const steps = batches.get(run) ?? [];
+      steps.push(step);
+      if (steps.length > 8) steps.shift();
+      batches.set(run, steps);
       scheduleSteps();
     },
     changed() {
-      // A batch belongs only to the run that produced it.
-      batch = undefined;
-      clearTimeout(stepTimer);
-      stepTimer = undefined;
+      const active = runs();
+      for (const run of batches.keys())
+        if (!active.some(({ id }) => id === run)) batches.delete(run);
       if (!signal.aborted) timer ??= setTimeout(send, 250);
     },
     close() {
