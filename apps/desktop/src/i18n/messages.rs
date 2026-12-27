@@ -10748,6 +10748,8 @@ pub fn publish_removed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String
 pub fn publish_removed<T0: std::fmt::Display>(v_agent: T0) -> String { publish_removed_in(lang(), v_agent) }
 pub fn publish_restored_in(l: Lang) -> &'static str { match l { Lang::En => "The restored version is published. You are still editing the draft.", Lang::De => "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf." } }
 pub fn publish_restored() -> &'static str { publish_restored_in(lang()) }
+pub fn publish_restored_words_in(l: Lang) -> &'static str { match l { Lang::En => "Restored words that had not been saved", Lang::De => "Nicht gespeicherter Text wurde wiederhergestellt" } }
+pub fn publish_restored_words() -> &'static str { publish_restored_words_in(lang()) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
 #[allow(unused_variables)]

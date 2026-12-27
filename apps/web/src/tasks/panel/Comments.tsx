@@ -327,6 +327,7 @@ export function CommentComposer({
       <CommentBox
         fields={fields}
         key={num}
+        replyTo={`task-comment:${num}`}
         id={composerId}
         placeholder={placeholder ?? t("webTasks.writeComment")}
         send={(text) =>

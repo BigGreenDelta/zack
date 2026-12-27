@@ -1,0 +1,174 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { browserWords, clearWords } from "./localWords";
+
+class Memory {
+  getItem(key: string) {
+    return Reflect.get(this, key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    Reflect.set(this, key, value);
+  }
+  removeItem(key: string) {
+    Reflect.deleteProperty(this, key);
+  }
+}
+const entries = () =>
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith("zack:words:") && !key.endsWith(":owner"))
+    .map((key) => JSON.parse(localStorage.getItem(key) ?? ""));
+const check = vi.fn(async (_target: string) => {});
+const copy = vi.fn();
+const open = (person = "one") => {
+  const track = browserWords(person, check, copy);
+  if (!track) throw new Error("Missing storage");
+  return track;
+};
+const words = { base: "Known", mine: "Known plus more" };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("localStorage", new Memory());
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", new EventTarget());
+  const held = new Set<string>();
+  vi.stubGlobal("navigator", {
+    locks: {
+      async request(key: string, ...args: ((lock: unknown) => unknown)[]) {
+        const use = args[args.length - 1];
+        if (held.has(key)) return use(null);
+        held.add(key);
+        await use({});
+        held.delete(key);
+      },
+    },
+  });
+});
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it("coalesces keys and flushes on hide, navigation, and acknowledgement", () => {
+  let mine: string | undefined = "a";
+  const tab = open()("page:p", () =>
+    mine === undefined ? undefined : { base: "old", mine },
+  );
+  tab.schedule();
+  mine = "ab";
+  tab.schedule();
+  expect(entries()).toHaveLength(0);
+  vi.advanceTimersByTime(200);
+  expect(entries()[0]).toMatchObject({ mine });
+  mine = "abc";
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(entries()[0]).toMatchObject({ mine });
+  mine = "";
+  window.dispatchEvent(new Event("pagehide"));
+  expect(entries()[0]).toMatchObject({ mine });
+  mine = undefined;
+  tab.flush();
+  expect(entries()).toHaveLength(0);
+});
+
+it("keeps each live tab separate and hands off just the closed comment", async () => {
+  const store = open();
+  const first = store("task-comment:2", () => ({ base: "", mine: "first" }));
+  first.flush();
+  const second = open()("task-comment:2", () => undefined);
+  const apply = vi.fn();
+  second.restore(apply);
+  expect(apply).not.toHaveBeenCalled();
+  first.close();
+  await Promise.resolve();
+  store("idea-comment:2", () => undefined).restore(apply);
+  expect(apply).not.toHaveBeenCalled();
+  let reply = "";
+  const third = store("task-comment:2", () =>
+    reply ? { base: "", mine: reply } : undefined,
+  );
+  third.restore(({ mine }) => {
+    reply = mine;
+  });
+  expect(reply).toBe("first");
+  expect(entries()).toHaveLength(1);
+  reply = "";
+  third.flush();
+  expect(entries()).toHaveLength(0);
+});
+
+it("does not let an old tab refill the store after sign-out or an account switch", () => {
+  localStorage.setItem("theme", "dark");
+  const tab = open()("rules:", () => words);
+  tab.flush();
+  clearWords();
+  const next = open()("page:x", () => words);
+  tab.flush();
+  expect(entries()).toHaveLength(0);
+  next.flush();
+  open("two");
+  next.close();
+  expect(entries()).toHaveLength(0);
+  expect(localStorage.getItem("theme")).toBe("dark");
+});
+
+it("expires leftovers after 14 days and ignores malformed data", () => {
+  open()("task:t", () => words).close();
+  vi.advanceTimersByTime(14 * 86400000);
+  open();
+  expect(entries()).toHaveLength(0);
+  open()("idea:i", () => words).close();
+  const key = Object.keys(localStorage).find((key) => key.includes("idea:i"));
+  localStorage.setItem(String(key), "{");
+  open();
+  expect(entries()).toHaveLength(0);
+});
+
+it.each(["not_found", "forbidden", "area_disabled"])(
+  "offers only additions for copying when the record is gone (%s)",
+  async (code) => {
+    open()("contact:c", () => words).close();
+    check.mockRejectedValueOnce({ code });
+    open();
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledWith("contact:c");
+    expect(copy).toHaveBeenCalledWith(" plus more");
+    expect(entries()).toHaveLength(0);
+  },
+);
+
+it("keeps offline edits but excludes recognized credentials and refused text", () => {
+  let row = words;
+  const tab = open()("asset:a", () => row);
+  tab.flush();
+  tab.failed(new Error("Offline"));
+  expect(entries()).toHaveLength(1);
+  row = { ...words, mine: "password=example-only" };
+  tab.flush();
+  expect(entries()).toHaveLength(0);
+  row = words;
+  tab.flush();
+  tab.failed(new Error("Possible credential in text"));
+  tab.close();
+  expect(entries()).toHaveLength(0);
+});
+
+it("falls back quietly when storage is unavailable or fills up", () => {
+  const tab = open()("routine:r", () => words);
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+    throw new Error("Full");
+  });
+  expect(tab.flush()).toBeFalsy();
+  vi.stubGlobal("localStorage", undefined);
+  expect(browserWords("one", check, copy)).toBeUndefined();
+  expect(() => tab.close()).not.toThrow();
+});
+
+it("reports denied final writes only once even after closing", () => {
+  const tab = open()("task:t", () => words);
+  tab.close();
+  tab.failed({ code: "forbidden" });
+  expect(tab.flush()).toBe(true);
+  expect(copy).toHaveBeenCalledExactlyOnceWith(" plus more");
+  expect(entries()).toHaveLength(0);
+});

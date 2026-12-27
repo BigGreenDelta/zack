@@ -3,7 +3,15 @@ import { Placeholder } from "@tiptap/extensions";
 import { Selection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { ErrorDetails } from "@zack/core";
-import { useEffect, useLayoutEffect, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { LocalCopy } from "../drafts/localWords";
+import { LocalWords, Restored } from "../drafts/UnsavedText";
 import { useLanguage, useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
 import { ApiError, errorText } from "../lib/api";
@@ -34,6 +42,7 @@ import {
 import "./text.css";
 
 export default function CommentEditor({
+  replyTo,
   fields,
   id,
   placeholder,
@@ -47,6 +56,10 @@ export default function CommentEditor({
   const [uploads, setUploads] = useState(0);
   const [empty, setEmpty] = useState(!edit);
   const [saving, setSaving] = useState(false);
+  const store = useContext(LocalWords);
+  const copy = useRef<LocalCopy | undefined>(undefined);
+  const sending = useRef(new Set<{ body: string }>());
+  const [restored, setRestored] = useState(false);
   useScope("modal", saving);
   const [initial] = useState(() =>
     edit ? commentEditDocument(edit.body) : undefined,
@@ -138,8 +151,27 @@ export default function CommentEditor({
     onUpdate: ({ editor: e }) => {
       setEmpty(e.isEmpty);
       setError(null);
+      setRestored(false);
+      if (e.isEmpty) copy.current?.flush();
+      else copy.current?.schedule();
     },
   });
+
+  useEffect(() => {
+    if (!editor || !replyTo || !store || edit) return;
+    const local = store(replyTo, () => {
+      const parts = Array.from(sending.current, (item) => item.body);
+      if (!editor.isEmpty) parts.push(commentBody(editor.getJSON()));
+      const mine = parts.filter(Boolean).join("\n\n");
+      return mine ? { base: "", mine } : undefined;
+    });
+    copy.current = local;
+    local.restore(({ mine }) => {
+      editor.commands.setContent(commentEditDocument(mine));
+      setRestored(true);
+    });
+    return () => local.close();
+  }, [editor, replyTo, store, edit]);
 
   function unchanged() {
     return initial && editor?.state.doc.eq(editor.schema.nodeFromJSON(initial));
@@ -147,7 +179,9 @@ export default function CommentEditor({
 
   function dirty() {
     if (!editor || editor.isDestroyed) return false;
-    return edit ? !!edit.drafts.length || !unchanged() : !editor.isEmpty;
+    return edit
+      ? !!edit.drafts.length || !unchanged()
+      : !editor.isEmpty && !copy.current?.flush();
   }
 
   useEffect(() => fields?.comment(edit ? "edit" : "reply", dirty));
@@ -195,11 +229,17 @@ export default function CommentEditor({
     // Clearing removes Send. Move focus first so the panel does not try
     // to restore it to a different control after a quick failure.
     focusIfIdle(editor.view);
+    const item = { body };
+    sending.current.add(item);
     editor.commands.clearContent();
     try {
       await send(body);
+      sending.current.delete(item);
+      copy.current?.flush();
     } catch (failure) {
+      copy.current?.failed(failure);
       if (editor.isDestroyed) return;
+      sending.current.delete(item);
       // A slow failure must not overwrite a second, half-written reply.
       if (editor.isEmpty) editor.commands.setContent(draft);
       else
@@ -214,6 +254,7 @@ export default function CommentEditor({
   if (!editor) return <CommentLoading edit={edit} placeholder={placeholder} />;
   return (
     <>
+      {restored && <Restored discard={() => editor.commands.clearContent()} />}
       <div className="well relative z-10 flex items-end gap-1.5 rounded-[24px] p-[5px] transition-shadow duration-150 focus-within:shadow-[inset_0_0_0_1.5px_var(--color-strom),0_0_0_4px_rgb(from_var(--color-strom)_r_g_b/0.22)]">
         <Menu
           label={t("webWiki.blockEinfuegen")}

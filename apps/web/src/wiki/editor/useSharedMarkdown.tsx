@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { LocalCopy, WordKey, WordStore } from "../../drafts/localWords";
 import { useT } from "../../i18n";
 import { autosave } from "../../lib/autosave";
 import { Button } from "../../ui/Button";
@@ -39,6 +40,12 @@ export type Options<Row> = {
     text?: string,
   ) => Promise<{ saved: Row } | { stale: Row } | "retry" | null>;
   manual?: boolean;
+  local?: {
+    store: WordStore;
+    key: WordKey;
+    ready: boolean;
+    error: unknown;
+  };
   paused?: () => boolean;
   onUnsavedClose?: (before: string, after: string) => void;
   onApplied?: (editor: Editor) => void;
@@ -100,6 +107,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   const failure = useRef<unknown>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const again = useRef(false);
+  const copy = useRef<LocalCopy | undefined>(undefined);
+  const [restored, setRestored] = useState(false);
 
   const currentMarkdown = useCallback(() => {
     const { format } = current.current;
@@ -139,7 +148,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
   );
 
   const reconcile = useCallback(
-    (next: Row, keepMine: boolean, merged?: string) => {
+    (next: Row, keepMine: boolean, merged?: string, restoring = false) => {
       const { editor, text, onApplied, accept } = current.current;
       const previous = waiting.current?.source ?? text(base.current);
       // The last guarded save can race another writer after unmount.
@@ -148,7 +157,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
         waiting.current = { row: next, source: previous };
         return;
       }
-      const local = keepMine && currentMarkdown() !== saved.current;
+      const local =
+        restoring || (keepMine && currentMarkdown() !== saved.current);
       const apply = !local || merged !== undefined;
       accept?.(next, keepMine);
       if (apply) {
@@ -158,7 +168,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           applyMarkdown(
             editor,
             merged ?? text(next),
-            keepMine,
+            keepMine && !restoring,
             original,
             current.current.format?.parse,
           );
@@ -196,6 +206,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
           ? text(next)
           : serializeMarkdown(parseMarkdown(text(next)))
         : currentMarkdown();
+      if (!restoring && copy.current && !copy.current.flush())
+        setRestored(false);
     },
     [currentMarkdown, rememberBlanks],
   );
@@ -293,6 +305,46 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     };
   }, [editor, value, receive]);
 
+  const { store, key, ready, error } = options.local ?? {};
+  useEffect(() => {
+    if (!editor || !key || !store) {
+      copy.current = undefined;
+      return;
+    }
+    const local = store(key, () => {
+      const mine = pending();
+      if (mine === undefined) return;
+      return {
+        base: waiting.current?.source ?? current.current.text(base.current),
+        mine,
+      };
+    });
+    copy.current = local;
+    return () => local.close();
+  }, [editor, store, key, pending]);
+  useEffect(() => {
+    if (!key || !store) return;
+    if (error) copy.current?.failed(error);
+    if (!ready || !editor) return;
+    // Wait for draft.get, including on a warm cache. Leave the recovered
+    // change local until the next edit or save so Discard remains useful.
+    copy.current?.restore(({ base: before, mine }) => {
+      const next = current.current.value;
+      const theirs = current.current.text(next);
+      const merged = mergeMarkdown(before, mine, theirs);
+      if (merged === theirs) return;
+      reconcile(next, true, merged ?? mine, true);
+      setRestored(true);
+      if (merged === null) {
+        waiting.current = { row: next, source: before };
+        saved.current = current.current.format
+          ? before
+          : serializeMarkdown(parseMarkdown(before));
+        ask(next);
+      }
+    });
+  }, [editor, store, key, ready, error, ask, reconcile]);
+
   const save = useCallback((): Promise<void> => {
     timer.cancel();
     if (blocked.current || current.current.manual || current.current.paused?.())
@@ -356,6 +408,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
               receive(result.saved);
             else base.current = result.saved;
           }
+          if (copy.current && !copy.current.flush()) setRestored(false);
           if (!blocked.current) setStatus("saved");
         }
       } while (again.current);
@@ -364,6 +417,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     inFlight.current = run()
       .catch((error) => {
         failure.current = error;
+        copy.current?.failed(error);
         setStatus("error");
       })
       .finally(() => {
@@ -385,6 +439,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
             ? line
             : null;
         latestDoc.current = source.state.doc;
+        copy.current?.schedule();
+        setRestored(false);
       }
       if (blocked.current) return;
       setStatus("dirty");
@@ -420,7 +476,7 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
       // offering any remaining local changes to the person who typed them.
       const { onUnsavedClose } = current.current;
       void save().then(() => {
-        if (!onUnsavedClose) return;
+        if (!onUnsavedClose || copy.current?.flush()) return;
         const after = pending();
         if (after !== undefined) onUnsavedClose(saved.current ?? "", after);
       });
@@ -450,15 +506,19 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     setStatus(keep ? "dirty" : "idle");
     if (keep) void save();
   };
+  const reset = (next: Row) => {
+    timer.cancel();
+    blocked.current = false;
+    setConflict(null);
+    reconcile(next, false);
+    setStatus("idle");
+  };
   return {
     base,
-    reset: (next: Row) => {
-      timer.cancel();
-      blocked.current = false;
-      setConflict(null);
-      reconcile(next, false);
-      setStatus("idle");
-    },
+    discardRestored: restored
+      ? () => reset(conflict ?? waiting.current?.row ?? base.current)
+      : undefined,
+    reset,
     latestDoc,
     currentMarkdown,
     failure,
