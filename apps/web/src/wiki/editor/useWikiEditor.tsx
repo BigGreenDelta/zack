@@ -152,6 +152,7 @@ function PersonMarks(get: () => Callbacks) {
           found.push(
             Decoration.inline(pos + from, pos + to, {
               nodeName: "a",
+              "data-task-key": key,
               href,
               title: key,
             }),
@@ -238,6 +239,12 @@ export function useWikiEditor(
   });
   Object.assign(callbacks.current, options);
   const editorRef = useRef<Editor | null>(null);
+  function openInternal(event: MouseEvent, href: string) {
+    event.preventDefault();
+    if (event.metaKey || event.ctrlKey) window.open(href, "_blank", "noopener");
+    else callbacks.current.navigate(href);
+    return true;
+  }
 
   const editor = useEditor(
     {
@@ -322,17 +329,32 @@ export function useWikiEditor(
           "aria-multiline": "true",
           role: "textbox",
         },
+        handleDOMEvents: {
+          // A selection inside [[...]] opens the picker and replaces the link
+          // before ProseMirror can handle the click.
+          mousedown: (_, event) => {
+            if (
+              event.button !== 0 ||
+              !(event.target as Element).closest("a[data-task-key]")
+            )
+              return false;
+            event.preventDefault();
+            return true;
+          },
+          click: (_, event) => {
+            const link = (event.target as Element).closest("a[data-task-key]");
+            const href = link?.getAttribute("href");
+            if (!href?.startsWith("/tasks/")) return false;
+            return openInternal(event, href);
+          },
+        },
         handleClick: (_view, _pos, event) => {
           const link = (event.target as HTMLElement).closest("a");
           const href = link?.getAttribute("href");
           if (!href || !allowedHref(href)) return false;
           const internal = href.startsWith("/") && !href.startsWith("/api/");
           if (internal) {
-            event.preventDefault();
-            if (event.metaKey || event.ctrlKey)
-              window.open(href, "_blank", "noopener");
-            else callbacks.current.navigate(href);
-            return true;
+            return openInternal(event, href);
           }
           if (event.metaKey || event.ctrlKey) {
             event.preventDefault();
