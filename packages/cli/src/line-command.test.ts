@@ -2761,7 +2761,7 @@ it("goes on in another folder with the same conversation and says when /new leav
   const say = async (text: string) => {
     const id = topic(thread, text);
     await until(() => answered(id));
-    return { id, said: answered(id)?.scopedText ?? answered(id)?.text };
+    return { id, said: answered(id)?.text };
   };
   const first = await attempt((await say("One")).id);
   const { items } = (await liveAsk("projects", { page: 0, thread })).data as {
