@@ -15,8 +15,15 @@ type Personal = Extract<Subject, { kind: "personal" }>;
 export const active = sql`a.kind = 'agent' and a.disabled_at is null and a.removed_at is null
   and p.kind = 'human' and p.disabled_at is null and p.removed_at is null`;
 
+const busy = (now: Date) =>
+  sql`exists (select 1 from ours_chore busy where busy.agent_id=a.id and busy.state='leased' and busy.lease_end>${now.toISOString()})`;
+
+export function present(now: Date) {
+  return sql`(c.seen_at > ${new Date(+now - 120_000).toISOString()} or ${busy(now)})`;
+}
+
 export function online(now: Date) {
-  return sql`c.seen_at > ${new Date(+now - 120_000).toISOString()} and
+  return sql`${present(now)} and
     (c.pause_until is null or c.pause_until <= ${now.toISOString()}) and
     ((c.connection_id is null and exists (select 1 from api_token t where t.actor_id=a.id
       and t.revoked_at is null and not exists (select 1 from ours_token_limit l where l.token_id=t.id)))
@@ -120,6 +127,7 @@ async function personalAccess(
   id: string,
   subject: Personal,
   data: string,
+  answering: boolean,
 ) {
   const owner = await sourceOwner(db, subject.source);
   if (
@@ -159,8 +167,7 @@ async function personalAccess(
         visible.some(
           (v) =>
             v.slug === p.slug &&
-            v.name === p.name &&
-            v.statusText === p.statusText,
+            (answering || (v.name === p.name && v.statusText === p.statusText)),
         ),
       )
     )
@@ -190,7 +197,12 @@ async function personalAccess(
         ),
       );
     const titles = new Map(visible.map((t) => [t.num, t.title]));
-    if (!tasks.every((t) => titles.get(t.num) === t.title)) return false;
+    if (
+      !tasks.every((t) =>
+        answering ? titles.has(t.num) : titles.get(t.num) === t.title,
+      )
+    )
+      return false;
   }
   const [source] = await db
     .select()
@@ -211,12 +223,17 @@ async function personalAccess(
   return true;
 }
 
-export async function readable(db: Db, row: Chore, id: string) {
+export async function readable(
+  db: Db,
+  row: Chore,
+  id: string,
+  answering = false,
+) {
   const { subject, request } = row;
   if (!request) return false;
   return readFor(db, id, async (tx) => {
     if (subject.kind === "personal")
-      return personalAccess(tx, id, subject, request.data);
+      return personalAccess(tx, id, subject, request.data, answering);
     if (!(await isAreaOn(tx, "wiki"))) return false;
     const projects = await wikiProjects(tx, subject, request.data, id);
     return projects !== null && projects.join() === row.projects.join();
@@ -225,7 +242,12 @@ export async function readable(db: Db, row: Chore, id: string) {
 
 /** Candidates are ordered by the nearest ancestor, then the owner's order.
  * Rechecking an answer ignores presence and other listeners' priority. */
-export async function choose(db: Db, row: Chore, now: Date, holder?: string) {
+export async function choose(
+  db: Db,
+  row: Chore,
+  now: Date,
+  { holder, free }: { holder?: string; free?: boolean } = {},
+) {
   const personal = row.subject.kind === "personal";
   const scope = row.projects.length === 1 ? row.projects[0] : null;
   const candidates = resultRows<{ id: string }>(
@@ -239,18 +261,14 @@ export async function choose(db: Db, row: Chore, now: Date, holder?: string) {
     }
     where ${active}
       and ${row.subject.kind === "personal" ? sql`p.id=${row.subject.person}` : sql`c.enabled and (pick.project_id is null or path.at is not null)`}
-      and ${
-        holder
-          ? sql`a.id=${holder}`
-          : sql`${online(now)}
-        and not exists (select 1 from ours_chore busy where busy.agent_id=a.id and busy.state='leased' and busy.lease_end>${now.toISOString()})`
-      }
+      and ${holder ? sql`a.id=${holder}` : online(now)}
+      ${free ? sql`and not ${busy(now)}` : sql``}
     order by ${holder ? sql`` : sql`(a.id is not distinct from ${row.agentId}::uuid),`}
     ${personal ? sql`c.seen_at desc` : sql`path.depth nulls last,pick.position`},a.id
   `),
   );
   for (const id of new Set(candidates.map((c) => c.id)))
-    if (await readable(db, row, id)) return id;
+    if (await readable(db, row, id, !!holder)) return id;
   return null;
 }
 

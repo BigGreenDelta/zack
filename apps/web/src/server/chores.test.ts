@@ -227,8 +227,14 @@ it("survives a restart, leases once, rotates ids on expiry and honors a limit", 
   expect((await answer(first, retry.data.id, lie)).data.state).toBe("again");
   expect((await answer(first, retry.data.id, lie)).status).toBe(409);
   expect(await database.db.select().from(s.docSuggestion)).toEqual([]);
+  // The rate limit paused the second listener without spending an attempt.
   expect(await database.db.select().from(chore)).toMatchObject([
-    { state: "failed", request: null },
+    { state: "waiting", attempts: 2 },
+  ]);
+  const last = await next(first);
+  await post(first, `${last.data.id}/failed`, { reason: "program" });
+  expect(await database.db.select().from(chore)).toMatchObject([
+    { state: "failed", request: null, attempts: 3 },
   ]);
 });
 it("uses the configured provider for an offline pick and keeps the budget path", async () => {
@@ -267,7 +273,7 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(
     (
       await answer(other, lease.data.id, {
-        tasks: [{ title: "Other", evidence: "invented" }],
+        tasks: [{ title: "Missing evidence" }],
         timeline: [],
       })
     ).data.state,
@@ -275,14 +281,17 @@ it("keeps personal work with its uploader without a switch or a provider", async
   expect(
     (
       await answer(other, lease.data.id, {
-        tasks: [{ title: "Order paper", evidence: "red paper" }],
+        tasks: [
+          { title: "Order paper", evidence: "red paper", project: "unknown" },
+          { title: "Other", evidence: "invented" },
+        ],
         timeline: [],
       })
     ).data.state,
   ).toBe("done");
   await settle();
   expect(await database.db.select().from(s.task)).toMatchObject([
-    { title: "Order paper", status: "draft" },
+    { title: "Order paper", status: "draft", projectId: null },
   ]);
   expect(await database.db.select().from(chore)).toMatchObject([
     { state: "done", agentId: other.id, request: null, answer: null },
@@ -502,7 +511,11 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
   }
   const suggestions = await database.db.select().from(s.docSuggestion);
   expect(suggestions).toHaveLength(2);
-  expect(suggestions.every((r) => r.authorId === first.id)).toBe(true);
+  const [ai] = await database.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.handle, "zack-ki"));
+  expect(suggestions.every((r) => r.authorId === ai.id)).toBe(true);
   expect(suggestions.some((r) => !!r.mergeDocId)).toBe(true);
 });
 
@@ -535,4 +548,222 @@ it("keeps one owner notice across new jobs while earlier checks still wait", asy
   await settle();
   expect(await database.db.select().from(chore)).toHaveLength(2);
   expect(await notices()).toHaveLength(1);
+});
+
+it("waits for a busy pick even when its last poll was over two minutes ago", async () => {
+  const { db } = database;
+  const provider = new FakeAiProvider(testModels, async (p) =>
+    textReply(JSON.stringify(supported), p.model),
+  );
+  registerAiProvider(() => provider);
+  await pick(first, 0);
+  await next(first);
+  await callOp(ctx(owner), "doc.create", {
+    slug: "garden",
+    title: "Garden",
+    standMd: "Open Monday.",
+  });
+  await callOp(ctx(owner), "doc.remember", {
+    doc: "garden",
+    source: "Hours",
+    text: "Open Tuesday.",
+  });
+  await night();
+  const lease = await next(first);
+  expect((await next(first)).status).toBe(204);
+  await db.execute(
+    sql`update ours_chore_agent set seen_at=now()-interval '3 minutes'`,
+  );
+  await resumeSources({ db });
+  expect(provider.calls).toHaveLength(0);
+  expect((await answer(first, lease.data.id, supported)).data.state).toBe(
+    "done",
+  );
+  // The next pass can run before the listener polls again.
+  await resumeSources({ db });
+  expect(provider.calls).toHaveLength(0);
+  expect((await next(first)).status).toBe(200);
+});
+
+it("queues another transcript while the person's listener is working", async () => {
+  const { db } = database;
+  await next(other);
+  const ingest = (text: string) =>
+    callOp(ctx(person), "source.ingest", {
+      kind: "transcript",
+      title: text,
+      text,
+    });
+  await ingest("Buy paper.");
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  await db.execute(
+    sql`update ours_chore_agent set seen_at=now()-interval '3 minutes'`,
+  );
+  await ingest("Buy pencils.");
+  await expect
+    .poll(
+      async () =>
+        (await db.select().from(chore)).map((row) => row.state).sort(),
+      { timeout: 5000 },
+    )
+    .toEqual(["leased", "waiting"]);
+  const empty = { tasks: [], timeline: [] };
+  expect((await answer(other, lease.data.id, empty)).data.state).toBe("done");
+  const secondLease = await next(other);
+  expect(secondLease.data.prompt).toContain("Buy pencils.");
+  expect((await answer(other, secondLease.data.id, empty)).data.state).toBe(
+    "done",
+  );
+  await settle();
+  expect((await db.select().from(s.source)).map((row) => row.status)).toEqual([
+    "ready",
+    "ready",
+  ]);
+});
+
+it("skips scheduled AI work without a key or an enabled pick", async () => {
+  const { db } = database;
+  await next(first);
+  await night();
+  expect(await db.select().from(chore)).toEqual([]);
+  expect(
+    await db.select().from(s.inboxItem).where(eq(s.inboxItem.kind, "notice")),
+  ).toEqual([]);
+  const result = await callOp(ctx(owner), "doc.upkeep", { force: true });
+  expect(result.factCheck?.handedToAgents).toBe(1);
+});
+
+it("lets a manual run replace waiting checks but protects active leases", async () => {
+  const { db } = database;
+  await pick(first, 0);
+  await night();
+  expect(await db.select().from(chore)).toMatchObject([{ state: "waiting" }]);
+  const force = () => callOp(ctx(owner), "doc.upkeep", { force: true });
+  const lease = await next(first);
+  await expect(force()).rejects.toMatchObject({ code: "conflict" });
+  await post(first, `${lease.data.id}/failed`, { reason: "limit" });
+  expect((await force()).factCheck?.handedToAgents).toBe(1);
+  expect(await db.select().from(chore)).toMatchObject([
+    { state: "failed", request: null },
+  ]);
+});
+
+it("credits the listener in history without using its correction as evidence", async () => {
+  const { db } = database;
+  await pick(first, 0);
+  await next(first);
+  await night();
+  const lease = await next(first);
+  const { ref } = JSON.parse(lease.data.prompt.split("\n")[1]).sources[0];
+  const reason = "Invented explanation for opening hours";
+  expect(
+    (
+      await answer(first, lease.data.id, {
+        ...supported,
+        verdict: "corrected",
+        reason,
+        ref,
+        quote: "Open Tuesday.",
+        passage: "Monday",
+        replacement: "Tuesday",
+      })
+    ).data.state,
+  ).toBe("done");
+  const [suggestion] = await db.select().from(s.docSuggestion);
+  const events = await db
+    .select()
+    .from(s.event)
+    .where(eq(s.event.op, "doc.upkeep"));
+  expect(
+    events.some(
+      (e) =>
+        e.actorId === first.id && e.changes.some((c) => c.id === suggestion.id),
+    ),
+  ).toBe(true);
+  await callOp(ctx(owner), "suggestion.apply", { id: suggestion.id });
+  const { factSources } = await import(
+    "../../../../packages/core/src/ops/memory"
+  );
+  const [doc] = await db
+    .select()
+    .from(s.doc)
+    .where(eq(s.doc.slug, "confidential"));
+  expect(JSON.stringify(await factSources(ctx(owner), doc))).not.toContain(
+    reason,
+  );
+});
+
+it("accepts a personal answer after unrelated catalog edits", async () => {
+  const { db } = database;
+  await next(first);
+  await callOp(ctx(owner), "task.create", {
+    title: "Old title",
+    confirmed: true,
+  });
+  await callOp(ctx(owner), "source.ingest", {
+    kind: "transcript",
+    title: "Notes",
+    text: "Order red paper.",
+  });
+  const lease = await post(first, "next", { ...poll, wait: 10 });
+  expect(lease.data.prompt).toContain("Old title");
+  expect(lease.data.prompt).toContain("studio");
+  await db.update(s.project).set({ statusText: "Changed status" });
+  await db.update(s.task).set({ title: "New title" });
+  expect(
+    (await answer(first, lease.data.id, { tasks: [], timeline: [] })).status,
+  ).toBe(200);
+  await settle();
+  expect(await db.select().from(s.source)).toMatchObject([{ status: "ready" }]);
+});
+
+it("still rejects a personal answer if a catalog task became hidden", async () => {
+  const { db } = database;
+  await next(other);
+  await callOp(ctx(person), "task.create", {
+    title: "Visible task",
+    confirmed: true,
+  });
+  await callOp(ctx(person), "source.ingest", {
+    kind: "transcript",
+    title: "Notes",
+    text: "Order red paper.",
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  expect(lease.data.prompt).toContain("Visible task");
+  const [hidden] = await db
+    .select()
+    .from(s.project)
+    .where(eq(s.project.slug, "studio"));
+  await db.update(s.task).set({ projectId: hidden.id });
+  expect(
+    (await answer(other, lease.data.id, { tasks: [], timeline: [] })).status,
+  ).toBe(409);
+});
+
+it("does not take the global write lock to poll another agent's queue", async () => {
+  await pick(first, 0);
+  await night();
+  const queries = await database.statements(async () => {
+    expect((await next(second)).status).toBe(204);
+  });
+  expect(
+    queries.filter((query) => query.includes("pg_advisory_xact_lock")),
+  ).toEqual([]);
+});
+
+it("offers a wiki check to the next pick after two unusable answers", async () => {
+  await pick(first, 0);
+  await pick(second, 1);
+  await next(first);
+  await next(second);
+  await night();
+  const lease = await next(first);
+  expect((await answer(first, lease.data.id, {})).data.state).toBe("again");
+  expect((await answer(first, lease.data.id, {})).status).toBe(409);
+  expect((await next(first)).status).toBe(204);
+  const retry = await next(second);
+  expect((await answer(second, retry.data.id, supported)).data.state).toBe(
+    "done",
+  );
 });

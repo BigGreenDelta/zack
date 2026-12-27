@@ -11,18 +11,49 @@ import { noticeOwners } from "../ai/notice.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
 import { isAreaOn } from "../areas.ts";
-import { type Db, writeTransaction } from "../db/index.ts";
+import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { chore } from "../db/schema-ours.ts";
 import type { Actor, RunContext } from "../ops/define.ts";
 import { factSources, finishModelWork } from "../ops/memory.ts";
-import { choose, wikiProjects } from "./access.ts";
+import { active, choose, wikiProjects } from "./access.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore, Subject } from "./types.ts";
 
 type WikiInput = MemoryJobInput[MemoryJob];
 type Page = Pick<typeof s.doc.$inferSelect, "id" | "updatedAt">;
 type Work = { job: MemoryJob; input: WikiInput; doc: Page; duplicate?: Page };
+
+export async function hasWikiPick(db: Db) {
+  return asServer(
+    db,
+    async () =>
+      resultRows(
+        await db.execute(sql`select 1 from ours_chore_pick pick
+      join ours_chore_agent c on c.agent_id=pick.agent_id
+      join actor a on a.id=c.agent_id join actor p on p.id=a.owner_id
+      where c.enabled and ${active} limit 1`),
+      ).length > 0,
+  );
+}
+
+/** A forced pass replaces today's summary. Only unclaimed work can be
+ * superseded, never an active listener or provider call. */
+export async function cancelWaitingWiki(ctx: RunContext, day: string) {
+  const rows = await asServer(ctx.db, () =>
+    ctx.db
+      .update(chore)
+      .set(closed("failed", ctx.now))
+      .where(
+        and(
+          eq(chore.state, "waiting"),
+          sql`${chore.subject}->>'kind'='wiki' and ${chore.subject}->>'day'=${day}`,
+        ),
+      )
+      .returning({ job: chore.job }),
+  );
+  return rows.filter((row) => row.job === "memory.check").length;
+}
 
 /** Persist during the pass. Neither a listener nor a provider runs under its lock. */
 export async function scheduleWiki(ctx: RunContext, work: Work, day: string) {

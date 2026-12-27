@@ -3,7 +3,7 @@ import { AiUnavailable, problemText } from "../ai/problem.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import type * as s from "../db/schema.ts";
 import { chore } from "../db/schema-ours.ts";
-import { choose, sourceOwner } from "./access.ts";
+import { choose, present, sourceOwner } from "./access.ts";
 import type { Chore, Delegate } from "./types.ts";
 
 type Source = typeof s.source.$inferSelect;
@@ -28,7 +28,13 @@ export async function release(db: Db, row: Chore, now: Date) {
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
         ? closed("failed", now)
-        : { state: "waiting", leaseId: null, leaseEnd: null, retried: false },
+        : {
+            state: "waiting",
+            attempts: row.attempts,
+            leaseId: null,
+            leaseEnd: null,
+            retried: false,
+          },
     )
     .where(eq(chore.id, row.id));
 }
@@ -63,11 +69,11 @@ export function personalDelegate(
             owner.attempt !== source.meta?.processingAttempt
           )
             return null;
-          const [present] = await tx
+          const [listener] = await tx
             .execute(sql`select 1 from ours_chore_agent c join actor a on a.id=c.agent_id
-            where a.owner_id=${owner.person} and c.seen_at > now()-interval '2 minutes' limit 1`)
+            where a.owner_id=${owner.person} and ${present(now)} limit 1`)
             .then(resultRows);
-          if (!present) return null;
+          if (!listener) return null;
           const [queued] = await tx
             .insert(chore)
             .values({
@@ -95,7 +101,7 @@ export function personalDelegate(
           row.request &&
           JSON.parse(row.request.data).sourceText ===
             JSON.parse(request.data).sourceText &&
-          (await choose(tx, row, now, row.agentId))
+          (await choose(tx, row, now, { holder: row.agentId }))
         )
           return { value: row.answer, model: `agent:${row.agentId}` };
         if (row.state === "leased") await release(tx, row, now);
@@ -138,7 +144,7 @@ export async function settlePersonal(db: Db, source: Source, using: boolean) {
   let author: string | undefined;
   for (const row of rows) {
     if (row.state !== "answered" || !using) continue;
-    if (!row.agentId || !(await choose(db, row, now, row.agentId)))
+    if (!row.agentId || !(await choose(db, row, now, { holder: row.agentId })))
       throw new AiUnavailable("failed", problemText.failed);
     author = row.agentId;
   }
