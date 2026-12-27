@@ -1,0 +1,12 @@
+{
+  "desktopChecks.bridge": "Открой Peekaboo.app и проверь сокет моста в настройках раннера.",
+  "desktopChecks.display": "Включи для Peekaboo «Запись экрана» в разделе «Конфиденциальность и безопасность».",
+  "desktopChecks.access": "Включи для Peekaboo «Универсальный доступ» в разделе «Конфиденциальность и безопасность» (в новых версиях macOS - управление устройством и доступ к данным).",
+  "desktopChecks.events": "Разреши адресный ввод с клавиатуры: `peekaboo permissions request event-synthesizing`.",
+  "desktopChecks.console": "Войди на Mac в свой сеанс с рабочим столом.",
+  "desktopChecks.paused": "Управление Mac на паузе. Продолжить: `zack runner desktop-resume`.",
+  "desktopChecks.ready": "Мост Peekaboo готов. Zack передаёт адресный ввод в фоне.",
+  "desktopChecks.busy": "Mac сейчас занят.",
+  "desktopChecks.otherSession": "Сейчас Mac использует другая сессия Zack.",
+  "desktopChecks.pausedNow": "Управление Mac на паузе."
+}

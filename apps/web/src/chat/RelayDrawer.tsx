@@ -20,6 +20,7 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconArrowUp, IconClose, IconComment } from "../ui/icons";
 import { toast } from "../ui/Toast";
+import { russianCopy } from "./copy-ru";
 import {
   type Actor,
   channelsQuery,
@@ -67,6 +68,7 @@ const copy = {
     retry: "Try again",
     private: "Only the two of you see this.",
   },
+  ru: russianCopy,
 } as const;
 
 /** Messages closer than this from the same sender read as one burst. */
@@ -190,7 +192,7 @@ export function Drawer({
   channel: string;
   close: () => void;
 }) {
-  const language = useLanguage() === "de" ? "de" : "en";
+  const language = useLanguage();
   const t = copy[language];
   const queries = useQueryClient();
   // Closing gives the keyboard back to where it was, e.g. the rail's icon.

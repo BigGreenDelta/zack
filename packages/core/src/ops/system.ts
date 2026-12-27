@@ -79,7 +79,7 @@ import { iso, range, timeBound, timezone } from "../time/calendar.ts";
 import { protectTime } from "../time/deletion.ts";
 import { assertCurrencyChangeSafe } from "../time/master.ts";
 import { sweepTimeGuardrails } from "../time/preferences.ts";
-import { newPagesOf, publishedPage, takeBackPage } from "./agent-pages.ts";
+import { newPagesOf, pageToTakeBack, takeBackPage } from "./agent-pages.ts";
 import { readAgentRules, undoAgentRules } from "./agent-rules.ts";
 import { searchPortfolio } from "./assets.ts";
 import { countWaitingInbox, inboxPage, waitingInbox } from "./collaboration.ts";
@@ -118,7 +118,6 @@ import { sweepIdeas } from "./ideas.ts";
 import {
   importAgain,
   nextToUndo,
-  pageAgain,
   reopenPages,
   undoneChanges,
 } from "./import-undo.ts";
@@ -2035,7 +2034,7 @@ const revert = defineOp({
     if (!event.changes.length)
       conflict("This event changed nothing, so there is nothing to undo.");
     // A page an agent published goes back whole, whatever was written since.
-    const page = author === "agent" ? publishedPage(event) : pageAgain(event);
+    const page = await pageToTakeBack(ctx, event, author);
     if (page) return takeBackPage(ctx, page, event);
     // Undo moves a draft back under the same rule as assignment: only a
     // person takes it across the record line, and it takes that role's expiry.

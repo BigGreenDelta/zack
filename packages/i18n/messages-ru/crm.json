@@ -1,0 +1,5 @@
+{
+  "crm.stepOf": "Следующий шаг · {name}",
+  "crm.stepToTask": "Создать задачу",
+  "crm.taskCreated": "Задача {num} создана."
+}

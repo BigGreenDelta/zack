@@ -399,8 +399,7 @@ function CompactBundleGroup({
                   aria-hidden="true"
                   className="size-1.5 rounded-full bg-strom shadow-[0_0_8px_rgb(from_var(--color-strom)_r_g_b/0.8)]"
                 />
-                {live}{" "}
-                {live === 1 ? t("webKeys.freigabe") : t("webKeys.freigaben")}
+                {t("desktopKeys.activeCount", { count: live })}
               </span>
             )}
             <span className="min-w-[82px] text-right text-meta text-text-3 tabular max-sm:min-w-0 max-sm:text-left">

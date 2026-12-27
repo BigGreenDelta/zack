@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { rangeDash } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
@@ -105,7 +106,7 @@ export function Invoice({ client }: { client: string }) {
           {t("webTime.rechnungFuer2")} {customer.name}
         </h2>
         <p className="text-meta text-text-2">
-          {dayLabel(draft.from, undefined, language)} –{" "}
+          {dayLabel(draft.from, undefined, language)} {rangeDash(language)}{" "}
           {dayLabel(draft.to, undefined, language)}
         </p>
       </div>

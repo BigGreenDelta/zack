@@ -59,7 +59,7 @@
   const forced = cookie("zack_lang_force");
   const saved = cookie("zack_lang");
   const browser = (navigator.languages || [navigator.language || ""]).find((tag) =>
-    /^(en|de)\b/i.test(tag),
+    /^(en|de|ru)\b/i.test(tag),
   );
   const chosen = forced || saved || (browser ? browser.slice(0, 2).toLowerCase() : "en");
   if (chosen === "de") {
@@ -68,6 +68,13 @@
     document.querySelector("p").textContent =
       "Zack braucht das Netz. Sobald es zurück ist, geht es hier weiter.";
     document.querySelector("button").textContent = "Nochmal versuchen";
+  }
+  if (chosen === "ru") {
+    document.documentElement.lang = "ru";
+    document.querySelector("h1").textContent = "Нет соединения";
+    document.querySelector("p").textContent =
+      "Zack работает через интернет. Как только связь появится, можно продолжать.";
+    document.querySelector("button").textContent = "Повторить";
   }
 })();
 addEventListener("online", () => location.reload());

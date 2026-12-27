@@ -930,11 +930,107 @@ it("asks again what is on the page when its return from the Inbox is undone", as
   const card = cards.find(({ kind }) => kind === "doc_change");
   const first = await undo(String(card?.meta?.eventId));
   expect((await glazes()).archived).toBe(true);
-  const back = await undo(first.id);
+  const again = await undo((await undo(first.id)).id);
+  expect((await glazes()).archived).toBe(true);
+  const back = await undo(again.id);
   await chatB();
   await undo(back.id);
   expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
 });
+
+/** The latest entry of an operation, as Ada sees it. */
+const lastOf = async (op: string) =>
+  (await callOp(ctx(ada), "history.list", {})).find((e) => e.op === op)
+    ?.id as string;
+const wiki = async () => ({
+  glazes: await glazes(),
+  others: await database.db
+    .select({
+      slug: s.doc.slug,
+      text: s.doc.standMd,
+      aliases: s.doc.aliases,
+      archived: sql<boolean>`${s.doc.archivedAt} is not null`,
+    })
+    .from(s.doc)
+    .where(sql`${s.doc.slug} in ('blue', 'main-glaze')`)
+    .orderBy(s.doc.slug),
+});
+const remember = () =>
+  callOp(ctx(ada), "doc.remember", {
+    doc: "glazes",
+    text: "Lead is banned.",
+    source: "me",
+  });
+
+it.each<[string, string, () => Promise<unknown>]>([
+  [
+    "an archive",
+    "doc.archive",
+    () => callOp(ctx(ada), "doc.archive", { slug: "glazes" }),
+  ],
+  [
+    "an archive with subpages",
+    "doc.archive",
+    async () => {
+      await callOp(ctx(ada), "doc.create", {
+        slug: "blue",
+        title: "Blue",
+        parent: "glazes",
+      });
+      await callOp(ctx(ada), "doc.archive", { slug: "glazes", children: true });
+    },
+  ],
+  [
+    "a merge",
+    "suggestion.apply",
+    async () => {
+      await callOp(ctx(ada), "doc.create", {
+        slug: "main-glaze",
+        title: "Main glaze",
+        standMd: "Main.",
+      });
+      const page = async (slug: string) =>
+        (await database.db.select().from(s.doc).where(eq(s.doc.slug, slug)))[0];
+      const [main, double] = [await page("main-glaze"), await page("glazes")];
+      const [{ id }] = await database.db
+        .insert(s.docSuggestion)
+        .values({
+          docId: main.id,
+          authorId: bob.id,
+          recipientId: ada.id,
+          standMd: "Main. Tin is white.",
+          base: { standMd: "Main.", mergeUpdatedAt: double.updatedAt },
+          mergeDocId: double.id,
+        })
+        .returning();
+      await callOp(ctx(ada), "suggestion.apply", { id });
+    },
+  ],
+])(
+  "does %s of a chat's page again when its undo is undone, facts and all",
+  async (_, op, change) => {
+    // Published at once by the agent: what starts the undos is still Ada's.
+    await publishing();
+    await chatA();
+    await remember();
+    await change();
+    const after = await wiki();
+    expect(after.glazes.archived).toBe(true);
+    const undone = await undo(await lastOf(op));
+    const before = await wiki();
+    expect(before.glazes).toMatchObject({
+      archived: false,
+      facts: ["Lead is banned.", white],
+    });
+    const redone = await undo(undone.id);
+    expect(await wiki()).toEqual(after);
+    // And so on, as often as somebody likes.
+    const back = await undo(redone.id);
+    expect(await wiki()).toEqual(before);
+    await undo(back.id);
+    expect(await wiki()).toEqual(after);
+  },
+);
 
 it("leaves days, ids and origins alone when a code looks like a part of them", async () => {
   const { id } = await save("Codes", "The codes are 2026, fast and ready.", {

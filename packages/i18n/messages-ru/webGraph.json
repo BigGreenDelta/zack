@@ -1,0 +1,20 @@
+{
+  "webGraph.nichtGeladen": "Не загружено",
+  "webGraph.niemandZugewiesen": "Без исполнителя",
+  "webGraph.verknuepfungEntfernen": "Убрать связь",
+  "webGraph.vergroessern": "Увеличить",
+  "webGraph.verkleinern": "Уменьшить",
+  "webGraph.verknuepfungEntfernt": "Связь {taskId} и {taskId2} убрана",
+  "webGraph.neueVerknuepfungen": "Новые связи",
+  "webGraph.neueVerknuepfung": "Новая связь",
+  "webGraph.vomRandEinerAufgabe": "Протяни линию от края одной задачи к другой. Нажми на связь, чтобы убрать её.",
+  "webGraph.verbundenMit": "связана с",
+  "webGraph.neueVerknuepfungenLegstDu": "Добавить связь можно в задаче, в разделе «Связи».",
+  "webGraph.verknuepfeAufgabenImAufgabenpanel": "Свяжи задачи в разделе «Связи» любой задачи, и здесь будет видно, как они зависят друг от друга.",
+  "webGraph.keineVerknuepfungenInDiesem": "В этом проекте нет связей.",
+  "webGraph.nochKeineVerknuepfungen": "Связей пока нет.",
+  "webGraph.blocks": "блокирует",
+  "webGraph.linked": "связана с",
+  "webGraph.blockedTask": "{from} блокирует {to}",
+  "webGraph.linkedTasks": "{from} и {to} связаны"
+}

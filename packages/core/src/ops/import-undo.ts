@@ -218,7 +218,8 @@ export const importAgain = ({ op, changes }: Pick<Event, "op" | "changes">) =>
       )?.id
     : undefined;
 
-/** The same for the one page of an import that somebody took back. */
+/** The page of an import an undo brought back from the archive. Whether that
+ * is a page somebody took back is for `pageToTakeBack` to say. */
 export const pageAgain = ({ op, changes }: Pick<Event, "op" | "changes">) =>
   op === "history.revert"
     ? changes.find(

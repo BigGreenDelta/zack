@@ -1,4 +1,6 @@
 // Keep this module dependency-free. calendar.ts also owns server settings and schemas.
+import { readRussianDate, russianDateLabels } from "./parse-date-ru.ts";
+
 const secondsPerDay = 86400;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function dayAt(at: Date, zone: string) {
@@ -22,7 +24,7 @@ function plusDays(day: string, days: number) {
 const weekday = (day: string) => new Date(day).getUTCDay() || 7;
 const monday = (day: string) => plusDays(day, 1 - weekday(day));
 
-export type DateLocale = "de" | "en";
+export type DateLocale = "de" | "en" | "ru";
 export type ParsedDateKind = "date" | "range" | "recurrence";
 
 export type ParsedRecurrence = {
@@ -50,7 +52,7 @@ export type ParseDateResult = {
   match: ParsedDateMatch | null;
 };
 
-type LocaleVocabulary = {
+export type LocaleVocabulary = {
   shortWeekdays: readonly [
     string,
     string,
@@ -417,6 +419,7 @@ export const dateVocabulary: Record<DateLocale, LocaleVocabulary> = {
       since: (label) => `Since ${label}`,
     },
   },
+  ru: russianDateLabels,
 };
 
 const locales = Object.values(dateVocabulary);
@@ -556,10 +559,10 @@ function formatDateLabel(
   const suffix = time ? `, ${time}` : "";
   if (day === today) return `${vocab.labels.today}${suffix}`;
   if (day === plusDays(today, 1)) return `${vocab.labels.tomorrow}${suffix}`;
-  if (day === plusDays(today, 2) && locale === "de")
+  if (day === plusDays(today, 2) && locale !== "en")
     return `${vocab.labels.dayAfterTomorrow}${suffix}`;
   if (day === plusDays(today, -1)) return `${vocab.labels.yesterday}${suffix}`;
-  if (day === plusDays(today, -2) && locale === "de")
+  if (day === plusDays(today, -2) && locale !== "en")
     return `${vocab.labels.dayBeforeYesterday}${suffix}`;
   const [y, m, d] = day.split("-").map(Number);
   const todayYear = Number(today.slice(0, 4));
@@ -567,7 +570,7 @@ function formatDateLabel(
   const datePart =
     locale === "en"
       ? `${vocab.shortMonths[m]} ${d}`
-      : `${d}. ${vocab.shortMonths[m]}`;
+      : `${d}${locale === "de" ? "." : ""} ${vocab.shortMonths[m]}`;
   if (diff > 0 && diff < 7) {
     return `${vocab.shortWeekdays[weekday(day)]}, ${datePart}${suffix}`;
   }
@@ -728,6 +731,18 @@ export function parseNaturalDate(
 
   const trimmed = text.trim();
   if (!trimmed) return { cleanText: "", today, tz, match: null };
+  // Russian words are read as English ones; the answer names the typed text.
+  const russian = readRussianDate(text, locale);
+  if (russian) {
+    const read = parseNaturalDate(russian.text, options);
+    if (!read.match) return { ...read, cleanText: trimmed };
+    const { start, end } = russian.span(read.match.start, read.match.end);
+    return {
+      ...read,
+      cleanText: cleanSpan(text, start, end),
+      match: { ...read.match, raw: text.slice(start, end), start, end },
+    };
+  }
 
   const masked = maskIgnored(text);
   const times = findTimes(masked);

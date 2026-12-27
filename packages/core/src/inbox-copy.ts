@@ -1,4 +1,11 @@
-import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
+import {
+  formatDate,
+  formatDayMonthYear,
+  type Language,
+  languages,
+  locales,
+  t,
+} from "@zack/i18n";
 import type { Access } from "./access.ts";
 import { connectionName } from "./connection-name.ts";
 import { correctionLabel } from "./correction-label.ts";
@@ -119,7 +126,7 @@ const accessTitleKeys: Record<
 
 export function formatAiDollars(micros: number, language: Language) {
   const amount = (micros / 1_000_000).toFixed(2);
-  return language === "de" ? `${amount.replace(".", ",")} $` : `$${amount}`;
+  return language === "en" ? `$${amount}` : `${amount.replace(".", ",")} $`;
 }
 
 export function formatBudgetValue(
@@ -130,10 +137,10 @@ export function formatBudgetValue(
 ) {
   if (unit === "hours") {
     const raw = (value / 3600).toFixed(1);
-    const hours = language === "de" ? raw.replace(".", ",") : raw;
+    const hours = language === "en" ? raw : raw.replace(".", ",");
     return t(language, "serverInbox.budgetHoursValue", { hours });
   }
-  return new Intl.NumberFormat(language === "de" ? "de-DE" : "en-GB", {
+  return new Intl.NumberFormat(locales[language], {
     style: "currency",
     currency,
   }).format(value / 100);
@@ -910,7 +917,7 @@ function legacyRequestCopy(row: RequestCopyRow): RequestCopy {
   const blocker =
     row.handoff &&
     blockers.find((code) =>
-      (["en", "de"] as const).some((language) => {
+      languages.some((language) => {
         const reason =
           answer === "handoffPrivateChannel"
             ? t(language, "serverInbox.handoffPrivateChannel")
@@ -954,8 +961,9 @@ export function requestOptionLabel(
   language: Language,
 ) {
   return recoveryRunId &&
-    (option === t("de", "serverInbox.recoveryTakeOverSelf") ||
-      option === t("en", "serverInbox.recoveryTakeOverSelf"))
+    languages.some(
+      (stored) => option === t(stored, "serverInbox.recoveryTakeOverSelf"),
+    )
     ? t(language, "serverInbox.recoveryTakeOverSelf")
     : option;
 }

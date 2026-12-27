@@ -1,4 +1,4 @@
-import { t } from "@zack/i18n";
+import { languages, t } from "@zack/i18n";
 import { taskLabels } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 
@@ -118,7 +118,7 @@ export function taskReplies<N extends string, I, O>(
           if (field === "num" || ref !== `Z-${num}`) copy[target] = ref;
           if (field === "num" && row.stand && ref !== `Z-${num}`) {
             const stand = row.stand as { goal?: string };
-            for (const language of ["en", "de"] as const) {
+            for (const language of languages) {
               const goal = t(language, "serverErrors.runStandGoal", { num });
               if (stand.goal === goal)
                 copy.stand = { ...stand, goal: goal.replace(`Z-${num}`, ref) };

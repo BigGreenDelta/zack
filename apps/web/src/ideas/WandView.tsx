@@ -330,10 +330,9 @@ export function WandView({
                           : "text-text-2"
                       }
                     >
-                      {item.runningExperiments}{" "}
-                      {item.runningExperiments === 1
-                        ? t("webIdeas.experiment")
-                        : t("webIdeas.experimente")}
+                      {t("webIdeas.exp", {
+                        runningExperiments: item.runningExperiments,
+                      })}
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1.5">

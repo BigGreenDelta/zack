@@ -1,5 +1,11 @@
 import type { parseNaturalDate } from "@zack/core/parse-date";
 import type { Priority, Side } from "./model";
+import {
+  russianNamesDate,
+  russianNeedsDate,
+  russianPriorities,
+  russianSides,
+} from "./tokens-ru";
 
 /** Inline composer tokens: `@jonas`, `#planning`, `!hoch`, `/sales`. */
 export type TokenField = "assignee" | "project" | "priority" | "side";
@@ -19,12 +25,14 @@ const priorityWords: Record<string, Priority> = {
   medium: "mid",
   niedrig: "low",
   low: "low",
+  ...russianPriorities,
 };
 const sideWords: Record<string, Side> = {
   sales: "sales",
   marketing: "sales",
   produkt: "produkt",
   product: "produkt",
+  ...russianSides,
 };
 
 /** The token being typed right before the caret, if any. */
@@ -114,11 +122,14 @@ export function dateInTitle(
   if (ignored.includes(match.raw.toLowerCase())) return null;
   const before = text.slice(0, match.start).trim();
   const after = text.slice(match.end).trim();
-  if (namesDate.test(before)) return null;
+  if (namesDate.test(before) || russianNamesDate.test(before)) return null;
   // `@jonas` or `#planning` around the date are no words of the title.
   const words = (part: string) => extractTokens(part, known).title;
   const [head, tail] = [words(before), words(after)];
   const rest = (head || tail).replace(/[\s,;:–-]+$/u, "");
-  const cut = rest && !(head && tail) && !(head && needsDate.test(rest));
+  const cut =
+    rest &&
+    !(head && tail) &&
+    !(head && (needsDate.test(rest) || russianNeedsDate.test(rest)));
   return { ...match, date: match.date, title: cut ? rest : words(text) };
 }

@@ -9,6 +9,7 @@ import type { Language } from "./languages.ts";
 export const locales: Record<Language, string> = {
   en: "en-GB",
   de: "de-DE",
+  ru: "ru-RU",
 };
 
 const cache = new Map<string, Intl.DateTimeFormat | Intl.NumberFormat>();
@@ -64,6 +65,10 @@ export const formatWeekday = (
   style: "short" | "long" = "short",
 ) => formatDate(language, value, { weekday: style });
 
+/** Between two dates or times. Russian texts in Zack use the plain hyphen. */
+export const rangeDash = (language: Language) =>
+  language === "ru" ? "-" : "\u2013";
+
 /** 14:30 in both languages. */
 export const formatClock = (language: Language, value: DateInput) =>
   formatDate(language, value, {
@@ -105,16 +110,17 @@ export function formatMoney(
   return formatNumber(language, cents / 100, { style: "currency", currency });
 }
 
-/** A length of work held in minutes: 1 h 30 min in both languages. */
+/** A length of work held in minutes: 1 h 30 min · 1 ч 30 мин. */
 export function formatDuration(language: Language, minutes: number) {
   const rounded = Math.round(minutes);
   const sign = rounded < 0 ? "-" : "";
   const abs = Math.abs(rounded);
   const hours = Math.floor(abs / 60);
   const rest = abs % 60;
-  if (!hours) return `${sign}${rest} min`;
-  if (!rest) return `${sign}${formatNumber(language, hours)} h`;
-  return `${sign}${formatNumber(language, hours)} h ${rest} min`;
+  const [h, min] = language === "ru" ? ["ч", "мин"] : ["h", "min"];
+  if (!hours) return `${sign}${rest} ${min}`;
+  if (!rest) return `${sign}${formatNumber(language, hours)} ${h}`;
+  return `${sign}${formatNumber(language, hours)} ${h} ${rest} ${min}`;
 }
 
 /** Sorting that follows the language's alphabet. */

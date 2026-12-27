@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { type Language, languages, t } from "@zack/i18n";
 
 /**
  * Why a job ran without a model. `persistent` problems (no key, invalid key,
@@ -50,16 +50,13 @@ export function aiProblemText(problem: AiProblem, language: Language): string {
   return t(language, problemKey[problem]);
 }
 
-/** Identifies a known AI problem code from a stored German or English message. */
+/** Identifies a known AI problem code from a message stored in any language. */
 export function detectAiProblem(
   message: string | null | undefined,
 ): AiProblem | null {
   if (!message) return null;
   for (const problem of Object.keys(problemKey) as AiProblem[]) {
-    if (
-      message === aiProblemText(problem, "de") ||
-      message === aiProblemText(problem, "en")
-    )
+    if (languages.some((stored) => message === aiProblemText(problem, stored)))
       return problem;
   }
   return null;

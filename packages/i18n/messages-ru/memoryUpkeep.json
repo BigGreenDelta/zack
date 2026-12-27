@@ -1,0 +1,11 @@
+{
+  "memoryUpkeep.approvalNote": "Задачи, правки сводок и заметок в вики и объединение повторов ждут твоего одобрения. Отдельные факты с источником агент вносит в вики сам.",
+  "memoryUpkeep.areasBody": "Советуем оставить время, вики, идеи и запуски агентов. Остальное можно выключить в настройках.",
+  "memoryUpkeep.areasDone": "Готово",
+  "memoryUpkeep.areasOpenSettings": "Открыть настройки",
+  "memoryUpkeep.areasTitle": "Проверь разделы",
+  "memoryUpkeep.mergeDecision": "Объединено с [[{slug}]]. Повторная страница в архиве, её история сохранена.",
+  "memoryUpkeep.mergeSource": "Объединение с «{title}»",
+  "memoryUpkeep.mergeSummary": "Записано автоматическое объединение: {slug} теперь часть {primary}.",
+  "memoryUpkeep.playbookStarted": "Запущено для [[project:{project}]]: {tasks}."
+}

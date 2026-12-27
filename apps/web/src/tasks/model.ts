@@ -1,6 +1,7 @@
 import type { OpInput, OpOutput } from "@zack/core";
 import {
   formatDayMonth,
+  formatDuration,
   formatRelative,
   formatWeekday,
   type Language,
@@ -101,7 +102,11 @@ export function expiryPhrase(days: number, language: Language) {
 }
 
 /** Human-readable duration ("8h 15m", "45m") that never reads like a clock time. */
-export function humanDuration(seconds = 0) {
+export function humanDuration(seconds = 0, language: Language = "en") {
+  if (language === "ru")
+    return seconds > 0 && seconds < 60
+      ? "< 1 мин"
+      : formatDuration(language, Math.floor(Math.max(0, seconds) / 60));
   const total = Math.max(0, Math.floor(seconds));
   if (total === 0) return "0m";
   if (total < 60) return "< 1m";

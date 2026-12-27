@@ -48,6 +48,7 @@ import {
   logInteraction as sendLog,
   updateContact as sendUpdate,
 } from "./api";
+import { russianCrmCopy } from "./copy-ru";
 
 /* ----------------------------------------------------------------- copy -- */
 
@@ -233,10 +234,13 @@ export const crmCopy = {
     cliHint: "Or from the terminal:",
   },
 } as const;
-export type CrmCopy = (typeof crmCopy)[keyof typeof crmCopy];
+export type CrmCopy =
+  | (typeof crmCopy)[keyof typeof crmCopy]
+  | typeof russianCrmCopy;
 
 export function useCrmCopy(): CrmCopy {
-  return crmCopy[useLanguage() === "en" ? "en" : "de"];
+  const language = useLanguage();
+  return language === "ru" ? russianCrmCopy : crmCopy[language];
 }
 
 /* -------------------------------------------------------------- helpers -- */
@@ -256,7 +260,7 @@ export function parseDay(
   if (!raw) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   const { match } = parseNaturalDate(raw, {
-    locale: language === "en" ? "en" : "de",
+    locale: language,
     tz: zone(),
     now,
     dateOnly: true,
