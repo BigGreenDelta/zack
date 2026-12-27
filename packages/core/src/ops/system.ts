@@ -38,6 +38,7 @@ import {
   requireEnabled,
   visibleManifest,
 } from "../areas.ts";
+import { sourceById } from "../chores/saved.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -1026,7 +1027,7 @@ const search = defineOp({
         : sql`false`;
     const ideaTitle = searchLike(s.idea.title, query);
     const areas = await readAreas(ctx.db);
-    const [memory, passages] = await Promise.all([
+    const [memory, { passages, chats }, named] = await Promise.all([
       searchMemory(ctx, { query, limit: max, includeArchived, project }),
       searchPassages(ctx, {
         query,
@@ -1034,6 +1035,7 @@ const search = defineOp({
         includeArchived,
         wiki: areas.wiki,
       }),
+      sourceById(ctx, query),
     ]);
     // Ideas, portfolio and people belong to no project.
     const timelineTitle = searchLike(s.timelineEntry.title, query);
@@ -1211,6 +1213,8 @@ const search = defineOp({
       ...portfolio,
       actors: enrichedActors,
       timeline,
+      // Ours: saved chats, or the one source the query names by its id.
+      saved: named.length ? named : chats,
     };
   },
 });
