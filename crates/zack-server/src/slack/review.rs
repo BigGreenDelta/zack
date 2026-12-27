@@ -497,13 +497,24 @@ async fn measure_completion_at_200k() {
     activate(&l.app, l.ws, false).await.unwrap();
     let id = l.issue(l.b.actor).await;
     let mut tx = l.db.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO issues(workspace_id,number,title,creator_id,scope,rev,status)
+        SELECT $1,n+10000,'Synthetic',$2,'workspace',1,'todo' FROM generate_series(1,5000) n",
+    )
+    .bind(l.ws)
+    .bind(l.a.actor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO audit_events(workspace_id,actor_id,sync_seq,op,subjects,safe_changes)
-  SELECT $1,$2,n+1000,'issue.update',array[$3::text],'[{\"field\":\"title\",\"after\":\"synthetic\"}]'
-  FROM generate_series(1,200000) n").bind(l.ws).bind(l.a.actor).bind(format!("issue:{id}")).execute(&mut *tx).await.unwrap();
-    sqlx::query("ANALYZE audit_events")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+        SELECT $1,$2,n+1000,'issue.update',array['issue:'||i.id::text],
+          CASE WHEN n%10=0 THEN jsonb_build_array(jsonb_build_object('field','assignee','after',$3::uuid))
+          ELSE '[{\"field\":\"title\",\"after\":\"synthetic\"}]' END
+        FROM generate_series(1,200000) n JOIN issues i ON i.workspace_id=$1 AND i.number=10001+(n/10)%5000")
+        .bind(l.ws).bind(l.a.actor).bind(l.b.actor).execute(&mut *tx).await.unwrap();
+    for q in ["ANALYZE issues", "ANALYZE audit_events"] {
+        sqlx::query(q).execute(&mut *tx).await.unwrap();
+    }
     sqlx::query("SET LOCAL ROLE zack_runtime")
         .execute(&mut *tx)
         .await
@@ -540,12 +551,28 @@ async fn measure_completion_at_200k() {
         times.push(t.elapsed());
         sub.rollback().await.unwrap();
     }
+    // Inspect the exact query prepared by the reducer, including its RLS
+    // policy. A scan on just the tenant key reads all 20,000 assignments.
+    let statement:String=sqlx::query_scalar("SELECT statement FROM pg_prepared_statements WHERE statement LIKE 'WITH dependents AS (%' AND statement LIKE '%audit_events%' LIMIT 1")
+        .fetch_one(&mut *tx).await.unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE,COSTS OFF,TIMING OFF) {statement}"
+    ))
+    .bind(l.ws)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let bounded = plan
+        .iter()
+        .any(|line| line.contains("Index Cond:") && line.contains("subjects[1]"));
     tx.rollback().await.unwrap();
     times.sort();
     println!(
         "runtime RLS, Slack disabled, 200k synthetic events, workspace lock through issue_transition: {times:?} p95 {:?}",
         times[23]
     );
+    assert!(bounded, "{}", plan.join("\n"));
 }
 
 #[tokio::test]
@@ -635,4 +662,224 @@ async fn durable_tap_recovery() {
     b.unwrap();
     assert_eq!(l.count("template_args->>'event'='edit'").await, 1);
     assert_eq!(l.press(&msg, "UA", "1").await.1["status"], "duplicate");
+}
+
+impl Lab {
+    async fn transition(&self, actor: Principal, id: Id, rev: u32, status: &str) {
+        self.op(
+            actor,
+            "issue.transition",
+            json!({"id":id,"expected":rev.to_string(),"status":status}),
+        )
+        .await;
+    }
+    async fn quiet(&self) {
+        self.sql("UPDATE actors SET slack_start=(now() AT TIME ZONE 'UTC'-interval '1 hour')::time,slack_end=(now() AT TIME ZONE 'UTC'+interval '1 hour')::time WHERE workspace_id=$1").await;
+    }
+}
+#[tokio::test]
+async fn privacy_clears_every_receipt_even_during_quiet_hours_or_mute() {
+    for mode in ["normal", "muted", "quiet"] {
+        let l = setup().await;
+        l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
+            .await;
+        let id = Id::new_v4();
+        l.op(
+            l.b,
+            "issue.create",
+            json!({"id":id,"mode":"commit","fields":{"title":"Deploy","assignee":l.a.actor}}),
+        )
+        .await;
+        l.drain().await;
+        l.op(
+            l.a,
+            "issue.update",
+            json!({"id":id,"expected":"1","patch":{"assignee":l.b.actor}}),
+        )
+        .await;
+        l.drain().await;
+        l.transition(l.b, id, 2, "done").await;
+        l.drain().await;
+        if mode == "muted" {
+            l.sql("UPDATE actors SET slack_muted=true WHERE workspace_id=$1")
+                .await;
+        }
+        if mode == "quiet" {
+            l.quiet().await;
+            l.transition(l.b, id, 3, "todo").await;
+            l.drain().await;
+        }
+        let rev = if mode == "quiet" { "4" } else { "3" };
+        l.op(
+            l.b,
+            "issue.update",
+            json!({"id":id,"expected":rev,"patch":{"scope":"private"}}),
+        )
+        .await;
+        l.drain().await;
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.posts.len(), 3);
+        for (_, m) in &f.posts {
+            let last = f
+                .edits
+                .iter()
+                .rev()
+                .find(|e| e["channel"] == m["channel"] && e["ts"] == m["ts"])
+                .unwrap_or(m);
+            assert!(
+                !last.to_string().contains("Deploy"),
+                "{mode} left a visible title"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transient_failures_retry_for_a_day_and_while_questions_are_open() {
+    let l = setup().await;
+    l.ask().await;
+    l.issue(l.b.actor).await;
+    for attempts in [7, 15, 1000] {
+        sqlx::query("UPDATE notification_outbox SET attempts=$2,available_at=now(),created_at=now()-interval '23 hours' WHERE workspace_id=$1")
+        .bind(l.ws).bind(attempts).execute(&l.db).await.unwrap();
+        for _ in 0..2 {
+            l.fake.lock().unwrap().fail_member = true;
+            assert!(tick(&l.app, l.ws).await.unwrap());
+        }
+        assert_eq!(
+            l.count(
+                "status='pending' AND available_at BETWEEN now() AND now()+interval '15 minutes'"
+            )
+            .await,
+            2
+        );
+    }
+    l.sql("UPDATE notification_outbox SET created_at=now()-interval '25 hours',available_at=now() WHERE workspace_id=$1").await;
+    l.drain().await;
+    assert_eq!(l.count("status='skipped' AND item LIKE 'issue:%'").await, 1);
+    assert_eq!(l.count("status='sent' AND item LIKE 'request:%'").await, 1);
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+
+#[tokio::test]
+async fn quiet_hours_collapse_repeated_completions() {
+    let l = setup().await;
+    let id = l.issue(l.b.actor).await;
+    l.drain().await;
+    l.quiet().await;
+    for rev in 1..=5 {
+        l.transition(l.b, id, rev, if rev % 2 == 1 { "done" } else { "todo" })
+            .await;
+        l.drain().await;
+    }
+    l.sql("UPDATE actors SET slack_start=slack_end WHERE workspace_id=$1")
+        .await;
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(
+        l.fake
+            .lock()
+            .unwrap()
+            .posts
+            .iter()
+            .filter(|(_, m)| m["channel"] == "DA")
+            .count(),
+        1
+    );
+    assert_eq!(
+        l.count("status='skipped' AND template_args->>'event'='issue.done'")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn changed_slack_email_refreshes_or_clears_the_mapping() {
+    for replacement in [true, false] {
+        let l = setup().await;
+        {
+            let mut f = l.fake.lock().unwrap();
+            f.changed_email = true;
+            f.replacement = replacement;
+        }
+        l.ask().await;
+        l.drain().await;
+        let mapped: Option<String> =
+            sqlx::query_scalar("SELECT slack_user_id FROM actors WHERE workspace_id=$1 AND id=$2")
+                .bind(l.ws)
+                .bind(l.a.actor)
+                .fetch_one(&l.db)
+                .await
+                .unwrap();
+        assert_eq!(mapped.as_deref(), replacement.then_some("UC"));
+        if replacement {
+            assert_eq!(l.fake.lock().unwrap().posts[0].1["channel"], "DC");
+        } else {
+            assert!(l.fake.lock().unwrap().posts.is_empty());
+            l.app
+                .slack
+                .heartbeat
+                .store(Utc::now().timestamp(), Ordering::Release);
+            assert!(l.page("/slack").await.contains("No Slack account matches"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn clock_skew_recovers_crash_and_lost_response() {
+    for lost in [false, true] {
+        let l = setup().await;
+        l.ask().await;
+        l.fake.lock().unwrap().clock_skew = -30;
+        if lost {
+            l.fake.lock().unwrap().lost_response = true;
+            l.drain().await;
+        } else {
+            let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+            deliver(&l.app, &job).await.unwrap();
+        }
+        l.pending().await;
+        l.drain().await;
+        assert_eq!(l.count("status='sent'").await, 1);
+        assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn old_button_is_silent_after_delivery_stops() {
+    let mut l = setup().await;
+    l.ask().await;
+    let msg = l.last().await;
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = None;
+    start(&l.app).await.unwrap();
+    let calls = l.fake.lock().unwrap().calls;
+    let (status, _) = l.press(&msg, "UA", "1").await;
+    assert_eq!(l.fake.lock().unwrap().calls, calls);
+    assert_eq!(status, 403);
+    assert_eq!(l.count("template_args->>'event'='edit'").await, 0);
+}
+
+#[tokio::test]
+async fn own_completion_only_wakes_waiting_agent() {
+    let l = setup().await;
+    let work = l.issue(l.a.actor).await;
+    let blocked = l.issue(l.a.actor).await;
+    l.op(
+        l.a,
+        "issue.relate",
+        json!({"id":work,"to":blocked,"relation":"blocks","expected":"1","remove":false}),
+    )
+    .await;
+    l.op(l.agent,"session.beat",json!({"session_id":Id::new_v4(),"state":"waiting_for_human","listener":true,"issue":blocked})).await;
+    let since: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .bind(l.ws)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+    l.transition(l.a, work, 2, "done").await;
+    let input = json!({"since":since.to_string(),"seconds":0});
+    let agent = l.op(l.agent, "request.wait", input.clone()).await;
+    assert_eq!(agent["items"][0]["subject"], format!("issue:{work}"));
+    let owner = l.op(l.a, "request.wait", input).await;
+    assert_eq!(owner["items"], json!([]));
 }

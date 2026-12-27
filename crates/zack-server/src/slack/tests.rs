@@ -29,6 +29,11 @@ struct Fake {
     slow: bool,
     fail_member: bool,
     fail_start: bool,
+    changed_email: bool,
+    replacement: bool,
+    calls: usize,
+    clock_skew: i64,
+    lost_response: bool,
 }
 fn user(uid: &str, deleted: bool) -> Value {
     json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":if uid=="UA"{"a@example.test"}else{"b@example.test"}}})
@@ -43,6 +48,7 @@ async fn fake(
         tokio::time::sleep(Duration::from_millis(3200)).await;
     }
     let mut f = fake.lock().unwrap();
+    f.calls += 1;
     let mut args: Value = serde_json::from_slice(&body).unwrap_or_default();
     let data = match method.as_str() {
         "oauth.v2.access" => {
@@ -59,14 +65,31 @@ async fn fake(
         "users.list" if f.duplicate => {
             json!({"ok":true,"members":[user("UB",false),user("UC",false)]})
         }
+        "users.list" if f.changed_email => {
+            let mut members = vec![user("UB", false)];
+            if f.replacement {
+                let mut new = user("UA", false);
+                new["id"] = json!("UC");
+                members.push(new);
+            }
+            json!({"ok":true,"members":members})
+        }
         "users.list" => json!({"ok":true,"members":[user("UA",false),user("UB",false)]}),
         "users.info" if std::mem::take(&mut f.fail_member) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         "users.info" if f.revoked => json!({"ok":false,"error":"token_revoked"}),
+        "users.info" if f.changed_email && (q["user"] == "UA" || q["user"] == "UC") => {
+            let mut member = user("UA", false);
+            member["id"] = q["user"].clone();
+            if q["user"] == "UA" {
+                member["profile"]["email"] = json!("changed@example.test");
+            }
+            json!({"ok":true,"user":member})
+        }
         "users.info" => json!({"ok":true,"user":user(q["user"].as_str().unwrap(),f.deleted)}),
         "conversations.open" => {
-            json!({"ok":true,"channel":{"id":if args["users"]=="UA"{"DA"}else{"DB"}}})
+            json!({"ok":true,"channel":{"id":if args["users"]=="UA"{"DA"}else if args["users"]=="UC"{"DC"}else{"DB"}}})
         }
         "conversations.history" if std::mem::take(&mut f.fail_lookup) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -75,7 +98,8 @@ async fn fake(
             json!({"ok":true,"has_more":true,"messages":vec![json!({"bot_id":"other"});100],"response_metadata":{"next_cursor":"next"}})
         }
         "conversations.history" => {
-            json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"]).map(|(_,m)|m).collect::<Vec<_>>()})
+            let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
+            json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
@@ -86,10 +110,17 @@ async fn fake(
                 503 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 _ => {}
             }
-            let ts = format!("{}.00", f.posts.len() + 1);
+            let ts = format!(
+                "{}.{:06}",
+                Utc::now().timestamp() + f.clock_skew,
+                f.posts.len() + 1
+            );
             args["ts"] = json!(ts);
             args["bot_id"] = json!("B1");
             f.posts.push((Instant::now(), args));
+            if std::mem::take(&mut f.lost_response) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
             json!({"ok":true,"ts":ts})
         }
         "chat.update" => {
