@@ -282,6 +282,7 @@ pub struct State {
     /// Block of the current page being edited. `usize::MAX` is the title.
     pub editing: Option<usize>,
     pub vault_tab: bool,
+    pub vault_unavailable: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
@@ -394,6 +395,7 @@ impl State {
             source: false,
             editing: None,
             vault_tab: false,
+            vault_unavailable: false,
             ov: None,
             team: false,
             mini: false,
@@ -1205,6 +1207,7 @@ impl State {
                     self.locked = None;
                     self.replace_db(*db);
                 }
+                sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => self.lock(text),
                 sync::News::Link { offline, queued } => {
                     (self.offline, self.queued) = (offline, queued)
@@ -1397,6 +1400,7 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
+        let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
         {
@@ -2286,6 +2290,12 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+        }
+        let vault = self.screen == Screen::Agents && self.vault_tab;
+        if was_vault != vault
+            && let Some(live) = &mut self.live
+        {
+            live.vault(vault);
         }
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);

@@ -19,6 +19,7 @@ use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
 /// Worker to UI.
 pub enum News {
     Db(Box<Db>),
+    VaultUnavailable(bool),
     Link {
         offline: bool,
         queued: usize,
@@ -33,6 +34,7 @@ pub enum News {
     Locked(String),
 }
 enum Cmd {
+    Vault(bool),
     Write(Pending),
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
@@ -76,6 +78,9 @@ impl Handle {
     }
     pub fn retry(&mut self, key: String) {
         self.submit(Cmd::Retry(key));
+    }
+    pub fn vault(&mut self, open: bool) {
+        self.submit(Cmd::Vault(open));
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
@@ -425,6 +430,8 @@ struct Worker {
     own_revs: HashMap<String, (String, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
+    vault_open: bool,
+    leases_dirty: bool,
     offline: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
@@ -491,6 +498,8 @@ impl Worker {
             uncertain: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
+            vault_open: false,
+            leases_dirty: true,
             offline: false,
             proven: false,
             actor,
@@ -691,21 +700,14 @@ impl Worker {
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
-            match self.live_leases().await {
-                Ok(leases) => {
-                    self.stale |= self.leases != leases;
-                    self.leases = leases;
-                }
-                Err(e) => {
-                    self.leases.clear();
-                    self.stale = true;
-                    self.tell(News::Say(
-                        "Access could not be refreshed. Check the Vault when online.".into(),
-                    ));
-                    if matches!(e,Fail::No(ref error) if signed_out(error)) {
-                        return self.failed(e);
-                    }
-                }
+            if self.vault_open || self.leases_dirty {
+                self.leases_dirty = false;
+                // Access to this optional read says nothing about workspace access.
+                let result = self.live_leases().await;
+                self.tell(News::VaultUnavailable(result.is_err()));
+                let leases = result.unwrap_or_default();
+                self.stale |= self.leases != leases;
+                self.leases = leases;
             }
             self.show();
             if changed || self.stale {
@@ -781,6 +783,10 @@ impl Worker {
             }
         }
         let write = match c {
+            Cmd::Vault(open) => {
+                self.vault_open = open;
+                return;
+            }
             Cmd::Key(name, value) => {
                 return match self.save_key(name, value).await {
                     Ok(text) => self.tell(News::Say(text)),
@@ -854,6 +860,8 @@ impl Worker {
                     self.stale = true;
                     let rev = find_rev(&v["data"], id);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
+                    self.leases_dirty |=
+                        p.op.starts_with("key.") || p.input["reply"]["type"] == "release_with_key";
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(p.key.clone(), e.into());
@@ -1108,6 +1116,7 @@ impl Worker {
                     if page.next.is_none() {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
                         self.store.replace(WS, all, &through, &epoch).map_err(sql)?;
+                        self.leases_dirty = true;
                         return Ok(true);
                     }
                     epoch = page.epoch;
@@ -1119,6 +1128,10 @@ impl Worker {
                     if (page.epoch, page.high_water) != (epoch, end) {
                         return Err(invalid());
                     }
+                    self.leases_dirty |= deltas.iter().any(|d| match d {
+                        Delta::Upsert(row) => row.kind == "key_collection",
+                        Delta::Remove { kind, .. } => kind == "key_collection",
+                    });
                     changed |= !deltas.is_empty();
                     since = page.through;
                     self.store
