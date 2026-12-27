@@ -760,3 +760,52 @@ it("reads earlier single-file prompts and keeps later messages in the same turn"
     messages: [{ from: "person", text: "First\n\nSecond" }],
   });
 });
+
+it.each(["Claude Code", "Codex"])(
+  "resumes %s with unknown rows but refuses another id or folder",
+  async (program) => {
+    await store.useProgram(program);
+    menu = lineSessions(options());
+    const session = store.session();
+    const { id } = session;
+    const codex = program === "Codex";
+    const date = new Date();
+    const dir = codex
+      ? join(
+          projects,
+          ".codex",
+          "sessions",
+          String(date.getFullYear()),
+          String(date.getMonth() + 1).padStart(2, "0"),
+          String(date.getDate()).padStart(2, "0"),
+        )
+      : directory(folder);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, codex ? `rollout-test-${id}.jsonl` : `${id}.jsonl`);
+    menu.remember(session, id);
+    session.started = true;
+    const unknown = JSON.stringify({ type: "future", data: ["unknown"] });
+    for (const text of ["", "unfinished", `${unknown}\n${unknown}\n`]) {
+      await writeFile(file, text);
+      expect(await menu.check(session, true)).toBeUndefined();
+      expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
+      expect(await ask("history", { session: id, count: 1 })).toMatchObject({
+        reason: "gone",
+      });
+    }
+    for (const [sessionId, cwd] of [
+      [crypto.randomUUID(), folder],
+      [id, project],
+    ]) {
+      const row = codex
+        ? { type: "session_meta", payload: { id: sessionId, cwd } }
+        : { type: "user", sessionId, cwd };
+      await writeFile(file, JSON.stringify(row));
+      await expect(menu.check(session, true)).rejects.toMatchObject({
+        sentence: "listener.readFailed",
+      });
+    }
+    await unlink(file);
+    expect(await menu.check(session, true)).toBe("missing");
+  },
+);

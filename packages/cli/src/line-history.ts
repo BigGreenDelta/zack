@@ -138,19 +138,48 @@ async function rollout(id: string, created: string) {
   }
 }
 
-// An unreadable or unsafe transcript is not evidence that it was deleted.
-export async function transcriptMissing(
+// A recorded conversation can resume even if we cannot show its history.
+// Only a known mismatch, unsafe path or read failure should prevent a turn.
+export async function checkTranscript(
   folder: string,
   id: string,
   codexCreated?: string,
-) {
-  if (!sessionId.test(id)) return false;
+): Promise<"missing" | "ready" | undefined> {
+  if (!sessionId.test(id)) return;
   try {
-    if (!codexCreated) return (await claudePath(folder, id)) === undefined;
-    if (!(await plainDirectory(resolve(codexHome(), "sessions")))) return false;
-    return (await rollout(id, codexCreated)) === undefined;
+    if (
+      codexCreated &&
+      !(await plainDirectory(resolve(codexHome(), "sessions")))
+    )
+      return;
+    const path = codexCreated
+      ? await rollout(id, codexCreated)
+      : await claudePath(folder, id);
+    if (path === undefined) return "missing";
+    if (!path) return;
+    return await readFileAt(path, false, async (file, size) => {
+      const { lines } = await start(file, size, 0);
+      for (const line of lines) {
+        const row = parseRow(line);
+        if (!row) continue;
+        if (codexCreated) {
+          if (row.type !== "session_meta") continue;
+          const part = row.payload;
+          if (typeof part?.id === "string" && part.id !== id) return;
+          if (typeof part?.cwd === "string" && part.cwd !== folder) return;
+          break;
+        }
+        if (row.type !== "user" && row.type !== "assistant") continue;
+        if (typeof row.sessionId === "string" && row.sessionId !== id) return;
+        if (typeof row.cwd === "string") {
+          if (row.cwd !== folder) return;
+          break;
+        }
+      }
+      return "ready" as const;
+    });
   } catch {
-    return false;
+    return;
   }
 }
 
@@ -189,7 +218,53 @@ async function readFileAt<T>(
 async function section(file: FileHandle, start: number, size: number) {
   const bytes = Buffer.alloc(size);
   const { bytesRead } = await file.read(bytes, 0, size, start);
+  if (bytesRead !== size) throw new Error("Incomplete transcript read.");
   return bytes.toString("utf8", 0, bytesRead).split("\n");
+}
+
+async function start(file: FileHandle, size: number, tail: number) {
+  let head = chunk;
+  let split = size > head + tail;
+  let lines = await section(file, 0, split ? head : size);
+  // A long first message pushes the row that names the folder further down.
+  while (split && head < 4 * 1024 * 1024 && !lines.slice(0, -1).some(said)) {
+    head *= 4;
+    split = size > head + tail;
+    lines = await section(file, 0, split ? head : size);
+  }
+  if (split) lines.pop();
+  return { lines, split };
+}
+
+function parseRow(line: string) {
+  let row: {
+    type?: string;
+    payload?: {
+      id?: string;
+      cwd?: string;
+      type?: string;
+      message?: string;
+      item?: { type?: string; content?: unknown };
+    };
+    sessionId?: string;
+    customTitle?: string;
+    summary?: string;
+    cwd?: string;
+    message?: { content?: unknown };
+    isMeta?: boolean;
+    isApiErrorMessage?: boolean;
+    isSidechain?: boolean;
+    isCompactSummary?: boolean;
+    toolUseResult?: unknown;
+    timestamp?: string;
+  };
+  try {
+    row = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (!row || typeof row !== "object") return;
+  return row;
 }
 
 function visible(content: unknown) {
@@ -259,22 +334,9 @@ export async function transcript(
     if (!path || (codexCreated && rename)) return;
     return await readFileAt(path, !!rename, async (file, size, at) => {
       const tail = count ? 4 * 1024 * 1024 : chunk;
-      let head = chunk;
-      let split = size > head + tail;
-      let lines = await section(file, 0, split ? head : size);
-      // A long first message pushes the row that names the folder further down.
-      while (
-        split &&
-        head < 4 * 1024 * 1024 &&
-        !lines.slice(0, -1).some(said)
-      ) {
-        head *= 4;
-        split = size > head + tail;
-        lines = await section(file, 0, split ? head : size);
-      }
-      const tailIndex = split ? lines.length - 1 : -1;
+      let { lines, split } = await start(file, size, tail);
+      const tailIndex = split ? lines.length : -1;
       if (split) {
-        lines.pop();
         lines = lines.concat((await section(file, size - tail, tail)).slice(1));
       }
       let custom = "",
@@ -290,33 +352,8 @@ export async function transcript(
           if (named) custom = "";
         }
         if (!line || line.length > 1024 * 1024) continue;
-        let row: {
-          type?: string;
-          payload?: {
-            id?: string;
-            cwd?: string;
-            type?: string;
-            message?: string;
-            item?: { type?: string; content?: unknown };
-          };
-          sessionId?: string;
-          customTitle?: string;
-          summary?: string;
-          cwd?: string;
-          message?: { content?: unknown };
-          isMeta?: boolean;
-          isApiErrorMessage?: boolean;
-          isSidechain?: boolean;
-          isCompactSummary?: boolean;
-          toolUseResult?: unknown;
-          timestamp?: string;
-        };
-        try {
-          row = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!row || typeof row !== "object") continue;
+        const row = parseRow(line);
+        if (!row) continue;
         let from: Message["from"];
         let text: string;
         if (codexCreated) {
