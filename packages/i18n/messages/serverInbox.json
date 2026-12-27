@@ -538,5 +538,25 @@
   "serverInbox.meetingUnreadRetry": {
     "en": "Open the meeting in the current app or in the browser and have it read again.",
     "de": "Öffne es in der aktuellen App oder im Browser und lass es noch einmal auswerten."
+  },
+  "serverInbox.sourceSecrets": {
+    "en": "Change these: {kinds}. Readable in “{title}” until now, removed there ({source}).",
+    "de": "Bitte ändern: {kinds}. Stand bis jetzt lesbar in „{title}“, dort entfernt ({source})."
+  },
+  "serverInbox.secretPassword": {
+    "en": "password",
+    "de": "Passwort"
+  },
+  "serverInbox.secretToken": {
+    "en": "access token",
+    "de": "Zugangstoken"
+  },
+  "serverInbox.secretKey": {
+    "en": "private key",
+    "de": "privater Schlüssel"
+  },
+  "serverInbox.secretOther": {
+    "en": "other secret",
+    "de": "anderes Geheimnis"
   }
 }

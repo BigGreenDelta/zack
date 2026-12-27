@@ -19,6 +19,10 @@
     "en": "Voice memos to task text",
     "de": "Sprachnotizen zu Aufgabentext"
   },
+  "serverAi.jobSourceFile": {
+    "en": "Wiki: file saved conversations",
+    "de": "Wiki: gespeicherte Gespräche einsortieren"
+  },
   "serverAi.jobAgentChat": {
     "en": "Slack agent",
     "de": "Slack-Agent"

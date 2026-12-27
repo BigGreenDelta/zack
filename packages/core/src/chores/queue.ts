@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { aiJobs } from "../ai/jobs.ts";
 import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
 import { chore, choreAgent } from "../db/schema-ours.ts";
 import type { Actor } from "../ops/define.ts";
 import { active, choose, seen, selectAgent } from "./access.ts";
+import { filingRequest, keepFacts, screenFacts } from "./filing.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
 import { validate } from "./validate.ts";
@@ -80,10 +81,18 @@ export async function findChore(db: Db, actor: Actor) {
           (select 1 from ours_chore_pick where agent_id=${actor.id})))`,
       ),
     )
-    .orderBy(asc(chore.createdAt), asc(chore.id));
+    .orderBy(
+      // Between two parts a source is still being filed: nothing cuts in.
+      desc(
+        sql`${chore.subject}->>'kind'='file' and (${chore.subject}->>'part')::int>0`,
+      ),
+      desc(chore.urgent),
+      asc(chore.createdAt),
+      asc(chore.id),
+    );
   for (const row of rows)
     if (
-      row.request &&
+      (row.request || row.subject.kind === "file") &&
       row.attempts < 3 &&
       (await choose(db, row, now, { free: true })) === actor.id
     )
@@ -100,7 +109,7 @@ export async function nextChore(
 ) {
   const [row] = await db.select().from(chore).where(eq(chore.id, candidate));
   if (
-    !row?.request ||
+    !row ||
     row.attempts >= 3 ||
     (row.state !== "waiting" &&
       !(row.state === "leased" && Date.parse(row.leaseEnd ?? "") <= +now)) ||
@@ -113,12 +122,23 @@ export async function nextChore(
     await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
-  // A different expired lease still occupies this agent's unique index entry.
-  const [expired] = await db
+  const request =
+    row.subject.kind === "file"
+      ? await filingRequest(db, actor.id, row)
+      : row.request;
+  if (!request) return null;
+  // Leases this agent let expire go back to the queue.
+  const leases = await db
     .select()
     .from(chore)
     .where(and(eq(chore.agentId, actor.id), eq(chore.state, "leased")));
-  if (expired && expired.id !== row.id) await retry(db, expired, now);
+  for (const lease of leases)
+    if (lease.id !== row.id && Date.parse(lease.leaseEnd ?? "") <= +now)
+      await retry(db, lease, now);
+  const [{ atOnce }] = await db
+    .select({ atOnce: choreAgent.atOnce })
+    .from(choreAgent)
+    .where(eq(choreAgent.agentId, actor.id));
   const id = randomUUID();
   await db
     .update(chore)
@@ -129,9 +149,10 @@ export async function nextChore(
       leaseEnd: new Date(+now + leaseSeconds * 1000).toISOString(),
       attempts: row.attempts + 1,
       retried: false,
+      request,
     })
     .where(eq(chore.id, row.id));
-  const { system, data, schema } = row.request;
+  const { system, data, schema } = request;
   return {
     id,
     tier: aiJobs[row.job].tier,
@@ -139,6 +160,8 @@ export async function nextChore(
     prompt: wrap(JSON.parse(data)),
     schema,
     leaseSeconds,
+    // How many chores the listener may run at the same time.
+    atOnce,
   };
 }
 
@@ -204,15 +227,21 @@ export async function answerChore(
     return done;
   }
   if (!row.request) return null;
-  const reply = validate(
-    row.subject.kind === "wiki" ? row.subject.job : "personal",
+  let reply = validate(
+    row.subject.kind === "wiki" ? row.subject.job : row.subject.kind,
     row.request,
     input.text,
   );
+  // A restart may have lost the correction note after the write committed.
+  // Older listeners omit the round and retain the original two-post protocol.
+  const correctable = !row.retried || firstRound;
+  if (typeof reply !== "string" && reply.kind === "file") {
+    const { value, note } = screenFacts(actor, row.request, reply.value);
+    // The second answer counts without the facts that still break a rule.
+    reply = note && correctable ? note : { ...reply, value };
+  }
   if (typeof reply === "string") {
-    // A restart may have lost the correction note after the write committed.
-    // Older listeners omit the round and retain the original two-post protocol.
-    if (!row.retried || firstRound) {
+    if (correctable) {
       if (!row.retried)
         await db
           .update(chore)
@@ -223,7 +252,7 @@ export async function answerChore(
         note: `${reply} Return one complete object matching the schema.`,
       } as const;
     }
-    if (row.subject.kind === "wiki") await retry(db, row, now, "format");
+    if (row.subject.kind !== "personal") await retry(db, row, now, "format");
     else
       await db
         .update(chore)
@@ -232,6 +261,8 @@ export async function answerChore(
     return null;
   }
   if (reply.kind === "wiki") await finishWiki(db, row, now, reply.value, actor);
+  else if (reply.kind === "file")
+    await keepFacts(db, actor, row, reply.value, now);
   else
     await db
       .update(chore)

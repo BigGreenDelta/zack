@@ -7,6 +7,7 @@ import {
   writeTransaction,
 } from "@zack/core";
 import { z } from "zod";
+import { fileAnswered } from "../../../../packages/core/src/chores/filing";
 import {
   answerChore,
   findChore,
@@ -45,7 +46,7 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
         !/^application\/json\b/i.test(request.headers.get("content-type") ?? "")
       )
         return empty(415);
-      const { db } = await runtime();
+      const { db, bus } = await runtime();
       const identity = await identify(request, db);
       if (identity.actor.kind !== "agent" || identity.via === "ui")
         return empty(403);
@@ -120,6 +121,8 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
         const candidate = poll ? await findChore(db, identity.actor) : null;
         if (poll && signal.aborted) return superseded();
         const result = route || candidate ? await claim(candidate) : null;
+        // The answer is safe. The minute tick files it if this fails.
+        if (route && result) await fileAnswered(db, bus).catch(() => undefined);
         if (result) return Response.json(result, { headers });
         if (route) return empty(409);
         const remaining = end - Date.now();

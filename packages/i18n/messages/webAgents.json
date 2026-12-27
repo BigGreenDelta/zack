@@ -823,6 +823,18 @@
     "en": "Let the owner choose this agent for shared wiki checks on your computer.",
     "de": "Der Inhaber kann diesen Agent für gemeinsame Wiki-Prüfungen auf deinem Rechner auswählen."
   },
+  "webAgents.choreAtOnce": {
+    "en": "Chores at the same time",
+    "de": "Aufgaben gleichzeitig"
+  },
+  "webAgents.choreUrgent": {
+    "en": "Urgent",
+    "de": "Dringend"
+  },
+  "webAgents.choreCap": {
+    "en": "Today’s limit for new pages is reached. The rest follows tomorrow",
+    "de": "Das heutige Limit für neue Seiten ist erreicht. Der Rest folgt morgen"
+  },
   "webAgents.choreOffline": {
     "en": "The listener is not running. This agent can’t do chores until zack line runs on its computer.",
     "de": "Der Listener läuft nicht. Erst wenn zack line auf dem Rechner des Agents läuft, kann er Aufgaben übernehmen."
