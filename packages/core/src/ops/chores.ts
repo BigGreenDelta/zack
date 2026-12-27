@@ -217,17 +217,18 @@ const request = defineOp({
       const id = randomUUID();
       ctx.audit.restrictTo([who.personId]);
       const language = await languageOfActor(db, who.personId);
+      const connection =
+        work &&
+        [work.name, work.connection.id.slice(0, 8)].filter(Boolean).join(" ");
       const card = await ctx.audit.insert("inbox_item", {
         actorId: who.personId,
         kind: "notice",
         action: "chore-access",
         projectId: project?.id ?? null,
-        title: work
+        title: connection
           ? t(language, "serverInbox.choresWork", {
               agent: who.agent,
-              connection: [work.name, work.connection.id.slice(0, 8)]
-                .filter(Boolean)
-                .join(" "),
+              connection,
             })
           : project
             ? t(language, "serverInbox.choresView", {
@@ -237,11 +238,15 @@ const request = defineOp({
             : t(language, "serverInbox.choresEnable", { agent: who.agent }),
         meta: {
           kind: "chore_access",
+          agentId: who.id,
           id,
           agent: who.agent,
           project: project?.slug ?? null,
           access: kind,
-          ...(work && { connection: work.connection.id }),
+          ...(work && {
+            connection: work.connection.id,
+            connectionName: connection,
+          }),
         },
       });
       await db.insert(choreAccess).values({

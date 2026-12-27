@@ -1,6 +1,18 @@
 [
   {
     "side": "web",
+    "branch": "AJIADb9/chores-server",
+    "reason": "The native app does not yet manage workspace chores or answer access requests. Use the Agents page, Background AI settings and Inbox in the browser.",
+    "items": [
+      "operation ai.chores",
+      "operation ai.chore_switch",
+      "operation ai.chore_picks",
+      "operation ai.chore_request",
+      "operation ai.chore_decide"
+    ]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/edit-comments",
     "reason": "The native client has no Markdown editor for existing task comments yet.",
     "items": ["operation comment.edit"]

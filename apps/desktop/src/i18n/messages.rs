@@ -13207,7 +13207,7 @@ pub fn web_agents_autonomy_safe_short_in(l: Lang) -> &'static str { match l { La
 pub fn web_agents_autonomy_safe_short() -> &'static str { web_agents_autonomy_safe_short_in(lang()) }
 pub fn web_agents_background_ai_in(l: Lang) -> &'static str { match l { Lang::En => "Background AI", Lang::De => "KI im Hintergrund" } }
 pub fn web_agents_background_ai() -> &'static str { web_agents_background_ai_in(lang()) }
-pub fn web_agents_background_ai_help_in(l: Lang) -> &'static str { match l { Lang::En => "What Zack’s own analyses cost this month. An agent takes over once the budget runs out.", Lang::De => "Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent." } }
+pub fn web_agents_background_ai_help_in(l: Lang) -> &'static str { match l { Lang::En => "Choose agents for wiki checks and set the monthly API budget.", Lang::De => "Wähle Agents für Wiki-Prüfungen und lege das monatliche API-Budget fest." } }
 pub fn web_agents_background_ai_help() -> &'static str { web_agents_background_ai_help_in(lang()) }
 pub fn web_agents_blocked_in(l: Lang) -> &'static str { match l { Lang::En => "Blocked", Lang::De => "Blockiert" } }
 pub fn web_agents_blocked() -> &'static str { web_agents_blocked_in(lang()) }
@@ -13245,6 +13245,106 @@ pub fn web_agents_check_profile_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_agents_check_profile() -> &'static str { web_agents_check_profile_in(lang()) }
 pub fn web_agents_choose_machine_in(l: Lang) -> &'static str { match l { Lang::En => "Choose a machine", Lang::De => "Rechner wählen" } }
 pub fn web_agents_choose_machine() -> &'static str { web_agents_choose_machine_in(lang()) }
+pub fn web_agents_chore_access_in(l: Lang) -> &'static str { match l { Lang::En => "Request access", Lang::De => "Zugriff anfragen" } }
+pub fn web_agents_chore_access() -> &'static str { web_agents_chore_access_in(lang()) }
+pub fn web_agents_chore_add_in(l: Lang) -> &'static str { match l { Lang::En => "Add agent", Lang::De => "Agent hinzufügen" } }
+pub fn web_agents_chore_add() -> &'static str { web_agents_chore_add_in(lang()) }
+pub fn web_agents_chore_all_added_in(l: Lang) -> &'static str { match l { Lang::En => "All available agents are on the list.", Lang::De => "Alle verfügbaren Agents stehen auf der Liste." } }
+pub fn web_agents_chore_all_added() -> &'static str { web_agents_chore_all_added_in(lang()) }
+pub fn web_agents_chore_allow_in(l: Lang) -> &'static str { match l { Lang::En => "Allow", Lang::De => "Erlauben" } }
+pub fn web_agents_chore_allow() -> &'static str { web_agents_chore_allow_in(lang()) }
+pub fn web_agents_chore_budget_in(l: Lang) -> &'static str { match l { Lang::En => "API budget and models", Lang::De => "API-Budget und Modelle" } }
+pub fn web_agents_chore_budget() -> &'static str { web_agents_chore_budget_in(lang()) }
+pub fn web_agents_chore_change_in(l: Lang) -> &'static str { match l { Lang::En => "Change scope", Lang::De => "Bereich ändern" } }
+pub fn web_agents_chore_change() -> &'static str { web_agents_chore_change_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_check_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " can check the agent’s project settings.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " kann die Projekteinstellungen des Agents prüfen.".to_string()].concat() } }
+pub fn web_agents_chore_check<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_check_in(lang(), v_person) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_connect_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " needs to connect this agent with Collaborate access.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " muss diesen Agent mit dem Recht zur Mitarbeit verbinden.".to_string()].concat() } }
+pub fn web_agents_chore_connect<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_connect_in(lang(), v_person) }
+pub fn web_agents_chore_declined_in(l: Lang) -> &'static str { match l { Lang::En => "Declined", Lang::De => "Abgelehnt" } }
+pub fn web_agents_chore_declined() -> &'static str { web_agents_chore_declined_in(lang()) }
+pub fn web_agents_chore_disabled_in(l: Lang) -> &'static str { match l { Lang::En => "This agent is unavailable. Remove it or choose another one.", Lang::De => "Dieser Agent ist nicht verfügbar. Entferne ihn oder wähle einen anderen." } }
+pub fn web_agents_chore_disabled() -> &'static str { web_agents_chore_disabled_in(lang()) }
+pub fn web_agents_chore_done_in(l: Lang) -> &'static str { match l { Lang::En => "Completed", Lang::De => "Erledigt" } }
+pub fn web_agents_chore_done() -> &'static str { web_agents_chore_done_in(lang()) }
+pub fn web_agents_chore_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No work yet this week.", Lang::De => "Diese Woche gab es noch keine Aufgaben." } }
+pub fn web_agents_chore_empty() -> &'static str { web_agents_chore_empty_in(lang()) }
+pub fn web_agents_chore_everything_in(l: Lang) -> &'static str { match l { Lang::En => "Everything", Lang::De => "Alles" } }
+pub fn web_agents_chore_everything() -> &'static str { web_agents_chore_everything_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_excluded_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " can add the missing projects in the agent’s settings.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " kann die fehlenden Projekte in den Einstellungen des Agents hinzufügen.".to_string()].concat() } }
+pub fn web_agents_chore_excluded<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_excluded_in(lang(), v_person) }
+pub fn web_agents_chore_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish", Lang::De => "Nicht abgeschlossen" } }
+pub fn web_agents_chore_failed() -> &'static str { web_agents_chore_failed_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_groups_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " needs project access. An owner can grant it in Groups.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " braucht Projektzugriff. Ein Inhaber kann ihn unter Gruppen gewähren.".to_string()].concat() } }
+pub fn web_agents_chore_groups<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_groups_in(lang(), v_person) }
+pub fn web_agents_chore_help_in(l: Lang) -> &'static str { match l { Lang::En => "Let the owner choose this agent for shared wiki checks on your computer.", Lang::De => "Der Inhaber kann diesen Agent für gemeinsame Wiki-Prüfungen auf deinem Rechner auswählen." } }
+pub fn web_agents_chore_help() -> &'static str { web_agents_chore_help_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_hidden_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_hidden: T0, v_scope: T1, v_total: T2) -> String { match l { Lang::En => [v_hidden.to_string(), " of ".to_string(), v_total.to_string(), " pages hidden in ".to_string(), v_scope.to_string(), ".".to_string()].concat(), Lang::De => [v_hidden.to_string(), " von ".to_string(), v_total.to_string(), " Seiten in „".to_string(), v_scope.to_string(), "“ verborgen.".to_string()].concat() } }
+pub fn web_agents_chore_hidden<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_hidden: T0, v_scope: T1, v_total: T2) -> String { web_agents_chore_hidden_in(lang(), v_hidden, v_scope, v_total) }
+pub fn web_agents_chore_key_in(l: Lang) -> &'static str { match l { Lang::En => "If no agent can take the work, Zack uses the API key.", Lang::De => "Kann kein Agent die Aufgabe übernehmen, nutzt Zack den API-Schlüssel." } }
+pub fn web_agents_chore_key() -> &'static str { web_agents_chore_key_in(lang()) }
+pub fn web_agents_chore_no_key_in(l: Lang) -> &'static str { match l { Lang::En => "Without an API key, shared work waits until an agent can take it.", Lang::De => "Ohne API-Schlüssel warten gemeinsame Aufgaben, bis ein Agent sie übernehmen kann." } }
+pub fn web_agents_chore_no_key() -> &'static str { web_agents_chore_no_key_in(lang()) }
+pub fn web_agents_chore_no_picks_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting for an owner to choose an agent", Lang::De => "Wartet auf die Auswahl eines Agents durch einen Inhaber" } }
+pub fn web_agents_chore_no_picks() -> &'static str { web_agents_chore_no_picks_in(lang()) }
+pub fn web_agents_chore_none_in(l: Lang) -> &'static str { match l { Lang::En => "No agents selected.", Lang::De => "Keine Agents ausgewählt." } }
+pub fn web_agents_chore_none() -> &'static str { web_agents_chore_none_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_off_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " has turned off workspace chores.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " hat Hintergrundaufgaben ausgeschaltet.".to_string()].concat() } }
+pub fn web_agents_chore_off<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_off_in(lang(), v_person) }
+pub fn web_agents_chore_offline_in(l: Lang) -> &'static str { match l { Lang::En => "The listener is not running. Start zack line on the agent’s computer.", Lang::De => "Der Listener läuft nicht. Starte zack line auf dem Rechner des Agents." } }
+pub fn web_agents_chore_offline() -> &'static str { web_agents_chore_offline_in(lang()) }
+pub fn web_agents_chore_offline_short_in(l: Lang) -> &'static str { match l { Lang::En => "Listener offline", Lang::De => "Listener offline" } }
+pub fn web_agents_chore_offline_short() -> &'static str { web_agents_chore_offline_short_in(lang()) }
+pub fn web_agents_chore_online_in(l: Lang) -> &'static str { match l { Lang::En => "Listening", Lang::De => "Bereit" } }
+pub fn web_agents_chore_online() -> &'static str { web_agents_chore_online_in(lang()) }
+pub fn web_agents_chore_order_in(l: Lang) -> &'static str { match l { Lang::En => "The closest project comes first. Within each scope, Zack tries agents in this order.", Lang::De => "Zuerst zählt das nächstgelegene Projekt. Im selben Bereich fragt Zack die Agents in dieser Reihenfolge." } }
+pub fn web_agents_chore_order() -> &'static str { web_agents_chore_order_in(lang()) }
+pub fn web_agents_chore_paused_in(l: Lang) -> &'static str { match l { Lang::En => "Usage limit reached. The listener will try again later.", Lang::De => "Nutzungslimit erreicht. Der Listener versucht es später erneut." } }
+pub fn web_agents_chore_paused() -> &'static str { web_agents_chore_paused_in(lang()) }
+pub fn web_agents_chore_paused_short_in(l: Lang) -> &'static str { match l { Lang::En => "Usage limit reached", Lang::De => "Nutzungslimit erreicht" } }
+pub fn web_agents_chore_paused_short() -> &'static str { web_agents_chore_paused_short_in(lang()) }
+pub fn web_agents_chore_personal_in(l: Lang) -> &'static str { match l { Lang::En => "Your personal work since Monday", Lang::De => "Deine persönlichen Aufgaben seit Montag" } }
+pub fn web_agents_chore_personal() -> &'static str { web_agents_chore_personal_in(lang()) }
+pub fn web_agents_chore_projects_in(l: Lang) -> &'static str { match l { Lang::En => "Selected projects and their subprojects", Lang::De => "Ausgewählte Projekte mit Unterprojekten" } }
+pub fn web_agents_chore_projects() -> &'static str { web_agents_chore_projects_in(lang()) }
+pub fn web_agents_chore_provider_in(l: Lang) -> &'static str { match l { Lang::En => "API key", Lang::De => "API-Schlüssel" } }
+pub fn web_agents_chore_provider() -> &'static str { web_agents_chore_provider_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_read_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["Read only. @".to_string(), v_person.to_string(), " can allow Collaborate access.".to_string()].concat(), Lang::De => ["Nur Lesezugriff. @".to_string(), v_person.to_string(), " kann die Mitarbeit erlauben.".to_string()].concat() } }
+pub fn web_agents_chore_read<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_read_in(lang(), v_person) }
+pub fn web_agents_chore_remove_in(l: Lang) -> &'static str { match l { Lang::En => "Remove from list", Lang::De => "Aus Liste entfernen" } }
+pub fn web_agents_chore_remove() -> &'static str { web_agents_chore_remove_in(lang()) }
+pub fn web_agents_chore_request_in(l: Lang) -> &'static str { match l { Lang::En => "Request", Lang::De => "Anfragen" } }
+pub fn web_agents_chore_request() -> &'static str { web_agents_chore_request_in(lang()) }
+pub fn web_agents_chore_request_title_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace access", Lang::De => "Zugriff auf den Arbeitsbereich" } }
+pub fn web_agents_chore_request_title() -> &'static str { web_agents_chore_request_title_in(lang()) }
+pub fn web_agents_chore_requested_in(l: Lang) -> &'static str { match l { Lang::En => "Requested", Lang::De => "Angefragt" } }
+pub fn web_agents_chore_requested() -> &'static str { web_agents_chore_requested_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_scope_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Scope for @".to_string(), v_agent.to_string()].concat(), Lang::De => ["Bereich für @".to_string(), v_agent.to_string()].concat() } }
+pub fn web_agents_chore_scope<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_scope_in(lang(), v_agent) }
+pub fn web_agents_chore_scope_help_in(l: Lang) -> &'static str { match l { Lang::En => "Choosing a project does not grant access.", Lang::De => "Die Auswahl eines Projekts gewährt keinen Zugriff." } }
+pub fn web_agents_chore_scope_help() -> &'static str { web_agents_chore_scope_help_in(lang()) }
+pub fn web_agents_chore_self_in(l: Lang) -> &'static str { match l { Lang::En => "Your agents handle personal work even when workspace chores are off.", Lang::De => "Deine Agents übernehmen persönliche Aufgaben auch bei ausgeschalteten Hintergrundaufgaben." } }
+pub fn web_agents_chore_self() -> &'static str { web_agents_chore_self_in(lang()) }
+pub fn web_agents_chore_switch_in(l: Lang) -> &'static str { match l { Lang::En => "Can do workspace chores", Lang::De => "Kann Hintergrundaufgaben für den Arbeitsbereich übernehmen" } }
+pub fn web_agents_chore_switch() -> &'static str { web_agents_chore_switch_in(lang()) }
+pub fn web_agents_chore_title_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace chores", Lang::De => "Hintergrundaufgaben" } }
+pub fn web_agents_chore_title() -> &'static str { web_agents_chore_title_in(lang()) }
+pub fn web_agents_chore_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting for an available agent with access", Lang::De => "Wartet auf einen verfügbaren Agent mit Zugriff" } }
+pub fn web_agents_chore_waiting() -> &'static str { web_agents_chore_waiting_in(lang()) }
+pub fn web_agents_chore_waiting_own_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting for one of your agents", Lang::De => "Wartet auf einen deiner Agents" } }
+pub fn web_agents_chore_waiting_own() -> &'static str { web_agents_chore_waiting_own_in(lang()) }
+pub fn web_agents_chore_week_in(l: Lang) -> &'static str { match l { Lang::En => "Since Monday", Lang::De => "Seit Montag" } }
+pub fn web_agents_chore_week() -> &'static str { web_agents_chore_week_in(lang()) }
+pub fn web_agents_chore_working_in(l: Lang) -> &'static str { match l { Lang::En => "In progress", Lang::De => "In Arbeit" } }
+pub fn web_agents_chore_working() -> &'static str { web_agents_chore_working_in(lang()) }
 pub fn web_agents_cli_update_failed_in(l: Lang) -> &'static str { match l { Lang::En => "CLI update failed.", Lang::De => "CLI-Update fehlgeschlagen." } }
 pub fn web_agents_cli_update_failed() -> &'static str { web_agents_cli_update_failed_in(lang()) }
 pub fn web_agents_confirm_disconnect_in(l: Lang) -> &'static str { match l { Lang::En => "Confirm disconnect", Lang::De => "Trennen bestätigen" } }
@@ -13306,7 +13406,7 @@ pub fn web_agents_edit_capabilities_in<T0: std::fmt::Display>(l: Lang, v_agent: 
 pub fn web_agents_edit_capabilities<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_edit_capabilities_in(lang(), v_agent) }
 pub fn web_agents_effort_in(l: Lang) -> &'static str { match l { Lang::En => "Effort", Lang::De => "Aufwand" } }
 pub fn web_agents_effort() -> &'static str { web_agents_effort_in(lang()) }
-pub fn web_agents_exhausted_help_in(l: Lang) -> &'static str { match l { Lang::En => "When the budget runs out, analysis continues without AI and an agent takes over.", Lang::De => "Ist es aufgebraucht, laufen Auswertungen ohne KI weiter und ein Agent übernimmt." } }
+pub fn web_agents_exhausted_help_in(l: Lang) -> &'static str { match l { Lang::En => "This limit applies only to calls made with the API key.", Lang::De => "Dieses Limit gilt nur für Aufrufe mit dem API-Schlüssel." } }
 pub fn web_agents_exhausted_help() -> &'static str { web_agents_exhausted_help_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_expires_in<T0: std::fmt::Display>(l: Lang, v_date: T0) -> String { match l { Lang::En => ["until ".to_string(), v_date.to_string()].concat(), Lang::De => ["bis ".to_string(), v_date.to_string()].concat() } }

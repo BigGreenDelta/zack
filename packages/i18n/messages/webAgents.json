@@ -36,8 +36,8 @@
     "de": "KI im Hintergrund"
   },
   "webAgents.backgroundAiHelp": {
-    "en": "What Zack’s own analyses cost this month. An agent takes over once the budget runs out.",
-    "de": "Was Zacks eigene Auswertungen diesen Monat kosten. Ist das Budget aufgebraucht, übernimmt ein Agent."
+    "en": "Choose agents for wiki checks and set the monthly API budget.",
+    "de": "Wähle Agents für Wiki-Prüfungen und lege das monatliche API-Budget fest."
   },
   "webAgents.createAgent": {
     "en": "Create agent",
@@ -232,8 +232,8 @@
     "de": "Monatsbudget in US-Dollar"
   },
   "webAgents.exhaustedHelp": {
-    "en": "When the budget runs out, analysis continues without AI and an agent takes over.",
-    "de": "Ist es aufgebraucht, laufen Auswertungen ohne KI weiter und ein Agent übernimmt."
+    "en": "This limit applies only to calls made with the API key.",
+    "de": "Dieses Limit gilt nur für Aufrufe mit dem API-Schlüssel."
   },
   "webAgents.streamableMcp": {
     "en": "MCP (Streamable HTTP)",
@@ -702,5 +702,189 @@
   "webAgents.agentHistory": {
     "en": "Show history",
     "de": "Verlauf ansehen"
+  },
+  "webAgents.choreSwitch": {
+    "en": "Can do workspace chores",
+    "de": "Kann Hintergrundaufgaben für den Arbeitsbereich übernehmen"
+  },
+  "webAgents.choreHelp": {
+    "en": "Let the owner choose this agent for shared wiki checks on your computer.",
+    "de": "Der Inhaber kann diesen Agent für gemeinsame Wiki-Prüfungen auf deinem Rechner auswählen."
+  },
+  "webAgents.choreOffline": {
+    "en": "The listener is not running. Start zack line on the agent’s computer.",
+    "de": "Der Listener läuft nicht. Starte zack line auf dem Rechner des Agents."
+  },
+  "webAgents.chorePaused": {
+    "en": "Usage limit reached. The listener will try again later.",
+    "de": "Nutzungslimit erreicht. Der Listener versucht es später erneut."
+  },
+  "webAgents.choreTitle": {
+    "en": "Workspace chores",
+    "de": "Hintergrundaufgaben"
+  },
+  "webAgents.choreOrder": {
+    "en": "The closest project comes first. Within each scope, Zack tries agents in this order.",
+    "de": "Zuerst zählt das nächstgelegene Projekt. Im selben Bereich fragt Zack die Agents in dieser Reihenfolge."
+  },
+  "webAgents.choreKey": {
+    "en": "If no agent can take the work, Zack uses the API key.",
+    "de": "Kann kein Agent die Aufgabe übernehmen, nutzt Zack den API-Schlüssel."
+  },
+  "webAgents.choreNoKey": {
+    "en": "Without an API key, shared work waits until an agent can take it.",
+    "de": "Ohne API-Schlüssel warten gemeinsame Aufgaben, bis ein Agent sie übernehmen kann."
+  },
+  "webAgents.choreAdd": {
+    "en": "Add agent",
+    "de": "Agent hinzufügen"
+  },
+  "webAgents.choreRemove": {
+    "en": "Remove from list",
+    "de": "Aus Liste entfernen"
+  },
+  "webAgents.choreNone": {
+    "en": "No agents selected.",
+    "de": "Keine Agents ausgewählt."
+  },
+  "webAgents.choreAllAdded": {
+    "en": "All available agents are on the list.",
+    "de": "Alle verfügbaren Agents stehen auf der Liste."
+  },
+  "webAgents.choreScope": {
+    "en": "Scope for @{agent}",
+    "de": "Bereich für @{agent}"
+  },
+  "webAgents.choreEverything": {
+    "en": "Everything",
+    "de": "Alles"
+  },
+  "webAgents.choreProjects": {
+    "en": "Selected projects and their subprojects",
+    "de": "Ausgewählte Projekte mit Unterprojekten"
+  },
+  "webAgents.choreScopeHelp": {
+    "en": "Choosing a project does not grant access.",
+    "de": "Die Auswahl eines Projekts gewährt keinen Zugriff."
+  },
+  "webAgents.choreChange": {
+    "en": "Change scope",
+    "de": "Bereich ändern"
+  },
+  "webAgents.choreOfflineShort": {
+    "en": "Listener offline",
+    "de": "Listener offline"
+  },
+  "webAgents.choreOnline": {
+    "en": "Listening",
+    "de": "Bereit"
+  },
+  "webAgents.chorePausedShort": {
+    "en": "Usage limit reached",
+    "de": "Nutzungslimit erreicht"
+  },
+  "webAgents.choreDisabled": {
+    "en": "This agent is unavailable. Remove it or choose another one.",
+    "de": "Dieser Agent ist nicht verfügbar. Entferne ihn oder wähle einen anderen."
+  },
+  "webAgents.choreOff": {
+    "en": "@{person} has turned off workspace chores.",
+    "de": "@{person} hat Hintergrundaufgaben ausgeschaltet."
+  },
+  "webAgents.choreRead": {
+    "en": "Read only. @{person} can allow Collaborate access.",
+    "de": "Nur Lesezugriff. @{person} kann die Mitarbeit erlauben."
+  },
+  "webAgents.choreConnect": {
+    "en": "@{person} needs to connect this agent with Collaborate access.",
+    "de": "@{person} muss diesen Agent mit dem Recht zur Mitarbeit verbinden."
+  },
+  "webAgents.choreGroups": {
+    "en": "@{person} needs project access. An owner can grant it in Groups.",
+    "de": "@{person} braucht Projektzugriff. Ein Inhaber kann ihn unter Gruppen gewähren."
+  },
+  "webAgents.choreExcluded": {
+    "en": "@{person} can add the missing projects in the agent’s settings.",
+    "de": "@{person} kann die fehlenden Projekte in den Einstellungen des Agents hinzufügen."
+  },
+  "webAgents.choreHidden": {
+    "en": "{hidden} of {total} pages hidden in {scope}.",
+    "de": "{hidden} von {total} Seiten in „{scope}“ verborgen."
+  },
+  "webAgents.choreCheck": {
+    "en": "@{person} can check the agent’s project settings.",
+    "de": "@{person} kann die Projekteinstellungen des Agents prüfen."
+  },
+  "webAgents.choreRequest": {
+    "en": "Request",
+    "de": "Anfragen"
+  },
+  "webAgents.choreAccess": {
+    "en": "Request access",
+    "de": "Zugriff anfragen"
+  },
+  "webAgents.choreRequested": {
+    "en": "Requested",
+    "de": "Angefragt"
+  },
+  "webAgents.choreDeclined": {
+    "en": "Declined",
+    "de": "Abgelehnt"
+  },
+  "webAgents.choreAllow": {
+    "en": "Allow",
+    "de": "Erlauben"
+  },
+  "webAgents.chorePersonal": {
+    "en": "Your personal work since Monday",
+    "de": "Deine persönlichen Aufgaben seit Montag"
+  },
+  "webAgents.choreWeek": {
+    "en": "Since Monday",
+    "de": "Seit Montag"
+  },
+  "webAgents.choreEmpty": {
+    "en": "No work yet this week.",
+    "de": "Diese Woche gab es noch keine Aufgaben."
+  },
+  "webAgents.choreWaiting": {
+    "en": "Waiting for an available agent with access",
+    "de": "Wartet auf einen verfügbaren Agent mit Zugriff"
+  },
+  "webAgents.choreNoPicks": {
+    "en": "Waiting for an owner to choose an agent",
+    "de": "Wartet auf die Auswahl eines Agents durch einen Inhaber"
+  },
+  "webAgents.choreWaitingOwn": {
+    "en": "Waiting for one of your agents",
+    "de": "Wartet auf einen deiner Agents"
+  },
+  "webAgents.choreWorking": {
+    "en": "In progress",
+    "de": "In Arbeit"
+  },
+  "webAgents.choreDone": {
+    "en": "Completed",
+    "de": "Erledigt"
+  },
+  "webAgents.choreFailed": {
+    "en": "Could not finish",
+    "de": "Nicht abgeschlossen"
+  },
+  "webAgents.choreProvider": {
+    "en": "API key",
+    "de": "API-Schlüssel"
+  },
+  "webAgents.choreBudget": {
+    "en": "API budget and models",
+    "de": "API-Budget und Modelle"
+  },
+  "webAgents.choreRequestTitle": {
+    "en": "Workspace access",
+    "de": "Zugriff auf den Arbeitsbereich"
+  },
+  "webAgents.choreSelf": {
+    "en": "Your agents handle personal work even when workspace chores are off.",
+    "de": "Deine Agents übernehmen persönliche Aufgaben auch bei ausgeschalteten Hintergrundaufgaben."
   }
 }

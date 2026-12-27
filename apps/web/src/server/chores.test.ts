@@ -507,6 +507,7 @@ it("routes both wiki suggestions and rejects an entry outside the Stand request"
 });
 
 it("keeps one owner notice across new jobs while earlier checks still wait", async () => {
+  await pick(first, 0);
   await night();
   const notices = () =>
     database.db

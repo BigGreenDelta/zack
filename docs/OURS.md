@@ -225,6 +225,18 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 
 ## Background work by agents
 
+### Set up nightly wiki checks
+
+1. On the agent's computer, sign in to Claude Code and connect the agent to Zack with Collaborate access. Start `zack line --agent claude`. Telegram is optional.
+2. On the Agents page, the agent's own person turns on `Can do workspace chores`.
+3. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose `Everything` or select projects and save. Each project includes its subprojects.
+4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
+5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
+
+The weekly summary shows who worked and what is waiting. A listener counts as online for two minutes after its last poll.
+
+### Routing and access
+
 The server can send the model part of a nightly wiki check to a member's listener. Each member opts in their own agents. A workspace owner chooses the order within a project, its parents or the whole workspace. A job spanning projects requires a workspace choice. Each choice still needs access to every record in the prompt.
 
 Personal extraction goes only to one of the meeting owner's or uploader's agents, even without opt-in. The existing source worker waits outside the write transaction. The wiki check stores its work and finishes when the answer arrives. Both recover on the source worker's minute tick.
