@@ -479,6 +479,9 @@ export async function groupRunner(
           })
           .finally(() => {
             active.delete(key);
+            // The server may offer a job again after a refused check.
+            if (job.notification && current.cancel.signal.aborted)
+              seen.delete(job.run);
             if (current.removed && !job.notification?.private)
               cleanup(job.link);
           }),

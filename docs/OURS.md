@@ -549,11 +549,11 @@ The owner sets up each source on the bot host with a fixed prompt, destination, 
 | Slot | Private, when no message waits | Group | Group |
 
 - Jobs require Claude Code and group work. Disable them with `--no-groups` or `ZACK_LINE_WORK=off`. The listener runs one job at a time. Waiting messages and mentions go first. A running job can finish while a message waits for a slot.
-- Each attempt gets a fresh conversation outside `/sessions`. Jobs leave the chat history alone. Only the final text goes to Telegram. There are no progress updates, file transfers or question buttons. The app shows nothing. Replying to the result is an ordinary message. Quote it to give the agent the text.
+- Each attempt gets a fresh conversation outside `/sessions`. Jobs leave the chat history alone. Only the final text goes to Telegram. There are no progress updates, file transfers or question buttons. The app shows nothing. Replying to the result is an ordinary message. Quote it to give the agent the text. With own setup enabled, do not quote a webhook result you do not trust: a quoted text reaches a turn that can run commands.
 - Both streams request `events=1&work=1&workJobs=1` and check for `workJobs: 1` in `ready`. Keep the bot, server and listener up to date. The earlier text-only job format cannot run as a schedule.
 - On `work/send`, a job requires the owner's `prompt` (1 to 2000 UTF-16 units). Include `text` (1 to 4000 units) only for webhook data. Never build the prompt from a payload. The listener quotes the data as a single JSON string between marker lines in the user message. A private schedule checks its link and original prompt again over `agent/work/schedule` just before launch.
 - Up to 20 undelivered jobs per owner can wait, including while the listener is offline. Content expires after 24 hours or is cleared on delivery. The same key on the same link returns the original run for 48 hours from acceptance. Only the first answer counts.
-- **A crash before the server saves an answer can repeat the work.** Write prompts that are safe to repeat. With own setup enabled a repeated schedule can run shell commands again. Unlinking or withdrawing a job cannot undo changes it already made.
+- **A crash before the server saves an answer can repeat the work.** Write prompts that are safe to repeat. With own setup enabled a repeated schedule can run shell commands again. After a hard kill of the listener the old program is not stopped: it finishes its work, then the job runs again. Unlinking or withdrawing a job cannot undo changes it already made.
 
 ### Using your own setup
 

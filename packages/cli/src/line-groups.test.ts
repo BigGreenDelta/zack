@@ -1240,6 +1240,76 @@ it("keeps both group slots and a private slot available during a private schedul
   }
 });
 
+it("runs a schedule that the server offers again after a refused check", async () => {
+  Object.assign(door, { workJobs: true, workEvents: true });
+  const privateRun = vi.fn(async () => "private");
+  await start({ privateRun });
+  door.broken.push({ path: "work/schedule", how: "unknown" });
+  const run = send(scheduled());
+  await until(() => door.calls.some((c) => c.path === "work/schedule"));
+  await until(async () => !(await readdir(`${folder}-groups`)).length);
+  const count = door.streams;
+  door.drop();
+  await until(() => door.streams > count);
+  await until(() => door.replies.has(run));
+  expect(privateRun).toHaveBeenCalledOnce();
+});
+
+it("ends a running private schedule without an answer when the link changes", async () => {
+  Object.assign(door, { workJobs: true, workEvents: true });
+  let signal: AbortSignal | undefined;
+  await start({
+    privateRun: async (input) => {
+      signal = input.signal;
+      await new Promise((resolve) =>
+        input.signal.addEventListener("abort", resolve, { once: true }),
+      );
+      return "late";
+    },
+  });
+  send(scheduled());
+  await until(() => signal);
+  door.linkId = crypto.randomUUID();
+  door.rename("changed");
+  await until(() => signal?.aborted);
+  const last = schedule();
+  await until(() => door.replies.has(last));
+  expect([...door.replies.keys()]).toEqual([last]);
+});
+
+it("keeps a schedule behind a message that waits for its own thread", async () => {
+  Object.assign(door, { workJobs: true, workEvents: true });
+  const first = Promise.withResolvers<string>();
+  const order: string[] = [];
+  await start({
+    parallel: 2,
+    privateRun: async (input) => {
+      order.push(input.prompt.split("\n")[0]);
+      return input.prompt.startsWith("one") ? first.promise : "answer";
+    },
+  });
+  const say = (text: string) =>
+    door.say(text, {
+      thread: "5",
+      from: "telegram",
+      chat: "private",
+      linkId: door.linkId ?? undefined,
+    });
+  say("one");
+  await until(() => order.length === 1);
+  say("two");
+  await until(() =>
+    store.data.queue.some((m) => m.text === "two" && m.confirmed),
+  );
+  const run = send(scheduled());
+  // The frame of the schedule has arrived once this group turn is done.
+  const mention = send();
+  await until(() => door.replies.has(mention));
+  first.resolve("done");
+  await until(() => door.replies.has(run));
+  expect(order).toEqual(["one", "two", "privateScheduleMarker"]);
+});
+
 it("clears the turn folder a killed listener left in the topic", async () => {
   door.workFiles = true;
   await start();

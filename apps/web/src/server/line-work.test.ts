@@ -1914,6 +1914,67 @@ it("withdraws a pending job on done and ignores a late answer", async () => {
   expect(stream.of("workAnswer")).toEqual([]);
 });
 
+it("accepts a job only when chat, link and agent belong to one person", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  await callOp(ctx(member), "agent.create", { handle: "foreign" });
+  await jobBot();
+  await jobAgent();
+  const group = await setupGroup();
+  for (const from of [home, peer])
+    for (const link of [linkId, group, other.linkId])
+      for (const agent of ["desk", "foreign"]) {
+        const input = { ...schedule(link), chat: from, agent };
+        const mine = from === home && link !== other.linkId && agent === "desk";
+        const theirs =
+          from === peer && link === other.linkId && agent === "foreign";
+        if (mine || theirs)
+          expect((await bot("work/send", input)).status).toBe(200);
+        else await refuse("work/send", input, "not_yours");
+      }
+});
+
+it("starts and delivers nothing after the agent moved to another person", async () => {
+  const { linkId } = await connect(owner, home);
+  await connect(member, peer);
+  const stream = await jobBot();
+  const agent = await jobAgent();
+  const queued = (await bot("work/send", schedule(linkId, "queued"))).data;
+  const answered = (await bot("work/send", schedule(linkId, "answered"))).data;
+  await agent.until(() => agent.of("work").length === 2);
+  await stream.close();
+  expect((await answer(answered.run)).status).toBe(200);
+  await database.db
+    .update(schema.actor)
+    .set({ ownerId: member.id })
+    .where(eq(schema.actor.id, agentId));
+  expect((await checkSchedule(queued.run, linkId)).status).not.toBe(200);
+  expect((await answer(queued.run)).status).not.toBe(200);
+  await agent.close();
+  const later = await jobBot();
+  const next = await jobAgent();
+  await next.until(() => next.of("workLinks").length > 0);
+  await later.until(() => later.of("groups").length > 0);
+  // A replayed answer would arrive before the receipt of this request.
+  await bot("work/done", { run: crypto.randomUUID() });
+  expect(next.of("work")).toEqual([]);
+  expect(later.of("workAnswer")).toEqual([]);
+});
+
+it("sends no waiting job to a listener that did not ask for jobs", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const { run } = (await bot("work/send", schedule(linkId))).data;
+  const older = await agentStream(token, "&events=1&work=1&workEvents=1");
+  await older.until(() => older.of("workLinks").length > 0);
+  const link = await setupGroup();
+  await connect(member, peer);
+  await bot("work/send", turn(link));
+  await older.until(() => older.of("work").length > 0);
+  expect(older.of("work").map((row) => row.kind)).not.toContain("job");
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+});
+
 it("takes the new bytes of a part when a turn ran again before its answer", async () => {
   const { link, meta } = await fileGroup();
   const run = (await bot("work/send", turn(link))).data.run;

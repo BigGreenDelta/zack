@@ -515,11 +515,14 @@ it.skipIf(!admin)(
       const { ctx, upload } = await pair(db);
       const { put } = await db.transaction(async (tx) => {
         await unlink({ ...ctx, db: tx }, upload.memberId, upload.linkId);
-        const put = stageLineFile(ctx, upload);
+        // Watch it at once: it can fail before the outer write returns.
+        const put = expect(stageLineFile(ctx, upload)).rejects.toMatchObject(
+          unknown,
+        );
         await waitsForLock(db);
         return { put };
       });
-      await expect(put).rejects.toMatchObject(unknown);
+      await put;
       const next = await pair(db);
       const { id, end } = await db.transaction(async (tx) => {
         const receipt = await stageLineFile({ ...ctx, db: tx }, next.upload);
