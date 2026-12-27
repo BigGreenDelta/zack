@@ -695,42 +695,23 @@ const ingest = defineOp({
     extract: z
       .enum(["server", "agent"])
       .optional()
-      .describe(
-        "Use 'agent' to store raw source without server LLM and queue a task for a connected agent to file via doc.import.",
-      ),
-    chore: z
-      .boolean()
-      .optional()
-      .describe(
-        "With extract 'agent': instead of a task, queue filing it into the wiki for the person's own chores agent.",
-      ),
+      .describe("'agent': store only; an agent files it (doc.import)."),
     urgent: z
       .boolean()
       .optional()
-      .describe("Like chore, ahead of chores that are not urgent."),
+      .describe("'agent' only: queue it for my chores agent."),
     // Not z.json(): its recursive $defs do not survive grouping into the
     // zack_source MCP tool, which then advertised an unresolvable $ref.
-    meta: z
-      .record(z.string(), z.unknown())
-      .optional()
-      .describe("Source metadata."),
+    meta: z.record(z.string(), z.unknown()).optional(),
   }),
   async handler(
     ctx,
-    {
-      project,
-      occurredAt,
-      instruction,
-      extract,
-      chore,
-      urgent,
-      meta,
-      ...input
-    },
+    { project, occurredAt, instruction, extract, urgent, meta, ...input },
   ) {
-    const filing = chore || urgent;
+    // Named at all, it asks for the chore instead of a task.
+    const filing = urgent !== undefined;
     if (filing && extract !== "agent")
-      validation("chore and urgent need extract 'agent'.");
+      validation("urgent needs extract 'agent'.");
     const person =
       ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId;
     if (filing && !person)
@@ -799,7 +780,7 @@ const ingest = defineOp({
       createdBy: ctx.actor.id,
     });
     if (filing && person) {
-      await queueFiling(ctx, source, person, !!urgent);
+      await queueFiling(ctx, source, person, urgent);
       return {
         id: source.id,
         title: source.title,

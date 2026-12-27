@@ -261,7 +261,8 @@ export async function answerChore(
     return null;
   }
   if (reply.kind === "wiki") await finishWiki(db, row, now, reply.value, actor);
-  else if (reply.kind === "file") await keepFacts(db, row, reply.value);
+  else if (reply.kind === "file")
+    await keepFacts(db, actor, row, reply.value, now);
   else
     await db
       .update(chore)

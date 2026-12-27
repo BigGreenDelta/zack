@@ -54,9 +54,10 @@ const answer = (
   lease: Lease | null,
   facts: unknown[],
   overturned: string[] = [],
+  secrets: unknown[] = [],
 ) =>
   post(actor, `${lease?.id}/answer`, {
-    text: JSON.stringify({ facts, overturned }),
+    text: JSON.stringify({ facts, overturned, secrets }),
   });
 const fact = (quote: string, more: Record<string, unknown> = {}) => ({
   page: "kiln",
@@ -77,7 +78,7 @@ const save = (
     title,
     text,
     extract: "agent",
-    chore: true,
+    urgent: false,
     ...more,
   });
 const entries = (source: string) =>
@@ -424,7 +425,89 @@ it("wants extract agent for a chore and never queues a source twice", async () =
     database.db.insert(chore).values({
       job: "source.file",
       projects: [],
-      subject: { kind: "file", source: id, person: ada.id, part: 0 },
+      subject: { kind: "file", source: id, person: ada.id, part: 0, at: 0 },
     }),
   ).rejects.toThrow();
+});
+
+it("takes a leftover secret out of the source, its history and the facts", async () => {
+  const value = `tulip"${"river".repeat(2)}\\7`;
+  const block = `-----BEGIN PRIVATE KEY-----\n${"QUJD".repeat(300)}\n-----END PRIVATE KEY-----`;
+  // The value also stands across the first cut and again near the end.
+  const filler = "Clay dries slowly.\n";
+  const start = filler.repeat(3000);
+  const text = `The door code is ${value} for now.\n${start}${block}\n${filler.repeat(400)}Old code ${value}.\nThe end is near.\n`;
+  const { id } = await save(`Door ${value}`, text, { meta: { note: value } });
+  await callOp(ctx(bob), "doc.import", {
+    label: "By hand",
+    sourceId: id,
+    items: [{ doc: "kiln", text: "Doors.", source: "x" }],
+  });
+  const first = await next(bob);
+  const wrong = await answer(
+    bob,
+    first,
+    [],
+    [],
+    [{ passage: "not in there", kind: "password" }],
+  );
+  expect(wrong).toEqual({
+    state: "again",
+    note: expect.stringContaining("secrets.0.passage must be copied exactly"),
+  });
+  await answer(
+    bob,
+    first,
+    [fact(`The door code is ${value} for now.`)],
+    [],
+    [
+      { passage: value, kind: "password" },
+      { passage: block, kind: "key" },
+    ],
+  );
+  const second = await next(bob);
+  // Nothing between the two parts is skipped.
+  const shown = [read(first).text, read(second).text];
+  const [stored] = await database.db
+    .select()
+    .from(s.source)
+    .where(eq(s.source.id, id));
+  expect(stored.text).toBe(
+    text
+      .replaceAll(value, "[password removed]")
+      .replaceAll(block, "[key removed]"),
+  );
+  expect(stored.text.endsWith(shown[1])).toBe(true);
+  expect(shown[1].length).toBeGreaterThan(
+    text.length - shown[0].length - block.length,
+  );
+  await answer(bob, second, [fact("The end is near.")]);
+  expect((await entries(id)).map((entry) => entry.text)).toEqual([
+    "The door code is [password removed] for now.",
+    "The end is near.",
+  ]);
+
+  // No row of the whole database keeps a value, search data included.
+  const tables = (
+    await database.db.execute(
+      sql`select format('%I.%I', schemaname, tablename) as name from pg_tables where schemaname in ('public', 'acl')`,
+    )
+  ).rows as { name: string }[];
+  for (const { name } of tables) {
+    const { rows } = await database.db.execute(
+      sql`select 1 from ${sql.raw(name)} t where strpos(t::text, 'riverriver') > 0 or strpos(t::text, 'QUJDQUJD') > 0`,
+    );
+    expect(rows, name).toEqual([]);
+  }
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  const told = cards.filter((card) => card.action === "source-secrets");
+  expect(told).toHaveLength(1);
+  expect(told[0].title).toBe(
+    `Change these: password, private key. Readable in “Door [password removed]” until now, removed there (source:${id}).`,
+  );
+  const history = await database.db
+    .select({ op: s.event.op, actor: s.event.actorId })
+    .from(s.event)
+    .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.mask")));
+  expect(history).toEqual([{ op: "source.mask", actor: bob.id }]);
 });

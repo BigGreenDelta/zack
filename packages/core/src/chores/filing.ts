@@ -11,7 +11,6 @@ import { chore } from "../db/schema-ours.ts";
 import { OpError } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { Actor, OpContext, RunContext } from "../ops/define.ts";
-import { callOp } from "../ops/index.ts";
 import {
   agentManualSlug,
   agentPagesLeft,
@@ -23,6 +22,13 @@ import {
 import { textLimit } from "../text-limits.ts";
 import { active, chosen, selectAgent } from "./access.ts";
 import { closed, release } from "./personal.ts";
+import {
+  hide,
+  maskSource,
+  type Secret,
+  secret,
+  secretProblem,
+} from "./secrets.ts";
 import type { Chore, RequestData } from "./types.ts";
 
 // Filing a stored source into the wiki. The agent only ever answers one
@@ -46,6 +52,7 @@ const answer = z.strictObject({
     // Even the longest source stays below what one import takes.
     .max(25),
   overturned: z.array(z.string().trim().min(1).max(20)).max(200),
+  secrets: z.array(secret).max(50),
 });
 export const filingOutput = answer;
 type Answer = z.output<typeof answer>;
@@ -60,13 +67,17 @@ type Fact = Pick<Answer["facts"][number], "kind" | "text" | "quote"> & {
 
 const instructions = `You file what one saved conversation or document says into a team wiki, one part at a time. From text, keep only what is still worth knowing in some months: facts, settled decisions, things learned, corrections of earlier facts. Leave out small talk, work steps, tool output and anything only the moment needed. An empty list is a good answer for a part without such facts.
 
-One fact per item, understandable without the conversation, in the language of the page or else of the text, at most ${textLimit("fact", "agent")} characters, without passwords, keys, bank or card numbers. quote is the sentence that proves it, copied character for character from text, at most 500 characters.
+One fact per item, understandable without the conversation, in the language of the page or else of the text, at most ${textLimit("fact", "agent")} characters, without passwords, tokens, keys, bank or card numbers. quote is the sentence that proves it, copied character for character from text, at most 500 characters.
 
 kind is decision only when the people clearly settled it, and then settled is true. A proposal, a question, a guess, an option being weighed or someone thinking aloud is never a decision: leave it out, or if it matters keep it as a note that says it is open, with settled false.
 
 page is the slug of the page in pages the fact belongs to. If none fits, page is null and newPage is a short title for a new page. Prefer an existing page, and use the same newPage title again for the same subject. Exactly one of page and newPage is set.
 
-kept lists facts taken from earlier parts. Do not repeat them. If this part shows that one of them no longer holds, put its id in overturned and add the fact that replaces it. Return at most 25 facts, the most lasting ones, and every field of the schema.`;
+kept lists facts taken from earlier parts. Do not repeat them. If this part shows that one of them no longer holds, put its id in overturned and add the fact that replaces it.
+
+secrets lists every password, access token, private key or other credential still readable in text, so that it can be removed there: passage is the value alone, copied character for character, without the words around it. Never put such a value anywhere else. Placeholders such as *** or [password removed] and mere mentions of a password are no secrets.
+
+Return at most 25 facts, the most lasting ones, and every field of the schema.`;
 
 const words = (text: string) =>
   text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
@@ -121,14 +132,15 @@ export async function filingRequest(
   row: Chore,
 ): Promise<RequestData | null> {
   if (row.subject.kind !== "file") return null;
-  const { part } = row.subject;
+  const { part, at } = row.subject;
   const [source] = await db
     .select()
     .from(s.source)
     .where(eq(s.source.id, row.subject.source));
-  const parts = pieces(source?.text ?? "");
-  if (!source || !parts[part]) return null;
-  const text = source.text.slice(...parts[part]);
+  const rest = source?.text.slice(at);
+  if (!source || !rest) return null;
+  const parts = pieces(rest);
+  const text = rest.slice(...parts[0]);
   const home = await homeOf(db, agent, source.projectId);
   const pages = await readFor(db, agent, (tx) =>
     pagesFor(tx, agent, home, text),
@@ -145,7 +157,7 @@ export async function filingRequest(
     {
       title: source.title,
       date: source.occurredAt,
-      part: `${part + 1}/${parts.length}`,
+      part: `${part + 1}/${part + parts.length}`,
       pages,
       kept,
       text,
@@ -165,6 +177,17 @@ export function screenFacts(
 ): { value: Answer; note?: string } {
   const { text, pages }: Data = JSON.parse(request.data);
   const said = normalizeEvidence(text);
+  let note: string | undefined;
+  const secrets = value.secrets.filter((one, i) => {
+    const wrong = secretProblem(text, one);
+    if (wrong) note ??= `secrets.${i}${wrong}`;
+    return !wrong;
+  });
+  const masked = ({ text, quote, newPage }: Answer["facts"][number]) => ({
+    text: hide(text, secrets),
+    quote: hide(quote, secrets),
+    newPage: newPage && hide(newPage, secrets),
+  });
   const problem = (fact: Answer["facts"][number]) => {
     if (!fact.page === !fact.newPage)
       return " must set exactly one of page and newPage.";
@@ -175,35 +198,45 @@ export function screenFacts(
     if (!hasEvidence(said, fact.quote))
       return ".quote must be copied exactly from text.";
     try {
-      const { text, quote, newPage } = fact;
-      guardMemoryText({ actor }, { text, quote, newPage });
+      guardMemoryText({ actor }, masked(fact));
     } catch {
       return " contains a secret, bank or card number. Leave the value out.";
     }
   };
-  let note: string | undefined;
   const facts = value.facts.flatMap((fact, i) => {
     const wrong = problem(fact);
     if (wrong) note ??= `facts.${i}${wrong}`;
     if (wrong) return [];
     // Thinking aloud never becomes a decision, whatever it was called.
     const open = fact.kind === "decision" && !fact.settled;
-    return [open ? { ...fact, kind: "note" as const } : fact];
+    const kind = open ? ("note" as const) : fact.kind;
+    return [{ ...fact, ...masked(fact), kind }];
   });
-  return { value: { ...value, facts }, note };
+  return { value: { ...value, facts, secrets }, note };
 }
 
 const target = (fact: Pick<Fact, "page" | "title">) =>
   fact.page ?? `new:${fact.title.toLowerCase()}`;
 
+/** Where the next part begins once the secrets are out. The rest is counted
+ * from the end, so a secret across the cut is read again and never skipped. */
+function nextStart(text: string, at: number, secrets: Secret[]) {
+  const next = pieces(text.slice(at))[1];
+  const total = hide(text, secrets).length;
+  return next ? total - hide(text.slice(at + next[0]), secrets).length : total;
+}
+
 /** Keeps a part's facts and moves on, in the same write as the answer. */
 export async function keepFacts(
   db: Db,
+  actor: Actor,
   row: Chore,
   value: Answer,
+  now: Date,
 ): Promise<void> {
   if (row.subject.kind !== "file" || !row.request) return;
-  const { source: id, part } = row.subject;
+  const { source: id, part, at, person } = row.subject;
+  const { secrets } = value;
   const { pages }: Data = JSON.parse(row.request.data);
   const titles = new Map(pages.map((page) => [page.slug, page.title]));
   const key = (fact: Fact) =>
@@ -211,7 +244,16 @@ export async function keepFacts(
   const facts = new Map(
     factsOf(row)
       .filter((fact) => !value.overturned.includes(fact.id))
-      .map((fact) => [key(fact), fact]),
+      .map((fact) => {
+        const { title, text, quote } = fact;
+        const clean = {
+          ...fact,
+          title: hide(title, secrets),
+          text: hide(text, secrets),
+          quote: hide(quote, secrets),
+        };
+        return [key(clean), clean];
+      }),
   );
   value.facts.forEach(({ page, newPage, kind, text, quote }, i) => {
     const title = page ? titles.get(page) : newPage;
@@ -219,16 +261,15 @@ export async function keepFacts(
     const next = { ...fact, title: title ?? "" };
     if (!facts.has(key(next))) facts.set(key(next), next);
   });
-  const [source] = await db
-    .select({ text: s.source.text })
-    .from(s.source)
-    .where(eq(s.source.id, id));
-  const more = part + 1 < pieces(source?.text ?? "").length;
+  const [source] = await db.select().from(s.source).where(eq(s.source.id, id));
+  if (!source) return;
+  const next = nextStart(source.text, at, secrets);
+  const text = await maskSource(db, actor, person, source, secrets, now);
   await db
     .update(chore)
     .set({
-      state: more ? "waiting" : "answered",
-      subject: { ...row.subject, part: part + 1 },
+      state: next < text.length ? "waiting" : "answered",
+      subject: { ...row.subject, part: part + 1, at: next },
       answer: [...facts.values()],
       request: null,
       attempts: 0,
@@ -319,6 +360,8 @@ async function fileRow(
   }
   if (today.length)
     try {
+      // This module is part of the registry's own import graph.
+      const { callOp } = await import("../ops/index.ts");
       await callOp(ctx, "doc.import", {
         label: Array.from(source.title).slice(0, 120).join(""),
         sourceId: source.id,
@@ -395,7 +438,7 @@ export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
         row.subject.part > 0 &&
         !stays
       )
-        await set({ ...restart, subject: { ...row.subject, part: 0 } });
+        await set({ ...restart, subject: { ...row.subject, part: 0, at: 0 } });
     }
   });
   await fileAnswered(db, bus);
@@ -415,7 +458,7 @@ export async function queueFiling(
         job: "source.file",
         urgent,
         projects: [],
-        subject: { kind: "file", source: source.id, person, part: 0 },
+        subject: { kind: "file", source: source.id, person, part: 0, at: 0 },
       })
       .onConflictDoNothing(),
   );
@@ -452,7 +495,7 @@ export async function retryFiling(
   if (found?.row.subject.kind !== "file") return false;
   const { row, text, left } = found;
   const { subject } = found.row;
-  const read = !!left && subject.part >= pieces(text).length;
+  const read = !!left && subject.at >= text.length;
   await db
     .update(chore)
     .set({
@@ -460,7 +503,7 @@ export async function retryFiling(
       reason: null,
       finishedAt: null,
       attempts: 0,
-      ...(left ? {} : { ...restart, subject: { ...subject, part: 0 } }),
+      ...(left ? {} : { ...restart, subject: { ...subject, part: 0, at: 0 } }),
     })
     .where(eq(chore.id, row.id));
   if (read) ctx.afterCommit.push((db) => fileAnswered(db, ctx.bus));

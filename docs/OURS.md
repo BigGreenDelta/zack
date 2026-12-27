@@ -273,22 +273,36 @@ Personal extraction goes only to one of the meeting owner's or uploader's agents
 
 If all eligible online listeners are busy, work waits. If none are online, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Zack queues nightly checks only when a selected agent has workspace chores enabled or a model is configured. Queued checks without a model wait with one inbox notice for the owners. Slack chat and authorization still use the provider.
 
+### Filing saved conversations
+
+`source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once.
+
+- It goes to the agents of the source's person that have `Can do workspace chores` on, or to any of their agents while none has. It never goes to anybody else's agent or to the server's model. With no such agent online it waits.
+- Urgent work comes first, then the oldest. A chore that is running, or a source between two parts, is finished first.
+- The server cuts the text into parts of about 60,000 characters, one lease each. With a part the agent gets the pages it may read (up to 300 titles, summaries for the ones the text names) and the facts kept so far. It answers with facts and has no tools: it cannot open, search or write anything itself.
+- Zack checks every fact: the quote must be in the text, the page must be one it offered, and the text guard applies. The first problem gets the one correction. A fact that still breaks a rule is left out. A decision the agent does not mark as settled is kept as a note.
+- It also names every password, token or key it still finds. Zack takes that exact passage out of this one source (title, text, metadata, search data and every history entry of it) and out of the facts, and writes `[password removed]` in its place. This cannot be undone. The person gets one card with the kinds and `source:<id>`, never the value. A passage must stand in the part just read, and only a key block may be longer than 300 characters.
+- After the last part everything is filed at once with `doc.import`, as that agent, each fact with `source:<id>`. Until then the facts stay on the chore, so a repeated part or a restart files nothing twice. New pages are drafts. Reverting the import takes them all back.
+- At the daily limit for new pages the rest waits on the chore and the Agents page says so. The server files it the next day without asking the agent again.
+- After three failed tries at one part the chore stops and its person can choose `Try again`. It goes on from that part.
+- A source of a closed project is only filed on pages of that project.
+
 The app uses these operations. They are absent from the agent tool list.
 
 | Operation | Use |
 | --- | --- |
 | `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
-| `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
+| `ai.chore_switch` | Set `enabled` for one of my agents by handle, and with `atOnce` (1 to 8, starts at 1) how many chores it runs at the same time. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
-| `ai.chore_retry` | Queue a failed wiki check by its `retryId` from the owner report. A newer check supersedes the button. |
+| `ai.chore_retry` | Queue a failed wiki check by its `retryId` from the owner report. A newer check supersedes the button. Also goes on with filing one of my own sources. |
 | `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
 | `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
-The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. Stopping the listener returns its lease with failure reason `stopped`. This costs an attempt only when the job is more than a day old. Removing its pick or disabling its switch returns affected wiki leases immediately without spending an attempt. If the listener disappears silently, expiry counts as an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold as many five-minute leases as its person allows, one by default. The server enforces it and sends the number as `atOnce` with each chore. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. Stopping the listener returns its lease with failure reason `stopped`. This costs an attempt only when the job is more than a day old. Removing its pick or disabling its switch returns affected wiki leases immediately without spending an attempt. If the listener disappears silently, expiry counts as an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
 An invalid answer gets one correction within the same lease. The note identifies the field and rule without quoting the reply. Only an explanation up to 60 characters over its limit may be shortened at a sentence boundary. Page text is never cut to fit. The listener sends the same answer again if the server restarts during delivery. The optional `x-zack-chore-round` header distinguishes redelivery of the first answer from the correction. Older listeners keep the original two-answer protocol. Older servers ignore the header and reject `stopped`, leaving the lease to expire.
 
-The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql`, `0017_chore_scope.sql` and `0022_chore_result.sql`.
+The implementation lives in `packages/core/src/chores` (filing in `filing.ts`), `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migrations are `0015_chores.sql`, `0017_chore_scope.sql`, `0022_chore_result.sql` and `0028_source_filing.sql`.
 
 ## Nightly wiki check
 
@@ -649,7 +663,7 @@ How it works: `line-approvals.ts` starts Claude Code with `--permission-prompt-t
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
 - With `--agent claude`, the listener also asks `/api/v1/chores/next` for background work, even if the person has no Telegram connected. Use `--no-chores` to turn it off here. For a service, include the flag at install time. An older Zack that answers 404 is asked again in an hour.
-- Chat goes first. One chore at a time runs in a separate Claude Code process, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
+- Chat goes first. Chores run in separate Claude Code processes, one at a time unless the person allows more on the Agents page, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
 - Each attempt gets an empty temporary folder, up to two turns and no saved conversation. Claude Code uses `StructuredOutput` to return the answer. The listener stops if startup lists any other tool, an MCP server, a skill or a plugin whose source does not end in `@builtin`. Only the answer schema goes in an argument. Instructions, data and any correction arrive on standard input. The listener keeps none of them in its state or log. Managed settings still apply.
 - Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. A listener that shuts down returns the chore immediately. If it disappears without reporting the stop, Zack can give the chore out again when the lease ends.
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.

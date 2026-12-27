@@ -28,8 +28,9 @@ export type Subject =
       kind: "file";
       source: string;
       person: string;
-      /** How many parts of the text are read. */
+      /** How many parts are read, and where in the text the next one begins. */
       part: number;
+      at: number;
     };
 export type Delegate = (
   job: AiJob,

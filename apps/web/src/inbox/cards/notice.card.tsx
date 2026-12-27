@@ -104,10 +104,12 @@ function useCards(items: InboxItem[]): Card[] {
           ? openDraft
           : google
             ? toMeetings
-            : () =>
-                openSettingsAt(
-                  item.action === "telegram" ? "telegram" : "background-ai",
-                ),
+            : item.action === "source-secrets"
+              ? undefined
+              : () =>
+                  openSettingsAt(
+                    item.action === "telegram" ? "telegram" : "background-ai",
+                  ),
       options: [
         ...(google
           ? [

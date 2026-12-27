@@ -11768,6 +11768,17 @@ pub fn server_inbox_runaway_cutoff_title_in<T0: std::fmt::Display>(l: Lang, v_ti
 pub fn server_inbox_runaway_cutoff_title<T0: std::fmt::Display>(v_time: T0) -> String { server_inbox_runaway_cutoff_title_in(lang(), v_time) }
 pub fn server_inbox_runaway_long_title_in(l: Lang) -> &'static str { match l { Lang::En => "Timer has been running a long time", Lang::De => "Timer läuft schon lange" } }
 pub fn server_inbox_runaway_long_title() -> &'static str { server_inbox_runaway_long_title_in(lang()) }
+pub fn server_inbox_secret_key_in(l: Lang) -> &'static str { match l { Lang::En => "private key", Lang::De => "privater Schlüssel" } }
+pub fn server_inbox_secret_key() -> &'static str { server_inbox_secret_key_in(lang()) }
+pub fn server_inbox_secret_other_in(l: Lang) -> &'static str { match l { Lang::En => "other secret", Lang::De => "anderes Geheimnis" } }
+pub fn server_inbox_secret_other() -> &'static str { server_inbox_secret_other_in(lang()) }
+pub fn server_inbox_secret_password_in(l: Lang) -> &'static str { match l { Lang::En => "password", Lang::De => "Passwort" } }
+pub fn server_inbox_secret_password() -> &'static str { server_inbox_secret_password_in(lang()) }
+pub fn server_inbox_secret_token_in(l: Lang) -> &'static str { match l { Lang::En => "access token", Lang::De => "Zugangstoken" } }
+pub fn server_inbox_secret_token() -> &'static str { server_inbox_secret_token_in(lang()) }
+#[allow(unused_variables)]
+pub fn server_inbox_source_secrets_in<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(l: Lang, v_kinds: T0, v_source: T1, v_title: T2) -> String { match l { Lang::En => ["Change these: ".to_string(), v_kinds.to_string(), ". Readable in “".to_string(), v_title.to_string(), "” until now, removed there (".to_string(), v_source.to_string(), ").".to_string()].concat(), Lang::De => ["Bitte ändern: ".to_string(), v_kinds.to_string(), ". Stand bis jetzt lesbar in „".to_string(), v_title.to_string(), "“, dort entfernt (".to_string(), v_source.to_string(), ").".to_string()].concat() } }
+pub fn server_inbox_source_secrets<T0: std::fmt::Display, T1: std::fmt::Display, T2: std::fmt::Display>(v_kinds: T0, v_source: T1, v_title: T2) -> String { server_inbox_source_secrets_in(lang(), v_kinds, v_source, v_title) }
 pub fn server_inbox_ssh_check_name_in(l: Lang) -> &'static str { match l { Lang::En => "check", Lang::De => "pruefung" } }
 pub fn server_inbox_ssh_check_name() -> &'static str { server_inbox_ssh_check_name_in(lang()) }
 pub fn server_inbox_ssh_fingerprint_check_in(l: Lang) -> &'static str { match l { Lang::En => "Compare the fingerprint over a second channel.", Lang::De => "Fingerabdruck über einen zweiten Kanal vergleichen." } }
