@@ -2385,3 +2385,29 @@ it.each([
   ]);
   expect(line.log.join()).not.toContain("private");
 });
+
+it("Stop cancels a converter and still lets the next turn run", async () => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  const script = join(folder, "wait.mjs");
+  const ready = join(folder, "started");
+  await writeFile(
+    script,
+    `import {writeFileSync} from "node:fs";
+    writeFileSync(process.argv[2],"");
+    setInterval(()=>{},1000);`,
+  );
+  const id = album();
+  const line = await start({ folder, convert: `node "${script}" "${ready}"` });
+  await vi.waitFor(() => stat(ready), { timeout: 10000 });
+  door.event(id);
+  telegram("Next");
+  await until(() => door.answers.length === 2);
+  expect(door.answers[0].replyTo).toBe(id);
+  expect(texts()[0]).toContain("Stopped");
+  expect(runs).toHaveLength(1);
+  expect(runs[0].prompt).toContain("Next");
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(1);
+  expect(line.log.join()).not.toMatch(/private|convert a document/);
+});

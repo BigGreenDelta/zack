@@ -183,6 +183,14 @@ if (prompt.includes("Hold here")) {
     await sleep(30);
   }
 }
+if (prompt.includes("Return a set")) {
+  const entries = ["a", "b", "c"].map((letter) => {
+    const path = join(turn, `${letter}.txt`);
+    writeFileSync(path, letter);
+    return { path };
+  });
+  writeFileSync(join(turn, "send.json"), JSON.stringify(entries));
+}
 if (prompt.includes("Return private file")) {
   const path = join(turn, "copy.pdf");
   writeFileSync(path, readFileSync(join(turn, "in", "01.pdf")));

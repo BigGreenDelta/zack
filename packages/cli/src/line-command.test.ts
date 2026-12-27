@@ -2046,3 +2046,94 @@ it("delivers queued command text after a restart on a server without usage", asy
   expect(answered(id)).not.toHaveProperty("used");
   expect(door.answers).toHaveLength(1);
 }, 60_000);
+
+it("reuses an inbox file after a kill before the program starts in its chosen folder", async () => {
+  door.sessions = true;
+  door.telegram = "12345";
+  const root = join(home, "projects");
+  const cwd = join(root, "Example");
+  await mkdir(cwd, { recursive: true });
+  const script = join(home, "converter.mjs");
+  await writeFile(
+    script,
+    `
+    import {writeFileSync} from "node:fs";
+    const parent = process.ppid;
+    writeFileSync(process.argv[2],process.argv[3]);
+    setInterval(() => {
+      if (process.ppid !== parent) process.exit(0);
+    }, 25);
+  `,
+  );
+  const start = () =>
+    launchThreads(
+      "--projects",
+      root,
+      "--convert",
+      `node "${script}" "${home}/started"`,
+    );
+  const first = start();
+  await until(() => snapshots().length);
+  expect(
+    await liveAsk("folder", { thread: "3", name: "Example" }),
+  ).toMatchObject({ ok: true });
+  const id = sendFile("3", false, "Hold here");
+  const path = await vi.waitFor(() => readFile(join(home, "started"), "utf8"), {
+    timeout: 20000,
+  });
+  expect(path.startsWith(`${join(cwd, ".telegram-inbox", "12345")}/`)).toBe(
+    true,
+  );
+  expect(await readFile(path, "utf8")).toBe("private bytes");
+  await expect(stat(join(home, id))).rejects.toMatchObject({ code: "ENOENT" });
+  first.child.kill("SIGKILL");
+  await first.ended;
+  await writeFile(script, "console.log('# Converted')");
+  door.inputs.clear();
+  const second = start();
+  const run = await attempt(id);
+  expect(run.cwd).toBe(cwd);
+  expect(run.prompt).toContain(`${path.slice(cwd.length + 1)}.md`);
+  expect(await readFile(`${path}.md`, "utf8")).toBe("# Converted\n");
+  second.child.kill("SIGKILL");
+  await second.ended;
+  const third = start();
+  await release(id);
+  await until(() => answered(id));
+  expect((await attempt(id, 1)).prompt).toContain(
+    `${path.slice(cwd.length + 1)}.md`,
+  );
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(1);
+  expect(await readdir(join(cwd, ".telegram-inbox", "12345"))).toHaveLength(2);
+  expect(first.output() + second.output() + third.output()).not.toMatch(
+    /12345|private|convert a document/,
+  );
+}, 60000);
+
+it("replays the pending part of a file set after a kill and ignores Stop after the run", async () => {
+  door.sets = door.used = true;
+  const id = topic("1", "Return a set");
+  door.broken.push({ path: "files/answer", how: "holdReceipt" });
+  const first = launchThreads();
+  await until(() => door.receipts.length);
+  expect(door.answers[1]).toMatchObject({
+    ref: `${id}.file`,
+    set: { n: 1, of: 3 },
+  });
+  door.event(id);
+  await until(() => snapshots().at(-1)?.runs.length === 0);
+  first.child.kill("SIGKILL");
+  await first.ended;
+  launchThreads();
+  await until(() => door.answers.length === 4);
+  expect(door.answers.map((part) => part.ref)).toEqual(
+    ["1", "file", "file.2", "file.3"].map((n) => `${id}.${n}`),
+  );
+  expect(door.answers[3]).toMatchObject({ used: measured });
+  expect(door.uploads.map(String)).toEqual(["a", "a", "b", "c"]);
+  expect(
+    door.calls
+      .filter((call) => call.path === "files/answer")
+      .map((call) => call.body),
+  ).toMatchObject([1, 1, 2, 3].map((n) => ({ set: { n, of: 3 } })));
+}, 60000);

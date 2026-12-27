@@ -1106,7 +1106,7 @@ export async function runLine(options: LineOptions) {
       }
       if (turn && files) {
         try {
-          snapshots = await turn.snapshot();
+          snapshots = await turn.snapshot(sets);
         } catch {
           unsafe = true;
           if (formatted) return own("line.fileUnsafe");
@@ -1146,7 +1146,7 @@ export async function runLine(options: LineOptions) {
         resume = sentence === "listener.cutOff";
         // A finished answer keeps its file and its questions too.
         if (markdown && !stop.aborted) {
-          snapshots = await turn?.snapshot().catch(() => undefined);
+          snapshots = await turn?.snapshot(sets).catch(() => undefined);
           questions = head.questionTurn
             ? await turn?.questions().catch(() => undefined)
             : head.recovered;

@@ -613,3 +613,41 @@ it("ends a hung converter and discards its partial output", async () => {
     ),
   ).rejects.toMatchObject({ name: "TimeoutError" });
 });
+
+it("limits the list and its byte total and still copies later small files", async () => {
+  const large = "large.bin";
+  await writeFile(join(folder, large), one);
+  await truncate(join(folder, large), maxFileSize);
+  await writeFile(join(folder, "small"), one);
+  const list = Array.from({ length: 11 }, () => ({ path: large }));
+  await writeFile(manifest, JSON.stringify(list));
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  // Reserve one byte, leaving just under 50 MiB after three large files.
+  await writeFile(
+    manifest,
+    JSON.stringify([{ path: "small" }, ...list.slice(0, 4), { path: "small" }]),
+  );
+  const result = await turn.snapshot();
+  expect(result?.files.map((file) => file.size)).toEqual([
+    1,
+    maxFileSize,
+    maxFileSize,
+    maxFileSize,
+    1,
+  ]);
+  expect(result?.missing).toEqual([{ n: 5, name: large }]);
+});
+
+it("only sends an unambiguous valid list entry and keeps original positions on an older server", async () => {
+  await writeFile(join(folder, "safe"), one);
+  await writeFile(
+    manifest,
+    '[{"path":"safe","path":"safe"},{"path":"safe"},null,{"path":"missing"}]',
+  );
+  const current = await turn.snapshot();
+  expect(current?.files).toHaveLength(1);
+  expect(current?.missing.map((m) => m.n)).toEqual([1, 3, 4]);
+  const old = await turn.snapshot(false);
+  expect(old?.files).toHaveLength(0);
+  expect(old?.missing.map((m) => m.n)).toEqual([1, 2, 3, 4]);
+});

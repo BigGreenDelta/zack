@@ -13,7 +13,6 @@ import { maxFileSize, maxLineSetSize } from "@zack/core/file-limit";
 import { questionList } from "@zack/core/line-question";
 import { parseTree, visit } from "jsonc-parser";
 import { link, mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
-
 import { type Converter, convertFile, convertible } from "./line-convert.ts";
 
 const mb = 1024 * 1024;
@@ -712,7 +711,7 @@ export async function openLineFiles(folder: string, home: string) {
         });
         if (image) files.images.push(copy);
       }
-      async function snapshot(): Promise<Snapshots | undefined> {
+      async function snapshot(many: boolean): Promise<Snapshots | undefined> {
         await checkRoot(work);
         const manifest = await checked(turn, "send.json", 4096, true);
         if (!manifest) return;
@@ -721,7 +720,7 @@ export async function openLineFiles(folder: string, home: string) {
         let remaining = maxLineSetSize;
         for (const [index, path] of paths.entries()) {
           try {
-            if (!path) refused();
+            if (!path || (!many && index > 0)) refused();
             const file = await copy(path, remaining);
             remaining -= file.size;
             result.files.push(file);
@@ -766,7 +765,7 @@ export async function openLineFiles(folder: string, home: string) {
           restore(input, keep).catch(refused),
         questionPath: `${name}/questions.json`,
         questions: () => readQuestions(turn).catch(refused),
-        snapshot: () => snapshot().catch(refused),
+        snapshot: (many = true) => snapshot(many).catch(refused),
         close: () => clean(name).catch(refused),
       };
     } catch {
