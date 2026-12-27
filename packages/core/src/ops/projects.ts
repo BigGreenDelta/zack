@@ -21,6 +21,11 @@ import { levelsOf, whoSees } from "../acl/levels.ts";
 import { openToEveryone } from "../acl/rights.ts";
 import { guardAgentPage } from "../agent-page.ts";
 import { isAreaOn, readAreas, requireEnabled } from "../areas.ts";
+import {
+  correctionLabel,
+  correctionReason,
+  correctionTask,
+} from "../correction-label.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, validation } from "../errors.ts";
@@ -1531,6 +1536,9 @@ const docGet = defineOp({
           kind: s.docSuggestion.kind,
           playbook: s.docSuggestion.playbook,
           reason: s.docSuggestion.reason,
+          correctionSource: sql<
+            string | null
+          >`${s.docSuggestion.correction}->>'label'`,
           author: s.actor.handle,
           authorKind: s.actor.kind,
           createdAt: s.docSuggestion.createdAt,
@@ -1546,10 +1554,6 @@ const docGet = defineOp({
         )
         .orderBy(desc(s.docSuggestion.createdAt)),
     ]);
-    const { suggestions, suggestionsWaiting } = await splitDocSuggestions(
-      ctx,
-      openSuggestions,
-    );
 
     // A task may have acquired its key after the page was written. Check
     // again for this reader without changing the page or any stored link.
@@ -1573,9 +1577,22 @@ const docGet = defineOp({
     }
     const key = await taskLabels(ctx.db, [
       ...outgoingRows.map((row) => row.taskNum),
+      ...openSuggestions.map((row) => correctionTask(row.correctionSource)),
+      ...verlaufRows.map((row) =>
+        row.kind === "correction" ? correctionTask(row.source) : undefined,
+      ),
       ...verlaufRows.map((row) => Number(/^Z-(\d+)$/.exec(row.source)?.[1])),
     ]);
+    const { suggestions, suggestionsWaiting } = await splitDocSuggestions(
+      ctx,
+      openSuggestions.map(({ correctionSource, ...row }) => {
+        row.reason = correctionReason(row.reason, correctionSource, key);
+        return row;
+      }),
+    );
     for (const entry of verlaufRows) {
+      if (entry.kind === "correction")
+        entry.source = correctionLabel(entry.source, key);
       if (entry.kind === "learning" && /^Z-\d+$/.test(entry.source))
         entry.source = key(Number(entry.source.slice(2)));
       if (entry.kind === "note" && entry.source.startsWith("project:"))

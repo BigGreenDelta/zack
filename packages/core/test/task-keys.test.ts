@@ -547,6 +547,10 @@ it("renders current keys in work lists, blockers, search, time and relay while r
     end: "2026-09-29T08:00:00Z",
   });
   await set("harbour", "DOCK");
+  const week = await callOp(ctx(), "time.week", { week: "2026-09-28" });
+  expect(week.rows.find((row) => row.task?.num === a.num)?.task?.key).toBe(
+    "DOCK-1",
+  );
   const range = { from: "2026-09-29", to: "2026-09-29", tasks: ["PORT-1"] };
   const report = await callOp(ctx(), "time.report", {
     ...range,

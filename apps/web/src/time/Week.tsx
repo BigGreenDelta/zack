@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -186,7 +187,7 @@ export function WeekGrid({
                     </span>
                     {row.task && (
                       <span className="mt-0.5 block truncate text-[12px] font-normal text-text-3">
-                        {row.task.title}
+                        {taskId(row.task)} {row.task.title}
                       </span>
                     )}
                   </th>
@@ -200,7 +201,7 @@ export function WeekGrid({
                           : undefined;
                     const unavailable =
                       !mayEdit || Boolean(locked) || day > today;
-                    const cellLabel = `${row.task?.title ?? row.project?.name ?? t("webTime.ohneProjekt")} · ${dayLabel(day, true, language)}`;
+                    const cellLabel = `${row.task ? `${taskId(row.task)} ${row.task.title}` : (row.project?.name ?? t("webTime.ohneProjekt"))} · ${dayLabel(day, true, language)}`;
                     return (
                       <td
                         key={day}
@@ -542,7 +543,12 @@ function AddRow({ add }: { add: (row: Row) => void }) {
           project: { id: project.id, slug, name: project.name },
           taskId: task?.task ? `task-${task.task}` : null,
           task: task?.task
-            ? { id: `task-${task.task}`, num: task.task, title: task.label }
+            ? {
+                id: `task-${task.task}`,
+                num: task.task,
+                key: task.key,
+                title: task.label,
+              }
             : null,
           seconds: Array<number>(7).fill(0),
         });

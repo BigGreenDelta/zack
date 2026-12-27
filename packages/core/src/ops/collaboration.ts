@@ -15,6 +15,7 @@ import { z } from "zod";
 import { readableLines, readableSummary } from "../acl/loss.ts";
 import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
+import { correctionTask } from "../correction-label.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
@@ -673,9 +674,11 @@ async function inboxReader(
           ? meta.tasks.map((t) => t.num)
           : []),
         ...(digestLines ?? []).flatMap((line) =>
-          line.data?.kind === "task_duplicates"
-            ? line.data.pairs.flatMap((pair) => [pair.a, pair.b])
-            : [],
+          line.data?.kind === "doc_correction"
+            ? [correctionTask(line.data.source)]
+            : line.data?.kind === "task_duplicates"
+              ? line.data.pairs.flatMap((pair) => [pair.a, pair.b])
+              : [],
         ),
       ]),
     );

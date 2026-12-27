@@ -1,6 +1,7 @@
 import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
 import { connectionName } from "./connection-name.ts";
+import { correctionLabel } from "./correction-label.ts";
 import type {
   MemoryDigestLine,
   MemoryDigestLineData,
@@ -711,11 +712,23 @@ export function localizeInboxRow<
     row.digestLines &&
     row.digestLines.some((line) => line.data)
   ) {
-    const digestLines = row.digestLines.map((line) =>
-      line.data
-        ? { ...line, label: formatDigestLineData(line.data, language, key) }
-        : line,
-    );
+    const digestLines = row.digestLines.map((line) => {
+      const { data } = line;
+      if (!data) return line;
+      if (data.kind === "doc_correction") {
+        const source = correctionLabel(data.source, key);
+        const current = { ...data, source };
+        return {
+          ...line,
+          data: current,
+          label: formatDigestLineData(current, language, key),
+          ...(line.correction && {
+            correction: { ...line.correction, label: source },
+          }),
+        };
+      }
+      return { ...line, label: formatDigestLineData(data, language, key) };
+    });
     const shownCount = digestLines.filter(
       (line) => line.kind !== "more",
     ).length;
