@@ -99,3 +99,39 @@ it("requires the selected provider's credentials", () => {
     }),
   ).toBeUndefined();
 });
+
+it.each([
+  ["openai", { OPENAI_API_KEY: "dummy" }, ["de", "en", "ru"]],
+  [
+    "openai with a model of one language",
+    { OPENAI_API_KEY: "dummy", ZACK_OPENAI_TRANSCRIBE_MODEL: "whisper-1" },
+    ["ru"],
+  ],
+  ["mistral", { MISTRAL_API_KEY: "dummy" }, ["ru"]],
+  [
+    "cloudflare",
+    { CLOUDFLARE_ACCOUNT_ID: "test", CLOUDFLARE_API_TOKEN: "dummy" },
+    ["ru"],
+  ],
+])("tells %s about a Russian speaker, and only then", async (_, env, wanted) => {
+  const sent: unknown[][] = [];
+  const provider = createTranscriber(env, async (_url, init) => {
+    const body = init?.body;
+    sent.push(
+      body instanceof FormData
+        ? [...body.getAll("languages[]"), ...body.getAll("language")]
+        : [JSON.parse(String(body)).language],
+    );
+    return Response.json({
+      success: true,
+      text: "Проверь.",
+      result: { text: "Проверь." },
+    });
+  });
+  for (const language of ["ru", "en", "de", undefined] as const)
+    await expect(provider?.transcribe(clip, language)).resolves.toBe(
+      "Проверь.",
+    );
+  const before = wanted.length > 1 ? ["de", "en"] : ["de"];
+  expect(sent).toEqual([wanted, before, before, before]);
+});
