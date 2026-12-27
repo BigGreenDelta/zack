@@ -2172,6 +2172,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAgents.choreTimeout": "Nicht rechtzeitig abgeschlossen",
   "webAgents.choreTitle": "Hintergrundaufgaben",
   "webAgents.choreTries": (p: { count: string | number }) => `${p.count} Versuche`,
+  "webAgents.choreUrgent": "Dringend",
   "webAgents.choreViewAllowed": (p: { agent: string | number }) => `@${p.agent} kann jetzt dieses Projekt und seine Unterprojekte sehen.`,
   "webAgents.choreWaiting": "Wartet auf einen verfügbaren Agent mit Zugriff",
   "webAgents.choreWaitingOwn": "Wartet auf einen deiner Agents",

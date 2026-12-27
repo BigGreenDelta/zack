@@ -13529,6 +13529,8 @@ pub fn web_agents_chore_title() -> &'static str { web_agents_chore_title_in(lang
 #[allow(unused_variables)]
 pub fn web_agents_chore_tries_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " tries".to_string()].concat(), Lang::De => [v_count.to_string(), " Versuche".to_string()].concat() } }
 pub fn web_agents_chore_tries<T0: std::fmt::Display>(v_count: T0) -> String { web_agents_chore_tries_in(lang(), v_count) }
+pub fn web_agents_chore_urgent_in(l: Lang) -> &'static str { match l { Lang::En => "Urgent", Lang::De => "Dringend" } }
+pub fn web_agents_chore_urgent() -> &'static str { web_agents_chore_urgent_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_view_allowed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can now view this project and its subprojects.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann jetzt dieses Projekt und seine Unterprojekte sehen.".to_string()].concat() } }
 pub fn web_agents_chore_view_allowed<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_view_allowed_in(lang(), v_agent) }

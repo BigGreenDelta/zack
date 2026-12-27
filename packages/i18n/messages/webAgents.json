@@ -811,6 +811,10 @@
     "en": "Chores at the same time",
     "de": "Aufgaben gleichzeitig"
   },
+  "webAgents.choreUrgent": {
+    "en": "Urgent",
+    "de": "Dringend"
+  },
   "webAgents.choreCap": {
     "en": "Today’s limit for new pages is reached. The rest follows tomorrow",
     "de": "Das heutige Limit für neue Seiten ist erreicht. Der Rest folgt morgen"

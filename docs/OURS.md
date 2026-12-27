@@ -275,7 +275,9 @@ If all eligible online listeners are busy, work waits. If none are online, the c
 
 ### Filing saved conversations
 
-`source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once.
+`source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once. The one exception is a chat from a save script (`meta.origin` is `fast-save`) that nobody has filed yet: the server queues it within a minute, urgent if `meta.urgent` is true, with the age it was saved at. That also covers chats saved before an update.
+
+The person sees these chores with the name of the chat under Settings, `Background AI`: waiting, running and finished since Monday, urgent ones marked.
 
 - It goes to the agents of the source's person that have `Can do workspace chores` on, or to any of their agents while none has. It never goes to anybody else's agent or to the server's model. With no such agent online it waits.
 - Urgent work comes first, then the oldest. A chore that is running, or a source between two parts, is finished first.

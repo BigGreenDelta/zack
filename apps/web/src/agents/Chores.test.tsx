@@ -76,6 +76,8 @@ const work = {
   reason: null,
   retried: false,
   retryId: null,
+  urgent: false,
+  source: null,
   state: "done",
   agent: "sun",
   createdAt: "2026-11-01",
@@ -210,6 +212,17 @@ it("separates waiting from completed work and explains who can take it", () => {
   const shown = render(<ChoreSettings />, { work: jobs, picks: [] });
   expect(shown).toContain("Waiting for an owner");
   expect(shown).toContain("@sun · Completed");
+  const chat = (id: string, urgent: boolean) => ({
+    ...waiting,
+    job: "source.file",
+    urgent,
+    source: { id, title: `Chat ${id}` },
+  });
+  const chats = [chat("one", true), chat("two", false)];
+  expect(activity(chats)).toHaveLength(2);
+  const own = render(<PersonalChores />, { work: chats });
+  expect(own).toContain("Chat two");
+  expect(own.match(/Urgent/g)).toHaveLength(1);
 });
 
 it("shows the current handle, project and exact permission, and arms both swipes", async () => {

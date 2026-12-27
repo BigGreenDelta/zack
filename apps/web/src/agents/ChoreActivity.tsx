@@ -103,6 +103,13 @@ export function ChoreActivity({
             <span className="text-text">
               {row.count > 1 && <span className="tabular">{row.count} × </span>}
               {jobLabelKey[row.job] ? t(jobLabelKey[row.job]) : row.job}
+              {row.source && <>: {row.source.title}</>}
+              {row.urgent && (
+                <span className="text-bernstein">
+                  {" "}
+                  · {t("webAgents.choreUrgent")}
+                </span>
+              )}
             </span>
             <span className={waiting ? "text-bernstein" : "text-text-2"}>
               {by && <>{by} · </>}

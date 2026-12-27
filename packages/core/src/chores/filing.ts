@@ -1,4 +1,14 @@
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import { homeOf } from "../acl/extraction.ts";
 import { asServer } from "../acl/identity.ts";
@@ -19,6 +29,7 @@ import {
   resolveDocBySlugOrAlias,
   slugifyTitle,
 } from "../ops/memory-core.ts";
+import { cited } from "../ops/person-agent.ts";
 import { textLimit } from "../text-limits.ts";
 import { active, chosen, selectAgent } from "./access.ts";
 import { closed, release } from "./personal.ts";
@@ -404,10 +415,39 @@ export async function fileAnswered(db: Db, bus?: EventBus): Promise<void> {
 /** A source half read by an agent that is gone starts again with another. */
 const restart = { answer: null, agentId: null, attempts: 0 };
 
-/** The server's minute tick: gone sources, dead leases, agents that left. */
+/** Chats a save script stored for someone to file: each gets its chore once. */
+async function queueSaved(db: Db) {
+  const { source } = s;
+  const saved = await db
+    .update(source)
+    .set({ meta: sql`${source.meta} - 'awaitingIntake'` })
+    .from(s.actor)
+    .where(
+      and(
+        sql`${source.meta} @> '{"origin":"fast-save","awaitingIntake":true}'`,
+        eq(s.actor.id, source.createdBy),
+        or(eq(s.actor.kind, "human"), isNotNull(s.actor.ownerId)),
+        sql`not ${cited}`,
+      ),
+    )
+    .returning({
+      id: source.id,
+      createdAt: source.createdAt,
+      urgent: sql<boolean>`${source.meta} @> '{"urgent":true}'`,
+      person: sql<string>`coalesce(${s.actor.ownerId}, ${s.actor.id})`,
+    });
+  for (const { id, person, ...values } of saved)
+    await db
+      .insert(chore)
+      .values({ ...filingOf(id, person), ...values })
+      .onConflictDoNothing();
+}
+
+/** The server's minute tick: new saves, gone sources, dead leases, agents that left. */
 export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
   await writeTransaction(db, async (tx) => {
     const now = new Date();
+    await queueSaved(tx);
     const rows = await tx
       .select({
         row: chore,
@@ -444,6 +484,12 @@ export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
   await fileAnswered(db, bus);
 }
 
+const filingOf = (source: string, person: string) => ({
+  job: "source.file" as const,
+  projects: [],
+  subject: { kind: "file" as const, source, person, part: 0, at: 0 },
+});
+
 /** One chore per source, ever. */
 export async function queueFiling(
   ctx: RunContext,
@@ -454,12 +500,7 @@ export async function queueFiling(
   await asServer(ctx.db, () =>
     ctx.db
       .insert(chore)
-      .values({
-        job: "source.file",
-        urgent,
-        projects: [],
-        subject: { kind: "file", source: source.id, person, part: 0, at: 0 },
-      })
+      .values({ ...filingOf(source.id, person), urgent })
       .onConflictDoNothing(),
   );
 }

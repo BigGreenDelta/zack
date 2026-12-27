@@ -2172,6 +2172,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "webAgents.choreTimeout": "Could not finish in time",
   "webAgents.choreTitle": "Workspace chores",
   "webAgents.choreTries": (p: { count: string | number }) => `${p.count} tries`,
+  "webAgents.choreUrgent": "Urgent",
   "webAgents.choreViewAllowed": (p: { agent: string | number }) => `@${p.agent} can now view this project and its subprojects.`,
   "webAgents.choreWaiting": "Waiting for an available agent with access",
   "webAgents.choreWaitingOwn": "Waiting for one of your agents",

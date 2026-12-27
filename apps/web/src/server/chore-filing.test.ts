@@ -430,6 +430,40 @@ it("wants extract agent for a chore and never queues a source twice", async () =
   ).rejects.toThrow();
 });
 
+it("queues chats a save script stored earlier, each once", async () => {
+  const stored = (title: string, urgent: boolean, origin = "fast-save") =>
+    save(title, "The wheel is new.", {
+      urgent: undefined,
+      meta: { origin, urgent },
+    });
+  const calm = await stored("Calm", false);
+  const soon = await stored("Soon", true);
+  const other = await stored("Other", true, "by hand");
+  const filed = await stored("Filed", false);
+  await callOp(ctx(bob), "doc.remember", {
+    doc: "kiln",
+    text: "The wheel is new.",
+    source: `source:${filed.id}`,
+  });
+  for (let tick = 0; tick < 2; tick++) await resumeSources(ctx(bob));
+  expect(await row(calm.id)).toMatchObject({
+    urgent: false,
+    subject: { person: ada.id },
+  });
+  expect(await row(soon.id)).toMatchObject({ urgent: true });
+  expect(await row(other.id)).toBeUndefined();
+  expect(await row(filed.id)).toBeUndefined();
+  const { work } = await callOp(ctx(ada), "ai.chores", {});
+  expect(
+    work.map(({ source, urgent, state }) => [source?.title, urgent, state]),
+  ).toEqual([
+    ["Soon", true, "waiting"],
+    ["Calm", false, "waiting"],
+  ]);
+  expect(read(await next(bob)).text).toBe("The wheel is new.");
+  expect(await row(soon.id)).toMatchObject({ state: "leased" });
+});
+
 it("takes a leftover secret out of the source, its history and the facts", async () => {
   const value = `tulip"${"river".repeat(2)}\\7`;
   const block = `-----BEGIN PRIVATE KEY-----\n${"QUJD".repeat(300)}\n-----END PRIVATE KEY-----`;
