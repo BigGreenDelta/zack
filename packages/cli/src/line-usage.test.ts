@@ -142,3 +142,20 @@ it("takes one Codex turn out of the running total of its conversation", () => {
   expect(turn(3)).toEqual({ ms: expect.any(Number) });
   expect(turn(4)).toEqual(one);
 });
+
+it("keeps the numbers of a new Codex conversation after its first turn is stopped", () => {
+  const session: Session = { id: "a", started: false };
+  turnUsage(session).codex({ type: "thread.started", thread_id: "a" });
+  session.started = true;
+  const next = turnUsage(session);
+  next.codex({
+    type: "turn.completed",
+    usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 },
+  });
+  expect(next.read()).toEqual({
+    in: 60,
+    cached: 40,
+    out: 10,
+    ms: expect.any(Number),
+  });
+});
