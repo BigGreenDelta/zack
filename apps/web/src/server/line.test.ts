@@ -670,6 +670,25 @@ it("says in the answer of send that something was made unreadable", async () => 
   expect(await send("2", secret)).toBe(true);
 });
 
+it("leaves the line about a voice message out of a preview, not out of the message", async () => {
+  await connect("mia", miasChat);
+  await agentStream("desk").then((one) => one.close());
+  const text =
+    "[Voice message, 0:07. Transcribed by the bot with example-model on its own speech server. Words can be misheard.]\nCall Bob";
+  const { data } = await bot("send", {
+    chat: chat(miasChat),
+    ref: "1",
+    text,
+  });
+  const [row] = await database.db
+    .select()
+    .from(schema.relayMessage)
+    .where(eq(schema.relayMessage.id, data.id));
+  expect(row.body).toBe(text);
+  const [signal] = await database.db.select().from(schema.agentSignal);
+  expect(signal.message).toContain(": Call Bob · ");
+});
+
 it("words Zack's own sentences on a card in the member's language", async () => {
   await connect("mia", miasChat);
   await op("mia", "language.set", { language: "de" });

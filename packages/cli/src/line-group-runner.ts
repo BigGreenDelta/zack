@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { LineUsed } from "@zack/core/line-model";
 import { type LineQuestion, questionText } from "@zack/core/line-question";
-import { silentWord } from "@zack/core/line-work-step";
 import { t } from "@zack/i18n";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome } from "./hook-events.ts";
@@ -333,11 +332,7 @@ export async function groupRunner(
                   );
               },
               onStep(step) {
-                if (
-                  !stop.aborted &&
-                  !(transfer && step.said) &&
-                  !step.text.includes(silentWord)
-                )
+                if (!stop.aborted && !(transfer && step.said))
                   options.step?.(job.run, step);
               },
               beforeInput: (pid) =>

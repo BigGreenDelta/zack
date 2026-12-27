@@ -1,7 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { scrubSecrets } from "@zack/core/credential";
 import { type LineQuestion, questionText } from "@zack/core/line-question";
-import { groupStep, silentWord } from "@zack/core/line-work-step";
+import {
+  groupStep,
+  onlySilentWord,
+  silentWord,
+  withoutSilentWord,
+} from "@zack/core/line-work-step";
 import { type Language, t } from "@zack/i18n";
 import { lineEvents } from "./line-events.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
@@ -181,11 +186,14 @@ export function groupParts(
       : outcome;
   // Control characters can use six bytes each in JSON. Keep even 12 full
   // parts within the request limit, and never send a database NUL.
-  const text = result.text
-    .replaceAll(silentWord, "")
-    .replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
+  const text = withoutSilentWord(
+    result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " "),
+  );
   // The server checks each part separately. A cut could hide a credential.
-  const pieces = splitMarkdown(scrubSecrets(text));
+  const pieces =
+    outcome.quiet && onlySilentWord(text)
+      ? []
+      : splitMarkdown(scrubSecrets(text));
   if (failure) {
     if (!pieces.length && outcome.quiet && failed !== "timeout") return [];
   } else if (

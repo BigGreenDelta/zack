@@ -77,12 +77,13 @@ if (!text.includes("skip init"))
     permissionMode: "dontAsk",
     mcp_servers: text.includes("extra server") ? [{ name: "other" }] : [],
   });
-if (text === "group steps") {
+if (text === "group steps" || text === "group silence") {
+  const end = text === "group steps" ? "Bearer abcdefghijkl" : "[[no-reply]]";
   const assistant = (content) =>
     say({ type: "assistant", message: { role: "assistant", content } });
   assistant([
     { type: "thinking", thinking: "private thought" },
-    { type: "text", text: `${"a".repeat(107)} Bearer abcdefghijkl` },
+    { type: "text", text: `${"a".repeat(107)} ${end}` },
     {
       type: "tool_use",
       name: "Read",

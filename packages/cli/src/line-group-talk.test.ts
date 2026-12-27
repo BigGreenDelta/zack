@@ -384,6 +384,21 @@ it("stays silent only when nobody spoke to it, and never shows the word", async 
   expect(both.silent).toBeUndefined();
   expect(JSON.stringify(both.parts)).toContain("Here it is.");
   expect(JSON.stringify(both.parts)).not.toContain(silentWord);
+  for (const text of [
+    "[[No-Reply]].",
+    `\`${silentWord}\``,
+    "[[no-[[no-reply]]reply]]",
+    "[[no\u0007-reply]]",
+    "no-reply",
+  ])
+    expect(await say(job({ quiet: true }), text), text).toMatchObject({
+      parts: [],
+      silent: true,
+    });
+  // Somebody asked: a bare "no-reply" can be the answer.
+  expect((await say(job(), "no-reply")).parts).toMatchObject([
+    { text: "no-reply" },
+  ]);
   // An error in answer to mere talk is noise, too.
   reply = async () => {
     throw new Error("privateMarker");
@@ -403,6 +418,7 @@ it("keeps the word out of the steps of a running turn", async () => {
   const held = Promise.withResolvers<string>();
   reply = async ({ onStep }) => {
     onStep?.({ name: "", text: silentWord, said: true });
+    onStep?.({ name: "", text: "`[[No-Reply]]`", said: true });
     onStep?.({ name: "Read", text: "" });
     return held.promise;
   };
