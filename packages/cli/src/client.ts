@@ -785,7 +785,35 @@ export async function request<T>(
     },
     credentials,
   );
-  return responseData<T>(response);
+  const data = await responseData<T>(response);
+  if (path === operationPath("me") || path === operationPath("prime")) {
+    const result = data as {
+      actor?: { handle?: string };
+      handle?: string;
+    } | null;
+    await rememberHandle(credentials, result?.actor?.handle ?? result?.handle);
+  }
+  return data;
+}
+
+/** Only a saved connection can update its own local installation. */
+export async function rememberHandle(
+  credentials: Pick<Credentials, "url" | "cacheKey">,
+  handle: unknown,
+) {
+  if (
+    !credentials.cacheKey ||
+    typeof handle !== "string" ||
+    !/^[a-z0-9][a-z0-9-]{0,79}$/.test(handle)
+  )
+    return;
+  // A busy setup or read-only home must not break a successful request.
+  try {
+    const { refreshHandle } = await import("./connect-install.ts");
+    await refreshHandle(credentials.url, credentials.cacheKey, handle);
+  } catch {
+    // Try again on the next identity response.
+  }
 }
 
 export function backgroundCli(...args: string[]) {

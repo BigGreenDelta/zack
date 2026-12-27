@@ -10,6 +10,11 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import {
+  actorHandle,
+  mentionFallbacks,
+  mentionName,
+} from "../agent-handles.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
 import { markdownText } from "../markdown-text.ts";
@@ -222,10 +227,7 @@ export async function getActor(ctx: OpContext, handle: string, active = true) {
     .select()
     .from(s.actor)
     .where(
-      and(
-        eq(s.actor.handle, handle),
-        active ? isNull(s.actor.disabledAt) : undefined,
-      ),
+      and(actorHandle(handle), active ? isNull(s.actor.disabledAt) : undefined),
     );
   return found(row, "Actor");
 }
@@ -653,18 +655,23 @@ export async function addComment(
   );
   const handles = new Set(
     Array.from(
-      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)\b/gi),
+      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
       (match) => match[1].toLowerCase(),
     ),
   );
+  const free = await mentionFallbacks(ctx.db, [...handles]);
+  const mentioned = new Set<string>();
   let reachedPerson = false;
   for (const handle of handles) {
     const [recipient] = await ctx.db
       .select()
       .from(s.actor)
-      .where(and(eq(s.actor.handle, handle), isNull(s.actor.disabledAt)));
+      .where(
+        and(actorHandle(mentionName(handle, free)), isNull(s.actor.disabledAt)),
+      );
     if (!recipient) mentions?.unresolved.push(handle);
-    else if (recipient.id !== ctx.actor.id) {
+    else if (recipient.id !== ctx.actor.id && !mentioned.has(recipient.id)) {
+      mentioned.add(recipient.id);
       // A mention signals an agent; one that cannot see the task cannot act on it.
       // Loaded lazily: request-access reaches back into this module.
       const { canSeeRequestTask } = await import("./request-access.ts");
@@ -684,7 +691,7 @@ export async function addComment(
         recipient.id,
         comment.id,
       );
-      mentions?.notified.push(handle);
+      mentions?.notified.push(recipient.handle);
     }
   }
   if (comment.kind === "blocker" && !reachedPerson) {

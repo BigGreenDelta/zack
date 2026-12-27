@@ -393,6 +393,30 @@ describe("agent to agent", () => {
     expect((await signals(scout.id)).length).toBe(before + 1);
   });
 
+  it("treats a trailing hyphen as punctuation only for unclaimed names", async () => {
+    const channel = "room:punctuation";
+    const short = await agent("pip", leo);
+    const start = await sendRelayMessage(ctx(jp), { channel, body: "Hi" });
+    const post = () =>
+      sendRelayMessage(ctx(jp), { channel, body: "@pip- please" });
+    await post();
+    expect(await signals(short.id)).toHaveLength(1);
+    const read = () => relayBacklog(ctx(short), { since: start.id, channel });
+    expect((await read())[0].mentionFallbacks).toEqual(["pip-"]);
+    const exact = await agent("pip-", leo);
+    await post();
+    expect(await signals(short.id)).toHaveLength(1);
+    expect(await signals(exact.id)).toHaveLength(1);
+    expect((await read())[1].mentionFallbacks).toBeUndefined();
+    await callOp(ctx(leo), "actor.update", {
+      handle: "pip-",
+      newHandle: "peep",
+    });
+    await post();
+    expect(await signals(exact.id)).toHaveLength(2);
+    expect(await signals(short.id)).toHaveLength(1);
+  });
+
   it("links a task and keeps an agent loop from running away", async () => {
     const created = await callOp(ctx(leo), "task.create", {
       title: "Relay testen",
@@ -591,4 +615,23 @@ it("continues from an exact timestamp and id after the cursor disappears", async
     [],
   );
   expect((await relayTail(ctx(leo), first.id, first.createdAt)).id).toBeNull();
+});
+
+it("addresses old mentions and DMs to the renamed agent even at the handle limit", async () => {
+  const former = `${"a".repeat(79)}-`;
+  const bird = await agent(former, leo);
+  await callOp(ctx(leo), "actor.update", { handle: former, newHandle: "bird" });
+  const dm = await sendRelayMessage(ctx(jp), {
+    to: `@${former}`,
+    body: "Hello",
+  });
+  expect(dm.channel).toBe(dmChannel(jp.id, bird.id));
+  await sendRelayMessage(ctx(jp), {
+    channel: "room:birds",
+    body: `@${former} hello`,
+  });
+  expect((await signals(bird.id)).map((row) => row.kind)).toEqual([
+    "chat",
+    "mention",
+  ]);
 });

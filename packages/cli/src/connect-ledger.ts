@@ -145,6 +145,7 @@ async function writeLocal(
   value: string | null,
   expected: string | null,
 ) {
+  path = await connectFilePath(path);
   validateConfig(path, value);
   if (value === null) {
     if ((await readLocal(path)) !== expected) throw new ConfigChanged(path);

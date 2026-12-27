@@ -480,8 +480,8 @@
     "en": "No lever"
   },
   "webAsse.uhrzeitBerlin": {
-    "de": "Uhrzeit (Berlin)",
-    "en": "Time (Berlin)"
+    "de": "Uhrzeit (Arbeitsbereich)",
+    "en": "Time (workspace time)"
   },
   "webAsse.abstandInWochen": {
     "de": "Abstand in Wochen",

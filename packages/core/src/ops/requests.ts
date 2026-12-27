@@ -19,6 +19,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { actorHandle } from "../agent-handles.ts";
 import {
   queueSignal,
   unreadRequestFollowUps,
@@ -659,7 +660,7 @@ async function applyRecovery(
             .from(actor)
             .where(
               and(
-                eq(actor.handle, assignee),
+                actorHandle(assignee),
                 eq(actor.ownerId, ctx.actor.id),
                 routable(ctx),
               ),
@@ -2528,15 +2529,15 @@ const handoff = defineOp({
       validation("key names the key a credential need is for.");
     const address = input.target ? splitAddress(input.target) : null;
     // `handle@machine` names one installation, resolved and stored now.
-    const installation = address?.machine
-      ? await resolveInstallation(
-          ctx,
-          await getActor(ctx, address.handle),
-          address.machine,
-        )
+    const addressed = address?.machine
+      ? await getActor(ctx, address.handle)
       : null;
+    const installation =
+      addressed && address?.machine
+        ? await resolveInstallation(ctx, addressed, address.machine)
+        : null;
     // Your own agent is addressable only as another installation.
-    const self = address?.handle === ctx.actor.handle;
+    const self = (addressed?.handle ?? address?.handle) === ctx.actor.handle;
     if (
       self &&
       (!installation ||
@@ -2564,7 +2565,7 @@ const handoff = defineOp({
       .where(
         and(
           address
-            ? eq(actor.handle, address.handle)
+            ? actorHandle(address.handle)
             : input.shared
               ? undefined
               : eq(actor.ownerId, owner.id),
@@ -3481,6 +3482,7 @@ export const capabilityProfile = defineOp({
       fieldLimits.agentProfile,
       "In your own words, what this agent can reach and do. Omit to keep it.",
     ).optional(),
+    draftLimit: z.number().int().min(1).max(1000).nullable().optional(),
     tags: tagList.optional().describe("Omit to keep the current tags."),
     questions: z
       .enum(["workspace", "own", "approval"])
@@ -3504,18 +3506,41 @@ export const capabilityProfile = defineOp({
   async handler(ctx, input) {
     if (ctx.actor.kind !== "human")
       forbidden("Only a human can manage agent capabilities.");
+    const settingLimit = input.draftLimit !== undefined;
+    if (settingLimit && ctx.via !== "ui" && !(ctx.app && ctx.via === "api"))
+      forbidden("Set the draft limit while signed in on the Agents page.");
     const [target] = await ctx.db
       .select()
       .from(actor)
       .where(
         and(
-          eq(actor.handle, input.agent),
-          eq(actor.ownerId, ctx.actor.id),
+          actorHandle(input.agent),
+          settingLimit && ctx.actor.role === "owner"
+            ? undefined
+            : eq(actor.ownerId, ctx.actor.id),
           eq(actor.kind, "agent"),
           isNull(actor.disabledAt),
         ),
       );
     const current = found(target, "Owned agent");
+    if (settingLimit) {
+      if (
+        Object.keys(input).some(
+          (key) => key !== "agent" && key !== "draftLimit",
+        )
+      )
+        validation("Set the draft limit separately from other profile edits.");
+      const profile: NonNullable<typeof current.capabilityProfile> = {
+        description: "",
+        tags: [],
+        allowed: [],
+        ...current.capabilityProfile,
+      };
+      if (input.draftLimit == null) delete profile.draftLimit;
+      else profile.draftLimit = input.draftLimit;
+      await ctx.audit.update("actor", current, { capabilityProfile: profile });
+      return profile;
+    }
     const tags = [...new Set(input.tags ?? current.capabilityProfile?.tags)];
     const questions = input.questions ?? current.capabilityProfile?.questions;
     const allowed = [
@@ -3586,6 +3611,9 @@ export const capabilityProfile = defineOp({
       ),
       tags,
       allowed,
+      ...(current.capabilityProfile?.draftLimit
+        ? { draftLimit: current.capabilityProfile.draftLimit }
+        : {}),
       ...(questions ? { questions } : {}),
     };
     await ctx.audit.update("actor", current, { capabilityProfile: profile });
