@@ -595,6 +595,62 @@ it("never follows a linked ignore file or publishes an unprotected attachment", 
   await expect(stat(ignore)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it.each([
+  ["*\n!.gitignore\n", true],
+  ["*\n# mine\n", true],
+  ["*\n!.gitignore\n!*.pdf\n", false],
+  ["!.gitignore\n", false],
+])(
+  "accepts an existing ignore file only if it covers attachments: %j",
+  async (rules, ok) => {
+    const root = join(folder, ".telegram-inbox");
+    await mkdir(root);
+    await writeFile(join(root, ".gitignore"), rules);
+    const added = turn.add(input, one, {
+      telegram: "42",
+      save: async () => {},
+    });
+    if (!ok)
+      return expect(added).rejects.toThrow(new FileProblem("line.fileIgnore"));
+    await added;
+    await turn.close();
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: folder, encoding: "utf8" });
+    git("init", "-q");
+    git("add", "-A");
+    expect(git("ls-files")).not.toContain("42/");
+  },
+);
+
+it.each([
+  ["ENOTSUP", "line.fileLink"],
+  ["EPERM", "line.fileLink"],
+  ["EACCES", undefined],
+  ["ENOSPC", undefined],
+])(
+  "blames hard links only when the disk has none: %s",
+  async (code, sentence) => {
+    const keep = { telegram: "42", save: async () => {} };
+    await turn.add(input, one, keep);
+    const fail = vi
+      .spyOn(homeFs, "link")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("private name"), { code }),
+      );
+    const error = await turn.add(input, one, keep).catch((e) => e);
+    fail.mockRestore();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.sentence).toBe(sentence);
+  },
+);
+
+it("clears the turn even if the agent opened the ignore file up", async () => {
+  await turn.add(input, one, { telegram: "42", save: async () => {} });
+  await writeFile(join(folder, ".telegram-inbox", ".gitignore"), "!*\n");
+  await expect(turn.close()).rejects.toThrow(refused);
+  expect(await readdir(folder)).toEqual([".telegram-inbox"]);
+});
+
 it("does not publish a partial file on a full disk or a failed save", async () => {
   const full = Object.assign(new Error("private name"), { code: "ENOSPC" });
   const keep = {

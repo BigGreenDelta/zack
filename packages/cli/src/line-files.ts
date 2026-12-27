@@ -363,8 +363,12 @@ async function linkNew(source: string, target: string) {
     await link(source, target);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw new FileProblem("line.fileLink");
+    const { code = "" } = error as NodeJS.ErrnoException;
+    if (code === "EEXIST") return false;
+    // FAT answers EPERM. A full or read-only disk is a different problem.
+    if (/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EXDEV|EMLINK)$/.test(code))
+      throw new FileProblem("line.fileLink");
+    throw error;
   }
 }
 
@@ -389,9 +393,12 @@ async function ignoreInbox(root: Root, stage: Root) {
     });
     bytes = await checked(root, name, 4096);
   }
-  const rules = bytes?.toString().split(/\r?\n/);
-  if (rules?.findLast((line) => line && !line.startsWith("#")) !== "*")
-    refused();
+  // "!.gitignore" after the "*" only shows the rule file itself.
+  const rule = bytes
+    ?.toString()
+    .split(/\r?\n/)
+    .findLast((line) => line && !/^(#|!\/?\.gitignore$)/.test(line));
+  if (rule !== "*") refused();
 }
 
 async function writePrivate(
