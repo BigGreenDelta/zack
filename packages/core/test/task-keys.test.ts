@@ -459,8 +459,8 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
     expect((await resolveRelayTarget(c, { channel })).channel).toBe(expected);
   }
   for (const change of [
-    { disabledAt: c.now },
-    { disabledAt: null, removedAt: c.now },
+    { disabledAt: c.now.toISOString() },
+    { disabledAt: null, removedAt: c.now.toISOString() },
     { removedAt: null, handle: "maxim" },
   ]) {
     await c.db.update(s.actor).set(change).where(eq(s.actor.id, max.id));
