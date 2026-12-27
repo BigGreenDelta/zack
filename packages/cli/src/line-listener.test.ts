@@ -8,7 +8,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
 import { AgentFailed, type RunInput } from "./line-agents.ts";
 import { type lineTimings, runLine } from "./line-listener.ts";
@@ -1777,6 +1777,44 @@ it("keeps order behind an upload while another thread sends its whole answer", a
   expect(await spool()).toEqual([]);
 });
 
+async function attachOwnFile(input: RunInput) {
+  const path = `${input.env.ZACK_LINE_MESSAGE}.pdf`;
+  await writeFile(join(folder, path), fileContents);
+  await writeFile(
+    join(folder, input.files?.manifest ?? ""),
+    JSON.stringify({ path }),
+  );
+  return "";
+}
+
+it("starts only two uploads and gives the next file its full time while text goes through", async () => {
+  door.files = "on";
+  door.events = true;
+  for (const thread of ["1", "2", "3"]) {
+    door.broken.push({ path: "files/answer", how: "holdReceipt" });
+    telegram("Attach", { thread });
+  }
+  reply = (input) =>
+    input.prompt.includes("Quick") ? "Ready" : attachOwnFile(input);
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  const line = await start({ folder, timings: { uploadLimit: 10_000 } });
+  await until(
+    () => door.receipts.length >= 2 && line.store.data.outbox.length === 3,
+  );
+  const quick = telegram("Quick", { thread: "4" });
+  await until(() => door.answers.some((part) => part.replyTo === quick));
+  expect(calls("files/answer")).toHaveLength(2);
+  now += 11_000;
+  door.receipts[0]();
+  await until(() => door.receipts.length === 3);
+  door.receipts[1]();
+  door.receipts[2]();
+  await until(() => !line.store.data.outbox.length);
+  expect(door.uploads).toEqual([fileContents, fileContents, fileContents]);
+});
+
 it("gives each simultaneous upload its own ten attempts", async () => {
   door.files = "on";
   door.events = true;
@@ -1786,15 +1824,7 @@ it("gives each simultaneous upload its own ten attempts", async () => {
     telegram("Attach", { thread: "1" }),
     telegram("Attach", { thread: "2" }),
   ];
-  reply = async (input) => {
-    const path = `${input.env.ZACK_LINE_MESSAGE}.pdf`;
-    await writeFile(join(folder, path), fileContents);
-    await writeFile(
-      join(folder, input.files?.manifest ?? ""),
-      JSON.stringify({ path }),
-    );
-    return "";
-  };
+  reply = attachOwnFile;
   await start({ folder });
   await until(() => door.answers.length === 2);
   for (const id of ids) {

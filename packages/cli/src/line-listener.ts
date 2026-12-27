@@ -903,13 +903,21 @@ export async function runLine(options: LineOptions) {
 
   async function sendLoop() {
     const busy = new Map<string | undefined, Promise<void>>();
+    let uploads = 0;
     while (!signal.aborted) {
       if (ready) {
-        for (const { thread } of data.outbox) {
-          if (busy.has(thread)) continue;
-          const task = sendThread(thread)
+        const seen = new Set(busy.keys());
+        for (const part of data.outbox) {
+          const { thread, file } = part;
+          if (seen.has(thread)) continue;
+          seen.add(thread);
+          // Only the first part in a thread may send. Files load into memory.
+          if (file && uploads >= 2) continue;
+          if (file) uploads++;
+          const task = sendPart(part)
             .catch(fail)
             .finally(() => {
+              if (file) uploads--;
               busy.delete(thread);
               ring("send");
             });
@@ -921,14 +929,13 @@ export async function runLine(options: LineOptions) {
     await Promise.all(busy.values());
   }
 
-  async function sendThread(thread?: string) {
-    let sending: Part | undefined;
+  async function sendPart(part: Part) {
     let waitUntil: number | undefined;
-    let uploadUntil = Infinity;
+    const uploadUntil = part.file
+      ? connectedTime() + timings.uploadLimit
+      : Infinity;
     let failures = 0;
-    while (!signal.aborted) {
-      const part = data.outbox.find((p) => p.thread === thread);
-      if (!part) return;
+    while (!signal.aborted && data.outbox.includes(part)) {
       if (!ready) {
         await bells.send.promise;
         continue;
@@ -936,14 +943,6 @@ export async function runLine(options: LineOptions) {
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
       if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
-      if (sending !== part) {
-        sending = part;
-        waitUntil = undefined;
-        uploadUntil = part.file
-          ? connectedTime() + timings.uploadLimit
-          : Infinity;
-        failures = 0;
-      }
       let notice: Part | undefined;
       try {
         await deliver(part, uploadUntil);

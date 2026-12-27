@@ -839,6 +839,48 @@ it("waits while a returning listener confirms an older message", async () => {
   expect((await ask()).data).toEqual({ agentId });
 });
 
+it("accepts overlapping file answers from two threads of one agent", async () => {
+  await listen(token, `${instance}&files=1&events=1&threads=1`);
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const start = async (thread: string) => {
+    const { data } = await post(credential, "send", {
+      chat: to,
+      ref: thread,
+      thread,
+      text: "Attach",
+    });
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const body = new ReadableStream(
+      {
+        async pull(controller) {
+          reading.resolve();
+          await release.promise;
+          controller.enqueue(Buffer.from(thread));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = upload(token, "agent/files/answer", answer(data.id), body);
+    await Promise.race([reading.promise, response]);
+    return { release: release.resolve, response };
+  };
+  const first = await start("11");
+  const second = await start("12");
+  first.release();
+  second.release();
+  expect((await first.response).status).toBe(200);
+  expect((await second.response).status).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(
+    stream
+      .of("message")
+      .map((part) => part.thread)
+      .sort(),
+  ).toEqual(["11", "12"]);
+});
+
 it("lets an agent replace its own stalled upload without waiting for a disconnect", async () => {
   await agent();
   const stream = await bot();

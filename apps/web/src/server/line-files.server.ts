@@ -153,15 +153,15 @@ function metadata<T extends z.ZodType>(request: Request, shape: T) {
 
 // A lost connection can outlive the listener's next attempt.
 const uploading = new Map<string, AbortController>();
-function latestUpload(agentId: string) {
+function latestUpload(key: string) {
   const current = new AbortController();
   // i18n-ignore: stable agent or HTTP protocol text
-  uploading.get(agentId)?.abort(new LineError("slow_down", "Upload replaced."));
-  uploading.set(agentId, current);
+  uploading.get(key)?.abort(new LineError("slow_down", "Upload replaced."));
+  uploading.set(key, current);
   return {
     signal: current.signal,
     [Symbol.dispose]() {
-      if (uploading.get(agentId) === current) uploading.delete(agentId);
+      if (uploading.get(key) === current) uploading.delete(key);
     },
   };
 }
@@ -170,14 +170,14 @@ async function upload<T>(
   request: Request,
   limit: number,
   write: (data: Buffer, signal: AbortSignal) => Promise<T>,
-  agentId?: string,
+  uploadKey?: string,
 ) {
   const length = request.headers.get("content-length");
   if (length !== null && !/^\d+$/.test(length)) throw input();
   const declared = length === null ? undefined : Number(length);
   if (declared !== undefined && (!declared || declared > limit)) throw size();
 
-  using latest = agentId ? latestUpload(agentId) : undefined;
+  using latest = uploadKey ? latestUpload(uploadKey) : undefined;
   using _place = await uploadPlace(request);
   const signal = AbortSignal.any([
     request.signal,
@@ -325,7 +325,7 @@ export async function agentFile(
           signal.throwIfAborted();
           return answerLineFile(now(ctx), listener, { ...fields, data });
         },
-        agent.id,
+        `${agent.id}:${fields.ref}`,
       );
     }
     case "POST agent/files/text": {

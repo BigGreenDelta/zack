@@ -36,6 +36,7 @@ export async function startDoor() {
     agentId: "00000000-0000-4000-8000-000000000102",
     inputs: new Map<string, Buffer>(),
     uploads: [] as Buffer[],
+    receipts: [] as (() => void)[],
     chunked: false,
     aborted: 0,
     /** Next requests to `path` fail: before they count, or after. */
@@ -174,7 +175,7 @@ export async function startDoor() {
     }
     const done = (value: unknown) =>
       broken === "holdReceipt"
-        ? undefined
+        ? door.receipts.push(() => reply(200, value))
         : broken === "after"
           ? response.destroy()
           : reply(200, value);
