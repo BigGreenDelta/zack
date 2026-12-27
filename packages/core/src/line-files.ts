@@ -312,3 +312,9 @@ export async function lineFileBytes(
 export async function deleteExpiredLineFiles(db: Db, now: Date) {
   await db.delete(file).where(lte(file.expiresAt, now.toISOString()));
 }
+
+/** An actor kept for history never triggers a cascading delete. */
+export async function deleteActorLineFiles(db: Db, id: string) {
+  await db.delete(file).where(sql`${file.agentId} = ${id} or ${file.linkId} in
+    (select ${link.id} from ${link} where ${link.actorId} = ${id})`);
+}

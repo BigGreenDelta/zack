@@ -36,6 +36,7 @@ import {
   maxIncomingFileSize,
   stageLineFile,
 } from "../src/line-files.ts";
+import { callOp } from "../src/ops/index.ts";
 import { dmChannel, sendRelayMessage } from "../src/relay.ts";
 
 const now = new Date("2026-01-01T12:30:00Z");
@@ -579,3 +580,38 @@ it.skipIf(!admin)(
     }),
   60000,
 );
+
+it("erases private rows on removal even when the actor stays for history", async () => {
+  const { db } = test;
+  const [owner] = await db
+    .insert(s.actor)
+    .values({
+      kind: "human",
+      role: "owner",
+      handle: randomUUID(),
+      name: "Owner",
+    })
+    .returning();
+  const caller = { db, actor: owner, now, via: "api" as const };
+  for (const op of ["agent.delete", "person.remove"] as const) {
+    const { member, agent, ctx, upload } = await pair(db);
+    const target = op === "agent.delete" ? agent : member;
+    await db
+      .insert(s.task)
+      .values({ title: "History", creatorId: target.id, status: "done" });
+    const { id } = await stageLineFile(ctx, upload);
+    const dm = await notice(db, upload);
+    await bindLineFiles(ctx, dm, [item(id)]);
+    const staged = await stageLineFile(ctx, { ...upload, part: "10" });
+    await callOp(caller, op, { handle: target.handle, dryRun: true });
+    expect(await present(db, id)).toBe(true);
+    await callOp(caller, op, { handle: target.handle });
+    const [row] = await db
+      .select()
+      .from(s.actor)
+      .where(eq(s.actor.id, target.id));
+    expect(row.removedAt).toBeTruthy();
+    expect(await present(db, id)).toBe(false);
+    expect(await present(db, staged.id)).toBe(false);
+  }
+});
