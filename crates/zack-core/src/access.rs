@@ -83,9 +83,11 @@ pub async fn now(tx: &mut Tx<'_>) -> Result<Time, ErrorCode> {
         .map_err(db)
 }
 
+// JIT cost estimates for recursive permissions include the entire workspace.
+// Compiling those plans on every call costs more than reading the block.
 pub async fn scope_tx(tx: &mut Tx<'_>, workspace: Id, actor: Option<Id>) -> Result<(), ErrorCode> {
     sqlx::query(
-        "SELECT set_config('zack.workspace_id',$1,true),set_config('zack.actor_id',$2,true)",
+        "SELECT set_config('zack.workspace_id',$1,true),set_config('zack.actor_id',$2,true),set_config('jit','off',true)",
     )
     .bind(workspace.to_string())
     .bind(actor.map(|a| a.to_string()).unwrap_or_default())
@@ -454,17 +456,21 @@ pub(crate) async fn visible_facts(
            UNION SELECT c.root,f.id,f.page_id,f.scope,f.owner_id,split_part(f.source_ref,':',1),f.source_ref FROM chain c
              JOIN memory_facts f ON f.workspace_id=$1
               AND f.id=CASE WHEN c.kind IN ('fact','memory_fact') THEN split_part(c.source,':',2)::uuid END
-         ) SELECT root FROM chain c GROUP BY root HAVING NOT bool_or(
+         ), refs AS MATERIALIZED (
+           SELECT *,CASE WHEN kind IN ('page','issue','comment') THEN split_part(source,':',2)::uuid END AS target FROM chain
+         )
+         SELECT root FROM refs c
+         LEFT JOIN comments m ON c.kind='comment' AND m.workspace_id=$1 AND m.id=c.target
+         LEFT JOIN issues i ON i.workspace_id=$1 AND i.id=CASE WHEN c.kind='issue' THEN c.target ELSE m.issue_id END
+         GROUP BY root HAVING NOT bool_or(
              c.scope='private' AND NOT ($4 AND c.owner_id IN ($2,$3))
              OR EXISTS(SELECT FROM pages p WHERE p.workspace_id=$1
-                  AND p.id IN (c.page_id,CASE WHEN c.kind='page' THEN split_part(c.source,':',2)::uuid END) AND NOT ",
+                  AND p.id IN (c.page_id,CASE WHEN c.kind='page' THEN c.target END) AND NOT ",
         page_visible!(),
-        ") OR EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.id=CASE c.kind
-                  WHEN 'issue' THEN split_part(c.source,':',2)::uuid
-                  WHEN 'comment' THEN (SELECT m.issue_id FROM comments m WHERE m.workspace_id=$1
-                    AND m.id=split_part(c.source,':',2)::uuid) END AND NOT ",
+        ") OR (i.id IS NOT NULL AND NOT ",
         issue_visible!(),
-        ")) ORDER BY root"
+        ")",
+        ") ORDER BY root"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

@@ -1,7 +1,7 @@
 //! Deterministic `[[wikilink]]` extraction and the graph edges derived from it.
 use crate::{
     Tx,
-    scope::{HIDDEN, OBJECTS, Viewer, object_ref},
+    scope::{OBJECTS, Viewer, object_ref},
     wire::db,
 };
 use std::{
@@ -352,7 +352,7 @@ async fn resolve_rows(
         numbers.push(number);
     }
     sqlx::query_as(
-        &format!("WITH RECURSIVE {HIDDEN}, t AS MATERIALIZED (
+        "WITH t AS MATERIALIZED (
             SELECT * FROM unnest($3::text[],$4::text[],$5::bigint[]) WITH ORDINALITY t(qualifier,slug,number,ord)
          ), named(ord,pick,kind,id,title,owner) AS (
             SELECT t.ord,0,'project',j.id,j.name,NULL::uuid
@@ -362,14 +362,15 @@ async fn resolve_rows(
                 FROM t JOIN page_aliases a ON a.workspace_id=$1 AND a.slug=t.slug
                 JOIN pages p ON p.workspace_id=$1 AND p.id=a.page_id AND p.archived_at IS NULL
                 LEFT JOIN projects j ON j.workspace_id=$1 AND j.id=p.project_id
-                WHERE t.qualifier IS NULL OR t.qualifier=j.slug
+                WHERE (t.qualifier IS NULL OR t.qualifier=j.slug) AND ($2::uuid IS NULL OR p.scope='workspace' OR p.owner_id=$2)
             UNION ALL
             SELECT t.ord,2,'issue',i.id,i.title,NULL FROM t JOIN issues i ON i.workspace_id=$1 AND i.number=t.number
+                JOIN actors a ON a.workspace_id=$1 AND a.id=i.creator_id
+                WHERE $2 IS NULL OR i.scope='workspace' OR CASE WHEN a.kind='agent' THEN a.owner_id ELSE a.id END=$2
          ), placed AS (
             SELECT n.*,rank() OVER (PARTITION BY ord ORDER BY pick,owner IS NOT NULL) AS place FROM named n
             WHERE $2::uuid IS NULL OR (n.owner IS NULL OR n.owner=$2)
-                AND NOT EXISTS (SELECT FROM hidden h WHERE h.kind=n.kind AND h.id=n.id)
-         ) SELECT ord,kind,id,title,owner FROM placed WHERE place=1 ORDER BY ord,id"),
+         ) SELECT ord,kind,id,title,owner FROM placed WHERE place=1 ORDER BY ord,id",
     )
     .bind(workspace)
     .bind(reader)
@@ -473,21 +474,27 @@ pub(crate) async fn revisit(
     keys: &[String],
     project: Option<Id>,
 ) -> Result<(), ErrorCode> {
+    let candidates: Vec<Id> = sqlx::query_scalar(
+        "SELECT object_id FROM link_mentions WHERE workspace_id=$1 AND name=ANY($2)
+         UNION SELECT f.object_id FROM memory_edges e
+            JOIN memory_entities t ON t.workspace_id=$1 AND t.id=e.to_id
+            JOIN memory_entities f ON f.workspace_id=$1 AND f.id=e.from_id
+            WHERE $3::uuid IS NOT NULL AND e.workspace_id=$1 AND e.predicate='wikilink'
+              AND (t.kind='project' AND t.object_id=$3
+                OR t.kind='page' AND t.object_id IN (SELECT id FROM pages WHERE workspace_id=$1 AND project_id=$3))"
+    ).bind(workspace).bind(keys).bind(project).fetch_all(&mut **tx).await.map_err(db)?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
     let texts: Vec<(String, Id, i64, Time, String, Id)> = sqlx::query_as(&format!(
-        "WITH {OBJECTS}, qualified AS (
-            SELECT e.from_id FROM memory_edges e JOIN memory_entities t ON t.workspace_id=$1 AND t.id=e.to_id
-            WHERE e.workspace_id=$1 AND e.predicate='wikilink' AND (t.kind='project' AND t.object_id=$3
-                OR t.kind='page' AND t.object_id IN (SELECT id FROM pages WHERE workspace_id=$1 AND project_id=$3))
-         ) SELECT o.kind,o.id,o.rev,o.changed_at,o.body,e.id FROM objects o
+        "WITH {OBJECTS}
+         SELECT o.kind,o.id,o.rev,o.changed_at,o.body,e.id FROM objects o
          JOIN memory_entities e ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id
-         WHERE o.kind IN ('page','issue','comment') AND strpos(o.body,'[[')>0
-         AND (EXISTS (SELECT FROM unnest($2::text[]) k WHERE strpos(o.body,k)>0)
-            OR o.body ~ '\\[\\[[^]|]*:' AND e.id IN (SELECT from_id FROM qualified))
+         WHERE o.kind IN ('page','issue','comment') AND o.id=ANY($2)
          ORDER BY o.kind,o.id"
     ))
     .bind(workspace)
-    .bind(keys)
-    .bind(project)
+    .bind(candidates)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

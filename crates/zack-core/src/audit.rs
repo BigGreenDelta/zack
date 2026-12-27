@@ -60,24 +60,28 @@ macro_rules! readable {
              CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
              WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
                ELSE (s.a->>'workspace')::boolean OR s.a->'actors' ? $2::text OR $4 AND s.a->'owners' ? $3::text END)
-             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM issues i WHERE i.workspace_id=e.workspace_id AND i.id=CASE
-                 WHEN x LIKE 'issue:%' THEN split_part(x,':',2)::uuid
-                 WHEN x LIKE 'comment:%' THEN (SELECT c.issue_id FROM comments c WHERE c.workspace_id=e.workspace_id AND c.id=split_part(x,':',2)::uuid) END LIMIT 1) i ON true
-               WHERE NOT ",
-            issue_visible!(),
-            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM pages p WHERE p.workspace_id=e.workspace_id AND p.id=CASE
-                 WHEN x LIKE 'page:%' THEN split_part(x,':',2)::uuid
-                 WHEN x LIKE 'fact:%' THEN (SELECT f.page_id FROM memory_facts f WHERE f.workspace_id=e.workspace_id AND f.id=split_part(x,':',2)::uuid) END LIMIT 1) p ON true
-               WHERE NOT ",
-            $crate::page_visible!(),
-            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM saved_views v WHERE v.workspace_id=e.workspace_id
-                 AND v.id=CASE WHEN x LIKE 'saved_view:%' THEN split_part(x,':',2)::uuid END LIMIT 1) v ON true
-               WHERE v.visibility<>'workspace' AND v.owner_id<>$2 AND NOT ($4 AND v.owner_id=$3))
-             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM requests r WHERE r.workspace_id=e.workspace_id
-                 AND r.id=CASE WHEN x LIKE 'request:%' THEN split_part(x,':',2)::uuid END LIMIT 1) r ON true
-               JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id WHERE NOT ",
-            issue_visible!(),
-            ")"
+             AND NOT EXISTS (
+               WITH refs AS MATERIALIZED (
+                 SELECT split_part(x,':',1) AS kind,CASE WHEN split_part(x,':',1) IN
+                   ('issue','comment','page','fact','saved_view','request') THEN split_part(x,':',2)::uuid END AS id
+                 FROM unnest(e.subjects) x
+               )
+               SELECT FROM refs x
+               LEFT JOIN comments c ON x.kind='comment' AND c.workspace_id=$1 AND c.id=x.id
+               LEFT JOIN requests r ON x.kind='request' AND r.workspace_id=$1 AND r.id=x.id
+               JOIN LATERAL (SELECT * FROM issues WHERE workspace_id=$1
+                   AND id=CASE WHEN x.kind='issue' THEN x.id ELSE coalesce(c.issue_id,r.issue_id) END LIMIT 1) i ON true
+               WHERE NOT ",issue_visible!(),"
+               UNION ALL
+               SELECT FROM refs x
+               LEFT JOIN memory_facts f ON x.kind='fact' AND f.workspace_id=$1 AND f.id=x.id
+               JOIN LATERAL (SELECT * FROM pages WHERE workspace_id=$1
+                   AND id=CASE WHEN x.kind='page' THEN x.id ELSE f.page_id END LIMIT 1) p ON true
+               WHERE NOT ",$crate::page_visible!(),"
+               UNION ALL
+               SELECT FROM refs x JOIN saved_views v ON x.kind='saved_view' AND v.workspace_id=$1 AND v.id=x.id
+               WHERE v.visibility<>'workspace' AND v.owner_id<>$2 AND NOT ($4 AND v.owner_id=$3)
+             )"
         )
     };
 }
@@ -137,11 +141,6 @@ pub async fn event_list(
     };
     let cursors = Cursor::new(call.auth, &("event.list", &subject))?;
     let position: Option<(i64, Id)> = cursors.read(input.cursor.as_deref())?;
-    // PostgreSQL estimates the cost of checking the full history before applying LIMIT.
-    sqlx::query("SET LOCAL jit=off")
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
     let rows = sqlx::query(concat!(
         readable!(),
         " AND ($5::text IS NULL OR e.subjects @> ARRAY[$5])

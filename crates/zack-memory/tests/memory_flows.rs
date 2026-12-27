@@ -183,6 +183,7 @@ impl World {
             .await
             .unwrap();
         for table in [
+            "link_mentions",
             "search_documents",
             "memory_edges",
             "memory_entities",
