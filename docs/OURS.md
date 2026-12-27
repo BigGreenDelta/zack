@@ -323,12 +323,14 @@ The implementation lives in `packages/core/src/chores` (filing in `filing.ts`), 
 
 ## Search in three languages
 
-The author's search reads a query as German, and a page has to have all of its words. People here write English and Russian too, and ask whole questions. So `search` and the topic of `prime` look for each word in German, English and Russian at once. Nothing guesses the language.
+The author's search reads a query as German, and a page has to have all of its words. People here write English and Russian too, and ask whole questions. So `search` and the topic of `prime` look for each word in German, English and Russian at once. Only whether the small words of German count depends on the query.
 
 | Rule | How |
 | --- | --- |
-| Which words count | Small words of any of the three languages do not ("can", "der", "наш"). In quotes or as the only word they do |
+| Which words count | Small words of English and Russian do not ("can", "наш"). In quotes or as the only word they do |
+| Small words of German | They do not count in a query that looks German: two of them or more, not only those that English has too ("die", "hat", "man", "bin", "war"), and more of them than of the other languages. Elsewhere they count: "red hat", "die cast", "MIT license" |
 | When a word matches | The same stem in one of the languages, or a word that begins with it. ё is е. A part of a file name, a link or a mail address is a word: `compose` finds `docker-compose.yml`. A part of one written together is not: `controller` does not find `KilnController` |
+| Raised and lowered digits | They are plain digits: H₂O and H2O find each other, so do 25m² and 25m2. A fraction like ½ is a space |
 | What is shown | Records with the most telling words. A rare word counts for more than one that many records have. Less than half of the best, or less than two fifths of everything, is left out |
 | Order | A word in the title or another name of a page counts three times, one in the summary twice |
 | Quotes and minus | A page or task must say a `"phrase"` exactly, and must not have a `-word` |
