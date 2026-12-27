@@ -55,14 +55,11 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
   return asServer(db, async () => {
     const places: Place[] = [];
     const t = s.task;
-    // Answers must still match their choices after a rename.
+    // Dispatch and answer cursors match choices and answers against history.
     const taskFields = {
       title: t.title,
       body: t.body,
       blocker: t.blocker,
-      answer: t.answer,
-      options: t.options,
-      selections: t.selections,
     };
     for (const { id, fields } of await db
       .select({ id: t.id, fields: taskFields })

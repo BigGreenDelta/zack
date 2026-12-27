@@ -13,6 +13,7 @@ import {
   schema as s,
 } from "../src/index.ts";
 import { restore, rewrite } from "../src/mention-text.ts";
+import { runInstructions } from "../src/ops/dispatch-policy.ts";
 import { sendRelayMessage } from "../src/relay.ts";
 import { realRules } from "./any-db.ts";
 
@@ -313,7 +314,7 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
   expect(await messages()).toEqual(sent);
 });
 
-it("counts and undoes blockers and answers by another person", async () => {
+it("renames answer comments and blockers without losing a person's instructions", async () => {
   const ctx = as();
   const replace = await rename(ctx, "robin", "tern");
   const task = await callOp(ctx, "task.create", {
@@ -330,14 +331,17 @@ it("counts and undoes blockers and answers by another person", async () => {
     test.db.query.comment.findMany({ where: eq(s.comment.taskId, task.id) });
   const before = await comments();
   expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
-    expect.objectContaining({ id: replace.id, mentions: 5, places: 3 }),
+    expect.objectContaining({ id: replace.id, mentions: 3, places: 3 }),
   );
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
-  expect(await read()).toMatchObject({
-    answer: "Ask @tern-anna",
-    options: ["Ask @tern-anna", "Wait"],
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 3 }]);
+  const current = (await read())!;
+  expect(current).toMatchObject({
+    answer: "Ask @robin",
+    options: ["Ask @robin", "Wait"],
     blocker: "Waiting @tern-anna",
   });
+  expect((await runInstructions(ctx, current)).answer).toBe("Ask @robin");
   expect(await comments()).toEqual(
     before.map((row) => ({
       ...row,
@@ -351,6 +355,54 @@ it("counts and undoes blockers and answers by another person", async () => {
     options: ["Ask @robin", "Wait"],
     blocker: "Waiting @robin",
   });
+});
+
+it("keeps the asking agent's answer cursor and original selections", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "puffin", "auk");
+  const [agent] = await test.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, replace.id));
+  const asker: OpContext = { ...as(agent), via: "cli" };
+  const options = ["Ask @puffin", "Wait"];
+  const task = await callOp(asker, "task.create", {
+    title: "Choose",
+    assignee: owner.handle,
+    multiple: true,
+    options,
+  });
+  const id = task.num;
+  const selections = [options[0]];
+  await callOp(ctx, "task.answer", { id, selections });
+  const read = () => callOp(asker, "task.get", { id });
+  const { answerCursor } = await read();
+  expect(answerCursor).toBeGreaterThan(0);
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: [], replaced: 1 },
+  ]);
+  expect(await read()).toMatchObject({
+    answer: options[0],
+    options,
+    selections,
+    answerCursor,
+  });
+});
+
+it("keeps unanswered options distinct and traceable to their author", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "linnet", "redpoll");
+  const options = ["@linnet", `@${replace.handle}`];
+  const task = await callOp(ctx, "task.create", { title: "Pick", options });
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: [], replaced: 0 },
+  ]);
+  const answered = await callOp(ctx, "task.answer", {
+    id: task.num,
+    answer: options[0],
+  });
+  expect(answered.options).toEqual(options);
+  expect((await runInstructions(ctx, answered)).answer).toBe(options[0]);
 });
 
 it("renames ordinary comments by author and preserves metadata in the trash", async () => {
