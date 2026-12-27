@@ -134,7 +134,7 @@
     }
   },
   "Operations": {
-    "limit": 199,
+    "limit": 201,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping and a code-only task prefix preview.",
     "baseline": {
@@ -204,6 +204,8 @@
       "me": 1,
       "actor.list": 1,
       "actor.update": 1,
+      "actor.mentions_preview": 1,
+      "actor.mentions": 1,
       "agent.create": 1,
       "token.create": 1,
       "token.list": 1,
@@ -514,15 +516,17 @@
     }
   },
   "Operations / people": {
-    "limit": 19,
+    "limit": 21,
     "target": 12,
-    "why": "Make growth in this operation group an explicit decision. Ours: agent.rules, code-only, for the workspace owner.",
+    "why": "Make growth in this operation group an explicit decision. The signed-in app uses agent.rules for the workspace owner and actor.mentions_preview and actor.mentions for a read-only count and cleanup after a rename.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
       "me": 1,
       "actor.list": 1,
       "actor.update": 1,
+      "actor.mentions_preview": 1,
+      "actor.mentions": 1,
       "agent.create": 1,
       "token.create": 1,
       "token.list": 1,

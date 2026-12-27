@@ -50,6 +50,7 @@ impl State {
         settings.handle.text.clone_from(&data.me.handle);
         self.close_overlays(tx);
         self.settings = Some(settings);
+        self.load_mentions();
         self.refresh_notification_permission(false);
         tx.focus("settings-name", true);
     }
@@ -355,6 +356,7 @@ pub fn view(state: &State, settings: &Settings, look: Look, height: f32) -> El {
                         .on_edit(|s: &mut State| &mut s.settings.as_mut().unwrap().name)
                         .on_submit(State::save_profile),
                 )
+                .children(super::agents::mentions::line(state, me))
                 .child(label(messages::settings_handle(), META_STRONG, text_2()))
                 .child(
                     input(&settings.handle, "settings-handle", messages::settings_handle(), "")

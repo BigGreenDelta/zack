@@ -129,9 +129,11 @@ function useConnectionAction() {
 export function Connections({
   rows,
   own,
+  hasSettings,
 }: {
   rows: Connection[];
   own: boolean;
+  hasSettings?: boolean;
 }) {
   const keyFor = useTaskKeyLookup();
   const t = useT();
@@ -160,27 +162,19 @@ export function Connections({
         <details
           key={row.id}
           id={signInHash(row.id)}
-          className="group scroll-mt-24"
+          className="group scroll-mt-24 open:well open:my-2 open:rounded-card open:px-3 open:pt-1.5"
         >
           <SignInSummary row={row} />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3 [overflow-wrap:anywhere]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1.5 pb-3 [overflow-wrap:anywhere]">
             <div className="min-w-0 flex-1 basis-[220px]">
-              {row.client && (
-                <p className="text-text">
-                  {connectionName(row.client, language)}
-                </p>
-              )}
               <p className="text-meta text-text-2" suppressHydrationWarning>
                 {[
-                  row.verifiedHost,
+                  row.client &&
+                    row.client !== row.verifiedHost &&
+                    row.verifiedHost,
                   t("webAgents.connectedWhen", {
                     when: timeAgo(row.createdAt, undefined, language),
                   }),
-                  row.lastUsedAt
-                    ? t("webAgents.lastUsed", {
-                        when: timeAgo(row.lastUsedAt, undefined, language),
-                      })
-                    : t("webAgents.notUsedYet"),
                   row.expiresAt &&
                     t("webAgents.expires", {
                       date: format.dayMonth(row.expiresAt),
@@ -324,6 +318,11 @@ export function Connections({
           </div>
         </details>
       ))}
+      {(first || hasSettings) && (
+        <h3 className="mt-2 border-t border-line pt-3 font-medium text-text">
+          {t("webAgents.agentSettings")}
+        </h3>
+      )}
       {first && (
         <div className="flex flex-wrap gap-x-5">
           {first.owner === me.handle && (
@@ -405,13 +404,16 @@ function SignInSummary({ row }: { row: Connection }) {
     return short(minutes / 1440, "day");
   };
   return (
-    <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+    <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap group-open:rounded-control max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
       <IconChevron
         size={12}
         aria-hidden="true"
         className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
       />
-      <span className="flex min-w-0 flex-1 text-text" title={name}>
+      <span
+        className="flex min-w-0 flex-1 text-text group-open:block group-open:[overflow-wrap:anywhere] group-open:[&>span]:whitespace-normal"
+        title={name}
+      >
         <span className="truncate">{program}</span>
         {program !== name && (
           <span className="max-w-[60%] shrink-0 truncate whitespace-pre">

@@ -886,6 +886,10 @@ export function describe(
     }
     case "actor.provision":
       return { text: t("webHistory.actorProvision") };
+    case "actor.mentions":
+      return {
+        text: t("webAgents.mentionsHistory", { handle: str(row.handle) }),
+      };
     case "actor.update":
       return {
         text: t("webHistory.actorUpdate", {
