@@ -40,6 +40,7 @@ import {
 } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { taskLabels } from "../task-keys.ts";
+import { commentReferences } from "../task-text.ts";
 import { assetUpdate } from "./assets.ts";
 import { editableComment } from "./comment-edit.ts";
 import { defineOp, idempotencyKey, type OpContext } from "./define.ts";
@@ -159,9 +160,12 @@ const commentList = defineOp({
       .orderBy(desc(s.comment.createdAt))
       .limit(limit ?? 100);
     // A note accepted from a meeting is what people said: reference data.
-    return rows.map(
-      ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
-        fromMeeting ? { ...row, reference: meetingReference } : row,
+    return commentReferences(
+      ctx.db,
+      rows.map(
+        ({ fromMeeting, ...row }): typeof row & { reference?: string } =>
+          fromMeeting ? { ...row, reference: meetingReference } : row,
+      ),
     );
   },
 });

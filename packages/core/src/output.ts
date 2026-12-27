@@ -63,6 +63,8 @@ function render(value: unknown, compact: boolean, depth = 0): string {
       .filter(
         ([key, item]) =>
           !(key === "num" && typeof value.key === "string") &&
+          !(key === "taskRefs" && Array.isArray(item)) &&
+          !(key === "taskNum" && value.taskKey) &&
           !(key === "task" && value.taskKey) &&
           !(key === "from" && value.fromKey) &&
           !(key === "to" && value.toKey) &&

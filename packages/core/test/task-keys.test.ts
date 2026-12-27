@@ -596,3 +596,76 @@ it("formats only visible references on read and leaves history snapshots stable"
     }),
   ).toBeDefined();
 });
+
+it("keeps page slugs and resolves explicit, bare and pending wiki task keys for each reader", async () => {
+  await project("volume", "CHAPTER");
+  const one = await task("volume", "First chapter");
+  const two = await task("volume", "Second chapter");
+  await callOp(ctx(), "doc.create", {
+    slug: "chapter-1",
+    title: "Introduction",
+  });
+  const slug = "index-of-chapters";
+  const bodyMd =
+    "[[chapter-1]] [[task:CHAPTER-1]] [[Chapter-2|See here]] [[CHAPTER-3]] [[COVID-19]]";
+  await callOp(ctx(), "doc.create", { slug, title: "Contents", bodyMd });
+  const three = await task("volume", "Third chapter");
+  const page = await callOp(ctx(), "doc.get", { slug });
+  expect(page.bodyMd).toBe(bodyMd);
+  expect(page.links).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        targetKind: "doc",
+        slug: "chapter-1",
+        taskNum: null,
+      }),
+      expect.objectContaining({
+        targetKind: "task",
+        taskNum: one.num,
+        taskKey: "CHAPTER-1",
+      }),
+      expect.objectContaining({
+        targetKind: "task",
+        taskNum: two.num,
+        taskKey: "CHAPTER-2",
+        label: "See here",
+      }),
+      expect.objectContaining({
+        targetKind: "task",
+        taskNum: three.num,
+        taskKey: "CHAPTER-3",
+      }),
+      expect.objectContaining({
+        targetKind: "doc",
+        rawTarget: "covid-19",
+        resolved: false,
+      }),
+    ]),
+  );
+  const hidden = await callOp(ctx(member), "doc.get", { slug });
+  expect(hidden.links.some((l) => l.taskNum || l.taskKey)).toBe(false);
+});
+
+it("only links readable comment references and preserves the author's text", async () => {
+  await project("greenhouse", "GROW");
+  const plant = await task("greenhouse", "Plant flowers");
+  const thread = await callOp(ctx(), "task.create", { title: "Weekend plans" });
+  const text = `grow-1 Z-${plant.num} COVID-19 @GROW-1 https://example.test/GROW-1`;
+  await callOp(ctx(), "comment.add", { id: thread.num, text });
+  const read = async (actor: Actor) => {
+    const [comment] = await callOp(ctx(actor), "comment.list", {
+      id: thread.num,
+    });
+    const { comments } = await callOp(ctx(actor), "task.get", {
+      id: thread.num,
+    });
+    expect(comment.body).toBe(text);
+    expect(comments[0].taskRefs).toEqual(comment.taskRefs);
+    return comment.taskRefs;
+  };
+  expect(await read(owner)).toEqual([
+    { ref: "grow-1", num: plant.num, key: "GROW-1" },
+    { ref: `Z-${plant.num}`, num: plant.num, key: "GROW-1" },
+  ]);
+  expect(await read(member)).toBeUndefined();
+});

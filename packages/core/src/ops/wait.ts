@@ -190,22 +190,33 @@ export async function waitForAgentEvents(
   const last = rows.at(-1)?.cursor ?? since;
   // Each signal passes its subject's check now (rule E); the cursor still
   // moves past what was dropped.
-  const events = (
-    await readableSignals({ ...ctx, now: ctx.clock?.() ?? ctx.now }, rows)
-  ).map(({ taskId: _t, key: _k, connectionId: _c, ...event }) => event);
+  const visible = await readableSignals(
+    { ...ctx, now: ctx.clock?.() ?? ctx.now },
+    rows,
+  );
   const key = await taskLabels(
     ctx.db,
-    events.map((event) => event.task),
+    visible.map((event) => event.task),
   );
-  for (const event of events) {
-    if (!event.task) continue;
-    // Only the generated header and command. The mention excerpt is user text.
-    event.message = event.message.replace(
-      /(blocking |wrote |mentioned you on |^|read (?:task.get|comment.list) )Z-(\d+)\b/g,
-      (ref, lead, num) =>
-        Number(num) === event.task ? lead + key(Number(num)) : ref,
-    );
-  }
+  const events = visible.map(
+    ({ taskId: _t, key: _k, connectionId: _c, ...event }) => {
+      if (!event.task) return event;
+      const taskKey = key(event.task);
+      // Only the generated header and command. The mention excerpt is user text.
+      if (event.kind === "mention" || event.kind === "blocker")
+        event.message = event.message.replace(
+          /(^A task blocking |^(?:@\S+|Zack) (?:wrote |mentioned you on )|^| · read (?:task\.get|comment\.list) )Z-(\d+)(?=:| is no longer blocked| was closed|$)/g,
+          (ref, lead, num) =>
+            Number(num) === event.task ? lead + taskKey : ref,
+        );
+      if (event.kind === "takeover")
+        event.message = event.message.replace(
+          `Task ${event.task} taken over`,
+          `Task ${taskKey} taken over`,
+        );
+      return { ...event, taskKey };
+    },
+  );
   const batchId = events.length
     ? createHash("sha256")
         .update(

@@ -178,8 +178,6 @@ export function workDay(ctx: OpContext, dueOn: string | null | undefined) {
   return dueOn && dueOn > day ? dueOn : day;
 }
 
-export const taskNo = (id: string | number) =>
-  Number(String(id).replace(/^Z-/i, ""));
 /**
  * Task numbers named in text (`Z-12`, `z-12`, up to a task number's ten
  * digits): the one reading of task references in prose.

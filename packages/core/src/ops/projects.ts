@@ -35,6 +35,8 @@ import {
   nearDuplicateSql,
   workThresholds,
 } from "../similar.ts";
+import { projectKey, taskLabels } from "../task-keys.ts";
+import { visibleReferences } from "../task-text.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
@@ -1464,6 +1466,7 @@ const docGet = defineOp({
           id: s.docLink.id,
           targetKind: s.docLink.targetKind,
           rawTarget: s.docLink.rawTarget,
+          pageId: s.docLink.targetDocId,
           label: s.docLink.label,
           docSlug: s.doc.slug,
           docTitle: s.doc.title,
@@ -1548,6 +1551,39 @@ const docGet = defineOp({
       openSuggestions,
     );
 
+    // A task may have acquired its key after the page was written. Check
+    // again for this reader without changing the page or any stored link.
+    const pending = outgoingRows.filter(
+      (l) =>
+        l.targetKind !== "project" &&
+        !l.pageId &&
+        !l.taskNum &&
+        projectKey.test(l.rawTarget),
+    );
+    const tasksByRef = await visibleReferences(
+      ctx.db,
+      pending.map((l) => l.rawTarget),
+    );
+    for (const row of pending) {
+      const task = tasksByRef.get(row.rawTarget.toUpperCase());
+      if (!task) continue;
+      row.targetKind = "task";
+      row.taskNum = task.num;
+      row.taskTitle = task.title;
+    }
+    const key = await taskLabels(ctx.db, [
+      ...outgoingRows.map((row) => row.taskNum),
+      ...verlaufRows.map((row) => Number(/^Z-(\d+)$/.exec(row.source)?.[1])),
+    ]);
+    for (const entry of verlaufRows) {
+      if (entry.kind === "learning" && /^Z-\d+$/.test(entry.source))
+        entry.source = key(Number(entry.source.slice(2)));
+      if (entry.kind === "note" && entry.source.startsWith("project:"))
+        entry.text = entry.text.replace(
+          /\[\[Z-(\d+)\]\]/g,
+          (_, n) => `[[${key(Number(n))}]]`,
+        );
+    }
     const totalVerlaufCount = verlaufTotalAgg[0]?.total ?? verlaufRows.length;
     const olderVerlaufCount = Math.max(
       0,
@@ -1572,6 +1608,9 @@ const docGet = defineOp({
         slug: l.docSlug ?? l.projectSlug ?? null,
         title: l.docTitle ?? l.projectName ?? l.taskTitle ?? null,
         taskNum: l.taskNum ?? null,
+        ...(l.taskNum && key(l.taskNum) !== `Z-${l.taskNum}`
+          ? { taskKey: key(l.taskNum) }
+          : {}),
       })),
       backlinks: backlinkDocs,
       playbookTasks: linkedTasks,

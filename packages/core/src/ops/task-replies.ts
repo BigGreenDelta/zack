@@ -1,3 +1,4 @@
+import { t } from "@zack/i18n";
 import { taskLabels } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 
@@ -9,6 +10,7 @@ const paths = {
   "run.list": [""],
   "worker.assign": [""],
   "time.audit": ["findings"],
+  "task.get": ["links", ""],
   "task.create": ["similar", ""],
   "run.acknowledge": [""],
   "source.voice": [""],
@@ -114,11 +116,19 @@ export function taskReplies<N extends string, I, O>(
         updates.push((key) => {
           const ref = key(num);
           if (field === "num" || ref !== `Z-${num}`) copy[target] = ref;
+          if (field === "num" && row.stand && ref !== `Z-${num}`) {
+            const stand = row.stand as { goal?: string };
+            for (const language of ["en", "de"] as const) {
+              const goal = t(language, "serverErrors.runStandGoal", { num });
+              if (stand.goal === goal)
+                copy.stand = { ...stand, goal: goal.replace(`Z-${num}`, ref) };
+            }
+          }
         });
       };
       add("num", "key");
       add("task", "taskKey");
-      if (name === "task.links") {
+      if (name === "task.links" || name === "task.get") {
         add("from", "fromKey");
         add("to", "toKey");
       }

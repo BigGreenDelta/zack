@@ -26,6 +26,7 @@ import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { agentCommentRule } from "../rules.ts";
 import { nearDuplicateSql, trigramFloor, workThresholds } from "../similar.ts";
 import { taskLabels, taskName } from "../task-keys.ts";
+import { commentReferences } from "../task-text.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { elapsed, iso, spanEnd } from "../time/calendar.ts";
 import { queryEntries } from "../time/entries.ts";
@@ -1518,7 +1519,7 @@ const get = defineOp({
         ? { ...routine, assetId: areas.asse ? routine.assetId : null }
         : null,
       contact: contact ?? null,
-      comments,
+      comments: await commentReferences(ctx.db, comments),
       trackedSeconds: seconds,
       timing: running.map(({ actor }) => actor),
       time: { seconds, running, byActor },

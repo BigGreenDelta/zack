@@ -26,7 +26,12 @@ import {
 } from "../language.ts";
 import { fromMeeting, meetingReference } from "../meetings/visibility.ts";
 import { nearDuplicateSql, pageThresholds } from "../similar.ts";
-import { taskNum as numberForTask, taskLabels } from "../task-keys.ts";
+import {
+  taskNum as numberForTask,
+  projectKey,
+  taskLabels,
+} from "../task-keys.ts";
+import { visibleReferences } from "../task-text.ts";
 import { dayAt, localDateTime, midnight, timezone } from "../time/calendar.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { openDrafts } from "./draft-loss.ts";
@@ -896,11 +901,18 @@ export function extractWikiLinks(
       if (!raw) continue;
       const project = /^project:([a-z0-9][a-z0-9-]{0,79})$/i.exec(raw);
       const task = /^(?:task:)?z-(\d{1,10})$/i.exec(raw);
-      const link: ParsedWikiLink = project
-        ? { targetKind: "project", rawTarget: project[1].toLowerCase(), label }
-        : task
-          ? { targetKind: "task", rawTarget: `Z-${Number(task[1])}`, label }
-          : { targetKind: "doc", rawTarget: raw.toLowerCase(), label };
+      const explicit = /^task:/i.test(raw) && projectKey.test(raw.slice(5));
+      const link: ParsedWikiLink = explicit
+        ? { targetKind: "task", rawTarget: raw.slice(5).toUpperCase(), label }
+        : project
+          ? {
+              targetKind: "project",
+              rawTarget: project[1].toLowerCase(),
+              label,
+            }
+          : task
+            ? { targetKind: "task", rawTarget: `Z-${Number(task[1])}`, label }
+            : { targetKind: "doc", rawTarget: raw.toLowerCase(), label };
       const key = `${link.targetKind}:${link.rawTarget}`;
       if (!seen.has(key)) seen.set(key, link);
     }
@@ -945,9 +957,10 @@ export async function syncDocLinks(ctx: OpContext, docId: string) {
     parsed.filter((l) => l.targetKind === kind).map((l) => l.rawTarget);
   const docKeys = keys("doc");
   const projectKeys = keys("project");
-  const taskNums = keys("task")
-    .map((ref) => Number(ref.slice(2)))
-    .filter((n) => n > 0 && n <= 2147483647);
+  const taskKeys = [
+    ...keys("task"),
+    ...docKeys.filter((key) => projectKey.test(key)),
+  ];
   const [docs, projects, tasks] = await Promise.all([
     docKeys.length
       ? ctx.db
@@ -966,12 +979,7 @@ export async function syncDocLinks(ctx: OpContext, docId: string) {
           .from(s.project)
           .where(inArray(s.project.slug, projectKeys))
       : [],
-    taskNums.length
-      ? ctx.db
-          .select({ id: s.task.id, num: s.task.num })
-          .from(s.task)
-          .where(inArray(s.task.num, taskNums))
-      : [],
+    visibleReferences(ctx.db, taskKeys),
   ]);
   const resolved = new Map<string, string>();
   for (const d of docs) {
@@ -979,13 +987,30 @@ export async function syncDocLinks(ctx: OpContext, docId: string) {
   }
   for (const d of docs) resolved.set(`doc:${d.slug}`, d.id);
   for (const p of projects) resolved.set(`project:${p.slug}`, p.id);
-  for (const t of tasks) resolved.set(`task:Z-${t.num}`, t.id);
+  for (const [ref, t] of tasks) resolved.set(`task:${ref}`, t.id);
   for (const link of previous) {
     const key = `${link.targetKind}:${link.rawTarget}`;
     const id = link.targetDocId ?? link.targetProjectId ?? link.targetTaskId;
     if (id) resolved.set(key, id);
   }
-  const rows = parsed
+  // A page slug, alias or previously resolved page wins over a bare key.
+  // The explicit task: spelling always addresses the task.
+  const unique = new Map<string, ParsedWikiLink>();
+  for (const link of parsed) {
+    const ref = link.rawTarget.toUpperCase();
+    if (
+      link.targetKind === "doc" &&
+      !resolved.has(`doc:${link.rawTarget}`) &&
+      projectKey.test(ref) &&
+      resolved.has(`task:${ref}`)
+    ) {
+      link.targetKind = "task";
+      link.rawTarget = ref;
+    }
+    const key = `${link.targetKind}:${link.rawTarget}`;
+    if (!unique.has(key)) unique.set(key, link);
+  }
+  const rows = [...unique.values()]
     .map((link) => ({
       link,
       id: resolved.get(`${link.targetKind}:${link.rawTarget}`) ?? null,
@@ -1026,7 +1051,9 @@ export async function resolvePendingLinks(
         isNull(column),
         inArray(
           s.docLink.rawTarget,
-          keys.map((key) => key.toLowerCase()),
+          keys.map((key) =>
+            kind === "task" ? key.toUpperCase() : key.toLowerCase(),
+          ),
         ),
       ),
     );

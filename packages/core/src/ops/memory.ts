@@ -46,6 +46,7 @@ import {
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
 import { docImportExample } from "../rules.ts";
 import { differentLabels, trigramFloor, workThresholds } from "../similar.ts";
+import { referencesIn } from "../task-text.ts";
 import { fieldLimits, textLimit } from "../text-limits.ts";
 import { aiIdentity, ensureAiActor } from "./ai-actor.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
@@ -63,7 +64,6 @@ import {
   recordId,
   slug,
   stamp,
-  taskNumsIn,
   title,
   today,
 } from "./fields.ts";
@@ -1203,18 +1203,22 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
     )
     .orderBy(desc(s.docEntry.at), desc(s.docEntry.id))
     .limit(12);
-  const nums = new Set<number>();
   const cited = {
     source: new Set<string>(),
     comment: new Set<string>(),
     entry: new Set<string>(),
   };
   const ownIds = new Set(entries.map((e) => e.id));
-  for (const text of [
+  const texts = [
     doc.standMd ?? "",
     ...entries.map((e) => `${e.source} ${e.sourceRef ?? ""}`),
-  ]) {
-    for (const num of taskNumsIn(text)) nums.add(num);
+  ];
+  const ownerId = await docEffectiveOwnerId(ctx, doc);
+  const refs = await readFor(ctx.db, ownerId, (db) =>
+    referencesIn(db, texts.join("\n")),
+  );
+  const nums = new Set([...refs.values()].map((task) => task.num));
+  for (const text of texts) {
     for (const [, kind, id] of text.matchAll(refPattern)) {
       const key = kind.toLowerCase();
       const set =
@@ -1227,7 +1231,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
       cited.source.add(String(e.sourceRef).toLowerCase());
   const take = (set: Set<string>, n: number) => [...set].sort().slice(0, n);
   const wsLanguage = await resolvedWorkspaceLanguage(ctx.db);
-  const vis = memoryVisibility({ id: await docEffectiveOwnerId(ctx, doc) });
+  const vis = memoryVisibility({ id: ownerId });
   const [tasks, meetings, comments, others] = await Promise.all([
     nums.size
       ? ctx.db

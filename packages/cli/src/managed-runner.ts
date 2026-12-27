@@ -506,7 +506,7 @@ export async function runManaged(
             (check) => !check.ok,
           );
         if (unavailable) deferDesktop(unavailable.detail);
-        await notifyDesktop(task, ownerLanguage, root, runSignal);
+        await notifyDesktop(task, ownerLanguage, root, runSignal, taskKey);
         if (await desktopPaused(root))
           deferDesktop(t(ownerLanguage, "desktopChecks.pausedNow"));
         localStop = setInterval(() => {

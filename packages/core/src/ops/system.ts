@@ -1414,14 +1414,12 @@ const historyList = defineOp({
       ),
     ]);
     const ends = await tokenEnds(ctx.db, rows);
-    const key = await taskLabels(
-      ctx.db,
-      rows.flatMap(
-        (row) =>
-          row.summary.match(/\bZ-\d+\b/g)?.map((ref) => Number(ref.slice(2))) ??
-          [],
-      ),
-    );
+    // Only generated summaries name a task. A title or a quote may contain
+    // the same spelling without referring to that task.
+    const numbered =
+      /^(?:Moved stale |Scheduled |Notified about expired |Trashed expired |Trashed stale draft |Stopped a chain of \d+ agent-caused signals on |Proposal |Vorschlag |Deleted task )Z-(\d+)\b/;
+    const numbers = rows.map((row) => Number(numbered.exec(row.summary)?.[1]));
+    const key = await taskLabels(ctx.db, numbers);
     return rows.map(({ before, after, changes, ...row }, i) => {
       const run = runIdentities[i];
       const outputReadable =
@@ -1429,9 +1427,9 @@ const historyList = defineOp({
       const forOwnerId = delegatedTaskOwner({ ...row, before, after });
       return {
         ...row,
-        summary: row.summary.replace(/\bZ-(\d+)\b/g, (_, num) =>
-          key(Number(num)),
-        ),
+        summary: numbers[i]
+          ? row.summary.replace(`Z-${numbers[i]}`, key(numbers[i]))
+          : row.summary,
         ...(forOwnerId ? { forOwnerId } : {}),
         ...throughToken(changes),
         ...ends(row),
