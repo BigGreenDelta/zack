@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import { textReference } from "@zack/core/markdown-text";
+import { textReferences } from "@zack/core/markdown-text";
 
 export type TaskRefs = readonly { ref: string; key: string }[];
 
@@ -8,7 +8,7 @@ export function taskLinks(refs: TaskRefs, pages?: string[]) {
   const slugs = pages && new Set(pages.map((slug) => slug.toUpperCase()));
   return function* links(text: string) {
     if (!keys.size) return;
-    for (const match of text.matchAll(textReference)) {
+    for (const match of textReferences(text)) {
       const ref = match[0].toUpperCase();
       const key = keys.get(ref);
       if (!key) continue;

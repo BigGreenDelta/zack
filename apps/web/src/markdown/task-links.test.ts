@@ -31,3 +31,12 @@ it("keeps a wiki page with the same slug and supports explicit task links", () =
     "/tasks/YARD-3",
   ]);
 });
+
+it("leaves addresses alone even when the same key is visible in prose", () => {
+  const text =
+    "foo.HOME-12 HOME-12@x.test HOME-12.test https://x.test/?q=HOME-12 www.x.test/?q=HOME-12 See HOME-12.";
+  const links = [...taskLinks(refs, [])(text)];
+  expect(links.map(({ from }) => from)).toEqual([text.lastIndexOf("HOME-12")]);
+  const html = renderToStaticMarkup(renderStored(text, "en", false, refs));
+  expect(html.match(/href="\/tasks\/YARD-3"/g)).toHaveLength(1);
+});

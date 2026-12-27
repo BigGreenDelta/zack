@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type Db, resultRows } from "./db/index.ts";
-import { textReference } from "./markdown-text.ts";
+import { textReference, textReferences } from "./markdown-text.ts";
 import { keyOf, taskReference } from "./task-keys.ts";
 
 export { textReference };
@@ -41,7 +41,7 @@ export async function visibleReferences(db: Db, refs: Iterable<string>) {
 }
 
 export function candidates(text: string) {
-  return text.replace(/https?:\/\/[^\s<>]+/giu, " ").match(textReference) ?? [];
+  return Array.from(textReferences(text), (match) => match[0]);
 }
 
 export function referencesIn(db: Db, text: string) {
