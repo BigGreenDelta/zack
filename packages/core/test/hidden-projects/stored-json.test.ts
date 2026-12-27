@@ -93,6 +93,10 @@ const decisions: Record<string, Decision> = {
   "oauth_refresh_token.confirmation": "none",
   "oauth_resource.custom_claims": "none",
   "oauth_resource.metadata": "none",
+  // Server-only rows. The listener gets a checked prompt under a lease.
+  "ours_chore.request": "own",
+  "ours_chore.subject": "server",
+  "ours_chore.answer": "server",
   "ours_text_draft.help_until": "row",
   "playbook.steps": "row",
   "portfolio_suggestion.base": "names",

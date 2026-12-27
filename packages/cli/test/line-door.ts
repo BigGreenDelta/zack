@@ -53,6 +53,7 @@ export async function startDoor() {
     /** Only this message can be confirmed, which confirms the earlier too. */
     confirmOnly: undefined as string | undefined,
     silent: false,
+    chores: [] as { status: number; body?: unknown }[],
     language: "en",
     rename(handle: string) {
       const ids = door.requestedFiles && door.files !== "old";
@@ -151,6 +152,10 @@ export async function startDoor() {
     if (request.headers.authorization !== `Bearer ${token}`)
       return no(401, "sign_in");
     if (door.refuse) return no(door.refuse.status, door.refuse.reason);
+    if (path.startsWith("/api/v1/chores/") && request.method === "POST") {
+      const next = door.chores.shift();
+      return next ? reply(next.status, next.body) : no(404, "unknown");
+    }
     const at = door.broken.findIndex((b) => b.path === path);
     const broken = at < 0 ? undefined : door.broken.splice(at, 1)[0].how;
     if (broken === "before") return response.destroy();

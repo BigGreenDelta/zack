@@ -40,6 +40,7 @@ const unrelated = [
 /** Reads that can carry a project, but this fixture gives them nothing to say:
  * only the closed tables (rules.test.ts) speak for these. */
 const unproven = [
+  "ai.chores",
   "task.next",
   "run.preview",
   "worker.queue",

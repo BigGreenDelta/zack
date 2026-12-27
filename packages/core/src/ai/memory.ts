@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import type { AiJob } from "./jobs.ts";
 import { aiProvider } from "./provider.ts";
-import { runJob } from "./run.ts";
+import { jobRequest, runJob } from "./run.ts";
 
 // The server-side model jobs of memory upkeep. A Stand refresh produces a
 // suggestion for a human; a duplicate merge without contradiction or content
@@ -47,7 +47,7 @@ export type FactSource = {
 };
 export type MemoryJob = keyof MemoryJobInput;
 
-const output = {
+export const output = {
   stand_refresh: z.strictObject({
     standMd: z.string().trim().min(1).max(4000),
     standSources: z.array(z.string().trim().min(1).max(120)).max(30),
@@ -91,6 +91,13 @@ const jobs: Record<MemoryJob, AiJob> = {
   merge_proposal: "memory.merge",
   fact_check: "memory.check",
 };
+
+export function wikiRequest(job: MemoryJob, input: MemoryJobInput[MemoryJob]) {
+  return {
+    job: jobs[job],
+    request: jobRequest(instructions[job], input, output[job]),
+  };
+}
 
 /** Whether memory can ask a model at all: a test double, or the AI core's provider. */
 export function memoryModelAvailable(model: MemoryModel | null | undefined) {

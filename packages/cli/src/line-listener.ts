@@ -12,6 +12,7 @@ import {
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
+import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
@@ -75,6 +76,7 @@ export type LineOptions = {
   /** Only the built-in programs have a private, validated work folder. */
   folder?: string;
   agent: LineAgent;
+  chores?: ChoreProgram;
   minutes: number;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
@@ -306,14 +308,22 @@ export async function runLine(options: LineOptions) {
   }
 
   let streamProfile: Pick<Credentials, "url" | "cacheKey"> | undefined;
+
+  function credentialsForRequest() {
+    reading ??= readCredentials().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  }
+
   /** One request. What cannot get better by trying again ends the listener. */
   async function call(path: string, init: RequestInit, timeout?: number) {
     let token = "";
     try {
-      reading ??= readCredentials().finally(() => {
-        reading = undefined;
-      });
-      const credentials = await untilAborted(reading, init.signal);
+      const credentials = await untilAborted(
+        credentialsForRequest(),
+        init.signal,
+      );
       if (!credentials) throw finals.sign_in();
       if (data.scope && data.scope.server !== credentials.url) {
         const error = wrongProfile();
@@ -1208,6 +1218,15 @@ export async function runLine(options: LineOptions) {
   const loops = [streamLoop, confirmLoop, workLoop, sendLoop].map((loop) =>
     loop().catch(fail),
   );
+  if (options.chores)
+    loops.push(
+      runChores(
+        options.chores,
+        credentialsForRequest,
+        () => data.queue.length > 0,
+        signal,
+      ).catch(fail),
+    );
   await Promise.all(loops);
   for (const timer of timers.values()) clearTimeout(timer);
   await status({ connected: false });

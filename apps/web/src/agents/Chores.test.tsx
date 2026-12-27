@@ -1,0 +1,247 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { translator } from "@zack/i18n";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, vi } from "vitest";
+import { LanguageProvider } from "../i18n";
+import { choreCard } from "../inbox/cards/chore-access";
+import type { InboxItem } from "../inbox/model";
+import { PersonalChores } from "./ChoreActivity";
+import { ChoreSettings } from "./ChoreSettings";
+import { ChoreSwitch } from "./ChoreSwitch";
+import {
+  activity,
+  choresQuery,
+  type Dashboard,
+  groupPicks,
+  movePick,
+  requestState,
+} from "./chores";
+
+const viewer = vi.hoisted(() => ({ id: "june", role: "owner", key: false }));
+vi.mock("../shell/data", () => ({
+  useMe: () => viewer,
+  useAi: () => viewer.key,
+  useProjects: () => ({
+    bySlug: new Map([["art", { name: "Art" }]]),
+    list: [],
+  }),
+}));
+
+const agent = {
+  id: "a",
+  agent: "sun",
+  name: "Sun",
+  person: "may",
+  personId: "may",
+  enabled: true,
+  seenAt: null,
+  online: false,
+  pauseUntil: null,
+  writable: true,
+  readOnlyConnections: [],
+};
+const pick = {
+  agent: "sun",
+  project: "art",
+  position: 0,
+  enabled: true,
+  seenAt: null,
+  online: false,
+  pauseUntil: null,
+  hidden: 2,
+  total: 5,
+  warnings: [{ reason: "agent_projects", fix: "may" }],
+  requestable: ["art"],
+  requests: [],
+};
+const request = {
+  agent: "sun",
+  kind: "view",
+  project: "art",
+  connection: null,
+  state: "requested",
+  cardId: "card",
+  id: "ask",
+};
+const work = {
+  job: "memory.check",
+  state: "done",
+  agent: "sun",
+  createdAt: "2026-11-01",
+  finishedAt: "2026-11-01",
+};
+
+function render(
+  children: ReactNode,
+  data: Partial<Dashboard> = {},
+  language: "en" | "de" = "en",
+) {
+  const client = new QueryClient();
+  const dashboard: Dashboard = {
+    agents: [agent],
+    picks: [pick],
+    requests: [],
+    work: [work],
+    ...data,
+  };
+  client.setQueryData(choresQuery.queryKey, dashboard);
+  return renderToStaticMarkup(
+    <LanguageProvider language={language}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </LanguageProvider>,
+  );
+}
+
+it("exposes the switch only to the agent's own person and keeps workspace settings owner-only", () => {
+  const both = (
+    <>
+      <ChoreSwitch id="a" />
+      <ChoreSettings />
+    </>
+  );
+  expect(render(both)).not.toContain('role="switch"');
+  viewer.id = "may";
+  viewer.role = "member";
+  try {
+    const member = render(both);
+    expect(member).toContain('role="switch"');
+    expect(member).toContain("The listener is not running");
+    expect(member).not.toContain("Add agent");
+    expect(render(<PersonalChores />)).toBe("");
+    const personal = render(<PersonalChores />, {
+      work: [work, { ...work, job: "source.voice" }],
+    });
+    expect(personal).toContain("Voice memos");
+    expect(personal).not.toContain("Wiki");
+  } finally {
+    viewer.id = "june";
+    viewer.role = "owner";
+  }
+});
+
+it("offers requests only for the agent's missing access and points human access to Groups", () => {
+  const shown = render(<ChoreSettings />);
+  expect(shown).toContain("2 of 5 pages hidden");
+  expect(shown).toContain("Request access");
+  expect(shown).toContain(
+    "at least one selected agent has workspace chores enabled",
+  );
+  expect(shown).toContain("entire backlog");
+  const groups = render(<ChoreSettings />, {
+    picks: [
+      {
+        ...pick,
+        warnings: [{ reason: "person_access", fix: "groups" }],
+        requestable: [],
+      },
+    ],
+  });
+  expect(groups).toContain("Groups");
+  expect(groups).not.toContain("Request access");
+  expect(render(<ChoreSettings />, { requests: [request] })).toContain(
+    "Requested",
+  );
+  expect(
+    render(<ChoreSettings />, {
+      requests: [{ ...request, state: "declined" }],
+    }),
+  ).toContain("Declined");
+  viewer.key = true;
+  try {
+    expect(render(<ChoreSettings />)).toContain("busy, the work waits");
+    expect(render(<ChoreSettings />, {}, "de")).toContain(
+      "nutzt Zack den API-Schlüssel",
+    );
+  } finally {
+    viewer.key = false;
+  }
+});
+
+it("moves all project scopes together and preserves the remaining order", () => {
+  const choices = [
+    pick,
+    { ...pick, agent: "sky", project: null },
+    { ...pick, project: "shop" },
+  ];
+  const groups = groupPicks(choices);
+  expect(movePick(groups, 0, 1).flatMap((g) => g.rows)).toEqual([
+    choices[1],
+    choices[0],
+    choices[2],
+  ]);
+  expect(groups[0].agent).toBe("sun");
+});
+
+it("keeps decisions tied to one project or installation and permits one open request", () => {
+  expect(requestState([request], { agent: "sun" })).toBe("busy");
+  expect(requestState([request], { agent: "sun", project: "art" })).toBe(
+    "requested",
+  );
+  const declined = {
+    ...request,
+    kind: "work",
+    project: null,
+    connection: "one",
+    state: "declined",
+  };
+  expect(requestState([declined], { agent: "sun", connection: "two" })).toBe(
+    "available",
+  );
+  expect(requestState([declined], { agent: "sun", connection: "one" })).toBe(
+    "declined",
+  );
+});
+
+it("separates waiting from completed work and explains who can take it", () => {
+  const waiting = { ...work, agent: null, state: "waiting", finishedAt: null };
+  const jobs = [work, waiting, work];
+  expect(activity(jobs).map((row) => row.count)).toEqual([1, 2]);
+  const shown = render(<ChoreSettings />, { work: jobs, picks: [] });
+  expect(shown).toContain("Waiting for an owner");
+  expect(shown).toContain("@sun · Completed");
+});
+
+it("shows the current handle, project and exact permission, and arms both swipes", async () => {
+  const decide = vi.fn(async () => {});
+  const item = {
+    kind: "notice",
+    action: "chore-access",
+    projectId: "p",
+    meta: {
+      kind: "chore_access",
+      agentId: "a",
+      agent: "old",
+      access: "view",
+      id: "ask",
+    },
+  } as unknown as InboxItem;
+  const card = choreCard(
+    item,
+    translator("en"),
+    new Map([["a", { handle: "sun" }]]),
+    new Map([["p", { name: "Art" }]]),
+    decide,
+  );
+  expect(card?.title).toBe(
+    "Allow @sun to view Art and its subprojects for workspace chores?",
+  );
+  expect(card?.options.map((o) => [o.label, o.arm, o.undo])).toEqual([
+    ["Allow", true, "none"],
+    ["Decline", true, "none"],
+  ]);
+  for (const option of card?.options ?? []) await option.run();
+  expect(decide.mock.calls).toEqual([
+    ["ask", true],
+    ["ask", false],
+  ]);
+  expect(
+    choreCard(
+      { ...item, action: "declined" },
+      translator("en"),
+      new Map(),
+      new Map(),
+      decide,
+    ),
+  ).toBeNull();
+});
