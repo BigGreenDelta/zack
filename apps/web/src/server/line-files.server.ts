@@ -39,6 +39,8 @@ const chat = z.strictObject({ kind: z.literal("private"), id: part });
 const turn = {
   chat,
   thread: sendInput.shape.thread,
+  model: sendInput.shape.model,
+  effort: sendInput.shape.effort,
   linkId: uuid,
   ref: z.string().regex(/^(?:[1-9]\d{0,19}|a\.[\w.-]{1,62})$/),
 };

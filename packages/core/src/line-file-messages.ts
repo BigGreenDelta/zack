@@ -34,10 +34,11 @@ import {
   type LineUpload,
   stageLineFile,
 } from "./line-files.ts";
+import type { LinePick } from "./line-model.ts";
 import type { LineQuestion } from "./line-question.ts";
 import { dmChannel, scrubSecrets } from "./relay.ts";
 
-type Turn = { linkId: string; ref: string; thread?: string | null };
+type Turn = LinePick & { linkId: string; ref: string; thread?: string | null };
 type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
@@ -248,6 +249,8 @@ async function incoming(
           link: linkId,
           parts: parts.join(","),
           thread: input.thread,
+          model: input.model,
+          effort: input.effort,
           replyTo,
         });
         const { redacted } = await bindLineFiles(

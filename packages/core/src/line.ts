@@ -17,6 +17,7 @@ import {
   LineFileError,
   lineFileMetadata,
 } from "./line-files.ts";
+import { type LinePick, linePick } from "./line-model.ts";
 import { type LineQuestion, lineQuestion } from "./line-question.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
@@ -440,7 +441,7 @@ export async function store(
   from: Actor,
   to: string,
   via: string,
-  input: {
+  input: LinePick & {
     text: string;
     ref: string;
     link?: string;
@@ -474,6 +475,8 @@ export async function store(
           ...(input.link && { link: input.link }),
           ...(input.parts && { files: "1", parts: input.parts }),
           ...(input.thread && { thread: input.thread }),
+          ...(input.model && { model: input.model }),
+          ...(input.effort && { effort: input.effort }),
           ...(input.format && { format: input.format }),
           ...(input.resume && { resume: "1" }),
         },
@@ -495,6 +498,7 @@ const messageText = z
   .refine((text) => text.trim() !== "", "Write a text.");
 
 export const sendInput = z.object({
+  ...linePick,
   ref,
   thread: z
     .string()
@@ -610,6 +614,8 @@ export function sendToAgent(
         text: input.text,
         ref: input.ref,
         thread: input.thread,
+        model: input.model,
+        effort: input.effort,
         link: link.id,
         replyTo: input.replyTo,
       }),
@@ -1073,6 +1079,11 @@ export async function forAgent(
           data: {
             id: row.id,
             text: content(row).text,
+            ...(options?.events &&
+              row.metadata.via === fromTelegram && {
+                model: row.metadata.model,
+                effort: row.metadata.effort,
+              }),
             ...(options?.events &&
               row.metadata.via === fromTelegram &&
               row.metadata.ref?.startsWith("pick.") && { pick: true }),

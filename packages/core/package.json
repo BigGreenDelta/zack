@@ -30,6 +30,7 @@
     "./agent-name": "./src/agent-name.ts",
     "./agent-rules": "./src/agent-rules.ts",
     "./rules": "./src/rules.ts",
+    "./line-model": "./src/line-model.ts",
     "./line-question": "./src/line-question.ts",
     "./file-limit": "./src/file-limit.ts",
     "./text-limits": "./src/text-limits.ts",

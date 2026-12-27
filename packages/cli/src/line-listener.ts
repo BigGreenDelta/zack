@@ -466,6 +466,7 @@ export async function runLine(options: LineOptions) {
     return lineEvents({
       instance: data.instance,
       followUps,
+      choices: agent.choices,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -838,6 +839,8 @@ export async function runLine(options: LineOptions) {
       if (expired()) return own("line.fileExpired");
       const formatted = !!events;
       const result = await agent.run({
+        model: head.model,
+        effort: head.effort,
         markdown: formatted,
         followUps:
           accepting && formatted
