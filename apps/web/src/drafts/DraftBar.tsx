@@ -11,6 +11,7 @@ import { Menu } from "../ui/Menu";
 import { toast, undoToast } from "../ui/Toast";
 import { Field } from "../wiki/SuggestionDiff";
 import { publishShortcut } from "./shortcut";
+import { Restored } from "./UnsavedText";
 import type { Snapshot, useDraft } from "./useDraft";
 
 type State = ReturnType<typeof useDraft>["draft"];
@@ -210,6 +211,7 @@ export function DraftBar({
           : "@container sticky top-0 z-10 pointer-events-none"
       }
     >
+      {state.discardRestored && <Restored discard={state.discardRestored} />}
       <div
         className={
           compact

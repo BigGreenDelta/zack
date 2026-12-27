@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { clearWords } from "../drafts/localWords";
 import { removeLocalPushOnSignOut } from "../settings/push-device";
 
 /**
@@ -18,6 +19,7 @@ export function useSignOut() {
     // Only leaving needs the auth library, so the app does not carry it.
     const { authClient } = await import("./auth-client");
     await authClient.signOut();
+    clearWords();
     client.clear();
     // A new document: the login page is worded for the browser again, not for
     // the person who just left.

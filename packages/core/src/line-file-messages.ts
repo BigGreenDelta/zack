@@ -357,6 +357,7 @@ async function answer(
           agent.id,
           { via: fromListener, link: linkId, ref },
           person.id,
+          !file && !!input.question,
         );
         if (before) {
           if (

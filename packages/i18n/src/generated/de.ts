@@ -1051,6 +1051,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "publish.remove": (p: { agent: string | number }) => `Zugriff für @${p.agent} entziehen`,
   "publish.removed": (p: { agent: string | number }) => `@${p.agent} kann diesen Entwurf nicht mehr lesen.`,
   "publish.restored": "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf.",
+  "publish.restoredWords": "Nicht gespeicherter Text wurde wiederhergestellt",
   "publish.revoked": "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt.",
   "publish.rulesVersion": (p: { date: string | number }) => `Agents erhalten weiterhin die Fassung vom ${p.date}.`,
   "publish.status": (p: { names: string | number; time: string | number }) => `Noch im Entwurf: Änderungen von ${p.names} seit ${p.time}`,

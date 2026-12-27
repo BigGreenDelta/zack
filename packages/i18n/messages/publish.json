@@ -77,6 +77,10 @@
     "en": "Could not restore the draft. Copy the discarded text here.",
     "de": "Der Entwurf konnte nicht wiederhergestellt werden. Kopiere hier den verworfenen Text."
   },
+  "publish.restoredWords": {
+    "en": "Restored words that had not been saved",
+    "de": "Nicht gespeicherter Text wurde wiederhergestellt"
+  },
   "publish.copyChanges": {
     "en": "The editor closed before your changes could be saved. Copy your text before closing this window.",
     "de": "Der Editor wurde geschlossen, bevor deine Änderungen gespeichert werden konnten. Kopiere deinen Text, bevor du dieses Fenster schließt."

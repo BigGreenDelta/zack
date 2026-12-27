@@ -2139,3 +2139,21 @@ it("omits question metadata after a server downgrade and keeps readable answers"
   expect(runs[1].prompt).toMatch(/When\?[\s\S]*Early[\s\S]*Where\?[\s\S]*Home/);
   expect(runs[1].prompt).not.toContain("questions.json");
 });
+
+it("drops an open list on a server without a link id instead of the replies", async () => {
+  enableQuestions();
+  reply = async (instruction) => {
+    if (runs.length === 1) await manifest(instruction);
+    return runs.length === 1 ? "" : "Done";
+  };
+  telegram("Decide");
+  const line = await start({ folder });
+  await until(() => line.store.data.scope?.questions?.[""]?.sent);
+  await line.stop();
+  door.files = "old";
+  door.events = door.question = false;
+  await start({ folder });
+  const id = door.say("Today", { from: "telegram" });
+  await until(() => door.answers.length === 2);
+  expect(door.answers[1]).toMatchObject({ replyTo: id, text: "Done" });
+});

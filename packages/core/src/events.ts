@@ -564,6 +564,14 @@ export class Audit {
           (other) => other !== change && other.entity === "request",
         ),
       ];
+      const taskKeysChanged = changes.some(
+        ({ entity, before, after }) =>
+          entity === "project_prefix" ||
+          (before &&
+            after &&
+            ((entity === "task" && before.projectId !== after.projectId) ||
+              (entity === "project" && before.parentId !== after.parentId))),
+      );
       const accessChanged = changes.some(
         (item) =>
           (item.entity === "actor" &&
@@ -581,6 +589,7 @@ export class Audit {
           actorId: record.actorId,
           ...(typeof taskId === "string" ? { taskId } : {}),
           ...(typeof runId === "string" ? { runId } : {}),
+          ...(taskKeysChanged ? { taskKeysChanged: true } : {}),
           ...(accessChanged ? { accessChanged: true } : {}),
         });
       }
