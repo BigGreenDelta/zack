@@ -349,7 +349,11 @@ export async function createTask(
   // Before anything is written, so a caller that catches DraftCeiling can
   // keep the item elsewhere and go on. What was said in a conversation has no
   // ceiling: it is one card however much it holds.
-  if (arrives === "blocker" && !source)
+  if (
+    arrives === "blocker" &&
+    !source &&
+    ctx.actor.capabilityProfile?.draftLimit
+  )
     await draftCeiling(
       ctx,
       await draftWaitsFor(ctx, {
@@ -422,9 +426,6 @@ async function draftWaitsFor(
   return draftRecipient(ctx, task as Task);
 }
 
-/** How many drafts without a source one agent may leave waiting for one person. */
-export const draftLimit = 10;
-
 /** How many titles a note about unfiled items names before "and N more". */
 const namedTitles = 20;
 
@@ -432,7 +433,9 @@ const namedTitles = 20;
  * The line an import without a source returns for what it did not file
  * because a pile reached draftLimit: how many, whose pile and which.
  */
-export function notFiledNote(items: readonly { title: string; for: string }[]) {
+export function notFiledNote(
+  items: readonly { title: string; for: string; limit: number }[],
+) {
   const people = [...new Set(items.map((item) => item.for))].join(", ");
   const named = items
     .slice(0, namedTitles)
@@ -440,7 +443,7 @@ export function notFiledNote(items: readonly { title: string; for: string }[]) {
     .join("; ");
   const more =
     items.length > namedTitles ? ` and ${items.length - namedTitles} more` : "";
-  return `${items.length} not filed as drafts: ${people} already has ${draftLimit} open drafts from this agent. Not filed: ${named}${more}.`;
+  return `${items.length} not filed as drafts: ${people} reached this agent's limit of ${items[0].limit} open drafts on the Agents page. Not filed: ${named}${more}.`;
 }
 
 /** What an import or extraction says for an item whose work is already open. */
@@ -456,7 +459,8 @@ export const alreadyThereNote = (title: string, error: AlreadyThere) =>
  */
 async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   if (ctx.actor.kind !== "agent") return;
-  if (!recipientId) return;
+  const draftLimit = ctx.actor.capabilityProfile?.draftLimit;
+  if (!recipientId || !draftLimit) return;
   const taskCreator = alias(s.actor, "draft_creator");
   const taskAssignee = alias(s.actor, "draft_assignee");
   const [{ waiting }] = await ctx.db
@@ -484,8 +488,10 @@ async function draftCeiling(ctx: RunContext, recipientId: string | null) {
   const who = person ? `@${person.handle}` : "This person";
   throw new DraftCeiling(
     who,
-    waiting,
-    `${who} already has ${waiting} open drafts from you. Nothing created.`,
+    draftLimit,
+    waiting === draftLimit
+      ? `${who} already has ${waiting} open ${waiting === 1 ? "draft" : "drafts"} from you, the limit set for you on the Agents page. Nothing created.`
+      : `${who} already has ${waiting} open drafts from you, above your limit of ${draftLimit} on the Agents page. Nothing created.`,
     `Put further items where they belong instead: what was decided into the meeting entry on the project timeline, facts into the page they concern, your own work into your own task. Or wait until ${who} has looked at the drafts.`,
   );
 }
@@ -505,7 +511,7 @@ export class AlreadyThere extends OpError {
 export class DraftCeiling extends OpError {
   constructor(
     public who: string,
-    public waiting: number,
+    public limit: number,
     message: string,
     hint: string,
   ) {

@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { waitingCount } from "@zack/core/inbox-cards";
 import { resolveLanguage } from "@zack/i18n";
 import { useMemo } from "react";
+import { aliasesQuery } from "../agents/handles";
 import { opQuery } from "../lib/api";
 import type { Actor, Project, Tier } from "../tasks/model";
 import { projectHues } from "../ui/hue";
@@ -38,18 +39,24 @@ export function useWorkspaceLanguage() {
 
 export function useActors() {
   const { data } = useQuery(shellQueries.actors);
+  const { data: aliases } = useQuery(aliasesQuery);
   return useMemo(() => {
     const list = data ?? [];
     const byHandle = new Map<string, Actor>(list.map((a) => [a.handle, a]));
     const byId = new Map<string, Actor>(list.map((a) => [a.id, a]));
+    for (const { agentId, handle } of aliases ?? []) {
+      const agent = byId.get(agentId);
+      if (agent && !byHandle.has(handle)) byHandle.set(handle, agent);
+    }
     return {
       list,
+      aliases,
       byHandle,
       byId,
       humans: list.filter((a) => a.kind === "human"),
       agents: list.filter((a) => a.kind === "agent"),
     };
-  }, [data]);
+  }, [data, aliases]);
 }
 
 export type ProjectNode = Project & { children: Project[] };

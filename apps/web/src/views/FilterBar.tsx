@@ -284,7 +284,11 @@ export function FilterBar({
           <Field label={t("webViews.assignee")}>
             <select
               className={select}
-              value={search.wer ?? ""}
+              value={
+                actors.byHandle.get(search.wer ?? "")?.handle ??
+                search.wer ??
+                ""
+              }
               onChange={(event) =>
                 onChange({ wer: event.target.value || undefined })
               }

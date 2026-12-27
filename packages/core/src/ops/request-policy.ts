@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { actorHandle } from "../agent-handles.ts";
 import { areaDisabled, isAreaOn } from "../areas.ts";
 import {
   type ActionMode,
@@ -88,7 +89,7 @@ export const setActionPolicy = defineOp({
       .from(actor)
       .where(
         and(
-          eq(actor.handle, input.agent),
+          actorHandle(input.agent),
           eq(actor.ownerId, ctx.actor.id),
           eq(actor.kind, "agent"),
           isNull(actor.disabledAt),
