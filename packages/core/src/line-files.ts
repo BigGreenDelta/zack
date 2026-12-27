@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./db/index.ts";
 import { actor, relayMessage as message } from "./db/schema.ts";
@@ -329,6 +329,17 @@ export async function deleteExpiredLineFiles(db: Db, now: Date) {
 
 /** An actor kept for history never triggers a cascading delete. */
 export async function deleteActorLineFiles(db: Db, id: string) {
-  await db.delete(file).where(sql`${file.agentId} = ${id} or ${file.linkId} in
-    (select ${link.id} from ${link} where ${link.actorId} = ${id} and ${link.kind} = 'private')`);
+  const owned = db
+    .select({ id: link.id })
+    .from(link)
+    .where(eq(link.actorId, id));
+  await db
+    .delete(file)
+    .where(
+      or(
+        eq(file.agentId, id),
+        inArray(file.linkId, owned),
+        inArray(file.sourceId, owned),
+      ),
+    );
 }

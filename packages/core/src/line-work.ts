@@ -302,7 +302,12 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       (old.replyTo !== input.replyTo || old.thread !== (input.thread ?? null))
     )
       throw foreign();
-    if (old.from !== target.sourceId || (input.run && old.run !== input.run))
+    // A restarted bot can stage the same album under a new UUID.
+    // Never bind those bytes to the original receipt.
+    if (
+      old.from !== target.sourceId ||
+      (input.run && old.thread !== (input.thread ?? null))
+    )
       throw unknown();
     return { data: { run: old.run, online } };
   }

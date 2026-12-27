@@ -744,7 +744,8 @@ it("sends files before the card, keeps a peer turn separate and clears the list 
     return "answer";
   };
   await start();
-  const first = send({ ...askJob("both"), workFiles: 1 });
+  const both = { ...askJob("both"), workFiles: 1 };
+  const first = send(both);
   await until(() => door.replies.has(first));
   expect(door.replies.get(first)).toMatchObject([
     { text: "answer" },

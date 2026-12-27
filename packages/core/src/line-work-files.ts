@@ -43,7 +43,7 @@ async function peers(db: Db, agentId: string) {
   checkWorkFiles();
   const listener = await workListener(db, agentId);
   requireFilePeer(agentId, !!listener);
-  requireFilePeer("bot");
+  if (!lineOpen.bot) requireFilePeer("bot");
   if (!listener?.files || !lineOpen.bot?.workFiles)
     throw new LineError("files_unavailable", "File transfer is unavailable.");
 }

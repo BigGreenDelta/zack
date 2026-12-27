@@ -14,6 +14,7 @@ import {
   telegramLink,
 } from "../../../../packages/core/src/db/schema-ours";
 import { lineOpen, unlink } from "../../../../packages/core/src/line";
+import { deleteActorLineFiles } from "../../../../packages/core/src/line-files";
 import { chat, doorOf, quiet } from "./line-test";
 
 const state = vi.hoisted(() => ({ runtime: undefined as unknown }));
@@ -1378,4 +1379,37 @@ it("shows numbered text only to an older bot and offers no new cards without bot
   const next = (await bot("work/send", turn(link, "43"))).data.run;
   expect((await ask(card, next)).error.reason).toBe("input");
   expect((await answer(next)).status).toBe(200);
+});
+
+it("allows group-only files and keeps the original run after a bot restages the album", async () => {
+  const { agent, input, run, link } = await fileGroup();
+  const stream = await botStream("?events=1&work=1&workFiles=1");
+  await stream.until(() => stream.of("groups").length > 0);
+  expect(stream.of("ready")[0].files).toBeUndefined();
+  expect(stream.of("ready")[0].workFiles).toBe(1);
+  const album = async (id: string, bytes: string) => {
+    const staged = await upload(credential, { ...input, run: id }, bytes);
+    expect(staged.ok).toBe(true);
+    const body = {
+      ...turn(link),
+      run: id,
+      items: [attachment(staged.data.id)],
+    };
+    expect((await bot("work/send", body)).data).toEqual({ run, online: true });
+    return staged.data.id;
+  };
+  const first = await album(run, "first");
+  const other = await album(crypto.randomUUID(), "second");
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0].files[0].id).toBe(first);
+  expect(await runs()).toHaveLength(1);
+  expect((await request(token, "agent/files/get", { run, id: other })).ok).toBe(
+    false,
+  );
+  expect(
+    await (await request(token, "agent/files/get", { run, id: first })).text(),
+  ).toBe("first");
+  expect(await database.db.$count(lineFile)).toBe(2);
+  await deleteActorLineFiles(database.db, member.id);
+  expect(await database.db.$count(lineFile)).toBe(0);
 });

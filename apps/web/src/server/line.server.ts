@@ -565,13 +565,9 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const work = wantsEvents(request) && wantsWork(request);
-  const workQuestions =
-    work && new URL(request.url).searchParams.get("workQuestions") === "1";
-  const workFiles =
-    work &&
-    enabled &&
-    files &&
-    new URL(request.url).searchParams.get("workFiles") === "1";
+  const query = new URL(request.url).searchParams;
+  const workQuestions = work && query.get("workQuestions") === "1";
+  const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
