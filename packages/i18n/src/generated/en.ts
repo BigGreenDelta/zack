@@ -1280,6 +1280,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "serverErrors.invoiceTitleClientOnly": (p: { client: string | number }) => `Invoice for ${p.client}`,
   "serverErrors.invoiceTitleNoClient": (p: { period: string | number }) => `Invoice · ${p.period}`,
   "serverErrors.invoiceTitleWithClient": (p: { client: string | number; period: string | number }) => `Invoice for ${p.client} · ${p.period}`,
+  "serverErrors.longOwner": "Shorten the person's handle to leave room for the agent's name.",
   "serverErrors.meetingAutoNotesGoogle": "Admin console → Menu → Apps → Google Workspace → Google Meet → Meet video settings: turn on “Automatic transcription” and “Automatic notes” (step 5)",
   "serverErrors.meetingAutoNotesSlack": "in each channel with huddles: channel name → Settings → “Automatically start AI notes for every huddle” (step 4)",
   "serverErrors.meetingDecisionStays": (p: { count: number }) => `${h.plural(p.count, { "one": `Accepted. The decision stays with you`, "other": `Accepted. The ${h.num(p.count)} decisions stay with you` })}: the meeting has no project, so no colleague finds ${h.plural(p.count, { "one": `it`, "other": `them` })}.`,

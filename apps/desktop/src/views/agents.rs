@@ -1,3 +1,5 @@
+mod handle;
+
 use super::*;
 use crate::i18n::messages;
 use crate::{
@@ -290,13 +292,7 @@ impl State {
             return;
         };
         let Some(data) = &self.model.data else { return };
-        let fallback = format!("claude-{}", data.me.handle);
-        let text = if name.text.trim().is_empty() {
-            &fallback
-        } else {
-            name.text.trim()
-        };
-        handle.text = slugify(text, |slug| {
+        handle.text = handle::suggested(&name.text, &data.me.handle, |slug| {
             data.actors.iter().any(|actor| actor.handle == slug)
         });
     }
@@ -355,13 +351,15 @@ impl State {
     fn submit_agent_form(&mut self, tx: &mut Tx) {
         let (edit, action) = match &self.agents.form {
             Some(Form::Create { name, handle, .. }) => {
-                if !valid_handle(&handle.text) {
+                let Some(data) = &self.model.data else { return };
+                let full = format!("{}-{}", handle.text, data.me.handle);
+                if !valid_handle(&full) {
                     self.agents.error = Some(messages::desktop_agents_api_handle_rule().into());
                     return;
                 }
                 (
                     AgentsEdit::Create {
-                        handle: handle.text.clone(),
+                        handle: full,
                         name: name.text.trim().into(),
                     },
                     Action::Create,
@@ -587,6 +585,8 @@ fn error_line(error: &str) -> El {
 }
 
 fn agent_form(state: &State, name: &TextEdit, handle: &TextEdit) -> El {
+    let suffix = state.model.data.as_ref().map(|data| format!("-{}", data.me.handle)).unwrap_or_default();
+    let room = crate::text_limits::SLUG.saturating_sub(suffix.len());
     tile(col().w_full().padding(16.0).gap(8.0).radius(18.0))
         .child(label(messages::settings_name(), META_STRONG, text_2()))
         .child(
@@ -601,7 +601,9 @@ fn agent_form(state: &State, name: &TextEdit, handle: &TextEdit) -> El {
         )
         .child(label(messages::settings_handle(), META_STRONG, text_2()))
         .child(
-            input(handle, "agent-handle", messages::settings_handle(), "")
+            row().w_full().items_center().gap(5.0).child(
+                input(handle, "agent-handle", messages::settings_handle(), "")
+                .grow(1.0).min_w(0.0).max_len(room)
                 .on_edit(|s: &mut State| match s.agents.form.as_mut().unwrap() {
                     Form::Create { handle, .. } => handle,
                     _ => unreachable!(),
@@ -611,12 +613,15 @@ fn agent_form(state: &State, name: &TextEdit, handle: &TextEdit) -> El {
                         handle, customized, ..
                     }) = &mut s.agents.form
                     {
-                        *customized = true;
                         handle.text = typed_handle(&handle.text);
+                        *customized = !handle.text.is_empty();
                     }
+                    s.agent_auto_handle();
                 })
                 .on_submit(State::submit_agent_form),
+            ).child(label(suffix, MONO, text_2()).wrap())
         )
+        .children((room == 0).then(|| error_line(messages::server_errors_long_owner())))
         .child(form_buttons(state, !handle.text.is_empty()))
 }
 

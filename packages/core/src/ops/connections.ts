@@ -27,7 +27,8 @@ import {
   levelOf,
   scopesFor,
 } from "../access.ts";
-import { actorHandle, handleTaken } from "../agent-handles.ts";
+import { actorHandle } from "../agent-handles.ts";
+import { handleBase } from "../agent-name.ts";
 import { connectionAliases } from "../connection-name.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -39,6 +40,7 @@ import {
   formatAgentConnected,
 } from "../inbox-copy.ts";
 import { languageOfActor } from "../language.ts";
+import { ownedHandle } from "../owned-handles.ts";
 import {
   isPairingCode,
   pairingLink,
@@ -62,7 +64,7 @@ import { connectionAudience, liveConnection } from "./key-destinations.ts";
 
 export { harnessName };
 
-import { availableHandle, publicActor } from "./people.ts";
+import { publicActor } from "./people.ts";
 import { reopenInstallationHandoffs } from "./requests.ts";
 import { visibleSessions } from "./sessions.ts";
 import { connectionWakeStatus } from "./wake-status.ts";
@@ -343,9 +345,12 @@ const request = defineOp({
       replacementAgent,
       harness,
       suggestedName: harness,
-      suggestedHandle: await availableHandle(
-        `${harness}-${ctx.actor.handle}`,
-        (handle) => handleTaken(ctx.db, handle),
+      suggestedHandle: await ownedHandle(
+        ctx,
+        handleBase(harness) || "user",
+        ctx.actor,
+        undefined,
+        true,
       ),
       agents,
       currentAgent: replacementAgent ?? suggested,
@@ -453,8 +458,12 @@ async function connect<T>(
       ownerId: ctx.actor.id,
       workFrom: "owner",
       name,
-      handle: await availableHandle(`${name}-${ctx.actor.handle}`, (handle) =>
-        handleTaken(ctx.db, handle),
+      handle: await ownedHandle(
+        ctx,
+        handleBase(name) || "user",
+        ctx.actor,
+        undefined,
+        true,
       ),
     });
   }

@@ -53,28 +53,28 @@ it("keeps the token, tasks, history and old mentions across a rename", async () 
   });
   await callOp(ctx, "actor.update", {
     handle: "robin",
-    newHandle: "wren",
+    newHandle: "wren-ada",
     name: "Wren",
   });
   expect(await authenticateToken(test.db, token)).toMatchObject({
     id: agent.id,
-    handle: "wren",
+    handle: "wren-ada",
   });
-  expect(await callOp(ctx, "task.list", { assignee: "wren" })).toMatchObject([
-    { assignee: "wren" },
-  ]);
+  expect(
+    await callOp(ctx, "task.list", { assignee: "wren-ada" }),
+  ).toMatchObject([{ assignee: "wren-ada" }]);
   expect(await callOp(ctx, "task.list", { assignee: "robin" })).toMatchObject([
-    { assignee: "wren" },
+    { assignee: "wren-ada" },
   ]);
   expect(
     (await callOp(ctx, "search", { query: "@robin" })).actors,
-  ).toMatchObject([{ handle: "wren" }]);
+  ).toMatchObject([{ handle: "wren-ada" }]);
   expect(await callOp(ctx, "history.list", { actor: "robin" })).toContainEqual(
-    expect.objectContaining({ actor: "wren" }),
+    expect.objectContaining({ actor: "wren-ada" }),
   );
   expect(
     await callOp(ctx, "comment.list", { id: task.num, author: "robin" }),
-  ).toMatchObject([{ author: "wren", body: "From @robin" }]);
+  ).toMatchObject([{ author: "wren-ada", body: "From @robin" }]);
   const dashed = await callOp(ctx, "comment.add", {
     id: task.num,
     text: "@robin- please",
@@ -84,7 +84,7 @@ it("keeps the token, tasks, history and old mentions across a rename", async () 
   );
   const comment = await callOp(ctx, "comment.add", {
     id: task.num,
-    text: "Hello @robin and @wren",
+    text: "Hello @robin and @wren-ada",
   });
   const delivered = await test.db.select().from(schema.inboxItem);
   expect(
@@ -104,10 +104,16 @@ it("reserves aliases for the agent's owner and follows the latest claimant", asy
     handle: "finch",
     name: "Bird",
   });
-  await callOp(mine, "actor.update", { handle: "finch", newHandle: "swift" });
-  await callOp(admin, "actor.update", { handle: "swift", newHandle: "kite" });
+  await callOp(mine, "actor.update", {
+    handle: "finch",
+    newHandle: "swift-bo",
+  });
+  await callOp(admin, "actor.update", {
+    handle: "swift-bo",
+    newHandle: "kite-bo",
+  });
   expect(await callOp(mine, "actor.list", { query: "@finch" })).toMatchObject([
-    { id: first.id, handle: "kite" },
+    { id: first.id, handle: "kite-bo" },
   ]);
   await expect(
     callOp(admin, "agent.create", { handle: "finch" }),
@@ -121,25 +127,32 @@ it("reserves aliases for the agent's owner and follows the latest claimant", asy
     }),
   ).rejects.toThrow("reserviert");
   await expect(
-    callOp(admin, "actor.update", { handle: owner.handle, newHandle: "swift" }),
+    callOp(admin, "actor.update", {
+      handle: owner.handle,
+      newHandle: "swift-bo",
+    }),
   ).rejects.toMatchObject({ code: "conflict" });
   await callOp(admin, "agent.create", { handle: "hawk" });
-  await expect(
-    callOp(admin, "actor.update", { handle: "hawk", newHandle: "finch" }),
-  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await callOp(admin, "actor.update", { handle: "hawk", newHandle: "finch" }),
+  ).toMatchObject({ handle: "finch-ada" });
   await expect(
     callOp(mine, "actor.update", { handle: "hawk", newHandle: "hawk-two" }),
   ).rejects.toMatchObject({ code: "forbidden" });
-  await callOp(mine, "actor.update", { handle: "kite", newHandle: "swift" });
+  await callOp(mine, "actor.update", {
+    handle: "kite-bo",
+    newHandle: "swift-bo",
+  });
   const second = await callOp(mine, "agent.create", {
     handle: "finch",
     name: "Bird",
   });
-  expect(await callOp(mine, "actor.list", { query: "finch" })).toMatchObject([
+  expect(await callOp(mine, "actor.list", { query: "@finch" })).toMatchObject([
     { id: second.id },
+    { handle: "finch-ada" },
   ]);
-  expect(await callOp(mine, "actor.list", { query: "kite" })).toMatchObject([
-    { id: first.id, handle: "swift" },
+  expect(await callOp(mine, "actor.list", { query: "kite-bo" })).toMatchObject([
+    { id: first.id, handle: "swift-bo" },
   ]);
 });
 

@@ -1073,18 +1073,31 @@ it("keeps an open stream and its unconfirmed messages through a rename", async (
     name: "Robin",
   });
   await desk.until(() =>
-    desk.of("ready").some((row) => row.agent.handle === "robin"),
+    desk.of("ready").some((row) => row.agent.handle === "robin-mia"),
   );
-  expect((await send("after", "@desk")).data.agent.handle).toBe("robin");
+  expect((await send("after", "@desk")).data.agent.handle).toBe("robin-mia");
   await desk.until(() => desk.texts().length === 2);
   expect(desk.texts()).toEqual(["before", "after"]);
   expect((await op("mia", "line.update", { agent: "desk" })).agent).toBe(
-    "robin",
+    "robin-mia",
   );
   await desk.close();
   const again = await agentStream("desk");
-  expect(again.of("ready")[0].agent.handle).toBe("robin");
+  expect(again.of("ready")[0].agent.handle).toBe("robin-mia");
   await again.until(() => again.texts().length === 2);
   expect(again.texts()).toEqual(["before", "after"]);
   await again.close();
+});
+
+it("refreshes an open agent stream when its owner changes handle", async () => {
+  await op("mia", "actor.update", { handle: "desk", newHandle: "robin" });
+  const desk = await agentStream("desk");
+  try {
+    expect(desk.of("ready")[0].agent.handle).toBe("robin-mia");
+    await op("ada", "actor.update", { handle: "mia", newHandle: "ivy" });
+    await desk.until(() => desk.of("ready").length === 2);
+    expect(desk.of("ready")[1].agent.handle).toBe("robin-ivy");
+  } finally {
+    await desk.close();
+  }
 });

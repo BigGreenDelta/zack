@@ -174,8 +174,10 @@ it("keeps a grouped task's wiki check with its listener across a rename", async 
     "done",
   );
   const dashboard = await callOp(ctx(owner), "ai.chores", {});
-  expect(dashboard.picks).toMatchObject([{ agent: "sky", project: "print" }]);
-  expect(dashboard.work).toMatchObject([{ agent: "sky", state: "done" }]);
+  expect(dashboard.picks).toMatchObject([
+    { agent: "sky-ada", project: "print" },
+  ]);
+  expect(dashboard.work).toMatchObject([{ agent: "sky-ada", state: "done" }]);
 });
 
 it("orders project, parent and workspace, skips hidden pages and checks every lease again", async () => {
