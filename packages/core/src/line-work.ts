@@ -35,6 +35,9 @@ const text = (max: number) =>
       (value) =>
         !/[\ud800-\udfff]/u.test(value) && Array.from(value).length <= max,
     );
+/** Telegram and the bot count UTF-16 units, not characters. */
+const message = (max: number) =>
+  text(max).refine((value) => value.length <= max);
 const setup = z.strictObject({
   chat,
   group: z.string().regex(/^-[1-9]\d{0,18}$/),
@@ -52,7 +55,7 @@ const send = disconnect.extend({
     .string()
     .regex(/^[1-9]\d{0,18}$/)
     .nullish(),
-  text: text(4096),
+  text: message(4096),
 });
 const done = z.strictObject({ run: z.guid() });
 
@@ -379,7 +382,10 @@ export async function workEvent(db: Db, run: string, agentId?: string) {
 const answer = done.extend({
   parts: z
     .array(
-      z.strictObject({ text: text(4000), format: z.literal("md").optional() }),
+      z.strictObject({
+        text: message(4000),
+        format: z.literal("md").optional(),
+      }),
     )
     .min(1)
     .max(12),
@@ -403,7 +409,10 @@ export async function answerWork(
       .set({
         answer: parts.map((part) => ({
           ...part,
-          text: scrubSecrets(part.text),
+          // A short secret grows when it is replaced.
+          text: scrubSecrets(part.text)
+            .slice(0, 4000)
+            .replace(/[\ud800-\udbff]$/, ""),
         })),
       })
       .where(eq(work.id, run));

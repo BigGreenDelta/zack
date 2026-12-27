@@ -357,14 +357,16 @@ async function listenerRoute(
   const listener = await listenerOf(ctx.db, who.actor as Actor);
   requireAccess(who, "zack line", "write");
   // The agent may have changed hands while an upload or a stream waited.
-  const current = async (db = ctx.db) => {
-    const fresh = await identify(request, db, false);
+  const current = async (transaction?: Db) => {
+    const db = transaction ?? ctx.db;
+    // A second connection here could wait forever for a full pool.
+    const fresh = await identify(request, db, false, transaction);
     requireAccess(fresh, "zack line", "write");
     const { agent, person } = await listenerOf(db, fresh.actor as Actor);
     return agent.id === listener.agent.id && person.id === listener.person.id;
   };
-  const verify = async (db = ctx.db) => {
-    if (!(await current(db)))
+  const verify = async (transaction?: Db) => {
+    if (!(await current(transaction)))
       // i18n-ignore: stable agent or HTTP protocol text
       throw new LineError("unknown", "Message not found.");
   };

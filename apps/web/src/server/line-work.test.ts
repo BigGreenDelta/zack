@@ -664,6 +664,7 @@ it("accepts 12 long Unicode parts, rejects oversized and unknown fields without 
     [],
     Array(13).fill(part),
     [{ text: "x".repeat(4001) }],
+    [{ text: "\u{1f600}".repeat(2001) }],
     [{ ...part, privateMarker: true }],
     [{ ...part, format: "html" }],
     [{ text: "" }],
@@ -687,4 +688,31 @@ it("accepts 12 long Unicode parts, rejects oversized and unknown fields without 
   ]);
   await stream.until(() => stream.of("workAnswer").length === 1);
   expect(stream.of("workAnswer")[0].parts).toEqual(parts);
+});
+
+it("keeps a part within its limit when a replaced secret is longer", async () => {
+  const { stream, link } = await start();
+  const { run } = (await bot("work/send", turn(link))).data;
+  const text = "https://a:b@example.test ".repeat(160);
+  expect(text).toHaveLength(4000);
+  expect((await answer(run, text)).status).toBe(200);
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")[0].parts[0].text).toHaveLength(4000);
+});
+
+it("stops at the switch, after expiry and for a disabled agent", async () => {
+  const { stream, link } = await start();
+  const { run } = (await bot("work/send", turn(link))).data;
+  vi.stubEnv("ZACK_LINE_WORK", "off");
+  expect((await answer(run)).error.reason).toBe("unknown");
+  vi.stubEnv("ZACK_LINE_WORK", undefined);
+  await database.db
+    .update(lineWork)
+    .set({ expiresAt: new Date(0).toISOString() });
+  expect((await answer(run)).error.reason).toBe("unknown");
+  expect(stream.of("groups").at(-1).groups).toHaveLength(1);
+  await callOp(ctx(owner), "actor.update", { handle: "desk", disabled: true });
+  await stream.until(() => stream.of("groups").at(-1).groups.length === 0);
+  await refuse("work/send", turn(link, "43"), "unknown");
+  expect(stream.of("workAnswer")).toEqual([]);
 });

@@ -111,6 +111,8 @@ export async function identify(
   request: Request,
   db: Db,
   touch = true,
+  /** Inside a write, every read stays on its connection. */
+  transaction?: Db,
 ): Promise<Identity> {
   const header = request.headers.get("authorization");
   const [, scheme, token] = /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
@@ -135,7 +137,12 @@ export async function identify(
             record.actor.id,
         };
     } else if (token) {
-      const connected = await oauthActor(request, new Date(), touch);
+      const connected = await oauthActor(
+        request,
+        new Date(),
+        touch,
+        transaction,
+      );
       if (connected)
         identity = {
           actor: connected.actor,

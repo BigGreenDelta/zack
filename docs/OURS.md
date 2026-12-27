@@ -423,8 +423,9 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | The rules: linking, sending, places, settings | `packages/core/src/line.ts` |
 | Cards, buttons and the morning list | `packages/core/src/line-cards.ts` |
 | The routes and the two streams | `apps/web/src/server/line.server.ts` |
+| Mentions in groups | `packages/core/src/line-work.ts` |
 | The settings page | `apps/web/src/line/TelegramLine.tsx`, `packages/core/src/ops/line.ts` |
-| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent`, `ours_line_file` |
+| Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent`, `ours_line_file`, `ours_line_work` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
 
 - The bot signs in with a credential of its own, `zl_...`. The workspace owner makes it under Settings, "Telegram bot". It is shown once, only its hash is stored. It is refused everywhere outside `/api/v1/line/`; `bot-token.test.ts` calls every route of the app with it, also one the author adds later.
@@ -437,6 +438,8 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - How far each side has read is kept in Zack. After a restart the bot and the listener get everything they have not confirmed again.
 - A message to an agent is also a signal for its other open sessions, as any direct message is. So a session that waits with `zack wait` may see it too.
 - Open streams are kept in memory. The line needs one Zack server, not several behind a balancer.
+- A member can connect one of their agents to a Telegram group. The bot does it over `work/link`, `work/unlink`, `work/send` and `work/done`, the listener answers over `agent/work/answer`. Requests and answers stay in `ours_line_work` for at most 48 hours and never become messages in Zack. Only a stream opened with `work=1` gets them. `ZACK_LINE_WORK=off` switches it off.
+- Before going back to a server without groups, run `DELETE FROM ours_telegram_link WHERE kind = 'group'`. An older server takes a group for a private chat.
 - Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
 
