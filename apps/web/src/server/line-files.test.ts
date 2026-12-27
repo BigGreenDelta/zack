@@ -839,35 +839,59 @@ it("waits while a returning listener confirms an older message", async () => {
   expect((await ask()).data).toEqual({ agentId });
 });
 
-it("allows one upload per agent before taking a shared place", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const pending = new ReadableStream(
-    {
-      async pull(controller) {
-        entered.resolve();
-        await release.promise;
-        controller.close();
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  const place = vi.spyOn(turns, "uploadPlace");
+it("lets an agent replace its own stalled upload without waiting for a disconnect", async () => {
+  await agent();
+  const stream = await bot();
+  const { messageId } = await sendAlbum();
   const send = (who: string, data: BodyInit) =>
-    upload(who, "agent/files/answer", answer(randomUUID()), data);
-  const first = send(token, pending);
-  try {
-    await entered.promise;
-    await refusal(await send(token, "second"), 409, "slow_down");
-    expect(place).toHaveBeenCalledTimes(1);
-    await refusal(await send(other, "other"), 404, "unknown");
-    expect(place).toHaveBeenCalledTimes(2);
-  } finally {
-    release.resolve();
-    await first;
-  }
-  await refusal(await send(token, "again"), 404, "unknown");
-  expect(place).toHaveBeenCalledTimes(3);
+    upload(who, "agent/files/answer", answer(messageId), data);
+  const stall = async () => {
+    const entered = Promise.withResolvers<void>();
+    const cancelled = vi.fn();
+    const response = send(
+      token,
+      new ReadableStream(
+        {
+          pull() {
+            entered.resolve();
+          },
+          cancel: cancelled,
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+    await Promise.race([
+      entered.promise,
+      response.then((r) => {
+        throw new Error(`Upload refused before reading: ${r.status}`);
+      }),
+    ]);
+    return { cancelled, response };
+  };
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const first = await stall();
+  await refusal(await send(other, "other"), 404, "unknown");
+  expect(first.cancelled).not.toHaveBeenCalled();
+  const second = await stall();
+  await refusal(await first.response, 409, "slow_down");
+  expect(first.cancelled).toHaveBeenCalledOnce();
+  // The first upload's cleanup must leave the second one cancellable.
+  const final = await send(token, "replacement");
+  expect(final.status).toBe(200);
+  await refusal(await second.response, 409, "slow_down");
+  expect(second.cancelled).toHaveBeenCalledOnce();
+  expect(logged).not.toHaveBeenCalled();
+  await stream.until(() => stream.texts().length === 1);
+  const [reply] = stream.of("message");
+  await bytes(
+    await request(credential, "files/get", {
+      linkId,
+      chat: to,
+      messageId: reply.id,
+      id: reply.files[0].id,
+    }),
+    "replacement",
+  );
 });
 
 it("does not log a client hanging up during an upload as a server fault", async () => {
