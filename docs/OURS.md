@@ -265,7 +265,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
-The weekly summary shows who worked and what is waiting. A failed check shows the reason and the number of tries. A changed page shows `No longer needed`. Owners can choose `Try again` for a failed wiki check. This reads the current pages and sources and queues one new check. A failed pair also stays eligible for later nightly runs, subject to the usual limits. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
+Settings, `Background AI` lists the chores that wait or run and links to the History for the rest. The History has one entry per finished or failed chore: the agent, how it ended, the reason of a failure, the number of tries and links to the pages. Workspace owners see the entries of wiki checks. Only the person sees the entries of their own files, meetings and chats. A check dropped because a page changed gets no entry. Owners can choose `Try again` for a failed wiki check. This reads the current pages and sources and queues one new check. A failed pair also stays eligible for later nightly runs, subject to the usual limits. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
 
 ### Routing and access
 
@@ -279,7 +279,7 @@ If all eligible online listeners are busy, work waits. If none are online, the c
 
 `source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once. The one exception is a chat from a save script (`meta.origin` is `fast-save`) that nobody has filed yet: the server queues it within a minute, urgent if `meta.urgent` is true, with the age it was saved at. That also covers chats saved before an update.
 
-The person sees these chores with the name of the chat under Settings, `Background AI`: waiting, running and finished since Monday, urgent ones marked. The name opens the chat.
+The person sees these chores with the name of the chat under Settings, `Background AI`: waiting and running, urgent ones marked. The name opens the chat. Finished and failed ones are in the History of that person. `Undo` there takes back everything the chore filed. An entry stores ids and counts only, never text of the chat.
 
 Each saved chat has a page of its own at `/wiki/saved/<id>`: the note, the date, the state, the pages its facts went into (drafts are marked) and the whole text. `source.ingest`, `source.get` and the history lead to that address, and it stays the same when the chat is sorted. Whoever may read the source may open it. The wiki has the section "Saved" above the page tree (`/wiki?view=saved`): chats that wait or could not finish on top, urgent ones first, sorted ones below. Both read the stored sources, nothing is copied: `source.list` with `saved: true` gives the section in that order, `offset` the next part. A saved chat is a source with a filing chore, or one from a save script.
 
@@ -297,20 +297,20 @@ The code: `packages/core/src/chores/saved.ts`, `apps/web/src/wiki/saved`, and in
 - Urgent work comes first, then the oldest. A chore that is running, or a source between two parts, is finished first.
 - The server cuts the text into parts of about 60,000 characters, one lease each. With a part the agent gets the pages it may read (up to 300 titles, summaries for the ones the text names) and the facts kept so far. It answers with facts and has no tools: it cannot open, search or write anything itself.
 - Zack checks every fact: the quote must be in the text, the page must be one it offered, and the text guard applies. The first problem gets the one correction. A fact that still breaks a rule is left out. A decision the agent does not mark as settled is kept as a note.
-- It also names every password, token or key it still finds. Zack takes that exact passage out of this one source (title, text, metadata, search data and every history entry of it) and out of the facts, and writes `[password removed]` in its place. This cannot be undone. The person gets one card with the kinds and `source:<id>`, never the value. A passage must stand in the part just read, and only a key block may be longer than 300 characters.
-- After the last part everything is filed at once with `doc.import`, as that agent, each fact with `source:<id>`. Until then the facts stay on the chore, so a repeated part or a restart files nothing twice. New pages follow what the person chose for their agents' new pages on the Agents page: drafts, or published at once, each with a note that takes it back. The server tells `doc.import` that a filing chore calls it, so any other import still makes drafts. Reverting the import takes them all back.
+- It also names every password, token or key it still finds. Zack takes that exact passage out of this one source (title, text, metadata, search data and every history entry of it) and out of the facts, and writes `[password removed]` in its place. This cannot be undone. The person gets one card with the kinds and `source:<id>`, never the value. A passage must stand in the part just read, and only a key block may be longer than 300 characters. One shorter than 6 characters is only taken out where it stands alone, and one shorter than 3 is refused.
+- After the last part everything is filed at once with `doc.import`, as that agent, each fact with `source:<id>`. Until then the facts stay on the chore, so a repeated part or a restart files nothing twice. New pages follow what the person chose for their agents' new pages on the Agents page: drafts, or published at once, each with a note that takes it back. The server tells `doc.import` that a filing chore calls it, so any other import still makes drafts. Undoing takes back only what the chat added: a new page goes to the archive when nothing else is on it, no fact from elsewhere, no text, no change by anybody. Otherwise it stays without the facts of this chat. That holds for the entry of the chore, the one of the import and the note in the Inbox (`ops/import-undo.ts`).
 - At the daily limit for new pages the rest waits on the chore and the Agents page says so. The server files it the next day without asking the agent again.
-- After three failed tries at one part the chore stops and its person can choose `Try again`. It goes on from that part.
+- After three failed tries at one part the chore stops and its person can choose `Try again` in the History. It goes on from that part.
 - A source of a closed project is only filed on pages of that project.
 
 The app uses these operations. They are absent from the agent tool list.
 
 | Operation | Use |
 | --- | --- |
-| `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
+| `ai.chores` | List candidates, access requests and the work that waits or runs. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
 | `ai.chore_switch` | Set `enabled` for one of my agents by handle, and with `atOnce` (1 to 8, starts at 1) how many chores it runs at the same time. |
 | `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
-| `ai.chore_retry` | Queue a failed wiki check by its `retryId` from the owner report. A newer check supersedes the button. Also goes on with filing one of my own sources. |
+| `ai.chore_retry` | Queue a failed wiki check by the `retryId` of its History entry. A newer check supersedes the button. Also goes on with filing one of my own sources. |
 | `ai.chore_request` | Ask for opt-in with `projects` (slugs, `null` for everything, omitted for the switch alone), view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
 | `ai.chore_decide` | Allow or decline the request by ID. An owner can cancel an opt-in request with `allow: false`. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 

@@ -3,6 +3,14 @@
     "en": "renamed a sign-in to “{name}”",
     "de": "hat eine Anmeldung in „{name}“ umbenannt"
   },
+  "webHistory.choreDone": {
+    "en": "finished a background chore",
+    "de": "hat eine Hintergrundaufgabe erledigt"
+  },
+  "webHistory.choreTried": {
+    "en": "tried a background chore",
+    "de": "hat eine Hintergrundaufgabe versucht"
+  },
   "webHistory.beforePrefix": {
     "en": "Before:",
     "de": "Vorher:"

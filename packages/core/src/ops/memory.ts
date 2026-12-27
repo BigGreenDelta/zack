@@ -74,6 +74,7 @@ import {
   title,
   today,
 } from "./fields.ts";
+import { archiveEmptied, hasMore, revertFacts } from "./import-undo.ts";
 import {
   agentMayApply,
   checkAgentDailyLimit,
@@ -2863,7 +2864,8 @@ const docImportReview = defineOp({
       const mine = suggestions.filter((sg) => sg.recipientId === ctx.actor.id);
       for (const suggestion of mine)
         await resolveDocSuggestion(ctx, suggestion, accept);
-      if (ownDraft)
+      // Rejected, it goes only if nobody put anything else on it.
+      if (ownDraft && (accept || !(await hasMore(ctx, doc, importId))))
         await ctx.audit.update(
           "doc",
           doc,
@@ -2911,7 +2913,8 @@ const docImportReview = defineOp({
 /**
  * Reverts a batch without deleting anything: its facts are marked reverted,
  * open suggestions closed, applied Stand changes unwound unless someone
- * edited the field since, its draft pages archived and its draft tasks trashed.
+ * edited the field since, its pages archived unless something else is on them
+ * (import-undo.ts), and its draft tasks trashed.
  */
 export async function revertImportBatch(ctx: RunContext, importId: string) {
   const batch = await getBatch(ctx, importId);
@@ -2919,20 +2922,8 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
   if (ctx.actor.role !== "owner" && batch.actorId !== ctx.actor.id)
     forbidden("Only the importer or the workspace owner can revert an import.");
   const now = stamp(ctx);
-  const touched = new Set<string>();
-  const entries = await ctx.db
-    .select()
-    .from(s.docEntry)
-    .where(
-      and(
-        eq(s.docEntry.importId, importId),
-        ne(s.docEntry.reviewState, "reverted"),
-      ),
-    );
-  for (const entry of entries) {
-    touched.add(entry.docId);
-    await ctx.audit.update("doc_entry", entry, { reviewState: "reverted" });
-  }
+  const entries = await revertFacts(ctx, importId);
+  const touched = new Set(entries.map((entry) => entry.docId));
   const suggestions = await ctx.db
     .select()
     .from(s.docSuggestion)
@@ -2987,14 +2978,8 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
     });
     trashedTasks++;
   }
-  let archivedDocs = 0;
-  for (const doc of await ctx.db
-    .select()
-    .from(s.doc)
-    .where(and(eq(s.doc.importId, importId), isNull(s.doc.archivedAt)))) {
-    await ctx.audit.update("doc", doc, { archivedAt: now });
-    archivedDocs++;
-  }
+  const pages = await archiveEmptied(ctx, importId, [...touched]);
+  keptLaterEdits.push(...pages.kept.map((doc) => doc.slug));
   // Nothing of it is filed any more: whoever stored the notes files them again.
   const [source] = batch.sourceId
     ? await ctx.db
@@ -3019,7 +3004,7 @@ export async function revertImportBatch(ctx: RunContext, importId: string) {
   return {
     importId,
     revertedEntries: entries.length,
-    archivedDocs,
+    archivedDocs: pages.archived.length,
     closedSuggestions: suggestions.length,
     trashedTasks,
     keptLaterEdits,

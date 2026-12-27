@@ -43,22 +43,24 @@ export function ChoreSwitch({ id }: { id: string }) {
               <span className="min-w-0 flex-1">
                 {t("webAgents.choreAtOnce")}
               </span>
-              <select
-                className={`${field} select-field h-11 w-20 pr-9`}
-                value={who.atOnce}
-                disabled={save.isPending}
-                onChange={(event) =>
-                  save.mutate({
-                    agent: who.agent,
-                    enabled: true,
-                    atOnce: Number(event.target.value),
-                  })
-                }
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => (
-                  <option key={count}>{count}</option>
-                ))}
-              </select>
+              <span className="w-20 shrink-0">
+                <select
+                  className={`${field} select-field h-11 pr-9`}
+                  value={who.atOnce}
+                  disabled={save.isPending}
+                  onChange={(event) =>
+                    save.mutate({
+                      agent: who.agent,
+                      enabled: true,
+                      atOnce: Number(event.target.value),
+                    })
+                  }
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => (
+                    <option key={count}>{count}</option>
+                  ))}
+                </select>
+              </span>
             </label>
           )
         }

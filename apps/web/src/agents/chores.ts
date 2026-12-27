@@ -46,22 +46,13 @@ export const personal = (job: string) => !job.startsWith("memory.");
 
 export function activity(work: Dashboard["work"]) {
   const rows = groupBy(work, (r) =>
-    JSON.stringify([
-      r.job,
-      r.state,
-      r.agent,
-      r.reason,
-      r.attempts,
-      r.retried,
-      r.retryId,
-      r.source?.id,
-    ]),
+    JSON.stringify([r.job, r.state, r.agent, r.reason, r.source?.id]),
   );
   return Array.from(rows, ([key, items]) => ({
     ...items[0],
     key,
     count: items.length,
-  })).sort((a, b) => Number(!!a.finishedAt) - Number(!!b.finishedAt));
+  }));
 }
 
 function groupBy<T>(rows: T[], key: (row: T) => string) {
