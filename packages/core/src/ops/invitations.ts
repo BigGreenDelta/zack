@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { handleTaken } from "../agent-handles.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { conflict, found, OpError } from "../errors.ts";
@@ -210,10 +211,7 @@ const create = defineOp({
             name: input.name ?? address.split("@")[0],
             handle: await availableHandle(
               input.name ?? address.split("@")[0],
-              async (handle) =>
-                !!(await ctx.db.query.actor.findFirst({
-                  where: eq(s.actor.handle, handle),
-                })),
+              (handle) => handleTaken(ctx.db, handle),
             ),
             inviteEmail: address,
           })));

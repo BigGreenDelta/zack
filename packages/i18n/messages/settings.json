@@ -79,6 +79,10 @@
     "en": "Handle",
     "de": "Kürzel"
   },
+  "settings.reclaimHandle": {
+    "en": "Messages to @{handle} will now reach you instead of your agent.",
+    "de": "Nachrichten an @{handle} gehen dann an dich statt an deinen Agenten."
+  },
   "settings.handleHint": {
     "en": "How others mention you and assign you tasks, agents included.",
     "de": "Damit erwähnen und weisen dich andere zu, auch Agents."

@@ -9,7 +9,6 @@ import {
   provisionActor,
   schema,
 } from "../src/index.ts";
-import { draftLimit } from "../src/ops/tasks.ts";
 import { differentLabels, workThresholds } from "../src/similar.ts";
 
 const start = new Date("2026-12-08T09:00:00Z");
@@ -486,7 +485,59 @@ describe("what one agent may leave waiting for one person", () => {
     "Social-Media-Kalender füllen",
   ];
 
+  const draftLimit = 10;
+  const setLimit = (person: Actor, agent: string, draftLimit: number | null) =>
+    callOp({ ...context(person), via: "ui" }, "agent.profile", {
+      agent,
+      draftLimit,
+    });
+
+  it("reserves draft limits for the signed-in person and workspace owner", async () => {
+    await as(jonas)("agent.create", { handle: "scribe" });
+    const input = { agent: "scribe", draftLimit: 5 };
+    await expect(as(jonas)("agent.profile", input)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(setLimit(takt, "scribe", 1)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(setLimit(jonas, takt.handle, 1)).rejects.toThrow();
+    for (const invalid of [0, 1.5, 1001])
+      await expect(setLimit(jonas, "scribe", invalid)).rejects.toThrow();
+    await setLimit(jonas, "scribe", 1000);
+    expect(
+      await as(jonas)("agent.profile", { agent: "scribe", questions: "own" }),
+    ).toMatchObject({ draftLimit: 1000 });
+    expect(await setLimit(nela, "scribe", 1)).toMatchObject({
+      questions: "own",
+      draftLimit: 1,
+    });
+    expect(await setLimit(jonas, "scribe", null)).not.toHaveProperty(
+      "draftLimit",
+    );
+  });
+
+  it("defaults to unlimited unassigned drafts and applies a lower limit immediately", async () => {
+    await as(nela)("agent.create", { handle: "collector" });
+    const [collector] = await database.db
+      .select()
+      .from(schema.actor)
+      .where(eq(schema.actor.handle, "collector"));
+    const create = (n: number) =>
+      as(collector)("task.create", { title: `Finding ${n}`, assignee: null });
+    for (let n = 1; n <= 11; n++)
+      expect((await create(n)).status).toBe("draft");
+    await setLimit(nela, "collector", 5);
+    await expect(create(12)).rejects.toMatchObject({
+      message:
+        "@nela already has 11 open drafts from you, above your limit of 5 on the Agents page. Nothing created.",
+    });
+    await setLimit(nela, "collector", null);
+    expect((await create(12)).status).toBe("draft");
+  });
+
   it("leaves at most 10 drafts; the rest is refused with where it belongs, and confirmed work still lands", async () => {
+    await setLimit(nela, takt.handle, draftLimit);
     const refused: { message: string; hint?: string }[] = [];
     const drafts: number[] = [];
     for (const title of items) {
@@ -504,7 +555,8 @@ describe("what one agent may leave waiting for one person", () => {
     for (const error of refused)
       expect(error).toMatchObject({
         code: "conflict",
-        message: "@nela already has 10 open drafts from you. Nothing created.",
+        message:
+          "@nela already has 10 open drafts from you, the limit set for you on the Agents page. Nothing created.",
         hint: "Put further items where they belong instead: what was decided into the meeting entry on the project timeline, facts into the page they concern, your own work into your own task. Or wait until @nela has looked at the drafts.",
       });
     const waiting = await database.db
@@ -561,6 +613,7 @@ describe("what one agent may leave waiting for one person", () => {
 
   it("files ten of a 25-item import without a source and names the other fifteen", async () => {
     await as(jonas)("agent.create", { handle: "sammler", name: "Sammler" });
+    await setLimit(jonas, "sammler", draftLimit);
     const [sammler] = await database.db
       .select()
       .from(schema.actor)
@@ -575,7 +628,7 @@ describe("what one agent may leave waiting for one person", () => {
     expect(filed.tasks).toHaveLength(draftLimit);
     expect(filed.stats.heldBackTasks).toBe(15);
     expect(filed.heldBack).toBe(
-      `15 not filed as drafts: @jonas already has ${draftLimit} open drafts from this agent. Not filed: ${tasks
+      `15 not filed as drafts: @jonas reached this agent's limit of ${draftLimit} open drafts on the Agents page. Not filed: ${tasks
         .slice(draftLimit)
         .map(({ title }) => title)
         .join("; ")}.`,

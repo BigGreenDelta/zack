@@ -1,7 +1,13 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { backgroundCli, getCredentials, profile, saveJson } from "./client.ts";
+import {
+  backgroundCli,
+  getCredentials,
+  profile,
+  readProfile,
+  saveJson,
+} from "./client.ts";
 import {
   codexReview,
   cursorHasFileAllowlist,
@@ -203,7 +209,35 @@ export async function installConnection(
   }, options.deadline);
 }
 
-async function refreshHooks(ledger: ConnectLedger) {
+export async function refreshHandle(
+  url: string,
+  cacheKey: string,
+  handle: string,
+) {
+  const belongs = (ledger: ConnectLedger | null) =>
+    ledger?.profile === profile() &&
+    ledger.identity.url === url &&
+    ledger.identity.handle !== handle;
+  if (!belongs(await readConnectLedger())) return;
+  await withConnectLock(async () => {
+    const ledger = await readConnectLedger();
+    const saved = await readProfile();
+    if (
+      !ledger ||
+      !belongs(ledger) ||
+      saved.url !== url ||
+      !saved.oauth ||
+      cacheKey !== `${profile()}:${saved.oauth.clientId}`
+    )
+      return;
+    const hooks = await readHookIdentity();
+    if (hooks?.handle) await saveJson(hookIdentityPath(), { handle });
+    if (await refreshBlocks(ledger, handle)) ledger.identity.handle = handle;
+    await saveConnectLedger(ledger);
+  });
+}
+
+async function refreshBlocks(ledger: ConnectLedger, handle?: string) {
   const files = new ConnectFiles(ledger);
   let complete = true;
   for (const entry of ledger.entries.filter(
@@ -211,16 +245,27 @@ async function refreshHooks(ledger: ConnectLedger) {
   )) {
     try {
       const block = findStandingBlock((await readLocal(entry.path)) ?? "");
-      if (block.state === "present" && block.version !== standingVersion)
+      if (
+        block.state === "present" &&
+        (handle || block.version !== standingVersion)
+      )
         await files.replaceBlock(
           entry.path,
           block.text,
-          standingBlock(ledger.identity),
+          standingBlock(
+            handle ? { ...ledger.identity, handle } : ledger.identity,
+          ),
         );
     } catch {
       complete = false;
     }
   }
+  return complete;
+}
+
+async function refreshHooks(ledger: ConnectLedger) {
+  const files = new ConnectFiles(ledger);
+  let complete = await refreshBlocks(ledger);
   for (const harness of ledger.harnesses) {
     for (const [path, entries] of recordedHooks(ledger, harness)) {
       try {
