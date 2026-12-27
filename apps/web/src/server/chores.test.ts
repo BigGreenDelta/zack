@@ -579,3 +579,30 @@ it("queues another transcript while the person's listener is working", async () 
     "ready",
   ]);
 });
+
+it("skips scheduled AI work without a key or an enabled pick", async () => {
+  const { db } = database;
+  await next(first);
+  await night();
+  expect(await db.select().from(chore)).toEqual([]);
+  expect(
+    await db.select().from(s.inboxItem).where(eq(s.inboxItem.kind, "notice")),
+  ).toEqual([]);
+  const result = await callOp(ctx(owner), "doc.upkeep", { force: true });
+  expect(result.factCheck?.handedToAgents).toBe(1);
+});
+
+it("lets a manual run replace waiting checks but protects active leases", async () => {
+  const { db } = database;
+  await pick(first, 0);
+  await night();
+  expect(await db.select().from(chore)).toMatchObject([{ state: "waiting" }]);
+  const force = () => callOp(ctx(owner), "doc.upkeep", { force: true });
+  const lease = await next(first);
+  await expect(force()).rejects.toMatchObject({ code: "conflict" });
+  await post(first, `${lease.data.id}/failed`, { reason: "limit" });
+  expect((await force()).factCheck?.handedToAgents).toBe(1);
+  expect(await db.select().from(chore)).toMatchObject([
+    { state: "failed", request: null },
+  ]);
+});

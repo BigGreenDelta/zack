@@ -33,7 +33,7 @@ import {
   runMemoryJob,
 } from "../ai/memory.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
-import { scheduleWiki } from "../chores/wiki.ts";
+import { cancelWaitingWiki, hasWikiPick, scheduleWiki } from "../chores/wiki.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
@@ -1377,7 +1377,11 @@ export async function runMemoryUpkeep(
     .select()
     .from(s.memoryUpkeepRun)
     .where(eq(s.memoryUpkeepRun.dayBerlin, day));
-  if (options.force && prior && factChecksPending(prior.summary))
+  const replaced =
+    options.force && prior && !(await hidesFrom(ctx.db, ctx.actor.id))
+      ? await cancelWaitingWiki(ctx, day)
+      : 0;
+  if (options.force && prior && factChecksPending(prior.summary, replaced))
     conflict(
       "Today's source checks are still running.",
       "Run it again once they have finished (factCheck.results), or tomorrow.",
@@ -1412,11 +1416,11 @@ export async function runMemoryUpkeep(
 type UpkeepSummary = Awaited<ReturnType<typeof upkeepPass>>;
 
 /** Whether a day's queued source checks have not all counted a result yet. */
-function factChecksPending(summary: Record<string, unknown>) {
+function factChecksPending(summary: Record<string, unknown>, replaced: number) {
   const check = (summary as Partial<UpkeepSummary>).factCheck;
   if (!check) return false;
   const done = Object.values(check.results).reduce((a, b) => a + b, 0);
-  return done < check.queued;
+  return done + replaced < check.queued;
 }
 
 async function upkeepPass(
@@ -1655,8 +1659,8 @@ async function upkeepPass(
   // Only an explicit upkeep run can hand work to the task queue.
   const byId = new Map(pages.map((doc) => [doc.id, doc]));
   const model =
-    (!manual && memoryModel(ctx) === undefined) ||
-    memoryModelAvailable(memoryModel(ctx));
+    memoryModelAvailable(memoryModel(ctx)) ||
+    (!manual && memoryModel(ctx) === undefined && (await hasWikiPick(ctx.db)));
   let modelJobs = 0;
   let upkeepTasks = 0;
   const work = async (item: ModelWork) => {
