@@ -20,7 +20,7 @@ name); `--project` and `--parent` place it the first time, later it stays where
 people moved it. An agent's token is refused: its pages would be drafts and its
 changes suggestions.
 
-Two more words for `import`: `--allow-archive` and `--final`, see below.
+More words for `import`: `--allow-archive`, `--skip`, `--keep` and `--final`, see below.
 
 ## What becomes what
 
@@ -29,7 +29,7 @@ Two more words for `import`: `--allow-archive` and `--final`, see below.
 | Folder                                    | Parent page                                                           |
 | `title`, else the file name               | Title; a first heading that repeats it is left out                    |
 | `aliases`, title, file name               | Aliases (at most 20 of 80 characters; names used twice are not added) |
-| `tags`, `status`, `type`, dates           | A line in the box at the top of the page                              |
+| `tags`, `status`, `type`, dates           | A line in the box at the top of the page; see also `--final`          |
 | Other properties                          | Not shown, kept for the export                                        |
 | `[[Note\|label]]`, `[label](Note.md)`     | `[label](/wiki/note)`                                                 |
 | `[[Note#Heading]]`                        | The same with `#Heading`; Zack opens the page at its top              |
@@ -60,16 +60,44 @@ notes over 9 MB are not carried; the report lists them.
   or `--overwrite "Folder/Note.md"` (or `all`) replaces it. Zack keeps the versions.
 - Pages are marked as copies and fixed, so agents suggest instead of write, and are
   not up for review for two years.
-- A refresh that stopped half-way is run again. Do not run two at once: the one that
+- A refresh that stopped half-way is run again, with the same words. Do not run two at once: the one that
   started first stops with "another refresh is running", and nothing is lost.
+
+## Leaving notes out
+
+```sh
+bun tools/obsidian/main.ts import ~/notes --page garden \
+  --skip "Start.md" --skip "Old logs/" --keep "Old logs/Rules.md"
+```
+
+- `--skip` names a note, a file or, with `/` at the end, a folder with all in it.
+  `--keep` brings something in such a folder along. A name that fits nothing stops the
+  import before it writes.
+- Pages these notes already have are archived, not deleted. A page someone changed, or
+  that has other people's pages below it, stays and is listed as a conflict.
+- Links to them open the archived page. Without one they stay as text.
+- An import without `--skip` brings the pages back, unless it was made with `--final`.
+- The export does not write them. It lists those that had a page under `leftOut`.
 
 ## Moving for good
 
 `import ~/notes --page garden --final` makes ordinary pages: without the box at the
-top (its tags and dates are then only in the export), not fixed, reviewed like any
-other page. Pages someone changed in Zack keep their text and are listed as conflicts.
-After that every import into `garden` is refused, so nothing overwrites what is
-written in Zack. The export still brings everything back.
+top, not fixed, reviewed like any other page. What the properties say is then a section
+**Details** at the end of the page:
+
+- Source: `url`, `source`, `homepage`, `repo` and names that start with `url_`
+- Author: `author`, `authors`
+- Dates: `created`, `date`, `published`, `updated`, `modified`, `revised`, `fetched`,
+  `ingested`, `due`, and names that start with `date_` or end with `_date`
+- `type`, `status`, `confidence` and tags
+- Lists of their own: `key_claims`, `sources` and `related`, with links that work
+
+Empty properties are left out, and so are links to pages `--skip` archives. Other
+properties are only in the export.
+
+Pages someone changed in Zack keep their text, get the section too, and are listed as
+conflicts. After that every import into `garden` is refused, so nothing overwrites what
+is written in Zack. The export still brings everything back, without the section.
 
 ## How nothing gets lost
 
