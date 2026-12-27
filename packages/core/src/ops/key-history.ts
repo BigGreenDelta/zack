@@ -44,6 +44,7 @@ export type KeyFacts = {
   to: string | null;
   handle?: string;
   machine?: string | null;
+  named?: boolean;
   installation?: boolean;
   originId?: string;
   until: string | null;
@@ -134,6 +135,7 @@ export async function keyFacts(
         const label = labels.get(String(row.connectionId));
         if (facts.machine === undefined || label) {
           facts.machine = label ?? text(row.machine);
+          facts.named = !!label;
           facts.installation = !!row.connectionId;
         }
         if (!before?.originId && after?.originId) {
@@ -167,6 +169,7 @@ export async function keyFacts(
                   card?: {
                     agent: { id: string; handle: string; kind: string };
                     machine: string | null;
+                    named?: boolean;
                     installation?: boolean;
                   };
                 };
@@ -179,6 +182,7 @@ export async function keyFacts(
           if (review.card.agent.kind === "agent")
             facts.handle = review.card.agent.handle;
           facts.machine = review.card.machine;
+          facts.named = review.card.named;
           facts.installation = review.card.installation;
         }
       }

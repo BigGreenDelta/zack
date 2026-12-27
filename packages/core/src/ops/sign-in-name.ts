@@ -138,10 +138,10 @@ export async function refreshKeyNames(
     );
   for (const { id, card } of cards) {
     const label = names.find((row) => row.review === id);
-    if (label) card.machine = label.name;
+    if (label) Object.assign(card, { machine: label.name, named: true });
   }
   for (const release of prior) {
     const label = names.find((row) => row.id === release.id);
-    if (label) release.machine = label.name;
+    if (label) Object.assign(release, { machine: label.name, named: true });
   }
 }

@@ -1165,7 +1165,8 @@ function describeKey(
         }),
       })
     : "";
-  const label = facts.machine && connectionName(facts.machine, language);
+  const label =
+    facts.machine && connectionName(facts.machine, language, facts.named);
   const machine = label
     ? facts.installation === false
       ? t("keyExtensions.reportedMachine", { machine: label })

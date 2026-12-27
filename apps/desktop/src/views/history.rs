@@ -112,7 +112,8 @@ fn describe(
         use crate::i18n::messages;
         let field = |key| keys.get(key).and_then(Value::as_str);
         if let (Some(agent), Some(end)) = (field("handle"), field("until")) {
-            let machine = match field("machine").map(super::connection_name) {
+            let named = keys.get("named").and_then(Value::as_bool) == Some(true);
+            let machine = match field("machine").map(|name| if named { name.to_owned() } else { super::connection_name(name) }) {
                 Some(machine) if keys.get("installation").and_then(Value::as_bool) == Some(false) => messages::key_extensions_reported_machine(machine),
                 Some(machine) => machine,
                 None => messages::key_extensions_any_machine().into(),

@@ -230,6 +230,7 @@ const overview = defineOp({
         id,
         handle,
         machine: labels.get(id) ?? (machine || id),
+        ...(labels.has(id) ? { named: true } : {}),
       })),
       people: humans.map((p) => ({ ...who(p.id), role: p.role })),
       groups: groups.map((g) => ({
@@ -300,6 +301,9 @@ const overview = defineOp({
                 machine:
                   (g.connectionId && labels.get(g.connectionId)) ?? g.machine,
                 connectionId: g.connectionId,
+                ...(g.connectionId && labels.has(g.connectionId)
+                  ? { named: true }
+                  : {}),
                 canExtend: extendable,
                 extensionTargetIds: extendable
                   ? targets

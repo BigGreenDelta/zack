@@ -140,10 +140,10 @@ export async function priorRelease(
   const selected = prior.find((p) => !p.differences.length) ?? prior[0];
   if (!selected) return;
   const { connectionId, ...release } = selected;
+  const label = await labelFor(ctx.db, connectionId ?? undefined);
   return {
     ...release,
-    machine:
-      (await labelFor(ctx.db, connectionId ?? undefined)) ?? release.machine,
+    ...(label ? { machine: label, named: true } : {}),
   };
 }
 
@@ -338,11 +338,13 @@ export const extend = defineOp({
         revision: lease.revision,
       }));
     if (!existing) await recordExtension(ctx, row);
+    const label = await labelFor(ctx.db, connection);
     return {
       id: row.id,
       originId: id,
       agent,
-      machine: (await labelFor(ctx.db, connection)) ?? machine,
+      machine: label ?? machine,
+      ...(label ? { named: true } : {}),
       collection: collectionOf(bundle),
       names: row.selected,
       expiresAt: row.expiresAt,

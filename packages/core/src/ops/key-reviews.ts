@@ -206,7 +206,7 @@ async function card(
           agent: part.prior.handle,
           collection: part.bundle,
           machine: part.prior.machine
-            ? connectionName(part.prior.machine, language)
+            ? connectionName(part.prior.machine, language, part.prior.named)
             : t(language, "keyExtensions.anyMachine"),
           until: part.prior.until,
         },
@@ -228,6 +228,7 @@ async function card(
     reason: first.context.reason,
     minutes: first.minutes,
     machine: signInName ?? first.machine,
+    ...(signInName ? { named: true } : {}),
     installation: !!first.connectionId,
     task: task?.num ?? null,
     items: parts,

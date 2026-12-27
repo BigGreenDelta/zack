@@ -725,7 +725,7 @@ function keyText(name: string, data: Record<string, unknown>) {
     ? ` Change ${rotate} at the provider${typeof data.rotationUrl === "string" ? ` (${data.rotationUrl})` : ""}: a value that was read keeps working until then.`
     : " Nothing was fetched, so nothing needs changing.";
   if (name === "key.extend")
-    return `Extended ${data.originId} to @${data.agent} on ${connectionName(String(data.machine), "en")} until ${data.expiresAt}. Release: ${data.id}.`;
+    return `Extended ${data.originId} to @${data.agent} on ${connectionName(String(data.machine), "en", data.named === true)} until ${data.expiresAt}. Release: ${data.id}.`;
   if (name === "key.end" || (name === "request.stop" && "rotate" in data))
     return `Grant ended.${provider}`;
   if (name === "key.revoke") {

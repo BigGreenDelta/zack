@@ -347,6 +347,21 @@ it("marks an automatic hostname release as unverified in history", () => {
       "en",
     ).detail,
   ).toContain("fern-box (agent-reported, unverified)");
+  const named = {
+    ...keys,
+    machine: "Codex on maple",
+    named: true,
+    action: "extend",
+    originId: "previous",
+    installation: true,
+  };
+  expect(
+    describeHistory(
+      makeEvent({ op: "key.extend", entity: "key_lease", keys: named }),
+      emptyLookup,
+      "de",
+    ).text,
+  ).toContain(named.machine);
 });
 
 suite("history rows a person can use", () => {
