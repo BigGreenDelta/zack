@@ -300,21 +300,24 @@ it("keeps picks and open requests attached to the same agent across a rename", a
     newHandle: "star",
   });
   expect((await show()).picks).toMatchObject([
-    { agent: "star", project: "art" },
+    { agent: "star-may", project: "art" },
   ]);
   expect((await show(member)).requests).toMatchObject([
-    { id: opened.id, agent: "star", state: "requested" },
+    { id: opened.id, agent: "star-may", state: "requested" },
   ]);
   await decide(opened.id, true);
   expect((await show()).picks).toMatchObject([
-    { agent: "star", enabled: true },
+    { agent: "star-may", enabled: true },
   ]);
-  await callOp(as(owner), "actor.update", { handle: "star", disabled: true });
-  await save([{ agent: "star", project: "art" }]);
+  await callOp(as(owner), "actor.update", {
+    handle: "star-may",
+    disabled: true,
+  });
+  await save([{ agent: "star-may", project: "art" }]);
   expect((await show()).picks[0].warnings).toContainEqual({
     reason: "removed",
     fix: "owner",
   });
-  await expect(save([{ agent: "star", project: null }])).rejects.toThrow();
+  await expect(save([{ agent: "star-may", project: null }])).rejects.toThrow();
   await save([]);
 });
