@@ -5,6 +5,8 @@ import { z } from "zod";
 import { scopesFor } from "../access.ts";
 import { asServer } from "../acl/identity.ts";
 import { inPerson } from "../acl/rights.ts";
+import { returnUnpicked } from "../chores/queue.ts";
+import { retryWiki } from "../chores/retry.ts";
 import { appendScope, requestedScope } from "../chores/scope.ts";
 import { candidates, coverage, dashboard } from "../chores/status.ts";
 import { resultRows } from "../db/index.ts";
@@ -14,6 +16,7 @@ import {
   choreAccess,
   choreAgent,
   chorePick,
+  signInName,
 } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
@@ -39,6 +42,7 @@ async function setSwitch(ctx: RunContext, agentId: string, enabled: boolean) {
     .insert(choreAgent)
     .values(values)
     .onConflictDoUpdate({ target: choreAgent.agentId, set: { enabled } });
+  if (!enabled) await returnUnpicked(ctx.db, ctx.now, agentId);
   return { enabled };
 }
 const show = defineOp({
@@ -53,6 +57,18 @@ const show = defineOp({
     return asServer(ctx.db, () => dashboard(ctx));
   },
 });
+const retry = defineOp({
+  name: "ai.chore_retry",
+  mcp: "code-only",
+  kind: "write",
+  summary: "Queue a failed wiki check again using the current pages.",
+  input: z.strictObject({ id: z.uuid() }),
+  async handler(ctx, { id }) {
+    ownerInApp(ctx);
+    return { queued: await asServer(ctx.db, () => retryWiki(ctx, id)) };
+  },
+});
+
 const toggle = defineOp({
   name: "ai.chore_switch",
   mcp: "code-only",
@@ -126,6 +142,7 @@ const picks = defineOp({
       }
       await ctx.db.delete(chorePick);
       if (rows.length) await ctx.db.insert(chorePick).values(rows);
+      await returnUnpicked(ctx.db, ctx.now);
       return input;
     });
   },
@@ -163,8 +180,14 @@ async function workConnection(
   );
   if (!pick) conflict("Choose a scope the person can see first.");
   const [row] = await ctx.db
-    .select({ connection: s.agentConnection, name: s.oauthClient.name })
+    .select({
+      connection: s.agentConnection,
+      name: sql<
+        string | null
+      >`coalesce(${signInName.name}, ${s.oauthClient.name})`,
+    })
     .from(s.agentConnection)
+    .leftJoin(signInName, eq(signInName.connectionId, s.agentConnection.id))
     .innerJoin(
       s.oauthClient,
       eq(s.oauthClient.clientId, s.agentConnection.clientId),
@@ -415,4 +438,4 @@ const decide = defineOp({
     });
   },
 });
-export const choreOps = [show, toggle, picks, request, decide] as const;
+export const choreOps = [show, toggle, picks, request, decide, retry] as const;

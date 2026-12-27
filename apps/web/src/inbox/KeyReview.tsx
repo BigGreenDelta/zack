@@ -221,13 +221,14 @@ const machineLabel = (
   language: Language,
   machine: string | null,
   installation?: boolean,
+  named?: boolean,
 ) =>
   machine
     ? t(
         installation
           ? "keyExtensions.verifiedInstallation"
           : "keyExtensions.reportedMachine",
-        { machine: connectionName(machine, language) },
+        { machine: connectionName(machine, language, named) },
       )
     : t("keyExtensions.anyMachine");
 
@@ -264,7 +265,13 @@ function keyFacts(
       });
   facts.push({
     name: t("keyExtensions.machine"),
-    value: machineLabel(t, language, card.machine, card.installation),
+    value: machineLabel(
+      t,
+      language,
+      card.machine,
+      card.installation,
+      card.named,
+    ),
   });
   if (card.task !== null)
     facts.push({ name: t("webInbox.task"), value: keyFor(card.task) });
@@ -343,6 +350,7 @@ export function keyReviewCard({
     language,
     card.machine,
     card.installation,
+    card.named,
   );
   const priorLines = card.items.flatMap(({ bundle, prior }) =>
     prior
@@ -355,6 +363,7 @@ export function keyReviewCard({
               language,
               prior.machine,
               prior.installation,
+              prior.named,
             ),
             until: until(prior.until, undefined, language),
           }),

@@ -204,6 +204,11 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
+  if (
+    event.entity === "agent_connection" &&
+    typeof after?.signInName === "string"
+  )
+    return { text: t("webHistory.signInRenamed", { name: after.signInName }) };
   if (/^(group|access)\./.test(event.op))
     return describeGroups(event.op, before, after, language);
 
@@ -1166,7 +1171,8 @@ function describeKey(
         }),
       })
     : "";
-  const label = facts.machine && connectionName(facts.machine, language);
+  const label =
+    facts.machine && connectionName(facts.machine, language, facts.named);
   const machine = label
     ? facts.installation === false
       ? t("keyExtensions.reportedMachine", { machine: label })
@@ -1291,4 +1297,19 @@ function describeKey(
     default:
       return { text: t("webHistory.keyOther", { keys }) };
   }
+}
+
+/** A listener's audit event has the built-in author on the suggestion itself. */
+export function historyCredit(event: HistoryEvent, language: Language) {
+  if (
+    event.op === "doc.upkeep" &&
+    event.via === "system" &&
+    event.entity === "doc_suggestion" &&
+    !event.before &&
+    event.actorKind === "agent" &&
+    event.actor &&
+    event.after?.authorId &&
+    event.after.authorId !== event.actorId
+  )
+    return translator(language)("webAgents.aiWith", { agent: event.actor });
 }

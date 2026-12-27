@@ -1543,7 +1543,7 @@ fn grants(state: &State, bundle: &Bundle, key: &keys::KeyRow, me: &str) -> El {
             until(grant.until.as_deref().unwrap_or_default()),
         );
         let actions = grant_actions(bundle.name.clone(), key.name.clone(), grant.id.clone());
-        let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some());
+        let machine = crate::requests::key_machine_label(grant.machine.as_deref(), grant.connection_id.is_some(), grant.named);
         let release = row().key(format!("key-grant-{}", grant.id)).w_full().min_h(44.0).gap(10.0).center_y()
             .child(col().grow(1.0).min_w(0.0)
                 .child(label(format!("{} · {machine}", grantee(grant, me)), BODY, text_1()).wrap())
@@ -1564,7 +1564,7 @@ fn extension_choices(state: &State, grant: &Grant) -> El {
         if !grant.extension_target_ids.contains(&target.id) {
             continue;
         }
-        let caption = messages::key_extensions_agent_on_machine(&target.handle, super::connection_name(&target.machine));
+        let caption = messages::key_extensions_agent_on_machine(&target.handle, if target.named { target.machine.clone() } else { super::connection_name(&target.machine) });
         let (id, connection) = (grant.id.clone(), target.id.clone());
         list = list.child(ghost(&format!("key-extend-{id}-{connection}"), &caption, None, move |s, tx| {
             s.keys.extending = None;

@@ -59,3 +59,16 @@ export function agentFormHandle(
   }
   return suggestedAgent(name.trim() || "Claude", person, taken);
 }
+
+/** Handles can be taken. A person's agent can even have the same display name. */
+export function isAiAuthor(actor: {
+  kind: string;
+  ownerId: string | null;
+  name: string;
+}) {
+  return (
+    actor.kind === "agent" &&
+    actor.ownerId === null &&
+    (actor.name === "Zack AI" || actor.name === "Zack KI")
+  );
+}

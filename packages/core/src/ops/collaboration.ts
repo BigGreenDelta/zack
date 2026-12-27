@@ -15,10 +15,12 @@ import { z } from "zod";
 import { readableLines, readableSummary } from "../acl/loss.ts";
 import { areaReviewAction } from "../area-definitions.ts";
 import { readAreas } from "../areas.ts";
+import { creditInbox } from "../chores/credit.ts";
 import { correctionTask } from "../correction-label.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
+import { signInName } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import {
   cardOrder,
@@ -503,11 +505,17 @@ async function inboxReader(
         timeWeekId: s.inboxItem.timeWeekId,
         timeEntryId: s.inboxItem.timeEntryId,
         projectId: s.inboxItem.projectId,
-        meta: s.inboxItem.meta,
+        meta: sql<
+          typeof s.inboxItem.$inferSelect.meta
+        >`case when ${s.inboxItem.kind} = 'doc_change'
+          then coalesce((select jsonb_set(${s.inboxItem.meta}, '{agent}', to_jsonb(a.handle))
+            from actor a where a.id::text = ${s.inboxItem.meta}->>'agentId' and a.kind = 'agent'),
+            ${s.inboxItem.meta}) else ${s.inboxItem.meta} end`,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
         weekActorName: weekPerson.name,
+        signInLabel: signInName.name,
         body: long(
           sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         ),
@@ -609,6 +617,11 @@ async function inboxReader(
         requestRecoveryRunId: s.request.recoveryRunId,
       })
       .from(s.inboxItem)
+      .leftJoin(
+        signInName,
+        sql`${s.inboxItem.kind} in ('agent_connected','notice') and
+        ${signInName.connectionId}::text = coalesce(${s.inboxItem.meta}->>'connection', ${s.inboxItem.meta}->>'connectionId')`,
+      )
       .leftJoin(s.request, eq(s.request.id, s.inboxItem.requestId))
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
       .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
@@ -706,8 +719,18 @@ async function inboxReader(
           requestHandoff,
           requestRecoveryRunId,
           weekActorName,
+          signInLabel,
           ...row
         } = raw;
+        if (
+          signInLabel &&
+          row.meta?.access === "work" &&
+          typeof row.meta.connection === "string"
+        )
+          row.meta = {
+            ...row.meta,
+            connectionName: `${signInLabel} ${row.meta.connection.slice(0, 8)}`,
+          };
         const request =
           requestFound && requestQuestion && requestDeadline && requestOwnerId
             ? {
@@ -739,6 +762,7 @@ async function inboxReader(
                 name: weekActorName,
               },
               key,
+              signInLabel,
             ),
             viewerLanguage,
           ),
@@ -846,7 +870,7 @@ async function inboxReader(
       }
     }
   };
-  return { waitingCards, recordCards, complete };
+  return { waitingCards, recordCards, complete, viewerLanguage };
 }
 
 /**
@@ -956,7 +980,7 @@ export async function listInbox(
   if (hasMore && out.length > 0) {
     out[out.length - 1] = { ...out[out.length - 1], hasMore: true };
   }
-  return out;
+  return creditInbox(ctx.db, ctx.actor.id, out, reader.viewerLanguage);
 }
 
 /**

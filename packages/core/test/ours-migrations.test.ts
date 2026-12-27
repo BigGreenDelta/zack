@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { describe, expect, it } from "vitest";
+import { agentIdFor } from "../src/agent-handles.ts";
 import {
   createDb,
   type Db,
@@ -13,7 +14,10 @@ import {
   resultRows,
 } from "../src/db/index.ts";
 import { oursMigrations } from "../src/db/ours.ts";
+import { actor } from "../src/db/schema.ts";
 import { createTestDb } from "../src/db/testing.ts";
+import { systemWrite } from "../src/meetings/arrive.ts";
+import { aiIdentity } from "../src/ops/ai-actor.ts";
 
 type Entry = { idx: number; when: number; tag: string };
 const entries = (folder: string): Entry[] =>
@@ -76,6 +80,81 @@ describe.skipIf(!admin)("our own migrations on Postgres", () => {
       await root.end();
     }
   }
+
+  it.each(["Zack KI", "Zack AI"])(
+    "keeps the older author (%s) and preserves the other record",
+    (older) =>
+      withDatabase(async (url) => {
+        const client = postgres(url, { max: 1, onnotice: () => {} });
+        await migrate(drizzle(client), { migrationsFolder });
+        const [old] =
+          await client`insert into actor (kind,name,handle,created_at)
+          values ('agent',${older},'zack-ki','2025-01-01') returning id`;
+        const [later] = await client`insert into actor (kind,name,handle)
+          values ('agent',${older === "Zack KI" ? "Zack AI" : "Zack KI"},'later') returning id`;
+        await client.end();
+        const connection = createDb(url);
+        try {
+          await connection.migrate();
+          const { db } = connection;
+          expect(await db.select().from(actor).where(aiIdentity)).toMatchObject(
+            [{ id: old.id, name: "Zack AI" }],
+          );
+          expect(await agentIdFor(db, "later")).toBe(later.id);
+          expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
+        } finally {
+          await connection.close();
+        }
+      }),
+    60_000,
+  );
+
+  it.each([false, true])(
+    "renames the AI author in place across restarts (handle taken: %s)",
+    (taken) =>
+      withDatabase(async (url) => {
+        const client = postgres(url, { max: 1, onnotice: () => {} });
+        await migrate(drizzle(client), { migrationsFolder });
+        const [old] =
+          await client`insert into actor (kind,name,handle) values ('agent','Zack KI','zack-ki') returning id`;
+        if (taken)
+          await client`insert into actor (kind,name,handle) values ('human','Zack AI','zack-ai')`;
+        await client.end();
+        const connection = createDb(url);
+        const { db } = connection;
+        try {
+          await connection.migrate();
+          const [row] = await db.select().from(actor).where(aiIdentity);
+          expect(row).toMatchObject({
+            id: old.id,
+            name: "Zack AI",
+            handle: taken ? expect.stringMatching(/^zack-ai-/) : "zack-ai",
+          });
+          expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
+          await connection.migrate();
+          expect(
+            await systemWrite(
+              { db, now: new Date() },
+              "meeting.process",
+              async (ctx) => ctx.actor,
+            ),
+          ).toEqual(row);
+          await expect(
+            db.insert(actor).values({
+              kind: "agent",
+              name: "Zack KI",
+              handle: "zack-ki-another",
+            }),
+          ).rejects.toThrow();
+          expect(await db.select().from(actor).where(aiIdentity)).toEqual([
+            row,
+          ]);
+        } finally {
+          await connection.close();
+        }
+      }),
+    60_000,
+  );
 
   it(
     "upgrades 300 old tasks and numbers concurrent imports on different connections",

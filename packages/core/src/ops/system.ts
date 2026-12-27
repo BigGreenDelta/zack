@@ -142,6 +142,7 @@ import {
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
 import { searchPassages } from "./search-passages.ts";
+import { canUndoRename, undoRename } from "./sign-in-name.ts";
 import { sweepSwitchedOff } from "./switched-off.ts";
 import { checkChoicesAfterUndo } from "./task-field-undo.ts";
 import {
@@ -1436,7 +1437,13 @@ const historyList = defineOp({
         ...ends(row),
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
-        ...((forOwnerId && ctx.actor.kind === "agent") ||
+        ...((row.entity === "agent_connection" &&
+          (changes.length !== 1 ||
+            !canUndoRename(changes[0]) ||
+            ctx.actor.kind !== "human" ||
+            (ctx.actor.role !== "owner" &&
+              before?.ownerId !== ctx.actor.id))) ||
+        (forOwnerId && ctx.actor.kind === "agent") ||
         after?.mentionsUndo ||
         meetingRecord({ ...row, before, after }) ||
         ((row.entity === "comment" || row.entity === "idea_comment") &&
@@ -1579,6 +1586,8 @@ const revert = defineOp({
       validation("Change groups with the group operations instead.");
     // The reversal is read by whoever could read what it reverses.
     ctx.audit.restrictTo(event.audience);
+    if (event.changes.length === 1 && canUndoRename(event.changes[0]))
+      return undoRename(ctx, event.changes[0], id);
     // Approvals, access and disconnects belong to their owner on the Agents
     // page; history must not reopen or raise them.
     if (event.changes.some(({ entity }) => entity === "agent_connection"))

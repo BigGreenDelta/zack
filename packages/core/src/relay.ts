@@ -22,6 +22,7 @@ import {
   mentionName,
   mentionPattern,
 } from "./agent-handles.ts";
+import { isAiAuthor } from "./agent-name.ts";
 import { queueSignal } from "./agent-signals.ts";
 import type { LiveEvent } from "./contract.ts";
 import { resultRows } from "./db/index.ts";
@@ -405,6 +406,8 @@ export async function sendRelayMessage(
 ): Promise<RelayMessage> {
   const body = cleanBody(input.body);
   const target = await resolveRelayTarget(ctx, input);
+  if (target.recipient && isAiAuthor(target.recipient))
+    found(undefined, "Actor");
   if (
     target.recipient &&
     (target.recipient.disabledAt || target.recipient.removedAt)
@@ -439,7 +442,7 @@ export async function sendRelayMessage(
             isNull(s.actor.removedAt),
           ),
         ))
-        notified.set(row.id, row);
+        if (!isAiAuthor(row)) notified.set(row.id, row);
   }
   notified.delete(ctx.actor.id);
   // Only who can open the conversation, and the task it is about.

@@ -236,7 +236,7 @@ it("keeps model order while validating normalized quotes, references and the upl
       .innerJoin(schema.actor, eq(schema.actor.id, schema.comment.authorId))
       .where(eq(schema.comment.taskId, draft.id));
     expect(comments).toEqual([
-      { author: "Zack KI", body: evidence, kind: "comment" },
+      { author: "Zack AI", body: evidence, kind: "comment" },
     ]);
     expect(
       await db

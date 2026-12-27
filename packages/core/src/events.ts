@@ -461,6 +461,18 @@ export class Audit {
     if (change?.after) change.after = { ...change.after, ...extra.after };
   }
 
+  signInRename(
+    row: { id: string; ownerId: string },
+    before: string | null,
+    after: string | null,
+  ) {
+    this.remember(
+      "agent_connection",
+      { ...row, signInName: before },
+      { ...row, signInName: after },
+    );
+  }
+
   private remember(
     entity: Entity,
     before: s.Snapshot | null,

@@ -23,7 +23,12 @@ export function connectionProgram(name: string) {
   return cliLabel(name)?.[1] ?? name;
 }
 
-export function connectionName(name: string, language: Language) {
+export function connectionName(
+  name: string,
+  language: Language,
+  named = false,
+) {
+  if (named) return name;
   const match = cliLabel(name);
   if (!match) return name;
   const [, program, , machine, profile] = match;

@@ -36,6 +36,7 @@ impl MockAgents {
                 agent: "claude-toni".into(),
                 agent_name: "Claude (Toni)".into(), // i18n-ignore: fixture names, code snippets or command output
                 owner: "toni".into(),
+                sign_in_name: None,
                 client: Some(messages::desktop_mock_agents_claude_on_device().into()),
                 verified_host: None,
                 access: Some("work".into()),
@@ -196,6 +197,7 @@ impl Mock {
                 }
                 let replacement = (code == "REPLACE1").then(|| "claude-toni".to_owned());
                 AgentsData::Request(ConnectRequest {
+                    sign_in_name: None,
                     client_name: Some(messages::desktop_mock_agents_codex_on_device().into()),
                     verified_host: None,
                     requested_at: Some(ago(1)),
@@ -271,6 +273,9 @@ impl Mock {
             AgentsEdit::Connection { id, change } => {
                 let row = self.agents.connections.iter_mut().find(|row| row.id == id)
                     .ok_or_else(|| ApiError::local(messages::desktop_mock_agents_connection_gone()))?;
+                if let Some(name) = change["signInName"].as_str() {
+                    row.sign_in_name = Some(name.into());
+                }
                 if let Some(access) = change["access"].as_str() {
                     row.access = Some(access.into());
                 }

@@ -147,6 +147,7 @@ import {
   requestText,
   stillWaiting,
 } from "./request-text.ts";
+import { refreshKeyNames } from "./sign-in-name.ts";
 import { outcomeCursor, waitForAgentEvents, waitForUpdate } from "./wait.ts";
 
 type Request = typeof request.$inferSelect;
@@ -1134,6 +1135,10 @@ const list = defineOp({
         available: await pendingNeeds(ctx, page),
         before: rows.length > limit ? rows[limit - 1].row.id : null,
       };
+    await refreshKeyNames(
+      ctx.db,
+      page.map(({ row }) => row),
+    );
     const origins = await answerOrigins(
       ctx,
       page.map(({ row }) => row),

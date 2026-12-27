@@ -148,6 +148,27 @@
       "when": 1798337489451,
       "tag": "0020_task_prefix",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798337490451,
+      "tag": "0021_sign_in_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798337491451,
+      "tag": "0022_chore_result",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798337492451,
+      "tag": "0023_ai_author",
+      "breakpoints": true
     }
   ]
 }

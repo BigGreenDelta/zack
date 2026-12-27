@@ -24,7 +24,7 @@ const next = z.strictObject({
 });
 const answer = z.strictObject({ text: z.string() });
 const failed = z.strictObject({
-  reason: z.enum(["limit", "signed_out", "program", "timeout"]),
+  reason: z.enum(["limit", "signed_out", "program", "timeout", "stopped"]),
   until: z.iso.datetime({ offset: true }).optional(),
 });
 const headers = { "cache-control": "no-store" };
@@ -103,7 +103,14 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
           if (identity.readonly || !permits(scopes, { kind: "write" }))
             return poll ? idle : null;
           if (reply && route)
-            return answerChore(tx, credential.actor, route[1], reply, now);
+            return answerChore(
+              tx,
+              credential.actor,
+              route[1],
+              reply,
+              now,
+              request.headers.get("x-zack-chore-round") === "1",
+            );
           if (signal.aborted) return null;
           return candidate
             ? nextChore(tx, credential.actor, candidate, now)

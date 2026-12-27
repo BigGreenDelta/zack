@@ -153,7 +153,13 @@ export function SuggestionBy({
     <p className={cx("min-w-0 text-meta text-text-2", clip && "line-clamp-3")}>
       <span className="font-semibold text-text">
         {t("webWiki.vorschlagVon")}{" "}
-        {author ? <ActorName actor={author} /> : `@${suggestion.author}`}
+        {suggestion.listener ? (
+          t("webAgents.aiWith", { agent: suggestion.listener })
+        ) : author ? (
+          <ActorName actor={author} />
+        ) : (
+          `@${suggestion.author}`
+        )}
       </span>
       {suggestion.reason && ` · ${suggestion.reason}`}
     </p>

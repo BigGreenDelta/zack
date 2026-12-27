@@ -11504,7 +11504,7 @@ pub fn server_inbox_digest_duplicates_more<T0: std::fmt::Display, T1: std::fmt::
 pub fn server_inbox_digest_fact_flag_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_flag: T0, v_title: T1) -> String { match l { Lang::En => ["Unverified in “".to_string(), v_title.to_string(), "”: ".to_string(), v_flag.to_string()].concat(), Lang::De => ["Nicht belegt in „".to_string(), v_title.to_string(), "“: ".to_string(), v_flag.to_string()].concat() } }
 pub fn server_inbox_digest_fact_flag<T0: std::fmt::Display, T1: std::fmt::Display>(v_flag: T0, v_title: T1) -> String { server_inbox_digest_fact_flag_in(lang(), v_flag, v_title) }
 #[allow(unused_variables)]
-pub fn server_inbox_digest_merge_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_author: T0, v_title: T1) -> String { match l { Lang::En => ["Merge “".to_string(), v_title.to_string(), "” with a duplicate page? (by @".to_string(), v_author.to_string(), ")".to_string()].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ mit einer Doppelseite zusammenführen? (von @".to_string(), v_author.to_string(), ")".to_string()].concat() } }
+pub fn server_inbox_digest_merge_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_author: T0, v_title: T1) -> String { match l { Lang::En => ["Merge “".to_string(), v_title.to_string(), "” with a duplicate page? (by ".to_string(), v_author.to_string(), ")".to_string()].concat(), Lang::De => ["„".to_string(), v_title.to_string(), "“ mit einer Doppelseite zusammenführen? (von ".to_string(), v_author.to_string(), ")".to_string()].concat() } }
 pub fn server_inbox_digest_merge<T0: std::fmt::Display, T1: std::fmt::Display>(v_author: T0, v_title: T1) -> String { server_inbox_digest_merge_in(lang(), v_author, v_title) }
 #[allow(unused_variables)]
 pub fn server_inbox_digest_overflow_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => ["And ".to_string(), v_count.to_string(), " more items – they will follow over the next days.".to_string()].concat(), Lang::De => ["Und ".to_string(), v_count.to_string(), " weitere Punkte – sie kommen in den nächsten Tagen.".to_string()].concat() } }
@@ -11513,7 +11513,7 @@ pub fn server_inbox_digest_overflow<T0: std::fmt::Display>(v_count: T0) -> Strin
 pub fn server_inbox_digest_stale_in<T0: std::fmt::Display>(l: Lang, v_days: i64, v_title: T0) -> String { match l { Lang::En => [{ if v_days.abs() == 1 { ["Is “".to_string(), v_title.to_string(), "” still accurate? Last confirmed ".to_string(), int(l, v_days), " day ago.".to_string()].concat() } else { ["Is “".to_string(), v_title.to_string(), "” still accurate? Last confirmed ".to_string(), int(l, v_days), " days ago.".to_string()].concat() } }].concat(), Lang::De => [["Stimmt „".to_string(), v_title.to_string(), "“ noch? Zuletzt bestätigt vor ".to_string(), int(l, v_days), " Tagen.".to_string()].concat()].concat() } }
 pub fn server_inbox_digest_stale<T0: std::fmt::Display>(v_days: i64, v_title: T0) -> String { server_inbox_digest_stale_in(lang(), v_days, v_title) }
 #[allow(unused_variables)]
-pub fn server_inbox_digest_stand_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_author: T0, v_title: T1) -> String { match l { Lang::En => ["Apply new current state for “".to_string(), v_title.to_string(), "” from @".to_string(), v_author.to_string(), "?".to_string()].concat(), Lang::De => ["Neuer Stand für „".to_string(), v_title.to_string(), "“ von @".to_string(), v_author.to_string(), " übernehmen?".to_string()].concat() } }
+pub fn server_inbox_digest_stand_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_author: T0, v_title: T1) -> String { match l { Lang::En => ["Apply new current state for “".to_string(), v_title.to_string(), "” from ".to_string(), v_author.to_string(), "?".to_string()].concat(), Lang::De => ["Neuer Stand für „".to_string(), v_title.to_string(), "“ von ".to_string(), v_author.to_string(), " übernehmen?".to_string()].concat() } }
 pub fn server_inbox_digest_stand<T0: std::fmt::Display, T1: std::fmt::Display>(v_author: T0, v_title: T1) -> String { server_inbox_digest_stand_in(lang(), v_author, v_title) }
 #[allow(unused_variables)]
 pub fn server_inbox_digest_title_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Memory: ".to_string(), int(l, v_count), " item for you".to_string()].concat() } else { ["Memory: ".to_string(), int(l, v_count), " items for you".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkt für dich".to_string()].concat() } else { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkte für dich".to_string()].concat() } }].concat() } }
@@ -13289,6 +13289,9 @@ pub fn web_agents_agent_on_again_in<T0: std::fmt::Display>(l: Lang, v_handle: T0
 pub fn web_agents_agent_on_again<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_agent_on_again_in(lang(), v_handle) }
 pub fn web_agents_agent_settings_in(l: Lang) -> &'static str { match l { Lang::En => "Agent settings", Lang::De => "Einstellungen des Agenten" } }
 pub fn web_agents_agent_settings() -> &'static str { web_agents_agent_settings_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_ai_with_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Zack AI with @".to_string(), v_agent.to_string()].concat(), Lang::De => ["Zack AI mit @".to_string(), v_agent.to_string()].concat() } }
+pub fn web_agents_ai_with<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_ai_with_in(lang(), v_agent) }
 pub fn web_agents_all_history_in(l: Lang) -> &'static str { match l { Lang::En => "See all in History", Lang::De => "Alles im Verlauf" } }
 pub fn web_agents_all_history() -> &'static str { web_agents_all_history_in(lang()) }
 pub fn web_agents_allowed_capabilities_in(l: Lang) -> &'static str { match l { Lang::En => "Capabilities your agents can request directly", Lang::De => "Diese Fähigkeiten dürfen deine Agents direkt anfragen" } }
@@ -13317,6 +13320,8 @@ pub fn web_agents_bot_user_id_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_agents_bot_user_id() -> &'static str { web_agents_bot_user_id_in(lang()) }
 pub fn web_agents_budget_saved_in(l: Lang) -> &'static str { match l { Lang::En => "Budget saved.", Lang::De => "Budget gespeichert." } }
 pub fn web_agents_budget_saved() -> &'static str { web_agents_budget_saved_in(lang()) }
+pub fn web_agents_built_in_in(l: Lang) -> &'static str { match l { Lang::En => "Built into Zack. Signs suggestions from background AI.", Lang::De => "Gehört zu Zack. Unterschreibt Vorschläge der Hintergrund-KI." } }
+pub fn web_agents_built_in() -> &'static str { web_agents_built_in_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_by_owner_in<T0: std::fmt::Display>(l: Lang, v_owner: T0) -> String { match l { Lang::En => ["by @".to_string(), v_owner.to_string()].concat(), Lang::De => ["von @".to_string(), v_owner.to_string()].concat() } }
 pub fn web_agents_by_owner<T0: std::fmt::Display>(v_owner: T0) -> String { web_agents_by_owner_in(lang(), v_owner) }
@@ -13349,6 +13354,8 @@ pub fn web_agents_choose_machine_in(l: Lang) -> &'static str { match l { Lang::E
 pub fn web_agents_choose_machine() -> &'static str { web_agents_choose_machine_in(lang()) }
 pub fn web_agents_chore_access_in(l: Lang) -> &'static str { match l { Lang::En => "Request access", Lang::De => "Zugriff anfragen" } }
 pub fn web_agents_chore_access() -> &'static str { web_agents_chore_access_in(lang()) }
+pub fn web_agents_chore_access_lost_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish because the agent lacked access", Lang::De => "Nicht abgeschlossen, weil dem Agent der Zugriff fehlte" } }
+pub fn web_agents_chore_access_lost() -> &'static str { web_agents_chore_access_lost_in(lang()) }
 pub fn web_agents_chore_add_in(l: Lang) -> &'static str { match l { Lang::En => "Add agent", Lang::De => "Agent hinzufügen" } }
 pub fn web_agents_chore_add() -> &'static str { web_agents_chore_add_in(lang()) }
 pub fn web_agents_chore_all_added_in(l: Lang) -> &'static str { match l { Lang::En => "All available agents are on the list.", Lang::De => "Alle verfügbaren Agents stehen auf der Liste." } }
@@ -13361,6 +13368,8 @@ pub fn web_agents_chore_cancel_in(l: Lang) -> &'static str { match l { Lang::En 
 pub fn web_agents_chore_cancel() -> &'static str { web_agents_chore_cancel_in(lang()) }
 pub fn web_agents_chore_change_in(l: Lang) -> &'static str { match l { Lang::En => "Change scope", Lang::De => "Bereich ändern" } }
 pub fn web_agents_chore_change() -> &'static str { web_agents_chore_change_in(lang()) }
+pub fn web_agents_chore_changed_in(l: Lang) -> &'static str { match l { Lang::En => "No longer needed", Lang::De => "Nicht mehr nötig" } }
+pub fn web_agents_chore_changed() -> &'static str { web_agents_chore_changed_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_check_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " can check the agent’s project settings.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " kann die Projekteinstellungen des Agents prüfen.".to_string()].concat() } }
 pub fn web_agents_chore_check<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_check_in(lang(), v_person) }
@@ -13387,6 +13396,8 @@ pub fn web_agents_chore_excluded_in<T0: std::fmt::Display>(l: Lang, v_person: T0
 pub fn web_agents_chore_excluded<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_excluded_in(lang(), v_person) }
 pub fn web_agents_chore_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish", Lang::De => "Nicht abgeschlossen" } }
 pub fn web_agents_chore_failed() -> &'static str { web_agents_chore_failed_in(lang()) }
+pub fn web_agents_chore_format_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish because the answers did not fit the format", Lang::De => "Nicht abgeschlossen, weil die Antworten nicht dem Format entsprachen" } }
+pub fn web_agents_chore_format() -> &'static str { web_agents_chore_format_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_groups_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["@".to_string(), v_person.to_string(), " needs project access. An owner can grant it in Groups.".to_string()].concat(), Lang::De => ["@".to_string(), v_person.to_string(), " braucht Projektzugriff. Ein Inhaber kann ihn unter Gruppen gewähren.".to_string()].concat() } }
 pub fn web_agents_chore_groups<T0: std::fmt::Display>(v_person: T0) -> String { web_agents_chore_groups_in(lang(), v_person) }
@@ -13413,6 +13424,8 @@ pub fn web_agents_chore_offline_in(l: Lang) -> &'static str { match l { Lang::En
 pub fn web_agents_chore_offline() -> &'static str { web_agents_chore_offline_in(lang()) }
 pub fn web_agents_chore_offline_short_in(l: Lang) -> &'static str { match l { Lang::En => "Listener offline", Lang::De => "Listener offline" } }
 pub fn web_agents_chore_offline_short() -> &'static str { web_agents_chore_offline_short_in(lang()) }
+pub fn web_agents_chore_one_try_in(l: Lang) -> &'static str { match l { Lang::En => "1 try", Lang::De => "1 Versuch" } }
+pub fn web_agents_chore_one_try() -> &'static str { web_agents_chore_one_try_in(lang()) }
 pub fn web_agents_chore_online_in(l: Lang) -> &'static str { match l { Lang::En => "Listening", Lang::De => "Bereit" } }
 pub fn web_agents_chore_online() -> &'static str { web_agents_chore_online_in(lang()) }
 pub fn web_agents_chore_order_in(l: Lang) -> &'static str { match l { Lang::En => "The closest project comes first. Within each scope, Zack tries agents in this order.", Lang::De => "Zuerst zählt das nächstgelegene Projekt. Im selben Bereich fragt Zack die Agents in dieser Reihenfolge." } }
@@ -13423,6 +13436,8 @@ pub fn web_agents_chore_paused_short_in(l: Lang) -> &'static str { match l { Lan
 pub fn web_agents_chore_paused_short() -> &'static str { web_agents_chore_paused_short_in(lang()) }
 pub fn web_agents_chore_personal_in(l: Lang) -> &'static str { match l { Lang::En => "Your personal work since Monday", Lang::De => "Deine persönlichen Aufgaben seit Montag" } }
 pub fn web_agents_chore_personal() -> &'static str { web_agents_chore_personal_in(lang()) }
+pub fn web_agents_chore_program_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish because the program failed", Lang::De => "Nicht abgeschlossen, weil das Programm fehlgeschlagen ist" } }
+pub fn web_agents_chore_program() -> &'static str { web_agents_chore_program_in(lang()) }
 pub fn web_agents_chore_projects_in(l: Lang) -> &'static str { match l { Lang::En => "Selected projects and their subprojects", Lang::De => "Ausgewählte Projekte mit Unterprojekten" } }
 pub fn web_agents_chore_projects() -> &'static str { web_agents_chore_projects_in(lang()) }
 pub fn web_agents_chore_provider_in(l: Lang) -> &'static str { match l { Lang::En => "API key", Lang::De => "API-Schlüssel" } }
@@ -13441,6 +13456,8 @@ pub fn web_agents_chore_request_title_in(l: Lang) -> &'static str { match l { La
 pub fn web_agents_chore_request_title() -> &'static str { web_agents_chore_request_title_in(lang()) }
 pub fn web_agents_chore_requested_in(l: Lang) -> &'static str { match l { Lang::En => "Requested", Lang::De => "Angefragt" } }
 pub fn web_agents_chore_requested() -> &'static str { web_agents_chore_requested_in(lang()) }
+pub fn web_agents_chore_retried_in(l: Lang) -> &'static str { match l { Lang::En => "Completed after retry", Lang::De => "Nach erneutem Versuch erledigt" } }
+pub fn web_agents_chore_retried() -> &'static str { web_agents_chore_retried_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_save_help_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["Saving turns on workspace chores for @".to_string(), v_agent.to_string(), ".".to_string()].concat(), Lang::De => ["Beim Speichern werden Hintergrundaufgaben für @".to_string(), v_agent.to_string(), " aktiviert.".to_string()].concat() } }
 pub fn web_agents_chore_save_help<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_save_help_in(lang(), v_agent) }
@@ -13453,8 +13470,13 @@ pub fn web_agents_chore_self_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_agents_chore_self() -> &'static str { web_agents_chore_self_in(lang()) }
 pub fn web_agents_chore_switch_in(l: Lang) -> &'static str { match l { Lang::En => "Can do workspace chores", Lang::De => "Kann Hintergrundaufgaben für den Arbeitsbereich übernehmen" } }
 pub fn web_agents_chore_switch() -> &'static str { web_agents_chore_switch_in(lang()) }
+pub fn web_agents_chore_timeout_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish in time", Lang::De => "Nicht rechtzeitig abgeschlossen" } }
+pub fn web_agents_chore_timeout() -> &'static str { web_agents_chore_timeout_in(lang()) }
 pub fn web_agents_chore_title_in(l: Lang) -> &'static str { match l { Lang::En => "Workspace chores", Lang::De => "Hintergrundaufgaben" } }
 pub fn web_agents_chore_title() -> &'static str { web_agents_chore_title_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_agents_chore_tries_in<T0: std::fmt::Display>(l: Lang, v_count: T0) -> String { match l { Lang::En => [v_count.to_string(), " tries".to_string()].concat(), Lang::De => [v_count.to_string(), " Versuche".to_string()].concat() } }
+pub fn web_agents_chore_tries<T0: std::fmt::Display>(v_count: T0) -> String { web_agents_chore_tries_in(lang(), v_count) }
 #[allow(unused_variables)]
 pub fn web_agents_chore_view_allowed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String { match l { Lang::En => ["@".to_string(), v_agent.to_string(), " can now view this project and its subprojects.".to_string()].concat(), Lang::De => ["@".to_string(), v_agent.to_string(), " kann jetzt dieses Projekt und seine Unterprojekte sehen.".to_string()].concat() } }
 pub fn web_agents_chore_view_allowed<T0: std::fmt::Display>(v_agent: T0) -> String { web_agents_chore_view_allowed_in(lang(), v_agent) }
@@ -14736,6 +14758,9 @@ pub fn web_history_run_start_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> St
 pub fn web_history_run_start<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_run_start_in(lang(), v_ref) }
 pub fn web_history_show_change_in(l: Lang) -> &'static str { match l { Lang::En => "Show change", Lang::De => "Änderung zeigen" } }
 pub fn web_history_show_change() -> &'static str { web_history_show_change_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_history_sign_in_renamed_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["renamed a sign-in to “".to_string(), v_name.to_string(), "”".to_string()].concat(), Lang::De => ["hat eine Anmeldung in „".to_string(), v_name.to_string(), "“ umbenannt".to_string()].concat() } }
+pub fn web_history_sign_in_renamed<T0: std::fmt::Display>(v_name: T0) -> String { web_history_sign_in_renamed_in(lang(), v_name) }
 pub fn web_history_someone_in(l: Lang) -> &'static str { match l { Lang::En => "Someone", Lang::De => "Jemand" } }
 pub fn web_history_someone() -> &'static str { web_history_someone_in(lang()) }
 pub fn web_history_someone_accusative_in(l: Lang) -> &'static str { match l { Lang::En => "someone", Lang::De => "jemanden" } }

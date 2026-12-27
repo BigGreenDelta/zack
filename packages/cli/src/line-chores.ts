@@ -127,8 +127,11 @@ export function claudeChores(program: string): ChoreProgram {
             } else if (row.type === "result") {
               if (row.is_error)
                 error += ` ${row.result || row.errors || row.subtype}`;
-              else if (began && row.is_error === false)
-                text = JSON.stringify(row.structured_output) ?? row.result;
+              else if (began && row.is_error === false) {
+                const answer = row.structured_output ?? row.result;
+                text =
+                  typeof answer === "string" ? answer : JSON.stringify(answer);
+              }
             }
           }),
       );
@@ -158,15 +161,27 @@ export async function runChores(
 ) {
   const pause = (ms: number, stop = signal) =>
     sleep(ms, undefined, { signal: stop }).catch(() => undefined);
-  async function post(path: string, body: unknown, stop = signal) {
-    const auth = await credentials();
+  async function post(
+    path: string,
+    body: unknown,
+    {
+      stop = signal,
+      round,
+      saved,
+    }: { stop?: AbortSignal; round?: number; saved?: Credentials } = {},
+  ) {
+    const auth = saved ?? (await credentials());
     if (!auth) throw new Error("No sign-in");
     return fetchApi(
       auth.url,
       `/api/v1/chores/${path}`,
       {
         method: "POST",
-        headers: { "content-type": "application/json", "x-zack-via": "cli" },
+        headers: {
+          "content-type": "application/json",
+          "x-zack-via": "cli",
+          ...(round && { "x-zack-chore-round": String(round) }),
+        },
         body: JSON.stringify(body),
         signal: stop,
       },
@@ -175,19 +190,23 @@ export async function runChores(
     );
   }
 
-  async function sendAnswer(path: string, result: Result, stop: AbortSignal) {
-    for (const delay of [0, 500, 1500, 3000]) {
-      if (delay) await pause(delay, stop);
+  async function sendAnswer(
+    path: string,
+    result: Result,
+    stop: AbortSignal,
+    round?: number,
+  ) {
+    for (let delay = 500; ; delay = Math.min(3000, delay + 1000)) {
       stop.throwIfAborted();
       try {
-        const reply = await post(path, result, stop);
+        const reply = await post(path, result, { stop, round });
         if (reply.ok) return await reply.json();
         if (reply.status < 500) return null;
       } catch {
         // A restart can interrupt either the request or its response.
       }
+      await pause(delay, stop);
     }
-    throw new Error("Answer unavailable");
   }
 
   async function work(job: Chore) {
@@ -216,12 +235,18 @@ export async function runChores(
       if (signal.aborted) return;
       if (deadline.aborted) result = { reason: "timeout" };
       if ("reason" in result) {
-        await post(`${path}/failed`, result);
+        await sendAnswer(`${path}/failed`, result, delivery);
         return;
       }
-      const answer = await sendAnswer(`${path}/answer`, result, delivery);
+      const answer = await sendAnswer(
+        `${path}/answer`,
+        result,
+        delivery,
+        attempt + 1,
+      );
       if (answer?.state !== "again") return;
-      job.prompt += `\n\n${answer.note}`;
+      // The data rule trusts instructions above it only.
+      job.system = `${answer.note}\n\n${job.system}`;
     }
     await post(`${path}/failed`, { reason: "program" });
   }
@@ -232,7 +257,13 @@ export async function runChores(
         await pause(100);
         continue;
       }
-      const next = await post("next", { programs: [program.name], wait: 25 });
+      const auth = await credentials();
+      if (!auth) throw new Error("No sign-in");
+      const next = await post(
+        "next",
+        { programs: [program.name], wait: 25 },
+        { saved: auth },
+      );
       if (next.status === 204) continue;
       if (next.status === 404) {
         await pause(3_600_000);
@@ -241,7 +272,20 @@ export async function runChores(
       if (!next.ok) throw new Error("Chores unavailable");
       const job = await next.json();
       if (job.idle) await pause(job.again * 1000);
-      else await work(job);
+      else {
+        try {
+          await work(job);
+        } finally {
+          // The keyring reader stops with the listener. Use this poll's login
+          // and a fresh signal for a bounded, best-effort return of its lease.
+          if (signal.aborted)
+            await post(
+              `${encodeURIComponent(job.id)}/failed`,
+              { reason: "stopped" },
+              { stop: AbortSignal.timeout(3000), saved: auth },
+            );
+        }
+      }
     } catch {
       // No server or child output in the log. An unreported lease expires.
       await pause(10_000);
