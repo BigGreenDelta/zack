@@ -26,6 +26,7 @@ import { FieldMessage } from "../ui/Input";
 import { IconAgent, IconChevron, IconHistory, IconUndo } from "../ui/icons";
 import { toast } from "../ui/Toast";
 import { ChangeDetail } from "./ChangeDetail";
+import { ChoreResult } from "./ChoreResult";
 import {
   type Description,
   describe,
@@ -110,7 +111,7 @@ const Entry = memo(function Entry({
     event.op !== "actor.provision" &&
     event.entity !== "push_subscription" &&
     event.entity !== "agent_run" &&
-    event.entity !== "source";
+    (event.entity !== "source" || !!event.chore);
   // An automatic entry says so itself.
   const via = event.through
     ? t("botToken.through", { name: event.through })
@@ -209,6 +210,7 @@ const Entry = memo(function Entry({
               {meta.join(" · ")}
             </p>
           )}
+          {event.chore && <ChoreResult chore={event.chore} />}
           {change && open && (
             <ChangeDetail change={change} className="mt-2 mb-0.5" />
           )}

@@ -38,6 +38,12 @@ import {
   requireEnabled,
   visibleManifest,
 } from "../areas.ts";
+import {
+  choreFacts,
+  choreTitle,
+  isChore,
+  undoChore,
+} from "../chores/history.ts";
 import { sourceById } from "../chores/saved.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
@@ -1357,6 +1363,7 @@ const historyList = defineOp({
                   s.event.op,
                   s.actor.name,
                   s.actor.handle,
+                  choreTitle,
                   // What the feed shows besides the summary: the names, titles
                   // and texts inside both snapshots.
                   ...[s.event.before, s.event.after].flatMap((snapshot) =>
@@ -1421,6 +1428,7 @@ const historyList = defineOp({
       ),
     ]);
     const ends = await tokenEnds(ctx.db, rows);
+    const chores = await choreFacts(ctx, rows);
     // Only generated summaries name a task. A title or a quote may contain
     // the same spelling without referring to that task.
     const numbered =
@@ -1442,6 +1450,7 @@ const historyList = defineOp({
         ...ends(row),
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
+        ...chores({ ...row, after }),
         ...((row.entity === "agent_connection" &&
           (changes.length !== 1 ||
             !canUndoRename(changes[0]) ||
@@ -1589,6 +1598,7 @@ const revert = defineOp({
       );
     if (aboutRights.test(event.op))
       validation("Change groups with the group operations instead.");
+    if (isChore(event)) return undoChore(ctx, event);
     // The reversal is read by whoever could read what it reverses.
     ctx.audit.restrictTo(event.audience);
     if (event.changes.length === 1 && canUndoRename(event.changes[0]))

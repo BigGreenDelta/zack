@@ -61,7 +61,7 @@ export const secretProblem = (text: string, one: Secret) =>
 
 /** Works on the values, so what JSON writes around them stays whole. Names of
  * fields and numbers are the saver's own words only inside `meta`. */
-function hideIn<T>(value: T, secrets: Secret[], meta = false): T;
+function hideIn<T>(value: T, secrets: Secret[], meta?: boolean): T;
 function hideIn(value: unknown, secrets: Secret[], meta = false): unknown {
   if (typeof value === "string") return hide(value, secrets);
   if (typeof value === "number" && meta) {

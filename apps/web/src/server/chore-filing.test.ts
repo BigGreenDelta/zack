@@ -101,6 +101,9 @@ const row = async (source: string) =>
       .from(chore)
       .where(sql`${chore.subject}->>'source'=${source}`)
   )[0];
+/** What the history says about ended chores, newest first. */
+const told = async (actor = ada, input = {}) =>
+  (await callOp(ctx(actor), "history.list", input)).filter((e) => e.chore);
 const expire = () =>
   database.db
     .update(chore)
@@ -208,6 +211,27 @@ it("files an urgent chat before an older one, each fact with its source", async 
     answer: null,
   });
   expect(await next(bob)).toBeNull();
+  const done = { failed: false, reason: null, tries: 1, retryId: null };
+  expect(await told()).toMatchObject([
+    {
+      actor: "bob",
+      undoable: true,
+      reverted: false,
+      chore: {
+        ...done,
+        title: "Glaze talk",
+        pages: [{ slug: "glazes", title: "Glazes" }],
+      },
+    },
+    { chore: { ...done, title: "Kiln talk", pages: [{ slug: "kiln" }] } },
+  ]);
+  expect(await told(ada, { query: "glaze talk" })).toHaveLength(1);
+  // Nothing of the chat itself is kept in the entry.
+  const kept = await database.db
+    .select()
+    .from(s.event)
+    .where(eq(s.event.op, "chore.done"));
+  expect(JSON.stringify(kept)).not.toMatch(/glaze|kiln/i);
   // Nobody is asked to do the same work a second time.
   expect(await database.db.select().from(s.task)).toEqual([]);
 });
@@ -332,6 +356,30 @@ it("stops at the day's page limit, says so and goes on the next day", async () =
   await resumeSources({ db: database.db });
   expect(await pages()).toEqual(["Kiln", "Clay", "Wax"]);
   expect((await row(id)).state).toBe("done");
+  // One entry for the chore, and one undo for both days.
+  const [entry, ...others] = await told();
+  expect(others).toEqual([]);
+  expect(entry.chore?.pages.map((page) => page.title)).toEqual([
+    "Clay",
+    "Kiln",
+    "Wax",
+  ]);
+  await callOp(ctx(ada), "history.revert", { id: entry.id });
+  expect((await entries(id)).map(({ state }) => state)).toEqual([
+    "reverted",
+    "reverted",
+    "reverted",
+  ]);
+  expect(await told()).toMatchObject([
+    {
+      reverted: true,
+      undoable: false,
+      chore: { pages: [{ title: "Kiln" }] },
+    },
+  ]);
+  await expect(
+    callOp(ctx(ada), "history.revert", { id: entry.id }),
+  ).rejects.toMatchObject({ code: "conflict" });
 });
 
 it("keeps a chat for the agent its person chose, however long that takes", async () => {
@@ -418,13 +466,22 @@ it("keeps what was read when a chore fails, and tries again from there", async (
     await post(bob, `${lease?.id}/failed`, { reason: "program" });
   }
   expect(await next(bob)).toBeNull();
-  const { work } = await callOp(ctx(ada), "ai.chores", {});
-  expect(work[0]).toMatchObject({ state: "failed", reason: "program" });
+  expect((await callOp(ctx(ada), "ai.chores", {})).work).toEqual([]);
+  const [failure] = await told();
+  expect(failure).toMatchObject({
+    op: "chore.failed",
+    actor: "bob",
+    undoable: false,
+    chore: { reason: "program", tries: 3, title: "Broken", pages: [] },
+  });
   const [pia] = await database.db
     .select()
     .from(s.actor)
     .where(eq(s.actor.handle, "pia"));
-  const retryId = work[0].retryId ?? "";
+  expect(await told(pia)).toEqual([]);
+  // The person's agent reads it, only the person starts it again.
+  expect((await told(bob))[0].chore?.retryId).toBeNull();
+  const retryId = failure.chore?.retryId ?? "";
   await expect(
     callOp(ctx(pia), "ai.chore_retry", { id: retryId }),
   ).rejects.toThrow();
@@ -438,6 +495,14 @@ it("keeps what was read when a chore fails, and tries again from there", async (
   });
   await answer(bob, lease, []);
   expect(await entries(id)).toHaveLength(1);
+  expect(await told()).toMatchObject([
+    {
+      op: "chore.done",
+      undoable: true,
+      chore: { tries: 4, reason: null, pages: [{ title: "Kiln" }] },
+    },
+    { op: "chore.failed", chore: { tries: 3, retryId: null } },
+  ]);
 });
 
 it("keeps a closed project's chat inside that project", async () => {

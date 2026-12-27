@@ -42,6 +42,12 @@ const picks = (...actors: Actor[]) =>
     picks: actors.map((actor) => ({ agent: actor.handle, project: null })),
   });
 const rows = () => database.db.select().from(chore);
+/** What the history says about ended chores, newest first. */
+const told = async (actor = owner, via: "ui" | "api" = "ui") =>
+  (await callOp({ ...ctx(actor), via }, "history.list", {})).flatMap(
+    ({ chore, actor, undoable }) =>
+      chore ? [{ ...chore, actor, undoable }] : [],
+  );
 async function sweep() {
   await callOp({ ...ctx(), via: "system" }, "sweep", {});
   while (pending.length) await pending.shift();
@@ -203,9 +209,21 @@ it.each(["program", "timeout", "format"] as const)(
     expect(await rows()).toMatchObject([
       { state: "failed", attempts: 3, reason, request: null, answer: null },
     ]);
-    const { work } = await callOp(ctx(), "ai.chores", {});
-    expect(work).toMatchObject([{ state: "failed", reason, attempts: 3 }]);
-    expect(JSON.stringify(work)).not.toContain("private");
+    expect((await callOp(ctx(), "ai.chores", {})).work).toEqual([]);
+    const entries = await told();
+    expect(entries).toMatchObject([
+      {
+        job: "memory.merge",
+        failed: true,
+        reason,
+        tries: 3,
+        actor: a.handle,
+        title: null,
+        undoable: false,
+        pages: [{ slug: "kiln-in-hall-1" }, { slug: "kiln-in-hall-2" }],
+      },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain("private");
   },
 );
 it("discards a changed page without reporting a failure", async () => {
@@ -232,9 +250,8 @@ it("retires a pair when its pages no longer have the same readers", async () => 
   expect(await rows()).toMatchObject([
     { state: "obsolete", reason: "changed", request: null },
   ]);
-  expect((await callOp(ctx(), "ai.chores", {})).work).toMatchObject([
-    { retryId: null },
-  ]);
+  // Not done and not failed: nobody needs to read about it.
+  expect(await told()).toEqual([]);
 });
 
 it("records loss of access on the last try without using the answer", async () => {
@@ -259,11 +276,7 @@ it("reconsiders failed pairs the following night without a manual retry", async 
   await sweep();
   const jobs = await rows();
   expect(jobs.map((r) => r.state).sort()).toEqual(["failed", "waiting"]);
-  expect(
-    (await callOp(ctx(), "ai.chores", {})).work.every(
-      (w) => w.retryId === null,
-    ),
-  ).toBe(true);
+  expect(await told()).toMatchObject([{ failed: true, retryId: null }]);
   expect(jobs[0].subject).toMatchObject({ kind: "wiki" });
   expect(jobs[1].subject).toMatchObject({ kind: "wiki" });
   if (jobs[0].subject.kind === "wiki" && jobs[1].subject.kind === "wiki")
@@ -274,13 +287,14 @@ it("lets only the owner retry a failed check once from the current pages", async
   await queue();
   await exhaust("program");
   const [old] = await rows();
-  const { work } = await callOp(ctx(), "ai.chores", {});
-  expect(work[0].retryId).toBe(old.id);
+  expect(await told()).toMatchObject([{ failed: true, retryId: old.id }]);
+  // Only a person in the app starts it again.
+  expect(await told(owner, "api")).toMatchObject([{ retryId: null }]);
   const [member] = await database.db
     .insert(s.actor)
     .values({ kind: "human", name: "May", handle: "may" })
     .returning();
-  expect((await callOp(ctx(member), "ai.chores", {})).work).toEqual([]);
+  expect(await told(member)).toEqual([]);
   for (const actor of [a, member])
     await expect(
       callOp(ctx(actor), "ai.chore_retry", { id: old.id }),
@@ -302,11 +316,10 @@ it("lets only the owner retry a failed check once from the current pages", async
   expect(lease.prompt).toContain("Now electric.");
   expect(lease.prompt).not.toContain("Installed in 2021.");
   expect(await post(a, `${lease.id}/answer`, valid)).toEqual({ state: "done" });
-  const current = await callOp(ctx(), "ai.chores", {});
-  expect(current.work.every((w) => w.retryId === null)).toBe(true);
-  expect(current.work).toContainEqual(
-    expect.objectContaining({ state: "done", attempts: 1, retried: true }),
-  );
+  expect(await told()).toMatchObject([
+    { failed: false, reason: null, tries: 1, retryId: null },
+    { failed: true, tries: 3, retryId: null },
+  ]);
 });
 
 it.each(["memory.check", "memory.stand"])(

@@ -514,8 +514,8 @@ fn ai_tier_label(tier: &AiTier) -> &str {
     }
 }
 
-fn ai_job_label(job: &AiJob) -> &str {
-    match job.job.as_str() {
+pub(super) fn ai_job_label(job: &str) -> Option<&'static str> {
+    Some(match job {
         "source.extract" => messages::server_ai_job_source_extract(),
         "source.voice" => messages::server_ai_job_source_voice(),
         "source.file" => messages::server_ai_job_source_file(),
@@ -530,8 +530,8 @@ fn ai_job_label(job: &AiJob) -> &str {
         "meeting.extract" => messages::server_ai_job_meeting_extract(),
         "meeting.match" => messages::server_ai_job_meeting_match(),
         "meeting.briefing" => messages::server_ai_job_meeting_briefing(),
-        _ => &job.label,
-    }
+        _ => return None,
+    })
 }
 
 /// "KI im Hintergrund" for the owner: this month's spend, the model per tier, a problem, the budget.
@@ -586,7 +586,7 @@ pub fn background_ai(state: &State) -> Option<El> {
                 .key(format!("ai-job-{}", job.job))
                 .w_full()
                 .gap(12.0)
-                .child(label(ai_job_label(job), META, text_2()).grow(1.0).min_w(0.0).wrap())
+                .child(label(ai_job_label(&job.job).unwrap_or(&job.label), META, text_2()).grow(1.0).min_w(0.0).wrap())
                 .child(label(money(job.spent_usd), META, text_1())),
         );
     }

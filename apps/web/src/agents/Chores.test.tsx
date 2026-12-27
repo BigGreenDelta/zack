@@ -3,6 +3,8 @@ import { translator } from "@zack/i18n";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { ChoreResult } from "../history/ChoreResult";
+import type { HistoryEvent } from "../history/describe";
 import { LanguageProvider } from "../i18n";
 import { choreCard } from "../inbox/cards/chore-access";
 import type { InboxItem } from "../inbox/model";
@@ -21,10 +23,14 @@ import {
   requestState,
 } from "./chores";
 
+type Ended = NonNullable<HistoryEvent["chore"]>;
 const viewer = vi.hoisted(() => ({ id: "june", role: "owner", key: false }));
-vi.mock("@tanstack/react-router", () => ({
-  Link: (props: { params: { id: string }; children: ReactNode }) => (
-    <a href={`/wiki/saved/${props.params.id}`}>{props.children}</a>
+vi.mock("@tanstack/react-router", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-router")>()),
+  Link: (props: { params?: { id?: string }; children: ReactNode }) => (
+    <a href={props.params?.id ? `/wiki/saved/${props.params.id}` : "/"}>
+      {props.children}
+    </a>
   ),
 }));
 vi.mock("../ui/Toast", () => ({ toast: vi.fn() }));
@@ -77,16 +83,12 @@ const request = {
 };
 const work = {
   job: "memory.check",
-  attempts: 1,
   reason: null,
-  retried: false,
-  retryId: null,
   urgent: false,
   source: null,
-  state: "done",
+  state: "leased",
   agent: "sun",
   createdAt: "2026-11-01",
-  finishedAt: "2026-11-01",
 };
 
 function render(
@@ -125,7 +127,10 @@ it("exposes the switch only to the agent's own person and keeps workspace settin
     expect(member).toContain('role="switch"');
     expect(member).toContain("The listener is not running");
     expect(member).not.toContain("Add agent");
-    expect(render(<PersonalChores />)).toBe("");
+    expect(render(<PersonalChores />)).toContain("Finished and failed chores");
+    expect(
+      render(<PersonalChores />, { agents: [{ ...agent, enabled: false }] }),
+    ).toBe("");
     const personal = render(<PersonalChores />, {
       work: [work, { ...work, job: "source.voice" }],
     });
@@ -210,13 +215,13 @@ it("keeps decisions tied to one project or installation and permits one open req
   );
 });
 
-it("separates waiting from completed work and explains who can take it", () => {
-  const waiting = { ...work, agent: null, state: "waiting", finishedAt: null };
+it("separates waiting from running work and explains who can take it", () => {
+  const waiting = { ...work, agent: null, state: "waiting" };
   const jobs = [work, waiting, work];
-  expect(activity(jobs).map((row) => row.count)).toEqual([1, 2]);
+  expect(activity(jobs).map((row) => row.count)).toEqual([2, 1]);
   const shown = render(<ChoreSettings />, { work: jobs, picks: [] });
   expect(shown).toContain("Waiting for an owner");
-  expect(shown).toContain("@sun · Completed");
+  expect(shown).toContain("@sun · In progress");
   const chat = (id: string, urgent: boolean) => ({
     ...waiting,
     job: "source.file",
@@ -346,44 +351,34 @@ it("names visible projects and confirms only an applied inbox decision", async (
   expect(toast).toHaveBeenCalledWith("Workspace chores are on for @sun.");
 });
 
-it("separates outcomes by reason and tries in both languages", () => {
-  const jobs = [
-    { ...work, retried: true },
-    { ...work, state: "obsolete", reason: "changed" as const },
-    { ...work, state: "failed", reason: "format" as const, attempts: 3 },
-    { ...work, state: "failed", reason: "timeout" as const },
-  ];
-  const english = render(<ChoreSettings />, { work: jobs });
-  for (const label of [
-    "Completed after retry",
-    "No longer needed",
-    "3 tries",
-    "1 try",
-    "did not fit the format",
-    "finish in time",
-  ])
-    expect(english).toContain(label);
-  const german = render(<ChoreSettings />, { work: jobs }, "de");
-  for (const label of [
-    "Nach erneutem Versuch",
-    "Nicht mehr nötig",
-    "3 Versuche",
-    "1 Versuch",
-    "Format",
-    "rechtzeitig",
-  ])
-    expect(german).toContain(label);
-});
+const ended = {
+  job: "source.file",
+  failed: false,
+  reason: null,
+  tries: 1,
+  title: "Kiln talk",
+  pages: [{ slug: "kiln", title: "Kiln" }],
+  retryId: null,
+};
 
-it("gives each failed wiki check its own retry button", () => {
-  const failed = { ...work, state: "failed", reason: "program" as const };
-  const jobs = [
-    { ...failed, retryId: "a" },
-    { ...failed, retryId: "b" },
-    { ...failed, job: "source.extract" },
-  ];
-  expect(
-    render(<ChoreSettings />, { work: jobs }).match(/Try again/g),
-  ).toHaveLength(2);
-  expect(render(<PersonalChores />, { work: jobs })).not.toContain("Try again");
+it("tells how a chore ended: reason, tries and pages, in both languages", () => {
+  const show = (chore: Partial<Ended>, language?: "en" | "de") =>
+    render(<ChoreResult chore={{ ...ended, ...chore }} />, {}, language);
+  expect(show({})).toContain("1 try");
+  expect(show({})).toContain("Kiln");
+  expect(show({})).not.toContain("Try again");
+  const failed = { failed: true, tries: 3, pages: [] };
+  for (const [reason, english, german] of [
+    ["format", "did not fit the format", "Format"],
+    ["timeout", "finish in time", "rechtzeitig"],
+    ["program", "the program failed", "Programm"],
+    ["access", "lacked access", "Zugriff"],
+    [null, "Could not finish", "Nicht abgeschlossen"],
+  ] as const) {
+    expect(show({ ...failed, reason })).toContain(english);
+    expect(show({ ...failed, reason })).toContain("3 tries");
+    expect(show({ ...failed, reason }, "de")).toContain(german);
+    expect(show({ ...failed, reason }, "de")).toContain("3 Versuche");
+  }
+  expect(show({ ...failed, retryId: "a" })).toContain("Try again");
 });

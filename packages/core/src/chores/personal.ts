@@ -4,6 +4,7 @@ import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import type * as s from "../db/schema.ts";
 import { chore } from "../db/schema-ours.ts";
 import { choose, present, selectAgent, sourceOwner } from "./access.ts";
+import { logChore } from "./log.ts";
 import type { Chore, Delegate } from "./types.ts";
 
 type Source = typeof s.source.$inferSelect;
@@ -33,28 +34,50 @@ export const closed = (
   leaseEnd: null,
 });
 
+/** Ends a chore and says so in the history. Personal work is told once for
+ * all parts of its source (settlePersonal). */
+export async function finish(
+  db: Db,
+  row: Chore,
+  state: "done" | "failed",
+  now: Date,
+  reason: Chore["reason"] = null,
+) {
+  await db
+    .update(chore)
+    .set({
+      ...closed(state, now, reason),
+      agentId: row.agentId,
+      // What was read stays, so trying again goes on from here.
+      ...(state === "failed" &&
+        row.subject.kind === "file" && { answer: row.answer }),
+    })
+    .where(eq(chore.id, row.id));
+  if (row.subject.kind !== "personal")
+    await logChore(db, row, state, now, reason);
+}
+
 export async function release(
   db: Db,
   row: Chore,
   now: Date,
   reason: Chore["reason"] = "timeout",
 ) {
+  if (row.attempts >= 3 && row.subject.kind === "file")
+    return finish(db, row, "failed", now, reason);
   await db
     .update(chore)
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
         ? closed(reason === "changed" ? "obsolete" : "failed", now, reason)
-        : row.attempts >= 3 && row.subject.kind === "file"
-          ? // What was read stays, so trying again goes on from here.
-            { ...closed("failed", now, reason), answer: row.answer }
-          : {
-              state: "waiting",
-              ...(row.subject.kind === "file" && { request: null }),
-              attempts: row.attempts,
-              leaseId: null,
-              leaseEnd: null,
-              retried: false,
-            },
+        : {
+            state: "waiting",
+            ...(row.subject.kind === "file" && { request: null }),
+            attempts: row.attempts,
+            leaseId: null,
+            leaseEnd: null,
+            retried: false,
+          },
     )
     .where(eq(chore.id, row.id));
 }
@@ -190,5 +213,17 @@ export async function settlePersonal(db: Db, source: Source, using: boolean) {
             : closed("failed", now, "program"),
         )
         .where(eq(chore.id, row.id));
+  // A part that failed was read by the server's model instead, if it has one.
+  const ended = rows.filter((row) => row.state !== "obsolete");
+  const failed = ended.find((row) => !using || row.state !== "answered");
+  const told = failed ?? ended[0];
+  if (told)
+    await logChore(
+      db,
+      { ...told, attempts: Math.max(...ended.map((row) => row.attempts)) },
+      failed ? "failed" : "done",
+      now,
+      failed && (failed.reason ?? "program"),
+    );
   return author;
 }

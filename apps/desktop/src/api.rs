@@ -793,6 +793,11 @@ pub struct HistoryEvent {
     pub reverts_id: Option<String>,
     #[serde(default)]
     pub keys: Option<Value>,
+    /// How a background chore ended (`choreFacts` on the server).
+    pub chore: Option<Value>,
+    pub undoable: Option<bool>,
+    #[serde(default)]
+    pub reverted: bool,
     pub summary: Option<String>,
 }
 
