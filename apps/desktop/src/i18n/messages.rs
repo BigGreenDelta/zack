@@ -11554,6 +11554,9 @@ pub fn server_inbox_digest_stand<T0: std::fmt::Display, T1: std::fmt::Display>(v
 pub fn server_inbox_digest_title_in(l: Lang, v_count: i64) -> String { match l { Lang::En => [{ if v_count.abs() == 1 { ["Memory: ".to_string(), int(l, v_count), " item for you".to_string()].concat() } else { ["Memory: ".to_string(), int(l, v_count), " items for you".to_string()].concat() } }].concat(), Lang::De => [{ if v_count.abs() == 1 { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkt für dich".to_string()].concat() } else { ["Gedächtnis: ".to_string(), int(l, v_count), " Punkte für dich".to_string()].concat() } }].concat() } }
 pub fn server_inbox_digest_title(v_count: i64) -> String { server_inbox_digest_title_in(lang(), v_count) }
 #[allow(unused_variables)]
+pub fn server_inbox_doc_created_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " published the new page “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat die neue Seite „".to_string(), v_title.to_string(), "“ veröffentlicht".to_string()].concat() } }
+pub fn server_inbox_doc_created<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_created_in(lang(), v_handle, v_title) }
+#[allow(unused_variables)]
 pub fn server_inbox_doc_edited_in<T0: std::fmt::Display, T1: std::fmt::Display>(l: Lang, v_handle: T0, v_title: T1) -> String { match l { Lang::En => ["@".to_string(), v_handle.to_string(), " edited “".to_string(), v_title.to_string(), "”".to_string()].concat(), Lang::De => ["@".to_string(), v_handle.to_string(), " hat „".to_string(), v_title.to_string(), "“ geändert".to_string()].concat() } }
 pub fn server_inbox_doc_edited<T0: std::fmt::Display, T1: std::fmt::Display>(v_handle: T0, v_title: T1) -> String { server_inbox_doc_edited_in(lang(), v_handle, v_title) }
 #[allow(unused_variables)]
@@ -13687,6 +13690,14 @@ pub fn web_agents_never_in(l: Lang) -> &'static str { match l { Lang::En => "Nev
 pub fn web_agents_never() -> &'static str { web_agents_never_in(lang()) }
 pub fn web_agents_never_used_in(l: Lang) -> &'static str { match l { Lang::En => "never used", Lang::De => "noch nie benutzt" } }
 pub fn web_agents_never_used() -> &'static str { web_agents_never_used_in(lang()) }
+pub fn web_agents_new_pages_in(l: Lang) -> &'static str { match l { Lang::En => "New wiki pages by your agents", Lang::De => "Neue Wiki-Seiten deiner Agents" } }
+pub fn web_agents_new_pages() -> &'static str { web_agents_new_pages_in(lang()) }
+pub fn web_agents_new_pages_draft_in(l: Lang) -> &'static str { match l { Lang::En => "Wait for my approval", Lang::De => "Warten auf meine Freigabe" } }
+pub fn web_agents_new_pages_draft() -> &'static str { web_agents_new_pages_draft_in(lang()) }
+pub fn web_agents_new_pages_hint_in(l: Lang) -> &'static str { match l { Lang::En => "A page published at once is listed under “Noted” in your Inbox, where you can undo it. Playbooks, imports and pages that already wait still need your approval.", Lang::De => "Eine sofort veröffentlichte Seite steht in deiner Inbox unter „Notiert“ und lässt sich dort zurücknehmen. Playbooks, Importe und schon wartende Seiten brauchen weiter deine Freigabe." } }
+pub fn web_agents_new_pages_hint() -> &'static str { web_agents_new_pages_hint_in(lang()) }
+pub fn web_agents_new_pages_publish_in(l: Lang) -> &'static str { match l { Lang::En => "Published at once", Lang::De => "Sofort veröffentlicht" } }
+pub fn web_agents_new_pages_publish() -> &'static str { web_agents_new_pages_publish_in(lang()) }
 pub fn web_agents_no_access_in(l: Lang) -> &'static str { match l { Lang::En => "No access", Lang::De => "Kein Zugriff" } }
 pub fn web_agents_no_access() -> &'static str { web_agents_no_access_in(lang()) }
 pub fn web_agents_no_activity_in(l: Lang) -> &'static str { match l { Lang::En => "Agent activity appears here when an agent starts working.", Lang::De => "Noch nichts. Sobald ein Agent arbeitet, steht es hier." } }

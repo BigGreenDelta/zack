@@ -76,6 +76,7 @@ impl PolicyForm {
             description: self.description.text.trim().to_owned(),
             tags: tags(&self.tags),
             allowed: tags(&self.allowed),
+            ..CapabilityProfile::default()
         }
     }
 }
@@ -1055,7 +1056,30 @@ fn autonomy(state: &State, preset: &str) -> El {
         .children((preset == "approval").then(|| {
             label(crate::i18n::messages::memory_upkeep_approval_note(), META, text_2()).wrap()
         }))
+        .children(state.area_on("wiki").then(|| new_pages(state, preset)))
         .children(policy_error(state, None, false))
+}
+
+/// What happens to new wiki pages by the person's agents; while they approve everything, they wait.
+fn new_pages(state: &State, preset: &str) -> El {
+    let locked = preset == "approval";
+    let saved = state.model.data.as_ref()
+        .and_then(|data| data.me.capability_profile.as_ref())
+        .and_then(|profile| profile.new_pages.as_deref())
+        .filter(|_| !locked)
+        .unwrap_or("draft");
+    let mut choices = wrap_row();
+    for (mode, caption) in NEW_PAGES {
+        choices = choices.child(
+            super::projects::selected_button(ghost(&format!("new-pages-{mode}"), caption(), None, move |state, tx| {
+                submit_policy(state, AgentsEdit::NewPages(mode), None, false, tx);
+            }).checked(saved == mode).disabled(locked || state.pending.is_some()), saved == mode),
+        );
+    }
+    col().w_full().gap(10.0)
+        .child(label(messages::web_agents_new_pages(), STRONG, text_1()).wrap())
+        .child(choices)
+        .child(label(messages::web_agents_new_pages_hint(), META, text_2()).wrap())
 }
 
 fn save_capabilities(state: &mut State, tx: &mut Tx) {

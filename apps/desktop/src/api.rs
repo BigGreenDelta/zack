@@ -464,6 +464,8 @@ pub struct DocChange {
     pub fields: Vec<String>,
     /// The event `history.revert` takes back; none when there is nothing to take back.
     pub event_id: Option<String>,
+    /// The page is new: `after` is how it starts, and taking it back archives it.
+    pub created: bool,
     /// The Stand before and after (clipped by the server); sent when the Stand changed.
     pub before: Option<String>,
     pub after: Option<String>,
@@ -1692,6 +1694,7 @@ impl Api for Http {
         ).unwrap_or_default();
         if let Some(person) = actors.iter().find(|actor| actor.id == me.id) {
             me.autonomy_preset.clone_from(&person.autonomy_preset);
+            me.capability_profile.clone_from(&person.capability_profile);
         }
         let projects = Self::decode_rows(
             "project.list", self.call("project.list", json!({ "archived": false, "limit": 500 })),
