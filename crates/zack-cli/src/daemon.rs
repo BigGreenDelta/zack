@@ -78,6 +78,7 @@ enum Command {
         state: Presence,
     },
     Status,
+    Stop,
 }
 /// Everything a hook receives. The adapter reads content through its own authorized calls.
 #[derive(Serialize)]
@@ -152,6 +153,7 @@ struct Daemon {
     beat: watch::Sender<u64>,
     online: AtomicBool,
     fatal: mpsc::UnboundedSender<Error>,
+    stop: tokio::sync::Notify,
 }
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -236,6 +238,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         beat: watch::channel(0).0,
         online: AtomicBool::new(false),
         fatal,
+        stop: Default::default(),
     });
     eprintln!("Listening for {id} on {}", socket.display());
     let mut tasks = JoinSet::new();
@@ -255,6 +258,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             .try_recv()
             .unwrap_or_else(|_| Error::invalid("The listener stopped unexpectedly."))),
         _ = int.recv() => Ok(()),
+        _ = daemon.stop.notified() => Ok(()),
         _ = term.recv() => Ok(()),
     };
     tasks.shutdown().await;
@@ -610,6 +614,10 @@ impl Daemon {
                 }
                 Ok(json!({"ok":true}))
             }
+            Command::Stop => {
+                self.stop.notify_one();
+                Ok(json!({"ok":true}))
+            }
         }
     }
 }
@@ -849,7 +857,18 @@ pub async fn ensure_running(
         (Err(e), None) => Err(format!("The listener does not run. {LATER} {e}")),
     }
 }
-/// Stops and removes the unit. A listener without one ends when its profile is gone.
+/// Ends a listener that no service manager looks after. None may be running.
+pub async fn stop(store: &Store, id: &str) {
+    // Its answer may be lost, because it ends. The lock tells for sure.
+    let _ = ask(&store.socket(id), &json!({"type":"stop"})).await;
+    for _ in 0..50 {
+        if !matches!(store.try_lock_daemon(id), Ok(None)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+/// Stops and removes the unit.
 pub fn remove_service(id: &str, homes: &Homes) {
     let name = format!("zack-{id}.service");
     let path = homes.config.join("systemd/user").join(&name);

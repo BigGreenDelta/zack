@@ -1333,7 +1333,12 @@ impl State {
             );
             self.say(text, ToastAct::None);
         } else if !good.is_empty() {
-            self.say(format!("Connected {}", good.join(", ")), ToastAct::None);
+            // More names than this do not fit in one line.
+            let what = match good.len() {
+                ..=3 => good.join(", "),
+                n => format!("{n} agents"),
+            };
+            self.say(format!("Connected {what}"), ToastAct::None);
         }
     }
     /// For an agent, which may not have the `zack` command yet.

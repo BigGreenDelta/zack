@@ -229,6 +229,11 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
 /// Ends the sign-ins of this computer and removes everything `zack connect` put on it.
 pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     let app = store.home().child(APP_DIR).ok();
+    // Before the sign-in ends, or the listener would go on with one that is gone.
+    for id in store.list()? {
+        daemon::remove_service(&id, homes);
+        daemon::stop(store, &id).await;
+    }
     let mut profiles: Vec<Profile> = store
         .list()?
         .iter()
@@ -243,9 +248,6 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
                 profile.origin
             ))?;
         }
-    }
-    for id in store.list()? {
-        daemon::remove_service(&id, homes);
     }
     {
         let _lock = store.lock_clients().await?;
@@ -398,10 +400,15 @@ async fn ask(
     })
 }
 /// Waits until a person decided on this request.
-async fn decided(origin: &str, request: &Request, second: Duration) -> Result<TokenReply> {
+/// `wait` is the time until the first question. A person needs some to decide.
+async fn decided(
+    origin: &str,
+    request: &Request,
+    mut wait: Duration,
+    second: Duration,
+) -> Result<TokenReply> {
     let device = &request.device;
     let mut interval = second * device.interval.max(1);
-    let mut wait = interval;
     let mut failures = 0;
     let pairs = [
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -482,12 +489,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
     } else {
         format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
     })?;
-    let token = decided(origin, &agents, options.second).await?;
+    let first = options.second * agents.device.interval.max(1);
+    let token = decided(origin, &agents, first, options.second).await?;
     let id = keep(store, origin, &agents, token).await?;
     if let Some(app) = app {
         // Decided in the same moment, so this answers at once. Without it the app asks itself.
         let kept = async {
-            let token = decided(origin, &app, options.second).await?;
+            let token = decided(origin, &app, Duration::ZERO, options.second).await?;
             let profile = profile(origin, &app, token, new_profile_id(origin))?;
             let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
             let dir = store.home().private_child(APP_DIR)?;

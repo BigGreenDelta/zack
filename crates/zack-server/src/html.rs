@@ -566,7 +566,7 @@ fn device_closed(device: &Device) -> Option<Response> {
             let mut reply = notice(
                 200,
                 "Approved",
-                "The device connects on its own within a few seconds.",
+                "Go back to Zack. It continues on its own within a few seconds.",
             );
             // Until the device has picked it up. The code expires, so this ends.
             reply

@@ -3473,8 +3473,16 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     );
     assert_eq!(mock.to("/oauth/device/code").len(), 1);
 
+    // A listener without a service manager ends too, or it would outlive the sign-in.
+    let id = bench.store.list().unwrap().remove(0);
+    let args = ["--profile", &id, "daemon", "--foreground"];
+    let mut child = bench.command(&args).spawn().unwrap();
+    let socket = bench.store.socket(&id);
+    until("listener", || socket.exists()).await;
     let output = bench.zack(&["disconnect"], "").await;
     assert!(output.status.success(), "{}", err(&output));
+    let ended = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    assert!(ended.expect("the listener ends").unwrap().success());
     assert!(out(&output).ends_with("This computer is signed out of Zack.\n"));
     assert_eq!(mock.to("/oauth/revoke").len(), 1);
     assert!(bench.store.list().unwrap_or_default().is_empty());
