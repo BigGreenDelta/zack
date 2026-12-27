@@ -33,6 +33,7 @@ import {
   runMemoryJob,
 } from "../ai/memory.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
+import { mergeFace, standEntries } from "../chores/inputs.ts";
 import {
   cancelWaitingWiki,
   hasWikiPick,
@@ -675,7 +676,7 @@ async function upkeepTask(
   return true;
 }
 
-async function hasOpenSuggestion(ctx: OpContext, docId: string) {
+export async function hasOpenSuggestion(ctx: OpContext, docId: string) {
   const [open] = await ctx.db
     .select({ id: s.docSuggestion.id })
     .from(s.docSuggestion)
@@ -745,6 +746,8 @@ export async function finishModelWork(
     input: ModelWork["input"];
     doc: Pick<Doc, "id" | "updatedAt">;
     duplicate?: Pick<Doc, "id" | "updatedAt">;
+    obsolete?: boolean;
+    retry?: boolean;
   },
   result: MemoryJobOutput[MemoryJob] | null,
   fallback?: ModelWork["fallback"],
@@ -765,6 +768,7 @@ export async function finishModelWork(
     afterCommit: [],
   };
   const outcome = await (async (): Promise<FactOutcome> => {
+    if (work.obsolete) return "discarded";
     const [doc] = await tx
       .select()
       .from(s.doc)
@@ -825,7 +829,8 @@ export async function finishModelWork(
       return "failed";
     }
   })();
-  if (work.job === "fact_check") await countFactCheck(tx, day, outcome);
+  if (work.job === "fact_check" && !work.retry)
+    await countFactCheck(tx, day, outcome);
   return outcome;
 }
 
@@ -1095,7 +1100,7 @@ async function writeMergeProposal(
     return "discarded";
   if (proposal.standMd === null) {
     await keepApart(run.db, day, doc.id, duplicate.id);
-    return "discarded";
+    return "supported";
   }
   await createDocSuggestion(
     run,
@@ -1679,22 +1684,7 @@ async function upkeepPass(
       upkeepTasks++;
   };
   for (const { doc } of drifting.slice(0, 5)) {
-    const entries = await ctx.db
-      .select({
-        id: s.docEntry.id,
-        at: s.docEntry.at,
-        source: s.docEntry.source,
-        text: s.docEntry.text,
-      })
-      .from(s.docEntry)
-      .where(
-        and(
-          eq(s.docEntry.docId, doc.id),
-          eq(s.docEntry.reviewState, "accepted"),
-        ),
-      )
-      .orderBy(desc(s.docEntry.at))
-      .limit(12);
+    const entries = await standEntries(ctx.db, doc);
     await work({
       job: "stand_refresh",
       doc,
@@ -1745,13 +1735,6 @@ async function upkeepPass(
       continue;
     const [primary, duplicate] =
       first.createdAt <= second.createdAt ? [first, second] : [second, first];
-    const face = (doc: Doc) => ({
-      slug: doc.slug,
-      title: doc.title,
-      standMd: doc.standMd,
-      agentNotes: doc.agentNotes,
-      bodyMd: doc.bodyMd.slice(0, 3000),
-    });
     claimedMergeDocs.add(first.id);
     claimedMergeDocs.add(second.id);
     mergeProposalsQueued++;
@@ -1760,8 +1743,8 @@ async function upkeepPass(
       doc: primary,
       duplicate,
       input: {
-        primary: face(primary),
-        secondary: face(duplicate),
+        primary: mergeFace(primary),
+        secondary: mergeFace(duplicate),
         standMaxChars: settings.standMaxChars,
       },
       fallback: [

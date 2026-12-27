@@ -1,30 +1,50 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { extractionResultSchema } from "../ai/index.ts";
 import { aiJobs } from "../ai/jobs.ts";
-import { type MemoryJobInput, output } from "../ai/memory.ts";
 import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
 import { chore, choreAgent } from "../db/schema-ours.ts";
 import type { Actor } from "../ops/define.ts";
-import { active, choose, seen } from "./access.ts";
+import { active, choose, seen, selectAgent } from "./access.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
-import { currentWiki, finishWiki } from "./wiki.ts";
+import { validate } from "./validate.ts";
+import { finishWiki, wikiProblem } from "./wiki.ts";
 
 const leaseSeconds = 300;
-const retryNote =
-  "The last answer failed validation. Return one complete object matching the schema. Use only supplied references and literal quotes.";
 const done = { state: "done" } as const;
 type Failure = {
-  reason: "limit" | "signed_out" | "program" | "timeout";
+  reason: "limit" | "signed_out" | "program" | "timeout" | "stopped";
   until?: string;
 };
 
-async function retry(db: Db, row: Chore, now: Date) {
+async function retry(
+  db: Db,
+  row: Chore,
+  now: Date,
+  reason: NonNullable<Chore["reason"]> = "timeout",
+) {
   if (row.subject.kind === "wiki" && row.attempts >= 3)
-    await finishWiki(db, row, now, null);
-  else await release(db, row, now);
+    await finishWiki(db, row, now, null, undefined, reason);
+  else await release(db, row, now, reason);
+}
+
+/** The choice just changed under the workspace lock. A remaining, wider
+ * scope still covers its lease. Personal work never needs a workspace pick. */
+export async function returnUnpicked(db: Db, now: Date, agentId?: string) {
+  const rows = await db
+    .select()
+    .from(chore)
+    .where(
+      and(
+        eq(chore.state, "leased"),
+        sql`${chore.subject}->>'kind'='wiki' and ${chore.leaseEnd}>${now.toISOString()}`,
+        agentId ? eq(chore.agentId, agentId) : undefined,
+      ),
+    );
+  for (const row of rows)
+    if (row.agentId && !(await choose(db, row, now, { holder: row.agentId })))
+      await release(db, { ...row, attempts: row.attempts - 1 }, now);
 }
 
 /** A heartbeat only touches this listener's row. No domain lock while polling. */
@@ -87,8 +107,10 @@ export async function nextChore(
     (await choose(db, row, now, { free: true })) !== actor.id
   )
     return null;
-  if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
-    await finishWiki(db, row, now, null);
+  const problem =
+    row.subject.kind === "wiki" && (await wikiProblem(db, row, now));
+  if (problem) {
+    await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
   // A different expired lease still occupies this agent's unique index entry.
@@ -120,62 +142,13 @@ export async function nextChore(
   };
 }
 
-function validate(row: Chore, text: string) {
-  if (!row.request) return null;
-  try {
-    const raw = JSON.parse(text);
-    if (JSON.stringify(raw).includes("\\u0000")) return null;
-    if (row.subject.kind === "wiki") {
-      const data = JSON.parse(row.request.data);
-      const value = output[row.subject.job].parse(raw);
-      if (
-        "standMd" in value &&
-        value.standMd &&
-        Array.from(value.standMd).length > data.standMaxChars
-      )
-        return null;
-      if (
-        "standSources" in value &&
-        !output.stand_refresh
-          .parse(value)
-          .standSources.every((id) =>
-            (data as MemoryJobInput["stand_refresh"]).entries.some(
-              (e) => e.id === id,
-            ),
-          )
-      )
-        return null;
-      if ("ref" in value) {
-        const source = (data as MemoryJobInput["fact_check"]).sources.find(
-          (s) => s.ref === value.ref,
-        );
-        if (value.ref !== null && !source) return null;
-        if (value.quote !== null && !source?.content.includes(value.quote))
-          return null;
-        if (
-          value.verdict === "corrected" &&
-          (!value.quote ||
-            !value.passage ||
-            !data.standMd?.includes(value.passage))
-        )
-          return null;
-      }
-      return { kind: "wiki" as const, value };
-    }
-    // The source writers check evidence and destinations per item.
-    const value = extractionResultSchema.parse(raw);
-    return { kind: "personal" as const, value };
-  } catch {
-    return null;
-  }
-}
-
 export async function answerChore(
   db: Db,
   actor: Actor,
   id: string,
   input: { text: string } | Failure,
   now: Date,
+  firstRound = false,
 ) {
   const [row] = await db
     .select()
@@ -188,16 +161,25 @@ export async function answerChore(
       ),
     );
   if (!row || Date.parse(row.leaseEnd ?? "") <= +now) return null;
+  const stopped = "reason" in input && input.reason === "stopped";
   await db
     .update(choreAgent)
     .set({ seenAt: now.toISOString() })
     .where(eq(choreAgent.agentId, actor.id));
-  if (!(await choose(db, row, now, { holder: actor.id }))) {
+  if (stopped) {
+    if (+now - Date.parse(row.createdAt) <= 86_400_000) row.attempts--;
     await retry(db, row, now);
+    return done;
+  }
+  const problem =
+    row.subject.kind === "wiki" && (await wikiProblem(db, row, now));
+  if (problem) {
+    await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
-  if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
-    await finishWiki(db, row, now, null);
+  const choice = await selectAgent(db, row, now, { holder: actor.id });
+  if (choice.reason) {
+    await retry(db, row, now, choice.reason);
     return null;
   }
   if ("reason" in input) {
@@ -213,20 +195,39 @@ export async function answerChore(
         })
         .where(eq(choreAgent.agentId, actor.id));
     }
-    await retry(db, row, now);
+    await retry(
+      db,
+      row,
+      now,
+      input.reason === "timeout" ? "timeout" : "program",
+    );
     return done;
   }
-  const reply = validate(row, input.text);
-  if (!reply) {
-    if (!row.retried) {
-      await db.update(chore).set({ retried: true }).where(eq(chore.id, row.id));
-      return { state: "again", note: retryNote } as const;
+  if (!row.request) return null;
+  const reply = validate(
+    row.subject.kind === "wiki" ? row.subject.job : "personal",
+    row.request,
+    input.text,
+  );
+  if (typeof reply === "string") {
+    // A restart may have lost the correction note after the write committed.
+    // Older listeners omit the round and retain the original two-post protocol.
+    if (!row.retried || firstRound) {
+      if (!row.retried)
+        await db
+          .update(chore)
+          .set({ retried: true })
+          .where(eq(chore.id, row.id));
+      return {
+        state: "again",
+        note: `${reply} Return one complete object matching the schema.`,
+      } as const;
     }
-    if (row.subject.kind === "wiki") await retry(db, row, now);
+    if (row.subject.kind === "wiki") await retry(db, row, now, "format");
     else
       await db
         .update(chore)
-        .set(closed("failed", now))
+        .set(closed("failed", now, "format"))
         .where(eq(chore.id, row.id));
     return null;
   }

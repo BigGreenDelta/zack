@@ -327,6 +327,84 @@ it("keeps personal work with its uploader without a switch or a provider", async
   ]);
 });
 
+it.each(["silent", "stopped", "handover"])(
+  "finishes a transcript across a listener restart (%s)",
+  async (how) => {
+    await next(first);
+    await callOp(ctx(owner), "source.ingest", {
+      kind: "transcript",
+      title: "Notes",
+      text: "Order red paper.",
+    });
+    const lease = await post(first, "next", { ...poll, wait: 10 });
+    if (how === "handover") await next(second);
+    if (how !== "silent")
+      expect(
+        (await post(first, `${lease.data.id}/failed`, { reason: "stopped" }))
+          .status,
+      ).toBe(200);
+    if (how === "handover") expect((await next(first)).status).toBe(204);
+    else {
+      // Let the source worker recheck presence while the listener restarts.
+      await new Promise((resolve) => setTimeout(resolve, 6000));
+      if (how === "silent")
+        await database.db.execute(
+          sql`update ours_chore set lease_end=now()-interval '1 second'`,
+        );
+    }
+    const agent = how === "handover" ? second : first;
+    const again = await next(agent);
+    expect(again.status).toBe(200);
+    expect(again.data.id).not.toBe(lease.data.id);
+    await answer(agent, again.data.id, {
+      tasks: [{ title: "Order paper", evidence: "red paper" }],
+      timeline: [],
+    });
+    await settle();
+    expect(await database.db.select().from(s.source)).toMatchObject([
+      { status: "ready" },
+    ]);
+    expect(await database.db.select().from(chore)).toMatchObject([
+      { state: "done", agentId: agent.id, attempts: how === "silent" ? 2 : 1 },
+    ]);
+  },
+  30_000,
+);
+
+it.each(["timeout", "changed"])(
+  "reports %s when a personal job loses its listener or its original input",
+  async (reason) => {
+    await next(other);
+    await callOp(ctx(person), "source.ingest", {
+      kind: "transcript",
+      title: "Notes",
+      text: "Order red paper.",
+    });
+    const lease = await post(other, "next", { ...poll, wait: 10 });
+    expect(lease.status).toBe(200);
+    if (reason === "timeout") {
+      await database.db.update(choreAgent).set({ seenAt: null });
+      await database.db.execute(
+        sql`update ours_chore set lease_end=now()-interval '1 second'`,
+      );
+    } else {
+      await database.db.update(s.source).set({ title: "Revised notes" });
+      expect(
+        (await answer(other, lease.data.id, { tasks: [], timeline: [] }))
+          .status,
+      ).toBe(409);
+    }
+    await settle();
+    expect(await database.db.select().from(chore)).toMatchObject([
+      {
+        state: reason === "timeout" ? "failed" : "obsolete",
+        reason,
+        attempts: 1,
+      },
+    ]);
+  },
+);
+
 it("runs a meeting and a voice note through only the person's agent", async () => {
   await callOp(ctx(owner), "area.set", { area: "meetings", enabled: true });
   await pick(first, 0);
@@ -673,7 +751,7 @@ it("lets a manual run replace waiting checks but protects active leases", async 
   await post(first, `${lease.data.id}/failed`, { reason: "limit" });
   expect((await force()).factCheck?.handedToAgents).toBe(1);
   expect(await db.select().from(chore)).toMatchObject([
-    { state: "failed", request: null },
+    { state: "obsolete", reason: "changed", request: null },
   ]);
 });
 
@@ -768,6 +846,10 @@ it("still rejects a personal answer if a catalog task became hidden", async () =
   expect(
     (await answer(other, lease.data.id, { tasks: [], timeline: [] })).status,
   ).toBe(409);
+  await settle();
+  expect(await db.select().from(chore)).toMatchObject([
+    { state: "failed", reason: "access" },
+  ]);
 });
 
 it("does not take the global write lock to poll another agent's queue", async () => {

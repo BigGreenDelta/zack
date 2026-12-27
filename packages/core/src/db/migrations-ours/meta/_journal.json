@@ -155,6 +155,13 @@
       "when": 1798337490451,
       "tag": "0021_sign_in_name",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798337491451,
+      "tag": "0022_chore_result",
+      "breakpoints": true
     }
   ]
 }
