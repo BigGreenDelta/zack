@@ -29,6 +29,22 @@ function safeBoundary(text: string, index: number) {
   return /[\udc00-\udfff]/u.test(text.charAt(index)) ? index - 1 : index;
 }
 
+/** Where each part of a long text begins and ends, with some overlap. */
+export function pieces(text: string) {
+  const parts: [start: number, end: number][] = [];
+  for (let start = 0; start < text.length; ) {
+    let end = Math.min(start + chunkSize, text.length);
+    if (end < text.length) {
+      const newline = text.lastIndexOf("\n", end - 1);
+      end = newline > end - overlap ? newline + 1 : safeBoundary(text, end);
+    }
+    parts.push([start, end]);
+    if (end === text.length) break;
+    start = safeBoundary(text, end - overlap);
+  }
+  return parts;
+}
+
 export async function extractBatches(
   extractor: Extractor,
   input: ExtractionInput,
@@ -52,13 +68,8 @@ export async function extractBatches(
   let open: string[] = [];
   const projects = new Map<string, number>();
   let meeting = false;
-  for (let start = 0; start < text.length; ) {
-    let end = Math.min(start + chunkSize, text.length);
-    if (end < text.length) {
-      const newline = text.lastIndexOf("\n", end - 1);
-      end = newline > end - overlap ? newline + 1 : safeBoundary(text, end);
-    }
-    const chunk = text.slice(start, end);
+  for (const part of pieces(text)) {
+    const chunk = text.slice(...part);
     const normalized = normalizeEvidence(chunk);
     const result = extractionResultSchema.parse(
       await extractor.extract({
@@ -110,8 +121,6 @@ export async function extractBatches(
           (projects.get(result.meeting.project) ?? 0) + 1,
         );
     }
-    if (end === text.length) break;
-    start = safeBoundary(text, end - overlap);
   }
   const seen = new Set<string>();
   const seenIdeas = new Set<string>();

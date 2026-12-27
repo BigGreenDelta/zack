@@ -34,6 +34,13 @@ export const aiJobs = {
     effort: "low",
     maxTokens: 1_500,
   },
+  "source.file": {
+    tier: "balanced",
+    label: "Wiki: file saved conversations",
+    effort: "low",
+    maxTokens: 8_000,
+    why: "Telling a settled decision from thinking aloud is the same judgement as timeline decisions in source.extract. Only a connected agent runs it, never the server's model.",
+  },
   "agent.chat": {
     tier: "balanced",
     label: "Slack agent",

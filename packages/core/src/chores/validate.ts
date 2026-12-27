@@ -6,6 +6,7 @@ import {
   type MemoryJobOutput,
   output,
 } from "../ai/memory.ts";
+import { filingOutput } from "./filing.ts";
 import type { RequestData } from "./types.ts";
 
 // Paths come from strict schemas and array indices. Never echo input, unknown
@@ -91,7 +92,7 @@ function invalidText(value: unknown, field = ""): string | undefined {
 }
 
 export function validate(
-  job: MemoryJob | "personal",
+  job: MemoryJob | "personal" | "file",
   request: RequestData,
   text: string,
 ) {
@@ -109,6 +110,13 @@ export function validate(
         kind: "personal" as const,
         value: parsed.data,
       }
+    );
+  }
+  if (job === "file") {
+    const parsed = filingOutput.safeParse(raw);
+    if (!parsed.success) return issueNote(parsed.error.issues[0]);
+    return (
+      invalidText(parsed.data) ?? { kind: "file" as const, value: parsed.data }
     );
   }
   if (typeof raw?.reason === "string") raw.reason = shortenReason(raw.reason);

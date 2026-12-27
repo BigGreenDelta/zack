@@ -27,6 +27,7 @@ import { createExtractor, type ExtractionResult } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
+import { queueFiling, resumeFiling } from "../chores/filing.ts";
 import { settlePersonal } from "../chores/personal.ts";
 import { resumeWiki } from "../chores/wiki.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
@@ -697,6 +698,16 @@ const ingest = defineOp({
       .describe(
         "Use 'agent' to store raw source without server LLM and queue a task for a connected agent to file via doc.import.",
       ),
+    chore: z
+      .boolean()
+      .optional()
+      .describe(
+        "With extract 'agent': instead of a task, queue filing it into the wiki for the person's own chores agent.",
+      ),
+    urgent: z
+      .boolean()
+      .optional()
+      .describe("Like chore, ahead of chores that are not urgent."),
     // Not z.json(): its recursive $defs do not survive grouping into the
     // zack_source MCP tool, which then advertised an unresolvable $ref.
     meta: z
@@ -706,8 +717,24 @@ const ingest = defineOp({
   }),
   async handler(
     ctx,
-    { project, occurredAt, instruction, extract, meta, ...input },
+    {
+      project,
+      occurredAt,
+      instruction,
+      extract,
+      chore,
+      urgent,
+      meta,
+      ...input
+    },
   ) {
+    const filing = chore || urgent;
+    if (filing && extract !== "agent")
+      validation("chore and urgent need extract 'agent'.");
+    const person =
+      ctx.actor.kind === "human" ? ctx.actor.id : ctx.actor.ownerId;
+    if (filing && !person)
+      validation("Only a person, or an agent of theirs, can queue filing.");
     const slackJobId =
       ctx.via === "slack" && typeof meta?.slackJobId === "string"
         ? meta.slackJobId
@@ -762,11 +789,25 @@ const ingest = defineOp({
         slackJobId,
         meetingDate: occurredAt,
         instruction,
-        ...(agentMode ? { awaitingIntake: true } : processingMeta(ctx)),
+        ...(filing
+          ? {}
+          : agentMode
+            ? { awaitingIntake: true }
+            : processingMeta(ctx)),
       },
       occurredAt: occurredAt ?? stamp(ctx),
       createdBy: ctx.actor.id,
     });
+    if (filing && person) {
+      await queueFiling(ctx, source, person, !!urgent);
+      return {
+        id: source.id,
+        title: source.title,
+        status: source.status,
+        queued: urgent ? ("urgent" as const) : ("normal" as const),
+        next: "Queued for the person's chores agent, which files it into the wiki. Nothing more to do.",
+      };
+    }
     // An agent that stores notes itself files them now; a task to do so would
     // only be claimed and closed again.
     if (agentMode && ctx.actor.kind === "agent")
@@ -969,6 +1010,7 @@ export async function resumeSources(
   ctx: Pick<OpContext, "db" | "bus" | "extractor" | "transcriber">,
 ) {
   await resumeWiki(ctx.db);
+  await resumeFiling(ctx.db, ctx.bus);
   const cutoff = new Date(Date.now() - 60_000).toISOString();
   const sources = await ctx.db
     .select({ source: s.source, actor: s.actor })
