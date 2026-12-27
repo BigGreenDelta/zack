@@ -62,7 +62,12 @@ export function MemoryArchive() {
     archivedProjects.length === 0 &&
     fadedOrStaleDocs.length === 0
   ) {
-    return <EmptyState>{t("webWiki.geradeRuhtNichtsUnd")}</EmptyState>;
+    return (
+      <>
+        <EmptyState>{t("webWiki.geradeRuhtNichtsUnd")}</EmptyState>
+        <MemoryPeriods />
+      </>
+    );
   }
 
   return (
