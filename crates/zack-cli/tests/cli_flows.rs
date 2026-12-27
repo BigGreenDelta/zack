@@ -21,7 +21,7 @@ use zack_cli::{
     adapters::{self, Homes, Launch, Outcome, backup_path},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
-    dir::{Access, Dir},
+    dir::{Access, Accounts, Dir},
     error::Error,
     export,
     keys::{Scrubber, dangerous_env},
@@ -521,6 +521,110 @@ fn group_writable_ancestors_are_refused_before_anything_changes() {
     symlink(home.0.join("b"), home.0.join("a")).unwrap();
     symlink(home.0.join("a"), home.0.join("b")).unwrap();
     assert!(refused(&home.0.join("a/zack")).contains("too many symbolic links"));
+}
+
+/// The accounts of a computer where the user of this test has a group of the same name.
+fn accounts(gid: u32, members: &str, others: &str) -> Accounts {
+    let uid = zack_cli::dir::effective_uid();
+    Accounts {
+        passwd: format!(
+            "root:x:0:0::/root:/bin/sh\nada:x:{uid}:{gid}::/home/ada:/bin/sh\n{others}"
+        ),
+        group: format!("root:x:0:\nada:x:{gid}:{members}\n"),
+    }
+}
+#[test]
+fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
+    let temp = Temp::new();
+    let home = temp.0.join("home");
+    let config = home.join(".config");
+    fs::create_dir_all(&config).unwrap();
+    chmod(&home, 0o755);
+    chmod(&config, 0o775);
+    let root = config.join("zack");
+    let gid = fs::metadata(&config).unwrap().gid();
+    let alone = accounts(gid, "", "");
+
+    // Somebody else is in the group, by membership or as their first group.
+    let eve = format!("eve:x:4242:{gid}::/home/eve:/bin/sh\n");
+    for shared in [
+        accounts(gid, "eve", ""),
+        accounts(gid, "ada,eve", ""),
+        accounts(gid, "", &eve),
+    ] {
+        let why = Store::open_for_setup(&root, &home, &shared).err().unwrap();
+        assert!(why.to_string().contains("chmod go-w"), "{why}");
+    }
+    // A group of another name, or one that this computer cannot look up.
+    let mut staff = accounts(gid, "", "");
+    staff.group = staff.group.replace("ada:", "staff:");
+    for unknown in [staff, Accounts::default()] {
+        assert!(Store::open_for_setup(&root, &home, &unknown).is_err());
+    }
+    // Everybody can write, or the folder is not below the home.
+    chmod(&config, 0o777);
+    assert!(Store::open_for_setup(&root, &home, &alone).is_err());
+    chmod(&config, 0o775);
+    let elsewhere = temp.0.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    // The home itself stays as it is, too.
+    assert!(Store::open_for_setup(&root, &elsewhere, &alone).is_err());
+    assert!(Store::open_for_setup(&root, &config, &alone).is_err());
+    assert_eq!(mode(&config), 0o775, "nothing changed so far");
+    assert!(!root.exists());
+    assert!(Store::open(&root).is_err());
+
+    // Alone in the group. The folder closes once, and every other command works from then on.
+    let store = Store::open_for_setup(&root, &home, &accounts(gid, "ada", "")).unwrap();
+    let real = fs::canonicalize(&config).unwrap();
+    assert_eq!(store.closed(), [real]);
+    assert_eq!((mode(&config), mode(&root)), (0o755, 0o700));
+    let store = Store::open_for_setup(&root, &home, &alone).unwrap();
+    assert!(store.closed().is_empty());
+    Store::open(&root).unwrap();
+}
+/// The command itself, with the accounts of this computer.
+#[tokio::test]
+async fn connect_gets_a_home_with_umask_002_through() {
+    let bench = Bench::new();
+    let home = bench.home.0.join("person");
+    let config = home.join(".config");
+    fs::create_dir_all(&config).unwrap();
+    chmod(&home, 0o755);
+    chmod(&config, 0o775);
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => tokens(1),
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let run = async |args: &[&str]| {
+        let mut command = bench.command(args);
+        command
+            .env("ZACK_HOME", config.join("zack"))
+            .env("ZACK_TEST_HOME", &home);
+        command.output().await.unwrap()
+    };
+    let output = run(&["prime"]).await;
+    assert!(err(&output).contains("chmod go-w"), "{}", err(&output));
+    let output = run(&["connect", "--url", &mock.origin, "--no-daemon"]).await;
+    let meta = fs::metadata(&config).unwrap();
+    if !Accounts::here().only(meta.uid(), meta.gid()) {
+        // For example a Mac, where every account has the group staff.
+        assert!(err(&output).contains("chmod go-w"), "{}", err(&output));
+        return;
+    }
+    assert!(output.status.success(), "{}", err(&output));
+    let said = out(&output);
+    let line = format!(
+        "{} was open to your group. Now only you can write there.\n",
+        config.display()
+    );
+    assert_eq!(said.matches(&line).count(), 1, "{said}");
+    assert_eq!(mode(&config), 0o755);
+    assert!(run(&["prime"]).await.status.success());
 }
 
 #[tokio::test]

@@ -393,10 +393,12 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 json,
                 second: Duration::from_secs(1),
             };
-            connect::run(&Store::from_env()?, options).await?;
+            let store = Store::from_env_for_setup(&options.homes.home)?;
+            connect::run(&store, options).await?;
         }
         Command::Doctor => {
-            let store = Store::from_env()?;
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
             let id = store.select(profile.as_deref())?;
             let options = connect::Options {
                 url: Some(store.load(&id)?.origin.clone()),
@@ -405,7 +407,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 daemon: true,
                 label: None,
                 exe: exe()?,
-                homes: adapters::Homes::from_env()?,
+                homes,
                 json: false,
                 second: Duration::from_secs(1),
             };

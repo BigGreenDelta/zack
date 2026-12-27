@@ -2,6 +2,7 @@
 //! and follows no link. A path that changes meanwhile cannot move a read or write elsewhere.
 use crate::error::{Context, Error, Result};
 use std::{
+    cell::RefCell,
     ffi::{CStr, CString, OsStr, OsString, c_int, c_uint},
     fs::{self, File, Metadata, OpenOptions, Permissions},
     io::{self, Read, Write},
@@ -160,6 +161,24 @@ impl Dir {
     /// The result only serves to reach entries. It cannot be synced.
     pub fn trusted(path: &Path) -> Result<Self> {
         Self::walk(path, &Trust::new(Below::Profile))
+    }
+    /// The same walk for `zack connect`. A umask of 002 leaves folders such as ~/.config writable
+    /// for the user's group. Below `home` that right is taken away where the folder is the user's
+    /// and nobody else is in the group. Returns those folders too.
+    pub fn trusted_or_closed(
+        path: &Path,
+        home: &Path,
+        accounts: &Accounts,
+    ) -> Result<(Self, Vec<PathBuf>)> {
+        let mut trust = Trust::new(Below::Profile);
+        trust.close = Some(Close {
+            home: fs::canonicalize(home).at(home.display())?,
+            accounts,
+            closed: RefCell::default(),
+        });
+        let dir = Self::walk(path, &trust)?;
+        let closed = trust.close.map(|c| c.closed.into_inner());
+        Ok((dir, closed.unwrap_or_default()))
     }
     /// The same walk for the directory of an export, which refuses every link. Missing
     /// directories are created with 0755 at most, whatever the umask is, so that the next
@@ -578,17 +597,80 @@ impl Below {
     }
 }
 /// Who may own the directories above the store or an export, and with which modes.
-struct Trust {
+struct Trust<'a> {
     below: Below,
     me: u32,
     hidden: Option<u32>,
+    close: Option<Close<'a>>,
 }
-impl Trust {
+struct Close<'a> {
+    home: PathBuf,
+    accounts: &'a Accounts,
+    closed: RefCell<Vec<PathBuf>>,
+}
+/// The accounts and groups of this computer, in the form of /etc/passwd and /etc/group.
+#[derive(Default)]
+pub struct Accounts {
+    pub passwd: String,
+    pub group: String,
+}
+impl Accounts {
+    pub fn here() -> Self {
+        let read = |path| fs::read_to_string(path).unwrap_or_default();
+        Self {
+            passwd: read("/etc/passwd"),
+            group: read("/etc/group"),
+        }
+    }
+    /// Whether this group has the user's own name and no other member. A group or user that these
+    /// files do not list, for example one from a directory service, does not count.
+    pub fn only(&self, uid: u32, gid: u32) -> bool {
+        let field = |line: &str, n: usize| line.split(':').nth(n).unwrap_or_default().to_owned();
+        let (uid, gid) = (uid.to_string(), gid.to_string());
+        let users: Vec<&str> = self.passwd.lines().collect();
+        let Some(me) = users.iter().find(|l| field(l, 2) == uid) else {
+            return false;
+        };
+        let me = field(me, 0);
+        let mut groups = self.group.lines().filter(|l| field(l, 2) == gid);
+        let Some(group) = groups.next().filter(|_| groups.next().is_none()) else {
+            return false;
+        };
+        let members = field(group, 3);
+        let mut members = members.split(',').map(str::trim).filter(|m| !m.is_empty());
+        !me.is_empty()
+            && field(group, 0) == me
+            && members.all(|m| m == me)
+            && users
+                .iter()
+                .all(|l| field(l, 3) != gid || field(l, 0) == me)
+    }
+}
+impl Close<'_> {
+    /// Takes the group's right away if only the user can have used it. Others never had one here.
+    fn close(&self, dir: &Dir, meta: &Metadata) -> Result<bool> {
+        let below = dir.path.starts_with(&self.home) && dir.path != self.home;
+        let mine = meta.uid() == effective_uid() && self.accounts.only(meta.uid(), meta.gid());
+        if !below || !mine || meta.mode() & 0o002 != 0 {
+            return Ok(false);
+        }
+        // The handle of a walk cannot change anything.
+        let flags = sys::O_RDONLY | sys::O_DIRECTORY;
+        let path = dir.path.display();
+        let handle = dir.open_raw(c".", flags, 0).at(&path)?;
+        let mode = Permissions::from_mode(meta.mode() & 0o7777 & !0o020);
+        handle.set_permissions(mode).at(&path)?;
+        self.closed.borrow_mut().push(dir.path.clone());
+        Ok(true)
+    }
+}
+impl Trust<'_> {
     fn new(below: Below) -> Self {
         Self {
             below,
             me: effective_uid(),
             hidden: hidden_root(),
+            close: None,
         }
     }
     fn owner(&self, meta: &Metadata, path: &Path) -> Result<()> {
@@ -612,6 +694,11 @@ impl Trust {
         self.owner(&meta, &dir.path)?;
         let mode = meta.mode();
         if mode & 0o1000 == 0 && mode & 0o022 != 0 {
+            if let Some(close) = &self.close
+                && close.close(dir, &meta)?
+            {
+                return Ok(());
+            }
             return Err(Error::invalid(format!(
                 "Other accounts can replace the {} below {path}. Run: chmod go-w {path}",
                 self.below.name()

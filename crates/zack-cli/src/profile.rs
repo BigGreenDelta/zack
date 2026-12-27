@@ -1,6 +1,6 @@
 //! Private profile files and the lock shared by the CLI, daemon and stdio MCP processes.
 use crate::{
-    dir::{Access, Dir},
+    dir::{Access, Accounts, Dir},
     error::{Context, Error, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,7 @@ pub fn valid_profile_id(id: &str) -> bool {
 pub struct Store {
     root: Dir,
     profiles: Dir,
+    closed: Vec<PathBuf>,
 }
 /// Released when dropped or when the process dies, so a crash never leaves it stale.
 pub struct Lock {
@@ -163,33 +164,63 @@ fn save(dir: &Dir, profile: &Profile) -> Result<()> {
     dir.replace(PROFILE, &bytes, 0o600, || dir.check_replaceable(PROFILE))
 }
 
+/// Where the Zack files of this user are.
+fn env_root() -> Result<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("ZACK_HOME")
+        .or_else(|| var("ZACK_TEST_HOME").map(|h| h.join(".config/zack")))
+        .or_else(|| var("XDG_CONFIG_HOME").map(|h| h.join("zack")))
+        .or_else(|| var("HOME").map(|h| h.join(".config/zack")))
+        .ok_or_else(|| Error::invalid("Set HOME or ZACK_HOME."))
+}
 impl Store {
     pub fn from_env() -> Result<Self> {
-        let var = |name| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
-        let root = var("ZACK_HOME")
-            .or_else(|| var("ZACK_TEST_HOME").map(|h| h.join(".config/zack")))
-            .or_else(|| var("XDG_CONFIG_HOME").map(|h| h.join("zack")))
-            .or_else(|| var("HOME").map(|h| h.join(".config/zack")))
-            .ok_or_else(|| Error::invalid("Set HOME or ZACK_HOME."))?;
-        Self::open(root)
+        Self::open(env_root()?)
+    }
+    /// For `zack connect`, see `Dir::trusted_or_closed`.
+    pub fn from_env_for_setup(home: &Path) -> Result<Self> {
+        Self::open_for_setup(env_root()?, home, &Accounts::here())
+    }
+    pub fn open_for_setup(
+        root: impl AsRef<Path>,
+        home: &Path,
+        accounts: &Accounts,
+    ) -> Result<Self> {
+        Self::open_in(root.as_ref(), |above| {
+            Dir::trusted_or_closed(above, home, accounts)
+        })
     }
     /// Nothing is created or repaired before every directory above has passed.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let path = std::path::absolute(root.as_ref()).at("profile directory")?;
+        Self::open_in(root.as_ref(), |above| Ok((Dir::trusted(above)?, vec![])))
+    }
+    fn open_in(
+        root: &Path,
+        walk: impl FnOnce(&Path) -> Result<(Dir, Vec<PathBuf>)>,
+    ) -> Result<Self> {
+        let path = std::path::absolute(root).at("profile directory")?;
         let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(Error::invalid(format!(
                 "{} cannot hold the Zack profiles.",
                 path.display()
             )));
         };
-        let above = Dir::trusted(above)?.shown_as(above.into());
-        let root = above.private_child(name)?;
+        let (dir, closed) = walk(above)?;
+        let root = dir.shown_as(above.into()).private_child(name)?;
         let profiles = root.private_child("profiles")?;
-        Ok(Self { root, profiles })
+        Ok(Self {
+            root,
+            profiles,
+            closed,
+        })
+    }
+    /// Folders above the store that only now nobody but the user can write to.
+    pub fn closed(&self) -> &[PathBuf] {
+        &self.closed
     }
     pub fn root(&self) -> &Path {
         self.root.path()

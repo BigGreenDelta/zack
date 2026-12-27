@@ -85,6 +85,17 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
             text
         })
     };
+    let closed = store.closed().iter().map(|dir| {
+        format!(
+            "{} was open to your group. Now only you can write there.",
+            dir.display()
+        )
+    });
+    let closed: Vec<String> = closed.collect();
+    // The app reads the request for its approval first.
+    if !options.json {
+        closed.iter().try_for_each(|t| commands::print_line(t))?;
+    }
     let mut offline = None;
     let known = match reusable(store, &origin).await {
         _ if options.mode == Mode::Switch => None,
@@ -123,6 +134,12 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         commands::print_line(&json!({"event":"switched","before":person}).to_string())?;
         if let Some(text) = problem {
             commands::print_line(&json!({"event":"problem","text":text}).to_string())?;
+        }
+    }
+
+    if options.json {
+        for text in &closed {
+            commands::print_line(&json!({"event":"cleaned","text":text}).to_string())?;
         }
     }
 
