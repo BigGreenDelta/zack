@@ -279,7 +279,13 @@ If all eligible online listeners are busy, work waits. If none are online, the c
 
 `source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once. The one exception is a chat from a save script (`meta.origin` is `fast-save`) that nobody has filed yet: the server queues it within a minute, urgent if `meta.urgent` is true, with the age it was saved at. That also covers chats saved before an update.
 
-The person sees these chores with the name of the chat under Settings, `Background AI`: waiting, running and finished since Monday, urgent ones marked.
+The person sees these chores with the name of the chat under Settings, `Background AI`: waiting, running and finished since Monday, urgent ones marked. The name opens the chat.
+
+Each saved chat has a page of its own at `/wiki/saved/<id>`: the note, the date, the state, the pages its facts went into and the whole text. `source.ingest`, `source.get` and the history lead to that address, and it stays the same when the chat is sorted. Whoever may read the source may open it. The wiki has the section "Saved" above the page tree (`/wiki?view=saved`): chats that wait or could not finish on top, urgent ones first, sorted ones below. Both read the stored sources, nothing is copied: `source.list` with `saved: true` gives the section in that order, `offset` the next part. A saved chat is a source with a filing chore, or one from a save script.
+
+`search` returns saved chats beside the pages, in `saved`: the ones that hold every word of the query, or the one whose id is the query. In the search window they come below the pages. A text above 250,000 bytes is not in the text index, so each search reads it again, about 0.1 seconds per such chat.
+
+The code: `packages/core/src/chores/saved.ts`, `apps/web/src/wiki/saved`, and in the desktop app `wiki/saved.rs` and `views/wiki_saved.rs`.
 
 - It goes to the agents of the source's person that have `Can do workspace chores` on, or to any of their agents while none has. It never goes to anybody else's agent or to the server's model. With no such agent online it waits.
 - Urgent work comes first, then the oldest. A chore that is running, or a source between two parts, is finished first.
