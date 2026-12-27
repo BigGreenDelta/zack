@@ -238,6 +238,8 @@ const recordFamilies = new Map(
     "asset:": "find asset",
     "win:": "find win",
     "doc:": "find doc",
+    // Ours: listed below the pages in both apps.
+    "saved:": "find saved chat",
     "person:": "find person",
     "recent:": null,
     // Ours: single settings, counted as sections of the settings.
@@ -338,6 +340,7 @@ const entryKinds = {
   Task: "find task",
   Project: "find project",
   Doc: "find doc",
+  Saved: "find saved chat",
   Person: "find person",
   Idea: "find idea",
   PinNew: "Neue Aufgabe im aktuellen Projekt",
