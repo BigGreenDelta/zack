@@ -56,6 +56,7 @@ export function groupFiles(
   files?: LineAttachment[],
   expiresAt?: string,
   fileError?: string,
+  inline = false,
 ) {
   return {
     async receive(turn: FileTurn, stop: AbortSignal) {
@@ -104,7 +105,7 @@ export function groupFiles(
             ),
         );
         stop.throwIfAborted();
-        await turn.addGroup(item, data);
+        await turn.addGroup({ ...item, inline }, data);
       }
     },
     prompt(turn: FileTurn) {

@@ -869,7 +869,12 @@ export async function workEvent(
   run: string,
   agentId?: string,
   withContext = false,
-  { workFiles: files, workQuestions: questions, workJobs: jobs } = {
+  {
+    workFiles: files,
+    workQuestions: questions,
+    workJobs: jobs,
+    prompts = false,
+  } = {
     workFiles: false,
     workQuestions: false,
     workJobs: false,
@@ -907,6 +912,9 @@ export async function workEvent(
           ...(questions && lineOpen.bot?.workQuestions && { workQuestions: 1 }),
           ...(row.replyTo && { replyTo: row.replyTo }),
           ...(files && lineOpen.bot?.workFiles && { workFiles: 1 }),
+          ...(input.files &&
+            prompts &&
+            lineOpen.bot?.prompts && { fileText: true }),
           ...(input.files &&
             (await workAttachments(db, run, "in", input.files))),
           ...(context.length && { context }),

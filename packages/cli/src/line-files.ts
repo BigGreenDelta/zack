@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { type BigIntStats, constants } from "node:fs";
 import {
@@ -44,6 +45,7 @@ const documents = new Map([
 const binary = "application/octet-stream";
 
 export type IncomingFile = {
+  inline?: boolean;
   name: string;
   mime: string;
   size: number;
@@ -65,7 +67,11 @@ type Keep = {
 };
 export type TurnFiles = {
   manifest: string;
-  inputs: (IncomingFile & { path: string; markdown?: string })[];
+  inputs: (IncomingFile & {
+    path: string;
+    markdown?: string;
+    content?: string;
+  })[];
   images: string[];
 };
 export type MissingFile = { n: number; name?: string };
@@ -674,6 +680,18 @@ export async function openLineFiles(folder: string, home: string) {
         inputs: [],
         images: [],
       };
+      let remainingText = 40_000;
+      function excerpt(data: Uint8Array) {
+        if (!remainingText || data.includes(0) || !isUtf8(data)) return;
+        // Four bytes per code point at most. Ignore a partial trailing one.
+        const prefix = new TextDecoder().decode(
+          data.subarray(0, remainingText * 4),
+          { stream: true },
+        );
+        const points = Array.from(prefix).slice(0, remainingText);
+        remainingText -= points.length;
+        return points.join("");
+      }
       let keptRoot: Root | undefined;
       async function destination(keep: Keep) {
         if (keep.telegram !== "group" && !/^[1-9]\d{0,19}$/.test(keep.telegram))
@@ -791,7 +809,7 @@ export async function openLineFiles(folder: string, home: string) {
             hash(previous) !== saved.hash
           )
             refused();
-          return;
+          return previous;
         }
         const path = join(root.path, original.name);
         const verify = async () => {
@@ -809,6 +827,7 @@ export async function openLineFiles(folder: string, home: string) {
         if (!data) refused();
         await verify();
         await publish(keep, input, data, original);
+        return data;
       }
 
       async function add(
@@ -841,16 +860,19 @@ export async function openLineFiles(folder: string, home: string) {
         const path =
           kept && keep ? `.telegram-inbox/${keep.telegram}/${kept.name}` : copy;
         let markdown: string | undefined;
+        let converted: Uint8Array | undefined;
         if (keep?.convert && kept && convertible(kept.name)) {
           try {
-            await convert(keep, keep.convert, input, kept);
+            converted = await convert(keep, keep.convert, input, kept);
             markdown = `${path}.md`;
           } catch {
             keep.convert.stop.throwIfAborted();
             keep.convert.log("could not convert a document");
           }
         }
+        const content = input.inline && !image && excerpt(converted ?? data);
         files.inputs.push({
+          ...(content && { content }),
           path,
           ...(markdown && { markdown }),
           name: display,

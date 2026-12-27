@@ -60,6 +60,7 @@ export type LineMessage = LinePick & {
   chat?: "private";
   live?: true;
   excerpt?: string;
+  fileText?: true;
   ownCommand?: true;
   pick?: true;
   thread?: string;

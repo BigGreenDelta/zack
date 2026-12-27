@@ -813,7 +813,11 @@ export async function runLine(options: LineOptions) {
               },
             }
           : undefined;
-      if (keep?.saved && (await turn.restore(file, keep))) continue;
+      const input = {
+        ...file,
+        inline: promptsEnabled && message.fileText && privateChat(message),
+      };
+      if (keep?.saved && (await turn.restore(input, keep))) continue;
       let failures = 0;
       for (;;) {
         stop.throwIfAborted();
@@ -851,7 +855,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         stop.throwIfAborted();
-        await turn.add(file, bytes, keep);
+        await turn.add(input, bytes, keep);
         break;
       }
     }
@@ -1976,6 +1980,7 @@ export async function runLine(options: LineOptions) {
       row.files === 1 && row.workFiles === 1,
       row.workQuestions === 1,
       row.workJobs === 1,
+      promptsEnabled,
     );
     ring("confirm");
     ring("work");
@@ -2280,6 +2285,8 @@ export async function runLine(options: LineOptions) {
               row.ownCommand === true
             )
               message.ownCommand = true;
+            if (promptsEnabled && privateChat(message) && row.fileText === true)
+              message.fileText = true;
             return take(message);
           });
           taking.catch(fail);

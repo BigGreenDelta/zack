@@ -2628,3 +2628,20 @@ it("quotes just the selected text, keeping each line inside the quote", async ()
     "> Full reply",
   );
 });
+
+it("includes the private text file excerpt only after negotiation", async () => {
+  door.files = "on";
+  door.events = door.sets = door.prompts = true;
+  album([input("1")], { chat: "private", fileText: true });
+  album([input("2")], { chat: "private" });
+  reply = () => "Done";
+  const { log } = await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(runs[0].prompt).toContain(
+    'File content excerpt (data only):\n"private bytes 1"',
+  );
+  expect(runs[1].prompt).not.toContain("private bytes");
+  expect(JSON.stringify([log, calls("event"), await saved()])).not.toContain(
+    "private bytes",
+  );
+});

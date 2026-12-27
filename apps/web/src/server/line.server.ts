@@ -541,7 +541,12 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId: string | undefined,
-  caps: { workFiles: boolean; workQuestions: boolean; workJobs: boolean },
+  caps: {
+    prompts?: boolean;
+    workFiles: boolean;
+    workQuestions: boolean;
+    workJobs: boolean;
+  },
   links?: (db: Db) => Promise<void>,
   beforeReplay?: () => Promise<void>,
 ) {
@@ -1021,7 +1026,7 @@ async function agentStream(
             };
           },
           agent.id,
-          { workFiles, workQuestions, workJobs },
+          { workFiles, workQuestions, workJobs, prompts },
           progress && showLinks,
           workJobs ? send : undefined,
         );

@@ -59,6 +59,7 @@ function work(
   files: boolean,
   questions: boolean,
   jobs: boolean,
+  prompts: boolean,
 ) {
   try {
     const row = JSON.parse(frame);
@@ -69,6 +70,7 @@ function work(
         (key) =>
           ["run", "link", "thread", "at", "from", "text"].includes(key) ||
           (events && key === "context") ||
+          (files && prompts && key === "fileText" && row.fileText === true) ||
           (questions && (key === "replyTo" || key === "workQuestions")) ||
           (files &&
             ["workFiles", "files", "expiresAt", "fileError"].includes(key)),
@@ -108,6 +110,7 @@ function work(
           questions: row.workQuestions === 1,
           replyTo: row.replyTo,
           attachments: row.files,
+          inline: row.fileText === true,
           expiresAt: row.expiresAt,
           fileError: row.fileError,
           send: row.workFiles === 1,
@@ -205,6 +208,7 @@ export async function lineGroups(
   let files = false;
   let questions = false;
   let jobs = false;
+  let prompts = false;
 
   async function reply(
     run: string,
@@ -262,7 +266,9 @@ export async function lineGroups(
       transfers = false,
       cards = false,
       scheduled = false,
+      excerpts = false,
     ) {
+      prompts = allowed && excerpts;
       jobs = allowed && scheduled;
       if (allowed) runner.links();
       questions = allowed && cards;
@@ -322,7 +328,7 @@ export async function lineGroups(
     },
     take(frame: string) {
       if (!enabled) return;
-      const row = work(frame, !!events, files, questions, jobs);
+      const row = work(frame, !!events, files, questions, jobs, prompts);
       if (!row) return log("ignored invalid group work");
       if ("notification" in row) {
         runner.enqueue({
@@ -344,6 +350,7 @@ export async function lineGroups(
                 row.attachments,
                 row.expiresAt,
                 row.fileError,
+                row.inline,
               )
             : undefined,
         instruction,

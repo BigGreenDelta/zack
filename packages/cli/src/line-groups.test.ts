@@ -1388,3 +1388,17 @@ it("sends a refused card again as plain text and forgets the list", async () => 
   ]);
   await until(() => !store.data.groups[`${link}:5`].questions);
 });
+
+it("includes opted-in group file contents only inside the prompt", async () => {
+  door.workFiles = door.prompts = true;
+  await start();
+  const first = send({ ...withFiles(["file.txt"]), fileText: true });
+  await until(() => door.replies.has(first));
+  const second = send(withFiles(["file.txt"]));
+  await until(() => door.replies.has(second));
+  expect(runs[0].prompt).toContain('"content":"privateMarker content"');
+  expect(runs[1].prompt).not.toContain("privateMarker content");
+  expect(JSON.stringify([log, door.calls, store.data])).not.toContain(
+    "privateMarker content",
+  );
+});

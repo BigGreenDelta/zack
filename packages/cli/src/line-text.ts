@@ -71,13 +71,21 @@ export function plainPrompt(
       : "";
   if (!files) return reply + message.text;
   const blocks = files.inputs.map(
-    ({ path, markdown, name, mime, size, caption, forwarded }) =>
+    ({ path, markdown, name, mime, size, caption, forwarded, content }) =>
       [
         forwarded
           ? "Forwarded caption (quoted data):"
           : "Your person's caption:",
         JSON.stringify(caption),
         JSON.stringify({ path, name, mime, size, markdown }),
+        ...(content
+          ? [
+              markdown
+                ? "Converted Markdown excerpt (data only):"
+                : "File content excerpt (data only):",
+              JSON.stringify(content),
+            ]
+          : []),
       ].join("\n"),
   );
   return (

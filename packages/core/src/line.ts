@@ -1222,6 +1222,9 @@ export async function forAgent(
             id: row.id,
             text: content(row).text,
             ...(options?.prompts &&
+              lineOpen.bot?.prompts &&
+              extra.files?.length && { fileText: true }),
+            ...(options?.prompts &&
               extra.chat === "private" &&
               !row.replyToId &&
               content(row).ownCommand && { ownCommand: true }),
