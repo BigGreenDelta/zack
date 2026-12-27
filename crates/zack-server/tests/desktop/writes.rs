@@ -127,6 +127,8 @@ async fn desktop_writes() {
     };
     act!(Act::Retry(p.key.clone()));
     assert_eq!(ui.state.db.issue(&id).unwrap().title, "First writer");
+    act!(Act::Undo { sure: false });
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "Second writer");
     let original = ui.state.db.issue(&id).unwrap().prio;
     act!(Act::Priority(vec![id.clone()], 4));
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, 4);
@@ -148,6 +150,13 @@ async fn desktop_writes() {
         },
     );
     act!(Act::UndoActivity(id.clone(), 0));
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "no undo of undo", |s| {
+        s.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("no further undo"))
+    })
+    .await;
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
     act!(Act::Assign(vec![id.clone()], String::new()));
     assert!(ui.state.db.issue(&id).unwrap().who.is_empty());
@@ -171,6 +180,14 @@ async fn desktop_writes() {
     ui.state.apply(Act::Comment);
     until(&mut ui, "offline replay", |s| s.offline && s.queued == 1).await;
     let pending = store::unsent(&file).unwrap().pop().unwrap();
+    ui.state.title_edit.text = "Offline title".into();
+    ui.state.commit_inspector();
+    ui.state.desc_edit.text = "Offline description".into();
+    ui.state.apply(Act::Close);
+    until(&mut ui, "separate offline edits", |s| {
+        s.offline && s.queued == 3
+    })
+    .await;
     drop(ui);
     let (_, proxy) = relay(&stack.origin, port).await;
     ui = window(&login, &file);
@@ -180,6 +197,9 @@ async fn desktop_writes() {
     })
     .await;
     check(&stack, &mut ui, "replay").await;
+    assert!(ui.state.ov.is_none());
+    assert_eq!(ui.state.db.issue(&id).unwrap().title, "Offline title");
+    assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Offline description");
     let comments = stack.op("issue.get", json!({"ref":id})).await;
     let bodies: Vec<_> = comments["comments"]["items"]
         .as_array()
@@ -269,6 +289,58 @@ async fn desktop_writes() {
     ui.state.question.text = "Which invoice?".into();
     act!(Act::Ask(id.clone()));
     let q = ui.state.db.inbox[0].id.clone();
+    // Navigating away from a dirty inspector commits exactly that edit.
+    for action in [
+        Act::Go(Screen::Issues),
+        Act::Open(id.clone()),
+        Act::OpenPage("notes".into()),
+        Act::OpenProject("billing".into()),
+        Act::Item(q.clone()),
+        Act::View("All".into()),
+    ] {
+        ui.state.apply(Act::Open(id.clone()));
+        let title = format!("Leaving via {action:?}");
+        ui.state.title_edit.text = title.clone();
+        act!(action);
+        assert_eq!(ui.state.db.issue(&id).unwrap().title, title);
+    }
+    ui.state.apply(Act::Go(Screen::Issues));
+    ui.hooks.on_key_capture = Some(zack_app::keys::capture);
+    for key in [rune::Key::Escape, rune::Key::Enter] {
+        ui.state.apply(Act::Open(id.clone()));
+        ui.frame(0.);
+        ui.frame(0.3);
+        ui.update(|_, tx| tx.focus("issue-title", false));
+        ui.frame(0.5);
+        ui.update(|_, tx| assert!(tx.text_focused(), "{key:?}"));
+        let rev = ui
+            .state
+            .db
+            .issue(&id)
+            .unwrap()
+            .remote
+            .as_ref()
+            .unwrap()
+            .rev
+            .clone();
+        let title = format!("Leaving via {key:?}");
+        ui.state.title_edit = rune::TextEdit::new(&title);
+        ui.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        ui.frame(1. / 60.);
+        assert_eq!(ui.state.db.issue(&id).unwrap().title, title);
+        until(&mut ui, "keyboard commit", |s| {
+            s.db.issue(&id).unwrap().remote.as_ref().unwrap().rev != rev
+        })
+        .await;
+        assert_eq!(
+            stack.op("issue.get", json!({"ref":id})).await["title"],
+            title
+        );
+    }
+    ui.state.apply(Act::Close);
     act!(Act::Snooze(q.clone(), Snooze::Hour));
     assert_eq!(ui.state.db.snoozed[0].id, q);
     ui.state.question.text = "Which month?".into();
@@ -455,6 +527,7 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         .await
         .is(200)
         .json();
+    serde_json::from_value::<zack_proto::SyncPage>(snapshot.clone()).unwrap();
     assert_eq!(snapshot["more"], false);
     let mut rows: Vec<_> = snapshot["objects"]
         .as_array()
@@ -516,3 +589,4 @@ async fn send_proof(ui: &mut Window, outcome: &str) {
     })
     .await;
 }
+mod recovery;
