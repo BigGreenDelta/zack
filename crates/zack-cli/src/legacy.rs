@@ -3,6 +3,8 @@
 //! version 1 wrote count. Everything else keeps its bytes.
 use crate::{
     adapters::{Edit, Homes, Launch, Outcome, edit_file},
+    dir::{Dir, effective_uid},
+    error::{Context, Error, Result},
     jsonc,
 };
 use serde::Deserialize;
@@ -13,6 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
+    process::Command,
 };
 
 /// What happened to the old entries of one client.
@@ -326,6 +329,153 @@ fn remove_if_empty(path: &Path) {
     if plain && (text.trim().is_empty() || own_rule) {
         let _ = fs::remove_file(path);
     }
+}
+
+/// Holds what `retire` took away. Only the person ever deletes it.
+pub const KEPT: &str = "v1-backup";
+
+/// Ends the background runner of version 1 and moves its files, and version 1's caches in
+/// `home`, to a private folder there. One sentence for the person, or nothing to say.
+pub fn retire(homes: &Homes, home: &Dir) -> Option<std::result::Result<String, String>> {
+    let place = home.path().join(KEPT);
+    let mut ended = 0;
+    for (path, service) in runners(homes) {
+        if let Err(e) = end(&path, &service, homes, home) {
+            return Some(Err(format!(
+                "The background runner of version 1 is still set up in {}. {e}",
+                path.display()
+            )));
+        }
+        ended += 1;
+    }
+    let moved = match move_caches(home) {
+        Ok(n) => n,
+        Err(e) => return Some(Err(format!("Old files of version 1 were not moved. {e}"))),
+    };
+    match (ended, moved) {
+        (0, 0) => None,
+        (0, _) => Some(Ok(format!(
+            "Old files of version 1 moved to {}",
+            place.display()
+        ))),
+        _ => Some(Ok(format!(
+            "The background runner of version 1 is stopped and removed. Its files are in {}",
+            place.display()
+        ))),
+    }
+}
+/// The services that version 1 wrote, by name and by content, with their service names.
+fn runners(homes: &Homes) -> Vec<(PathBuf, String)> {
+    let units = homes.home.join(".config/systemd/user");
+    let agents = homes.home.join("Library/LaunchAgents");
+    let unit = |text: &str| {
+        text.contains("\nDescription=Zack background runner\n")
+            && text.contains("\nExecStart=:")
+            && text.contains(r#" "runner" "start""#)
+    };
+    let agent = |text: &str| {
+        text.contains("<key>Label</key><string>com.zack.runner.")
+            && text.contains("<string>runner</string><string>start</string>")
+    };
+    let mut found = vec![];
+    for (dir, prefix, suffix, ours) in [
+        (
+            units,
+            "zack-runner-",
+            ".service",
+            &unit as &dyn Fn(&str) -> bool,
+        ),
+        (agents, "com.zack.runner.", ".plist", &agent),
+    ] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let plain = entry.file_type().is_ok_and(|t| t.is_file());
+            if plain
+                && name.starts_with(prefix)
+                && name.ends_with(suffix)
+                && fs::read_to_string(entry.path()).is_ok_and(|text| ours(&text))
+            {
+                let service = name.trim_end_matches(".plist").to_owned();
+                found.push((entry.path(), service));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
+    let bytes = fs::read(path).at(path.display())?;
+    keep(home, path, &bytes)?;
+    let call = |program: &str, args: &[&str]| -> Result<()> {
+        let output = Command::new(program).args(args).output().at(program)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(Error::invalid(format!(
+            "{program} {} failed: {why}",
+            args.join(" ")
+        )))
+    };
+    let unit = service.ends_with(".service");
+    if !homes.isolated {
+        if unit {
+            call("systemctl", &["--user", "disable", "--now", service])?;
+        } else {
+            let target = format!("gui/{}/{service}", effective_uid());
+            if call("launchctl", &["print", &target]).is_ok() {
+                call("launchctl", &["bootout", &target])?;
+            }
+        }
+    }
+    fs::remove_file(path).at(path.display())?;
+    if unit && !homes.isolated {
+        // It is stopped and disabled already. This only forgets its name.
+        let _ = call("systemctl", &["--user", "daemon-reload"]);
+    }
+    Ok(())
+}
+/// Copies a file into the private folder. An earlier copy with other content stays too.
+fn keep(home: &Dir, path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = home.private_child(KEPT)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for n in 1.. {
+        let name = match n {
+            1 => name.clone().into_owned(),
+            n => format!("{name}.{n}"),
+        };
+        match fs::read(dir.path().join(&name)) {
+            Ok(old) if old == bytes => break,
+            Ok(_) => {}
+            Err(_) => return dir.write(&name, bytes, 0o600),
+        }
+    }
+    Ok(())
+}
+/// `ops-<key>.json` and `version-<key>-<day>`, where a key is 24 hex digits.
+fn is_cache(name: &str) -> bool {
+    let hex = |s: &str| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let ops = name.strip_prefix("ops-");
+    let version = name.strip_prefix("version-");
+    ops.and_then(|n| n.strip_suffix(".json")).is_some_and(hex)
+        || version
+            .and_then(|n| n.split_once('-'))
+            .is_some_and(|(key, day)| {
+                hex(key) && !day.is_empty() && day.bytes().all(|b| b.is_ascii_digit())
+            })
+}
+fn move_caches(home: &Dir) -> Result<usize> {
+    let mut moved = 0;
+    for name in home.names()? {
+        let path = home.path().join(&name);
+        let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        if plain && name.to_str().is_some_and(is_cache) {
+            keep(home, &path, &fs::read(&path).at(path.display())?)?;
+            home.remove(&name).at(path.display())?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
 }
 
 #[cfg(test)]

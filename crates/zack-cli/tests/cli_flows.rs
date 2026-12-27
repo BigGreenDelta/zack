@@ -3427,6 +3427,196 @@ fn an_edited_old_skill_and_a_foreign_hook_stay() {
     assert_eq!(fs::read_to_string(work).unwrap(), "mine");
 }
 
+/// A build from source knows no server. Nothing is asked until somebody names one.
+#[tokio::test]
+async fn without_a_named_server_connect_asks_for_the_address() {
+    assert_eq!(
+        std::env::var("HTTPS_PROXY").as_deref(),
+        Ok("http://127.0.0.1:9"),
+        "tests have no way out, see .cargo/config.toml"
+    );
+    let bench = Bench::new();
+    assert_eq!(connect::home_server(&bench.store), None);
+    let output = bench.zack(&["connect"], "").await;
+    assert!(!output.status.success());
+    let text = err(&output);
+    assert!(text.contains("Which Zack server?"), "{text}");
+    assert!(
+        text.contains("zack connect --url https://zack.example.com"),
+        "{text}"
+    );
+
+    // The installer leaves the address of the server it came from.
+    let mock = Mock::start(None, |_| refused(400, "access_denied")).await;
+    fs::write(bench.store.root().join("server"), &mock.origin).unwrap();
+    fs::set_permissions(
+        bench.store.root().join("server"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    bench.zack(&["connect"], "").await;
+    assert_eq!(mock.to("/oauth/device/code").len(), 1);
+    fs::write(bench.store.root().join("server"), "ftp://x").unwrap();
+    assert_eq!(connect::home_server(&bench.store), None);
+}
+
+const V1_UNIT: &str = "[Unit]\nDescription=Zack background runner\n[Service]\nType=simple\nUMask=0077\nEnvironment=\"ZACK_PROFILE=default\"\nExecStart=:\"/n/node\" \"/n/zack\" \"runner\" \"start\"\n[Install]\nWantedBy=default.target\n";
+
+/// The whole command with a stand-in for systemctl, because a test home contacts none.
+#[tokio::test]
+async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let units = ".config/systemd/user";
+    let unit = home.write(&format!("{units}/zack-runner-default.service"), V1_UNIT);
+    let foreign = home.write(
+        &format!("{units}/zack-runner-mine.service"),
+        "[Service]\nExecStart=/x/mine\n",
+    );
+    let key = "0123456789abcdef01234567";
+    let root = bench.store.root();
+    let caches = [format!("ops-{key}.json"), format!("version-{key}-20449")];
+    for name in &caches {
+        fs::write(root.join(name), name).unwrap();
+    }
+    for name in ["config.json", "ops-notes.json", "version-2"] {
+        fs::write(root.join(name), "mine").unwrap();
+    }
+    let log = home.0.join("calls");
+    let refuse = home.0.join("refuse");
+    let systemctl = home.write(
+        "bin/systemctl",
+        &format!(
+            "#!/bin/sh\necho \"$@\" >>'{}'\n[ ! -e '{}' ] || {{ echo no bus >&2; exit 1; }}\n",
+            log.display(),
+            refuse.display()
+        ),
+    );
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => tokens(1),
+        "/oauth/revoke" => Answer::Json(200, json!({})),
+        "/api/v1/op/prime" => ok(brief(41)),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let run = async |args: &[&str]| {
+        let mut command = bench.command(args);
+        command
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("ZACK_HOME", root)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", home.0.join("bin").display()),
+            );
+        out(&command.output().await.unwrap())
+    };
+
+    // Without a service manager it still runs, so its unit stays and the report says so.
+    fs::write(&refuse, "").unwrap();
+    let connect = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let text = run(&connect).await;
+    assert!(
+        text.contains("version 1 is still set up in") && text.contains("no bus"),
+        "{text}"
+    );
+    assert!(unit.exists());
+
+    fs::remove_file(&refuse).unwrap();
+    fs::remove_file(&log).unwrap();
+    let text = run(&connect).await;
+    let kept = root.join("v1-backup");
+    let line = format!(
+        "The background runner of version 1 is stopped and removed. Its files are in {}\n",
+        kept.display()
+    );
+    assert!(text.contains(&line), "{text}");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "--user disable --now zack-runner-default.service\n--user daemon-reload\n"
+    );
+    assert!(!unit.exists() && foreign.exists());
+    assert_eq!(mode(&kept), 0o700);
+    let copy = kept.join("zack-runner-default.service");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), V1_UNIT);
+    assert_eq!(mode(&copy), 0o600);
+    for name in &caches {
+        assert!(!root.join(name).exists());
+        assert_eq!(fs::read_to_string(kept.join(name)).unwrap(), *name);
+    }
+    for name in ["config.json", "ops-notes.json", "version-2"] {
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "mine");
+    }
+
+    // Nothing left to say, and signing out keeps the copies.
+    assert!(!run(&connect).await.contains("version 1"));
+    let text = run(&["disconnect"]).await;
+    assert!(text.contains("Files of version 1 stay in"), "{text}");
+    assert!(copy.exists());
+}
+
+/// Uses the launchd of this Mac, with a label of its own, and cleans up.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mac_brings_the_listener_back_until_disconnect() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| refused(404, "not_found")).await;
+    bench.sign_in(&mock.origin, 900);
+    let id = format!("proof-{}", std::process::id());
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.profile_id = id.clone();
+    bench.store.save(&profile).unwrap();
+    let mut homes = Homes::at(&bench.home.0);
+    homes.isolated = false;
+    let socket = bench.store.socket(&id);
+    let pid = async || {
+        let status = daemon::ask(&socket, &json!({"type":"status"})).await.ok()?;
+        status["pid"].as_u64()
+    };
+    // One that a sign-in over SSH had started makes way.
+    daemon::start_detached(&bench.store, &id, Path::new(BIN), None)
+        .await
+        .unwrap();
+    let detached = pid().await.unwrap();
+    daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes)
+        .await
+        .unwrap();
+    let first = pid().await.unwrap();
+    assert_ne!(first, detached);
+    let label = format!("io.github.duozokker.zack.listener.{id}");
+    let plist = bench
+        .home
+        .0
+        .join(format!("Library/LaunchAgents/{label}.plist"));
+    let lint = std::process::Command::new("plutil")
+        .arg("-lint")
+        .arg(&plist);
+    assert!({ lint }.status().unwrap().success());
+
+    // Killed, launchd starts it again. That it also starts at sign-in is `RunAtLoad`.
+    std::process::Command::new("kill")
+        .args(["-9", &first.to_string()])
+        .status()
+        .unwrap();
+    let mut again = None;
+    for _ in 0..300 {
+        again = pid().await.filter(|now| *now != first);
+        if again.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(again.is_some(), "launchd did not start it again");
+
+    daemon::remove_service(&id, &homes);
+    daemon::stop(&bench.store, &id).await;
+    assert!(!plist.exists());
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(pid().await, None);
+}
+
 #[tokio::test]
 async fn connect_reports_as_json_and_takes_everything_back() {
     let bench = Bench::new();

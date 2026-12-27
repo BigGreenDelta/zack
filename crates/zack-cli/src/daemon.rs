@@ -788,9 +788,119 @@ pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
         crate::error::EXIT_RECONNECT,
     ))
 }
-/// Writes the unit, then enables it unless this is a test home. Returns the unit path.
-pub fn install_service(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<PathBuf> {
-    service(store, id, exe, homes, false)
+/// Writes the service, then enables it unless this is a test home. Returns its path.
+pub async fn install_service(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+) -> Result<PathBuf> {
+    match cfg!(target_os = "macos") {
+        true => launch_agent(store, id, exe, homes, false, &launchctl).await,
+        false => service(store, id, exe, homes, false),
+    }
+}
+
+fn agent_label(id: &str) -> String {
+    format!("io.github.duozokker.zack.listener.{id}")
+}
+fn agent_path(id: &str, homes: &Homes) -> PathBuf {
+    let dir = homes.home.join("Library/LaunchAgents");
+    dir.join(format!("{}.plist", agent_label(id)))
+}
+/// `gui/<uid>` is the session of whoever sits at this Mac.
+fn agent_domain() -> String {
+    format!("gui/{}", crate::dir::effective_uid())
+}
+/// Starts at sign-in and after a crash. launchd knows only success and failure, so with
+/// `--launchd` a listener whose sign-in has ended leaves with success and stays away.
+fn agent_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
+    let paths = [exe.to_str(), store.root().to_str()];
+    let [Some(exe), Some(root)] = paths else {
+        return Err(Error::invalid("The service needs UTF-8 paths."));
+    };
+    if [exe, root].iter().any(|p| p.contains(char::is_control)) {
+        return Err(Error::invalid(
+            "The service needs paths without line breaks.",
+        ));
+    }
+    let text = |s: &str| {
+        let s = s.replace('&', "&amp;").replace('<', "&lt;");
+        format!("<string>{}</string>", s.replace('>', "&gt;"))
+    };
+    let args = [exe, "--profile", id, "daemon", "--foreground", "--launchd"];
+    let args: String = args.into_iter().map(text).collect();
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key>{}
+<key>ProgramArguments</key><array>{args}</array>
+<key>EnvironmentVariables</key><dict><key>ZACK_HOME</key>{}</dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>ProcessType</key><string>Background</string>
+<key>Umask</key><integer>63</integer>
+</dict></plist>
+"#,
+        text(&agent_label(id)),
+        text(root)
+    ))
+}
+/// Whether the call succeeded.
+type Launchctl<'a> = dyn Fn(&[&str]) -> bool + Sync + 'a;
+fn launchctl(args: &[&str]) -> bool {
+    let output = std::process::Command::new("launchctl").args(args).output();
+    output.is_ok_and(|o| o.status.success())
+}
+async fn launch_agent(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+    restart: bool,
+    launchctl: &Launchctl<'_>,
+) -> Result<PathBuf> {
+    let text = agent_text(store, id, exe)?;
+    let path = agent_path(id, homes);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).at(dir.display())?;
+    }
+    let changed = std::fs::read(&path).ok().as_deref() != Some(text.as_bytes());
+    if changed {
+        atomic_write(&path, text.as_bytes(), 0o644)?;
+    }
+    if homes.isolated {
+        return Ok(path);
+    }
+    let domain = agent_domain();
+    let target = format!("{domain}/{}", agent_label(id));
+    let file = path.to_string_lossy();
+    if !launchctl(&["print", &domain]) {
+        return Err(Error::invalid(
+            "Nobody is signed in at the screen of this Mac.",
+        ));
+    }
+    let loaded = launchctl(&["print", &target]);
+    if loaded && !changed && !restart {
+        // Does nothing while it runs.
+        launchctl(&["kickstart", &target]);
+        return Ok(path);
+    }
+    if loaded {
+        launchctl(&["bootout", &target]);
+    }
+    // One without launchd would keep the new one from starting.
+    stop(store, id).await;
+    for _ in 0..20 {
+        if launchctl(&["bootstrap", &domain, &file]) {
+            return Ok(path);
+        }
+        // After a bootout launchd needs a moment.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(Error::invalid(format!("launchctl did not load {file}.")))
 }
 fn service(store: &Store, id: &str, exe: &Path, homes: &Homes, restart: bool) -> Result<PathBuf> {
     let text = unit_text(store, id, exe)?;
@@ -837,18 +947,20 @@ pub async fn ensure_running(
     const LATER: &str = "New answers arrive when an agent starts its next session.";
     if homes.isolated {
         return install_service(store, id, exe, homes)
+            .await
             .map(drop)
             .map_err(|e| format!("The listener is not installed. {LATER} {e}"));
     }
     let socket = store.socket(id);
     let outdated = matches!(status(store, id, &socket).await, Ok(Listener::Outdated));
     let service = match cfg!(target_os = "macos") {
-        true => Err(Error::invalid("")),
+        true => launch_agent(store, id, exe, homes, outdated, &launchctl).await,
         false => service(store, id, exe, homes, outdated),
     };
     let ready = match &service {
         Ok(_) => wait_ready(store, id, &socket).await,
-        // No user service manager here. A detached listener lasts until sign-out.
+        // The service manager is out of reach, for example over SSH. A detached listener lasts
+        // until sign-out.
         Err(_) => start_detached(store, id, exe, None).await.ok(),
     };
     match (service, ready) {
@@ -868,8 +980,18 @@ pub async fn stop(store: &Store, id: &str) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-/// Stops and removes the unit.
+/// Stops and removes the unit or the launch agent.
 pub fn remove_service(id: &str, homes: &Homes) {
+    let agent = agent_path(id, homes);
+    if agent.exists() {
+        if !homes.isolated {
+            launchctl(&[
+                "bootout",
+                &format!("{}/{}", agent_domain(), agent_label(id)),
+            ]);
+        }
+        let _ = std::fs::remove_file(agent);
+    }
     let name = format!("zack-{id}.service");
     let path = homes.config.join("systemd/user").join(&name);
     if !path.exists() {
@@ -887,5 +1009,66 @@ pub fn remove_service(id: &str, homes: &Homes) {
     let _ = std::fs::remove_file(path);
     if !homes.isolated {
         systemctl(&["daemon-reload"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_launch_agent_is_loaded_once_and_again_after_a_change() {
+        let dir = std::env::temp_dir().join(format!("zack-agent-{}", Id::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&dir, private).unwrap();
+        let store = Store::open(dir.join("a&b")).unwrap();
+        let mut homes = Homes::at(&dir);
+        homes.isolated = false;
+        let calls = Mutex::new(vec![]);
+        let loaded = AtomicBool::new(false);
+        let screen = AtomicBool::new(false);
+        let launchctl = |args: &[&str]| {
+            held(&calls).push(args[0].to_owned());
+            match args[0] {
+                "print" if args[1].matches('/').count() == 1 => screen.load(Ordering::Relaxed),
+                "print" => loaded.load(Ordering::Relaxed),
+                "bootstrap" => !loaded.swap(true, Ordering::Relaxed),
+                "bootout" => loaded.swap(false, Ordering::Relaxed),
+                _ => true,
+            }
+        };
+        let run = async |exe: &str, restart| {
+            held(&calls).clear();
+            let exe = Path::new(exe);
+            let path = launch_agent(&store, "p", exe, &homes, restart, &launchctl).await;
+            (path, held(&calls).join(" "))
+        };
+        // Over SSH nobody is at the screen. The file is there for the next sign-in.
+        let (result, called) = run("/x/zack", false).await;
+        assert!(result.is_err());
+        assert_eq!(called, "print");
+        let path = agent_path("p", &homes);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for part in [
+            "<string>io.github.duozokker.zack.listener.p</string>",
+            "<key>RunAtLoad</key><true/>",
+            "<string>/x/zack</string><string>--profile</string><string>p</string><string>daemon</string><string>--foreground</string><string>--launchd</string>",
+            "a&amp;b</string>",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        screen.store(true, Ordering::Relaxed);
+        for (exe, restart, want) in [
+            ("/x/zack", false, "print print bootstrap"),
+            ("/x/zack", false, "print print kickstart"),
+            ("/x/zack", true, "print print bootout bootstrap"),
+            ("/y/zack", false, "print print bootout bootstrap"),
+        ] {
+            let (result, called) = run(exe, restart).await;
+            assert_eq!(result.unwrap(), path);
+            assert_eq!(called, want);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

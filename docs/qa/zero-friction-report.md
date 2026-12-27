@@ -20,7 +20,7 @@
 
 ## 1. Live Zero-JS HTML Matrix (Headless Chromium @2× DPR)
 
-All pages were fetched and rendered from a live `target/debug/zack-server` process (`origin=http://127.0.0.1:42199`, `ZACK_DEV_MODE=1`, isolated workspace `artesiana-zf-audit`).
+All pages were fetched and rendered from a live `target/debug/zack-server` process (`origin=http://127.0.0.1:42199`, `ZACK_DEV_MODE=1`, isolated workspace `zf-audit`).
 
 | Route & Viewport | Status | Raw HTML Bytes | `<script>` / `on*` | Horizontal Overflow | Scroll Height vs Viewport | Primary CTA Rect (y) | Touch Targets | Screenshot |
 | --- | --- | ---: | :---: | :---: | :---: | :---: | :---: | --- |
@@ -143,6 +143,6 @@ Reviewed R3 desktop captures (`inbox-dark.png`, `inbox-released.png`, `agents-co
 ## 6. Teardown & Cleanliness Proof
 
 - Live `target/debug/zack-server` stopped cleanly (`pgrep -af "/home/leo/zack-v2/target/debug/[z]ack-server"` → none running).
-- Isolated Postgres workspace `artesiana-zf-audit` (`5c9d51f6-1c5f-45c7-b563-7ed5a7bb8e36`) and all dependent rows deleted (`SELECT count(*) FROM workspaces WHERE slug='artesiana-zf-audit'` → `0`).
+- Isolated Postgres workspace `zf-audit` (`5c9d51f6-1c5f-45c7-b563-7ed5a7bb8e36`) and all dependent rows deleted (`SELECT count(*) FROM workspaces WHERE slug='zf-audit'` → `0`).
 - Temp homes and Chromium profile under `/tmp/zf-audit-*` removed.
 - Strict file ownership respected: zero edits to Rust source files, migrations, or `Cargo.toml`/`Cargo.lock`.

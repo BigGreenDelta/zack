@@ -37,6 +37,7 @@ platform() {
   if [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ]; then
     if [ "$os" = apple-darwin ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then screen=1; fi
   fi
+  root="${ZACK_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/zack}"
   if [ "$os" = apple-darwin ]; then
     profile="$HOME/.zprofile" data="$HOME/Library/Application Support/zack-app"
   else
@@ -122,6 +123,11 @@ install_linux() {
     say "Installed $BIN/zack"
   fi
 }
+# The app and the command sign in at the server they came from.
+remember() {
+  (umask 077 && mkdir -p "$root" && printf '%s\n' "$ORIGIN" >"$root/server") ||
+    fail "$root could not be written"
+}
 running() { have pgrep && pgrep -x zack-app >/dev/null 2>&1; }
 open_app() {
   if running; then say 'Zack is open. Quit it and open it again to use the new version'; return; fi
@@ -132,6 +138,8 @@ open_app() {
 
 uninstall() {
   if [ -x "$BIN/zack" ]; then "$BIN/zack" disconnect || say 'Some sign-ins could not be ended, see above'; fi
+  rm -f "$root/server"
+  rmdir "$root" 2>/dev/null || :
   viewer=
   for app in "$APPS/Zack.app" "$HOME/Applications/Zack.app"; do
     if [ -x "$app/Contents/MacOS/zack-app" ]; then viewer="$app/Contents/MacOS/zack-app"; fi
@@ -183,6 +191,7 @@ main() {
   have curl || fail 'curl is required'
   if [ "$os" = apple-darwin ]; then install_mac; else install_linux; fi
   on_path
+  remember
   # Only for people who install for somebody else, and for tests.
   [ -z "${ZACK_NO_CONNECT:-}" ] || exit 0
   "$BIN/zack" connect --url "$ORIGIN" || failed=1

@@ -208,7 +208,21 @@ fn a_server_without_a_screen_gets_only_the_command() {
     let ssh = [("DISPLAY", ":0"), ("SSH_CONNECTION", "1 2 3 4")];
     lab.ok(&[], &ssh);
     assert_eq!(lab.log(), [CONNECT]);
-    assert_eq!(lab.left(), "home/.local/bin/zack\nhome/.profile\n");
+    // The command and the app sign in at the server they came from.
+    let server = lab.dir.join("home/.config/zack/server");
+    assert_eq!(
+        fs::read_to_string(&server).unwrap(),
+        "https://zack.example\n"
+    );
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        (mode(&server), mode(server.parent().unwrap())),
+        (0o600, 0o700)
+    );
+    assert_eq!(
+        lab.left(),
+        "home/.config/zack/server\nhome/.local/bin/zack\nhome/.profile\n"
+    );
     lab.ok(&["--uninstall"], &ssh);
     assert_eq!(lab.left(), "");
 }

@@ -122,7 +122,7 @@ pub fn canonical_origin(url: &str) -> Result<String, String> {
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map_or_else(|| "this".into(), |u| u.origin().ascii_serialization());
     let bad = |why: &str| format!("Cannot use {shown} as the Zack URL. {why}");
-    let example = "Example: https://zack.artesiana.de";
+    let example = "Example: https://zack.example.com";
     let parsed = parsed.ok_or_else(|| bad(example))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(bad("Leave out user name and password."));

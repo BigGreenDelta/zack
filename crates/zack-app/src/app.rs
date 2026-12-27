@@ -117,8 +117,8 @@ fn discover(env: impl Fn(&str) -> Option<OsString>) -> Start {
         return Start::Welcome(None, None);
     };
     let origin = || {
-        let agent = Login::from_profile(&saved(&root).ok()??).ok()?;
-        Some(agent.origin)
+        let agent = || Login::from_profile(&saved(&root).ok()??).ok();
+        agent().map(|a| a.origin).or_else(|| signin::server(&root))
     };
     let file = signin::file(&root);
     if !file.exists() {
@@ -341,6 +341,13 @@ mod tests {
         let home = Home::new();
         // Zack v1 kept its files in the same folder.
         home.write("config.json", "{}");
+        assert!(matches!(home.start(""), Start::Welcome(None, None)));
+        // The installer leaves the address of the server it came from. Garbage is no address.
+        home.write("server", "https://zack.example/\n");
+        let known =
+            |s: Start| matches!(s, Start::Welcome(Some(o), None) if o == "https://zack.example");
+        assert!(known(home.start("")));
+        home.write("server", "ftp://zack.example");
         assert!(matches!(home.start(""), Start::Welcome(None, None)));
         let s = State::welcome(None, None);
         assert!(s.db.issues.is_empty() && s.db.who.is_empty() && !s.demo);

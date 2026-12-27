@@ -296,7 +296,7 @@ impl Store {
         }
         match ids.as_slice() {
             [] => Err(Error::invalid(
-                "No profile yet. Run:\nzack connect --url https://zack.artesiana.de",
+                "No profile yet. Run:\nzack connect --url <address of your Zack server>",
             )),
             [id] => Ok(id.clone()),
             _ => Err(Error::invalid(format!(

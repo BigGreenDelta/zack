@@ -208,7 +208,10 @@ pub struct Welcome {
     pub problem: Option<String>,
     /// This person had a workspace here, so nobody offers them a sample.
     pub returning: bool,
-    pub origin: String,
+    /// The server to ask. `None` as long as nothing named one.
+    pub origin: Option<String>,
+    /// This installation does not know its server, so the screen has a field for the address.
+    pub ask: bool,
     running: Option<signin::Handle>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -254,8 +257,8 @@ pub fn left(min: i64) -> String {
         (h, m) => format!("{h} h {m} min"),
     }
 }
-/// Stands in the connect sheet until another server is typed. The CLI suggests the same one.
-pub const SERVER: &str = "https://zack.artesiana.de";
+/// Stands in an empty address field.
+pub const SERVER: &str = "https://zack.example.com";
 
 /// `mail api-key` becomes `MAIL_API_KEY`.
 pub fn key_name(s: &str) -> String {
@@ -457,7 +460,7 @@ impl State {
         s.demo = true;
         s
     }
-    /// Nobody is signed in. `origin` is the server the agents here already use. `problem` says why
+    /// Nobody is signed in. `origin` is the server that this installation belongs to. `problem` says why
     /// a saved sign-in did not open.
     pub fn welcome(origin: Option<String>, problem: Option<String>) -> Self {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
@@ -465,7 +468,8 @@ impl State {
             step: Step::Ready,
             returning: problem.is_some(),
             problem,
-            origin: origin.unwrap_or_else(|| SERVER.into()),
+            ask: origin.is_none(),
+            origin,
             running: None,
         });
         s
@@ -1272,16 +1276,32 @@ impl State {
     /// The server to sign in to: the one just typed, else the one this window belongs to.
     fn origin(&self) -> String {
         let typed = self.server.text.trim();
-        let typed = (matches!(self.ov, Some(Overlay::Connect)) && !typed.is_empty())
-            .then(|| typed.to_owned());
+        let field = matches!(self.ov, Some(Overlay::Connect))
+            || self.welcome.as_ref().is_some_and(|w| w.ask);
+        let typed = (field && !typed.is_empty()).then(|| typed.to_owned());
         typed
-            .or_else(|| self.welcome.as_ref().map(|w| w.origin.clone()))
+            .or_else(|| self.welcome.as_ref()?.origin.clone())
             .or_else(|| self.live.as_ref().map(|l| l.origin.clone()))
-            .unwrap_or_else(|| SERVER.into())
+            .or_else(|| signin::server(&signin::root(|k| std::env::var_os(k))?))
+            .unwrap_or_default()
     }
     fn sign_in(&mut self) {
         let origin = self.origin();
+        let ask = origin.is_empty() || self.welcome.as_ref().is_some_and(|w| w.ask);
         let returning = self.locked.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
+        if origin.is_empty() {
+            // Nobody named a server, so nobody is asked. The screen has the field for it.
+            self.ov = None;
+            self.welcome = Some(Welcome {
+                step: Step::Ready,
+                problem: self.welcome.take().and_then(|w| w.problem),
+                returning,
+                origin: None,
+                ask,
+                running: None,
+            });
+            return;
+        }
         let running = signin::root(|k| std::env::var_os(k))
             .ok_or_else(|| "This device has no home folder for Zack.".to_string())
             .and_then(|root| {
@@ -1302,7 +1322,8 @@ impl State {
             step,
             problem: None,
             returning,
-            origin,
+            origin: Some(origin),
+            ask,
             running,
         });
     }

@@ -80,9 +80,12 @@ pub enum Command {
     Daemon {
         #[arg(long)]
         foreground: bool,
+        /// A sign-in that has ended is a success, or launchd would start this again and again.
+        #[arg(long, hide = true, requires = "foreground")]
+        launchd: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
-        /// Install and start the systemd user service.
+        /// Install and start the listener as a service of this user.
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
     },
@@ -413,6 +416,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Daemon {
             foreground,
+            launchd,
             socket,
             install_service,
         } => {
@@ -420,10 +424,13 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             if install_service {
                 let homes = adapters::Homes::from_env()?;
-                let path = daemon::install_service(&store, &id, &exe()?, &homes)?;
+                let path = daemon::install_service(&store, &id, &exe()?, &homes).await?;
                 commands::print_line(&format!("Installed {}", path.display()))?;
             } else if foreground {
-                daemon::run(&store, &id, socket).await?;
+                match daemon::run(&store, &id, socket).await {
+                    Err(Error::Reconnect(_)) if launchd => {}
+                    result => result?,
+                }
             } else {
                 let status = daemon::start_detached(&store, &id, &exe()?, socket).await?;
                 commands::print_line(&status.to_string())?;

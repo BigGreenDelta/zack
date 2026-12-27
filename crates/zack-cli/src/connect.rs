@@ -21,8 +21,8 @@ use tokio::{
 use zack_proto::{ErrorCode, Id, Seq};
 use zeroize::Zeroizing;
 
-/// Where a new installation signs in when nothing names another server.
-pub const DEFAULT_ORIGIN: &str = "https://zack.artesiana.de";
+/// `install.sh` writes the address of the server it came from here.
+pub const SERVER_FILE: &str = "server";
 const APP_CLIENT: &str = "zack-app";
 /// Holds the person's own sign-in for the app, apart from the profiles that agents use.
 pub const APP_DIR: &str = "app";
@@ -37,7 +37,7 @@ pub enum Mode {
     Repair,
 }
 pub struct Options {
-    /// Default: the server of the current profile, else `DEFAULT_ORIGIN`.
+    /// Default: the server of the current profile, else `home_server`.
     pub url: Option<String>,
     pub mode: Mode,
     pub code: bool,
@@ -71,7 +71,11 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         Some(url) => url.clone(),
         None => match store.select(None) {
             Ok(id) => store.load(&id)?.origin.clone(),
-            Err(_) => DEFAULT_ORIGIN.into(),
+            Err(_) => home_server(store).ok_or_else(|| {
+                Error::invalid(
+                    "Which Zack server? Name its address: zack connect --url https://zack.example.com",
+                )
+            })?,
         },
     })?;
     let say = |event: Value, text: String| {
@@ -108,12 +112,13 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     )?;
 
     let launch = Launch::new(&options.exe, &id, options.code)?;
-    let lines = {
+    let (lines, runner) = {
         let _lock = store.lock_clients().await?;
         let reports = adapters::install_clients(&options.homes, store, &launch);
         let cleaned = legacy::clean(&options.homes);
         let skills = adapters::install_skills(&options.homes, store);
-        summary(&reports, &cleaned, &skills)
+        let runner = legacy::retire(&options.homes, store.home());
+        (summary(&reports, &cleaned, &skills), runner)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
     for Line { name, ok, text } in &lines {
@@ -129,6 +134,11 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         )?;
     }
     let mut problems = vec![];
+    match runner {
+        None => {}
+        Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
+        Some(Err(why)) => problems.push(why),
+    }
     if let Err(e) = verify(&launch, store, options.code).await {
         problems.push(format!("The Zack server for agents does not start. {e}"));
     }
@@ -152,6 +162,14 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
         return Ok(());
     }
     commands::prime(&client, commands::Since::Last, None).await
+}
+
+/// Where a new installation signs in: the server it was installed from, else the one that a
+/// release was built for. A build from source has none.
+pub fn home_server(store: &Store) -> Option<String> {
+    let named = store.home().read_private(SERVER_FILE).ok();
+    let named = named.and_then(|bytes| normalize_origin(std::str::from_utf8(&bytes).ok()?).ok());
+    named.or_else(|| normalize_origin(option_env!("ZACK_DEFAULT_ORIGIN")?).ok())
 }
 
 /// What a person reads about one client.
@@ -244,7 +262,7 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     for profile in profiles.iter().filter(|p| p.signed_in()) {
         if let Err(e) = revoke(profile).await {
             commands::print_line(&format!(
-                "{} still lists this computer. End it there under Connections. {e}",
+                "{} still lists this computer. Revoke it in the app under Agents & Vault. {e}",
                 profile.origin
             ))?;
         }
@@ -273,6 +291,13 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     }
     // Goes only when nothing else is in it.
     let _ = std::fs::remove_dir(store.root());
+    if home.entry(legacy::KEPT).is_ok() {
+        let place = home.path().join(legacy::KEPT);
+        commands::print_line(&format!(
+            "Files of version 1 stay in {}. Delete them when you want.",
+            place.display()
+        ))?;
+    }
     commands::print_line("This computer is signed out of Zack.")
 }
 async fn revoke(profile: &Profile) -> Result<()> {

@@ -80,11 +80,11 @@ Directly inspected `/home/leo/zack-v2-film/assets/out/zack-launch.mp4` (frames +
   - Shortcuts shown (`J`/`X`, `V` board, `⌘ K` palette, `Space` peek, `⇧ V` themes): all verified in `crates/zack-app/src/keys.rs` (`FILM_QA.md` transparently notes `⌘K` vs Linux capture `Ctrl K`).
   - Four themes (`Pure Light`, `Obsidian Dark`, `True Black`, `Subtle Glass`) and five accents (`Steel`, `Ember`, `Cobalt`, `Emerald`, `Indigo`): verified in `crates/zack-app/src/theme.rs:14-60`.
   - Wiki links, temporal facts struck through when superseded, hybrid search: verified in `zack-memory`, `zack-app/src/views/wiki.rs`, and `the_facts_scene_shows_superseded_facts`.
-  - One-command connect (`zack connect --url https://zack.artesiana.de`): exact CLI command syntax.
+  - One-command connect (`zack connect --url https://zack.example.com`): exact CLI command syntax.
   - Code Mode MCP (`2 tools · 830 bytes`): exact match to `MCP_CODE_TOOLS_LIST_JSON` (`830 B`, `execute` + `apply`).
   - `100% Rust. Native Rune. Zero AI bloat.`: verified (`FILM_QA.md` honestly notes the 1 CSS file + SQL migrations).
 - **Pre-publish external dependencies are honestly disclosed in `FILM_QA.md` ("Open before publishing"):**
-  1. `zack.artesiana.de` still serves v0.12.0 — deploy v2 before publishing the film publicly.
+  1. `zack.example.com` still serves v0.12.0 — deploy v2 before publishing the film publicly.
   2. `github.com/duozokker/zack` must receive the v2 push before publishing the film publicly.
 
 ---

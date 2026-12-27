@@ -23,12 +23,12 @@ The Railway CLI 5.75.0 on this machine is signed in and can see the project. Nei
 | Build | `Dockerfile` | Image |
 | Health check | `/api/health`, 120 s | none |
 | Region, replicas | `europe-west4`, 1 | `europe-west4`, 1 |
-| Domain | `zack.artesiana.de` and `zack-artesiana.up.railway.app`, port 3000 | none |
+| Domain | `zack.example.com` and `<service>.up.railway.app`, port 3000 | none |
 | Volume | none | 50 GB, about 1.4 GB used |
 
 - There is no v2 service yet.
 - A push to `main` of `zack-internal` deploys v1. During a cutover that would restart it.
-- DNS for `artesiana.de` is at Cloudflare. `zack.artesiana.de` is a CNAME to Railway.
+- DNS for `example.com` is at Cloudflare. `zack.example.com` is a CNAME to Railway.
 - Not checked, because it needs credentials: which variables are set, and whether production offers the `vector` extension.
 
 ## Variables
@@ -129,7 +129,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
-   Rehearse the domain move too, with a spare name such as `zack-next.artesiana.de`: attach it to one service, move it to the other, and time the DNS change and certificate. I could not verify whether Railway accepts a name on the new service while the old one still holds it.
+   Rehearse the domain move too, with a spare name such as `zack-next.example.com`: attach it to one service, move it to the other, and time the DNS change and certificate. I could not verify whether Railway accepts a name on the new service while the old one still holds it.
 
    Lower the TTL of the `zack` CNAME at Cloudflare to 60 s a day ahead.
 
@@ -187,7 +187,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
    - A member without access cannot see a private item, using the runtime login.
    - Ten pages and ten issues match v1 by eye.
 
-9. **Switch.** Move `zack.artesiana.de` from `web` to `zack-v2`, port 3000. Update the CNAME and the verification TXT record at Cloudflare. Set `ZACK_PUBLIC_ORIGIN` to `https://zack.artesiana.de` and let the service restart. Check health on the public name, sign in again, and watch the logs for 15 minutes.
+9. **Switch.** Move `zack.example.com` from `web` to `zack-v2`, port 3000. Update the CNAME and the verification TXT record at Cloudflare. Set `ZACK_PUBLIC_ORIGIN` to `https://zack.example.com` and let the service restart. Check health on the public name, sign in again, and watch the logs for 15 minutes.
 
    v1 sessions and agent OAuth connections do not carry over. People sign in again and agents run `zack connect`. v1 paths that v2 does not serve, such as `/cli/*`, `/install.ps1` and `/mcp.readonly`, stop working. Tell people before step 5.
 

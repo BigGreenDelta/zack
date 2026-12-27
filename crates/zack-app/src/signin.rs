@@ -79,6 +79,13 @@ pub struct Options {
     pub second: Wait,
 }
 
+/// The server that `install.sh` came from, else the one that a release was built for. A build from
+/// source has none. The CLI reads the same.
+pub fn server(root: &Path) -> Option<String> {
+    let named = std::fs::read_to_string(root.join("server")).ok();
+    let named = named.and_then(|text| canonical_origin(&text).ok());
+    named.or_else(|| canonical_origin(option_env!("ZACK_DEFAULT_ORIGIN")?).ok())
+}
 /// The command that came with this app, else the one the installer linked.
 pub fn cli() -> Option<PathBuf> {
     if !cfg!(unix) {

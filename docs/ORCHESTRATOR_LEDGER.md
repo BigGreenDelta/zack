@@ -3,7 +3,7 @@
 - **Start:** 2026-12-27 03:25 MEZ
 - **Hard Freeze:** 2026-12-27 09:30 MEZ
 - **Final Delivery:** 2026-12-27 10:00 MEZ
-- **Workspace:** `/home/leo/zack-v2` (live `zack.artesiana.de` v0.12 untouched)
+- **Workspace:** `/home/leo/zack-v2` (live `zack.example.com` v0.12 untouched)
 - **Design Owner (single integrator per MODELS.md):** Claude Opus 5.6 High (`claude_santi_morelli`)
 - **Account Rotation Pool (Claude Opus 5.6 High):**
   1. `claude_santi_morelli` (Design Owner / Rune UI Lead)

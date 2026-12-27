@@ -37,7 +37,7 @@ fn projects(s: &mut State, t: PTab) {
 /// The first screen, without a workspace behind it.
 fn welcome(s: &mut State, step: Step) {
     let t = s.t;
-    *s = State::welcome(None, None);
+    *s = State::welcome(Some("https://zack.example".into()), None);
     s.t = t;
     if let Some(w) = &mut s.welcome {
         w.step = step;
@@ -114,6 +114,10 @@ pub static SCENES: &[Scene] = &[
     ("welcome-light", |s| {
         theme(s, Theme::Light);
         welcome(s, Step::Ready);
+    }),
+    ("welcome-address", |s| {
+        *s = State::welcome(None, None);
+        s.freeze();
     }),
     ("welcome-approve", |s| welcome(s, approve())),
     ("welcome-agents", |s| welcome(s, agents())),

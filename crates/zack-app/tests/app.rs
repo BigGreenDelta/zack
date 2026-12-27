@@ -277,7 +277,7 @@ fn revoking_asks_once_and_the_secret_never_stays() {
 
 #[test]
 fn every_scene_renders_named_and_without_warnings() {
-    assert_eq!(scenes::SCENES.len(), 32);
+    assert_eq!(scenes::SCENES.len(), 33);
     for (name, scene) in scenes::SCENES {
         let mut ui = Ui::new();
         ui.0.update(|s, _| scene(s));
@@ -442,8 +442,10 @@ fn views_hold_no_raw_colors() {
 
 #[test]
 fn the_first_screen_has_one_button_and_no_invented_data() {
-    let mut ui = Ui::of(State::welcome(None, None), 1440.0, 900.0);
+    let server = || Some("https://zack.example".to_string());
+    let mut ui = Ui::of(State::welcome(server(), None), 1440.0, 900.0);
     ui.words("Welcome to Zack");
+    assert!(!ui.has("server"));
     assert!(ui.has("sign-in") && !ui.has("sidebar") && !ui.has("demo"));
     // Shortcuts of the workspace do nothing yet.
     ui.keys("c");
@@ -464,10 +466,33 @@ fn the_first_screen_has_one_button_and_no_invented_data() {
     assert!(!Ui::new().has("demo"), "--mock looks as before");
 }
 
+/// A build that knows no server asks for the address at once, and asks nobody before.
+#[test]
+fn without_a_known_server_the_first_screen_has_the_address_field() {
+    let mut ui = Ui::of(State::welcome(None, None), 960.0, 600.0);
+    ui.words("Welcome to Zack");
+    assert!(ui.has("server") && ui.has("sign-in"));
+    ui.0.update(|s, tx| s.run(Act::SignIn, tx));
+    ui.0.frame(0.0);
+    let w = ui.s().welcome.as_ref().unwrap();
+    assert!(w.step == Step::Ready && w.origin.is_none() && w.ask);
+    // An address that cannot be one is explained next to the field, before any request.
+    ui.0.update(|s, tx| {
+        s.server.text = "http://zack.example".into();
+        s.run(Act::SignIn, tx);
+    });
+    ui.0.frame(0.0);
+    ui.words("Not signed in yet");
+    ui.words("Cannot use http://zack.example as the Zack URL. Use https outside this machine.");
+    assert!(ui.has("server"));
+    assert_eq!(ui.s().server.text, "http://zack.example");
+}
+
 #[test]
 fn every_step_of_the_sign_in_names_the_way_on() {
     let show = |step: Step, problem: Option<&str>| {
-        let mut s = State::welcome(None, problem.map(String::from));
+        let server = Some("https://zack.example".to_string());
+        let mut s = State::welcome(server, problem.map(String::from));
         s.welcome.as_mut().unwrap().step = step;
         Ui::of(s, 960.0, 600.0)
     };

@@ -3,9 +3,9 @@
 use super::widgets::*;
 use crate::icons;
 use crate::signin::Step;
-use crate::state::{Act, State};
+use crate::state::{Act, SERVER, State};
 use crate::theme::Tokens;
-use rune::{Align, El, col, el, row};
+use rune::{Align, El, col, el, row, text_input};
 
 const WIDTH: f32 = 360.0;
 
@@ -51,6 +51,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     let (text, action) = match &w.step {
         Step::Ready => match &w.problem {
             Some(why) => again("Sign in again", why),
+            None if w.ask => again(
+                "Welcome to Zack",
+                "Enter the address of your team's server, then sign in once in your browser.",
+            ),
             None => again(
                 "Welcome to Zack",
                 "Sign in once in your browser. It connects this app and every agent on this computer.",
@@ -112,8 +116,21 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         if !w.returning {
             links = links.child(quiet(t, "Look around with sample data", Act::Sample));
         }
-        links = links.child(quiet(t, "Use another server", Act::Connect));
+        if !w.ask {
+            links = links.child(quiet(t, "Use another server", Act::Connect));
+        }
     }
+    let address = (choices && w.ask).then(|| {
+        let input = text_input(&s.server, BODY.lh(20.0))
+            .key("server")
+            .label("Address of your Zack server")
+            .placeholder(SERVER, t.ink3)
+            .color(t.ink)
+            .autofocus()
+            .on_edit(|s: &mut State| &mut s.server)
+            .on_submit(on(Act::SignIn));
+        el().w(WIDTH).child(field(t, input, s.server.focused))
+    });
     col()
         .key("welcome")
         .size(size.0, size.1)
@@ -129,6 +146,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                 .justify_center()
                 .child(super::wordmark(t, 40.0, false))
                 .child(text.role("status"))
+                .children(address)
                 .child(action)
                 .child(links),
         )
