@@ -16,6 +16,7 @@ export const suggestionListener = sql<string | null>`(
     and a.id<>${s.docSuggestion.authorId} limit 1)`;
 
 type Row = {
+  id: string;
   kind: string;
   sourceId: string | null;
   meetingId: string | null;
@@ -23,12 +24,38 @@ type Row = {
   digestSummary: string | null;
 };
 
-const sourceKey = (row: Row) =>
-  row.kind === "meeting"
-    ? row.meetingId
-    : ["draft", "idea_draft", "suggestion"].includes(row.kind)
-      ? row.sourceId
-      : null;
+// An import or a later task edit can share the same source. Extracted
+// tasks belong to the uploader, but the AI author signs their evidence.
+async function authoredCards(db: Db, rows: Row[]) {
+  const ids = rows
+    .filter(
+      (r) =>
+        r.sourceId && ["draft", "idea_draft", "suggestion"].includes(r.kind),
+    )
+    .map((r) => r.id);
+  if (!ids.length) return new Set<string>();
+  const item = s.inboxItem;
+  const cards = await db
+    .select({ id: item.id })
+    .from(item)
+    .innerJoin(s.actor, aiIdentity)
+    .where(
+      and(
+        inArray(item.id, ids),
+        sql`case ${item.kind}
+      when 'draft' then exists (select from ${s.comment}
+        where ${s.comment.taskId} = ${item.taskId} and ${s.comment.kind} = 'comment'
+          and ${s.comment.authorId} = ${s.actor.id})
+      when 'idea_draft' then exists (select from ${s.idea}
+        where ${s.idea.id} = ${item.ideaId} and ${s.idea.creatorId} = ${s.actor.id})
+      when 'suggestion' then exists (select from ${s.portfolioSuggestion}
+        where ${s.portfolioSuggestion.id} = ${item.portfolioSuggestionId}
+          and ${s.portfolioSuggestion.authorId} = ${s.actor.id})
+      else false end`,
+      ),
+    );
+  return new Set(cards.map((card) => card.id));
+}
 
 /** Only the person's displayed cards, after visibility checks and pagination. */
 export async function creditInbox<T extends Row>(
@@ -80,6 +107,13 @@ export async function creditInbox<T extends Row>(
 
   // The queue is server-only. Read just this person's completed attempt.
   // A multipart answer has no per-draft mapping, so require one distinct listener.
+  const authored = await authoredCards(db, rows);
+  const sourceKey = (row: Row) =>
+    row.kind === "meeting"
+      ? row.meetingId
+      : authored.has(row.id)
+        ? row.sourceId
+        : null;
   const keys = rows.flatMap((row) => sourceKey(row) ?? []);
   const listeners = keys.length
     ? await asServer(db, async () =>

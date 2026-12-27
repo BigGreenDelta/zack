@@ -330,6 +330,55 @@ it("keeps personal work with its uploader without a switch or a provider", async
   ]);
 });
 
+it("credits only the extracted draft when another agent reuses a transcript", async () => {
+  const [silver] = await database.db
+    .insert(s.actor)
+    .values({
+      kind: "agent",
+      ownerId: person.id,
+      name: "Silver",
+      handle: "silver",
+    })
+    .returning();
+  await next(other);
+  const source = await callOp(ctx(person), "source.ingest", {
+    kind: "transcript",
+    title: "Orders",
+    text: "Order red paper.",
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  await answer(other, lease.data.id, {
+    tasks: [{ title: "Order paper", evidence: "red paper" }],
+    timeline: [],
+  });
+  await settle();
+  const inbox = () => callOp(ctx(person), "inbox.list", {});
+  const draft = (await inbox()).find((r) => r.kind === "draft");
+  expect(draft?.listener).toBe(other.handle);
+  const agent = { ...ctx(silver), via: "mcp" as const };
+  await callOp(agent, "doc.import", {
+    label: "Orders",
+    sourceId: source.id,
+    tasks: [{ title: "Buy ink" }],
+  });
+  const imported = (await inbox()).find(
+    (r) => r.kind === "draft" && r.from === silver.handle,
+  );
+  expect(imported?.sourceId).toBe(source.id);
+  expect(imported?.listener).toBeUndefined();
+  if (!draft?.task) throw new Error("Expected an extracted task");
+  await callOp(ctx(person), "task.approve", { id: draft.task });
+  await callOp(agent, "task.update", {
+    id: draft.task,
+    title: "Order red paper",
+  });
+  const edit = (await inbox()).find(
+    (r) => r.kind === "suggestion" && r.from === silver.handle,
+  );
+  expect(edit?.sourceId).toBe(source.id);
+  expect(edit?.listener).toBeUndefined();
+});
+
 it("runs a meeting and a voice note through only the person's agent", async () => {
   await callOp(ctx(owner), "area.set", { area: "meetings", enabled: true });
   await pick(first, 0);
