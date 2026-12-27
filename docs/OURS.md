@@ -537,14 +537,23 @@ With `--agent claude`, the listener can answer mentions in groups linked to this
 - Waiting messages stay on the server for up to 24 hours. A restart can repeat unfinished work, including file changes. The server takes only the first answer per run. Older listeners ignore waiting group work and can discard group session IDs when they save state.
 - Before downgrading the server to a version without group support, remove group links with `DELETE FROM ours_telegram_link WHERE kind = 'group'`. An older server can otherwise mistake a group for a private chat.
 
-### Scheduled notifications and webhooks
+### Schedules and webhooks
 
-A bot can send a job to an agent for the owner's private chat or one of their groups. The bot fixes the destination, topic and agent when the owner sets up a source. The server checks ownership and any pinned agent again at delivery. Removing a link deletes its jobs.
+The owner sets up each source on the bot host with a fixed prompt, destination, topic and agent. A schedule runs that prompt. A webhook adds outside data. The server checks the owner, link and any pinned agent on submission and delivery. Removing a link deletes its jobs.
 
-- Both streams request `events=1&work=1&workJobs=1` and check for `workJobs: 1` in `ready`. A bot with that capability can queue work for an offline listener. An older peer gets no job frames. The group switches also turn off jobs.
-- The listener uses the restricted group profile with no tools and no session persistence. It treats all job text as untrusted data. Each run gets a temporary directory and a fresh conversation, even for private delivery. Jobs have no progress, file transfers or questions.
-- One job at a time can occupy one of the two group slots. Interactive group turns have priority. Private chats keep their own slots.
-- The server accepts up to 20 undelivered jobs per owner. Content expires after 24 hours or is cleared on delivery. A repeat of the same key on the same link returns the original run for 48 hours from acceptance. If the listener dies before the answer reaches the server, it can compute it again. Only the first answer is kept.
+| | Private schedule | Group schedule | Webhook to either chat |
+| --- | --- | --- | --- |
+| Tools | Same as a private message, including Zack | Group file tools and WebSearch | WebSearch only |
+| Folder | Agent's default folder, even if a chat uses a project | New temporary folder | New temporary folder |
+| Own setup | When enabled | Never | Never |
+| Slot | Private, when no message waits | Group | Group |
+
+- Jobs require Claude Code and group work. Disable them with `--no-groups` or `ZACK_LINE_WORK=off`. The listener runs one job at a time. Waiting messages and mentions go first. A running job can finish while a message waits for a slot.
+- Each attempt gets a fresh conversation outside `/sessions`. Jobs leave the chat history alone. Only the final text goes to Telegram. There are no progress updates, file transfers or question buttons. The app shows nothing. Replying to the result is an ordinary message. Quote it to give the agent the text.
+- Both streams request `events=1&work=1&workJobs=1` and check for `workJobs: 1` in `ready`. Keep the bot, server and listener up to date. The earlier text-only job format cannot run as a schedule.
+- On `work/send`, a job requires the owner's `prompt` (1 to 2000 UTF-16 units). Include `text` (1 to 4000 units) only for webhook data. Never build the prompt from a payload. The listener quotes the data as a single JSON string between marker lines in the user message. A private schedule checks its link and original prompt again over `agent/work/schedule` just before launch.
+- Up to 20 undelivered jobs per owner can wait, including while the listener is offline. Content expires after 24 hours or is cleared on delivery. The same key on the same link returns the original run for 48 hours from acceptance. Only the first answer counts.
+- **A crash before the server saves an answer can repeat the work.** Write prompts that are safe to repeat. With own setup enabled a repeated schedule can run shell commands again. Unlinking or withdrawing a job cannot undo changes it already made.
 
 ### Using your own setup
 
@@ -556,7 +565,7 @@ zack line install --agent claude --own-setup --permission-mode plan
 zack line --agent codex --allow-broader-permissions --own-setup
 ```
 
-- Off by default. The switch applies only to messages from your current private Telegram link, including its topics. Messages from the app, older servers without a private chat marker and background chores keep their usual limits. Custom programs cannot use this switch.
+- Off by default. The switch applies to messages from your current private Telegram link, including its topics. With Claude Code it also applies to schedules you set up for that link. Trust anyone who can edit those prompts. Groups and webhooks never get this access. Messages from the app, older servers without a private chat marker and background chores keep their usual limits. Custom programs cannot use this switch.
 - With this switch on, closed Claude Code turns cannot write `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md` in the work folder or below it. Closed Codex turns get read-only rules for those names, `.claude` and `.mcp.json` at the work folder root. Codex 0.180.0 can still create them in subfolders. Check instructions before trusting a folder, especially if you previously worked there with the switch off.
 - Claude Code reads user, project and local settings, including skills, plugins, hooks, MCP servers and CLAUDE.md. Its permissions apply. Override them with `--permission-mode manual` (also called `default`), `acceptEdits`, `plan`, `dontAsk`, `auto` or `bypassPermissions`. The last mode bypasses permission checks. Requests for human approval are refused.
 - Codex uses its own configuration, rules and sandbox. Its normal project trust and hook checks still apply. Approvals that need a human are refused. Keep `--allow-broader-permissions` for Codex. In an untrusted folder, Codex defaults to read-only. It cannot write the files needed to send attachments or ask questions with buttons.
@@ -572,6 +581,7 @@ zack line --agent codex --allow-broader-permissions --own-setup
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
 | Stream, confirming, running, sending | `line-listener.ts` |
 | Group stream, topic runner and restricted program | `line-groups.ts`, `line-group-runner.ts`, `line-group-claude.ts` |
+| Schedules and webhooks | `line-jobs.ts` |
 | Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |
