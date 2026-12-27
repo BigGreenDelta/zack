@@ -2936,7 +2936,8 @@ it("runs a call once after Allow, across lost connections, and none after Deny o
   door.approve(call.id, "allow");
   expect(waitingCalls()).toHaveLength(1);
   door.approve(next.id, "deny");
-  await until(() => answered(first));
+  // The note about the refusal comes after the answer, in its own message.
+  await until(() => said(first).includes("\n"));
   expect(await ran(first)).toBe("make one\n");
   expect(await permissions(first)).toContain("did not allow this call");
   expect(said(first)).toBe(
@@ -3001,9 +3002,14 @@ it.each(["switch", "server", "bot", "app"])(
       host: missing === "bot",
     });
     // A closed turn has no such tool, so it says nothing about it.
+    // It comes after the answer, in its own message.
     if (missing !== "app")
-      expect(said(id)).toContain(
-        missing === "bot" ? "did not get permission" : "cannot take approvals",
+      await until(() =>
+        said(id).includes(
+          missing === "bot"
+            ? "did not get permission"
+            : "cannot take approvals",
+        ),
       );
     line.child.kill("SIGTERM");
     expect(await line.ended).toBe(0);

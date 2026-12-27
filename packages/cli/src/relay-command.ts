@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import { withoutVoiceNote } from "@zack/core/line-voice-note";
 import {
   type Credentials,
   fetchApi,
@@ -283,7 +284,7 @@ export async function runChatCommand(
         : (c.latest?.taskKey ??
           c.channel.replace(/^task:/, "Z-").replace(/^project:/, "#"));
       const latest = c.latest
-        ? ` · ${time(c.latest.createdAt)} @${c.latest.sender.handle}: ${c.latest.body.replace(/\s+/g, " ").slice(0, 80)}`
+        ? ` · ${time(c.latest.createdAt)} @${c.latest.sender.handle}: ${withoutVoiceNote(c.latest.body).replace(/\s+/g, " ").slice(0, 80)}`
         : "";
       return `${label.padEnd(22)} ${String(c.count).padStart(4)}${latest}`;
     });

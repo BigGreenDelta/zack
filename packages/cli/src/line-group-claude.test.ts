@@ -137,6 +137,15 @@ it("masks before shortening visible updates and keeps final words out of progres
   ]);
 });
 
+it("takes the silent word out of a step before it is shortened", async () => {
+  const onStep = vi.fn();
+  await groupClaude(
+    program,
+    join(home, "config"),
+  )({ ...turn("group silence"), onStep });
+  expect(onStep.mock.calls[0][0].text).toBe("a".repeat(107));
+});
+
 it.each(["webhook", "group"] as const)(
   "limits %s jobs to their tools without persistence",
   async (job) => {

@@ -715,6 +715,24 @@ it("shows a message without what the listener added to it", async () => {
   });
 });
 
+it("leaves the line about a voice message out of a title only", async () => {
+  const note =
+    "[Voice message, 0:07. Transcribed by the bot with example-model on its own speech server. Words can be misheard.]";
+  for (const [prompt, title] of [
+    [`${note}\nCall Bob`, "Call Bob"],
+    [`${note}\n\nCall Bob`, "Call Bob"],
+    [`> Who?\n\n${note}\n\nCall Bob`, "> Who?\n\nCall Bob"],
+    [`${cutOffNote}\n\n${note}\nCall Bob`, "Call Bob"],
+    [`> Who?\n\n${note}\nCall Bob`, "> Who?\n\nCall Bob"],
+    [`Read this:\n${note}`, `Read this:\n${note}`.slice(0, 60)],
+  ]) {
+    const { id } = await conversation(folder, prompt);
+    const shown = await transcript(folder, id, { count: 1 });
+    expect(shown?.title).toBe(title);
+    expect(shown?.messages[0].text).toContain(note);
+  }
+});
+
 it("shows a message with a leading slash as the person wrote it", async () => {
   const { id } = await conversation(folder, `${slashPrefix}/etc/hosts?`);
   expect(await data("open", { session: id })).toMatchObject({

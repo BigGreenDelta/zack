@@ -6,6 +6,7 @@ import {
   realpath,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { withoutVoiceNote } from "@zack/core/line-voice-note";
 import { open } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import { mentionsInbox } from "./line-steps.ts";
@@ -65,6 +66,13 @@ function personText(text: string) {
 
 const said = (line: string) =>
   /"type":"(user|assistant|user_message|UserMessage)"/.test(line);
+
+/** A title starts with the person's words, after what they quoted. */
+function titleText(text: string) {
+  const quoted =
+    /^(?:Selected quote from [^\n]*\n)?(?:> [^\n]*\n)+\n/.exec(text)?.[0] ?? "";
+  return (quoted + withoutVoiceNote(text.slice(quoted.length))).trim();
+}
 
 async function plainDirectory(path: string) {
   return (await realpath(path).catch(() => undefined)) === path;
@@ -399,7 +407,7 @@ export async function transcript(
           )
             custom = row.customTitle.trim();
           if (row.type === "summary" && typeof row.summary === "string")
-            summary = row.summary.trim();
+            summary = titleText(row.summary);
           if (row.type !== "user" && row.type !== "assistant") continue;
           // Two different folder names can encode to the same directory. Only
           // the first row counts: a later one can be in a subfolder after `cd`.
@@ -426,7 +434,7 @@ export async function transcript(
         if (!text.trim()) continue;
         // What the terminal writes around a command is not said by anybody.
         if (!codexCreated && plumbing.test(text)) continue;
-        if (from === "person" && !first) first = text.trim();
+        if (from === "person" && !first) first = titleText(text);
         if (count)
           messages.push({
             from,
