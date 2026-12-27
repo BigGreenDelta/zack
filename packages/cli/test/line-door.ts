@@ -29,6 +29,7 @@ export async function startDoor() {
     files: "old" as "on" | "off" | "old",
     requestedFiles: false,
     events: false,
+    sets: false,
     telegram: undefined as string | undefined,
     question: false,
     sessions: false,
@@ -80,6 +81,7 @@ export async function startDoor() {
           ...(door.events &&
             door.requestedEvents && {
               events: 1,
+              ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
               ...(door.question && { question: 1 }),
@@ -261,7 +263,9 @@ export async function startDoor() {
           request.headers["content-type"] !== "application/octet-stream" ||
           request.headers["accept-encoding"] !== "identity" ||
           request.headers["cache-control"] !== "no-store" ||
-          body.ref !== `${body.replyTo}.file`
+          (!door.sets && body.set) ||
+          body.ref !==
+            `${body.replyTo}.file${body.set?.n > 1 ? `.${body.set.n}` : ""}`
         )
           return no(422, "input");
         door.uploads.push(raw);

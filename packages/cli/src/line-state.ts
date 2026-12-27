@@ -2,12 +2,18 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
+import type { LineFileSet } from "@zack/core/file-limit";
 import type { LinePick, LineUsed } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
-import type { IncomingFile, KeptFile, SpoolFile } from "./line-files.ts";
+import type {
+  IncomingFile,
+  KeptFile,
+  MissingFile,
+  SpoolFile,
+} from "./line-files.ts";
 
 /** What `zack line` keeps on disk: 0600 files in a 0700 folder. */
 export const lineHome = () =>
@@ -85,6 +91,8 @@ export type Part = {
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
+  set?: LineFileSet;
+  missing?: MissingFile[];
   noticeNumber?: number;
 };
 export type Place = { path: string; stamp: string };

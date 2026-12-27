@@ -826,6 +826,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "line.errorListened": "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet.",
   "line.fileExpired": "Die Datei ist abgelaufen. Schick sie bitte noch einmal.",
   "line.fileInvalid": "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal.",
+  "line.fileMissing": (p: { files: string | number }) => `Ich konnte ${p.files} nicht senden.`,
   "line.fileNotice": "Dateianhang. Falls er fehlt, frag bitte noch einmal danach.",
   "line.fileSize": "Schick bis zu 10 Dateien mit jeweils höchstens 20 MB.",
   "line.fileUnsafe": "Ich kann diese Datei nicht senden. Sie muss in meinem Arbeitsordner liegen und darf höchstens 50 MB groß sein.",

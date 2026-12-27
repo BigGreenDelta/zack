@@ -10,6 +10,7 @@ import * as s from "./db/schema.ts";
 import * as ours from "./db/schema-ours.ts";
 import { OpError } from "./errors.ts";
 import { Audit, EventBus } from "./events.ts";
+import type { LineFileSet } from "./file-limit.ts";
 import { languageOfActor } from "./language.ts";
 import type { AgentFeed, Forward } from "./line-events.ts";
 import {
@@ -438,6 +439,8 @@ function content(row: Message): {
   text: string;
   question?: LineQuestion;
   used?: LineUsed;
+  set?: LineFileSet;
+  private?: boolean;
 } {
   return row.metadata._line
     ? JSON.parse(row.metadata._line)
@@ -459,6 +462,9 @@ export async function store(
     thread?: string | null;
     question?: LineQuestion;
     silent?: boolean;
+    set?: LineFileSet;
+    size?: number;
+    placeholder?: string;
     used?: LineUsed;
     resume?: boolean;
     format?: "md";
@@ -467,9 +473,16 @@ export async function store(
   try {
     const text = scrubSecrets(input.text).slice(0, relayBodyLimit);
     const payload =
-      input.question || input.used
+      input.question || input.used || input.set || input.placeholder
         ? JSON.stringify(
-            { text, question: input.question, used: input.used },
+            {
+              text,
+              question: input.question,
+              used: input.used,
+              set: input.set,
+              size: input.size,
+              private: input.placeholder ? true : undefined,
+            },
             (_, value) =>
               typeof value === "string" ? scrubSecrets(value) : value,
           )
@@ -478,7 +491,7 @@ export async function store(
       { ...ctx, actor: from, via: via as OpContext["via"] },
       {
         channel: dmChannel(from.id, to),
-        body: text,
+        body: input.placeholder ?? text,
         replyToId: input.replyTo,
         metadata: {
           ref: input.ref,
@@ -764,7 +777,7 @@ export async function forMember(
       await project(db, rows, parents, member.id, "out", options, link.id)
     ).map(({ row, parent, extra }) => {
       const agent = byId.get(row.senderId) as LineAgent;
-      const { text, question, used } = content(row);
+      const { text, question, used, set, private: hidden } = content(row);
       return {
         place: { at: row.createdAt, id: row.id },
         data: {
@@ -772,6 +785,7 @@ export async function forMember(
           ...extra,
           ...(options?.events && {
             thread: telegramThread(parent),
+            ...(set && extra.files && { set }),
             ...(question && { question }),
             ...(used && { used }),
             ...(parent &&
@@ -785,7 +799,7 @@ export async function forMember(
           id: row.id,
           agent: brief(agent),
           several: listened.length > 1 || agent.id !== current?.id,
-          text,
+          text: hidden && !extra.linkId ? row.body : text,
           at: row.createdAt,
           replyTo: parent
             ? { id: parent.id, ref: telegramRef(parent, link) }

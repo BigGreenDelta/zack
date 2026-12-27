@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import {
+  fileAnswerRef,
+  fileTransferMs,
+  lineFileWaitMs,
+} from "@zack/core/file-limit";
 import { type ListenerAsk, listenerAsk } from "@zack/core/line-ask";
 import { effortName, modelName } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
@@ -22,6 +26,7 @@ import {
   type FileTurn,
   type KeptFile,
   openLineFiles,
+  type Snapshots,
   type SpoolFile,
 } from "./line-files.ts";
 import {
@@ -311,6 +316,7 @@ export async function runLine(options: LineOptions) {
   const connectedTime = () =>
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
+  let sets = false;
   let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
@@ -589,7 +595,7 @@ export async function runLine(options: LineOptions) {
     answer: string,
     {
       parent = messages[messages.length - 1],
-      file,
+      snapshots,
       unsafe,
       resume,
       markdown,
@@ -597,7 +603,7 @@ export async function runLine(options: LineOptions) {
       usage,
     }: {
       parent?: Queued;
-      file?: SpoolFile;
+      snapshots?: Snapshots;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
@@ -613,21 +619,37 @@ export async function runLine(options: LineOptions) {
     const outgoing = parts(
       parent,
       answer,
-      hasFiles(parent) || !!file || unsafe,
+      hasFiles(parent) || !!snapshots || unsafe,
       markdown,
     );
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
-    if (file) {
-      expire(file);
-      outgoing.push({
-        ref: `${parent.id}.file`,
+    if (snapshots) {
+      const { files, missing } = snapshots;
+      const noticeNumber = outgoing.length + 1;
+      const destination = {
         thread: parent.thread,
         replyTo: parent.id,
         linkId: parent.linkId,
         text: own("line.fileNotice"),
-        file,
-        noticeNumber: outgoing.length + 1,
-      });
+      };
+      for (const [index, file] of files.entries()) {
+        expire(file);
+        const set =
+          files.length > 1 ? { n: index + 1, of: files.length } : undefined;
+        outgoing.push({
+          ...destination,
+          ref: fileAnswerRef(parent.id, set),
+          file,
+          set,
+          noticeNumber,
+        });
+      }
+      if (missing.length)
+        outgoing.push({
+          ...destination,
+          ref: `${parent.id}.${noticeNumber}`,
+          missing,
+        });
     }
     await store.change((state) => {
       state.queue = state.queue.filter((m) => !messages.includes(m));
@@ -640,7 +662,7 @@ export async function runLine(options: LineOptions) {
           parent,
           questions,
           outgoing.length + 1,
-          !!unsafe || !!file,
+          !!unsafe || !!snapshots,
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -796,7 +818,7 @@ export async function runLine(options: LineOptions) {
     ]);
     const started = Date.now();
     let turn: FileTurn | undefined;
-    let file: SpoolFile | undefined;
+    let snapshots: Snapshots | undefined;
     let unsafe = false;
     let markdown = "";
     let questions: LineQuestion[] | undefined;
@@ -1080,7 +1102,7 @@ export async function runLine(options: LineOptions) {
       }
       if (turn && files) {
         try {
-          file = await turn.snapshot();
+          snapshots = await turn.snapshot();
         } catch {
           unsafe = true;
           if (formatted) return own("line.fileUnsafe");
@@ -1090,7 +1112,8 @@ export async function runLine(options: LineOptions) {
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
-      if (!questions && !file && !result.trim()) return own("listener.noWords");
+      if (!questions && !snapshots && !result.trim())
+        return own("listener.noWords");
       return formatted ? "" : result;
     }
 
@@ -1119,7 +1142,7 @@ export async function runLine(options: LineOptions) {
         resume = sentence === "listener.cutOff";
         // A finished answer keeps its file and its questions too.
         if (markdown && !stop.aborted) {
-          file = await turn?.snapshot().catch(() => undefined);
+          snapshots = await turn?.snapshot().catch(() => undefined);
           questions = head.questionTurn
             ? await turn?.questions().catch(() => undefined)
             : head.recovered;
@@ -1146,13 +1169,14 @@ export async function runLine(options: LineOptions) {
     try {
       // A stop has its own answer. A shutdown leaves the turn on disk.
       if (stop.aborted || (current.scoped && !head.fileError && expired())) {
-        if (file) await workspace?.remove(file.key);
+        for (const file of snapshots?.files ?? [])
+          await workspace?.remove(file.key);
         if (signal.aborted || abort.signal.aborted) {
           await store.saved();
           ended(current);
           return;
         }
-        file = undefined;
+        snapshots = undefined;
         questions = undefined;
         markdown = "";
         resume = !expired() && !deadline.signal.aborted;
@@ -1163,7 +1187,7 @@ export async function runLine(options: LineOptions) {
       if (resume && events) markdown = current.said.join("\n\n");
       await finish(messages, text, {
         parent,
-        file,
+        snapshots,
         unsafe: unsafe || current.scoped,
         resume,
         markdown,
@@ -1410,7 +1434,7 @@ export async function runLine(options: LineOptions) {
           ...(questionsEnabled && { question: part.question }),
         }
       : {};
-    if (!file && scopedText === undefined) {
+    if (!file && !part.missing && scopedText === undefined) {
       return receipt(
         await post(
           "answer",
@@ -1429,7 +1453,15 @@ export async function runLine(options: LineOptions) {
             linkId,
             replyTo,
             ref,
-            text: scopedText,
+            // An older server would put the names in the ordinary DM.
+            text: part.missing
+              ? t(data.language, "line.fileMissing", {
+                  files: part.missing
+                    .map(({ n, name }) => (sets && name ? name : `#${n}`))
+                    .join(", "),
+                })
+              : scopedText,
+            ...(part.missing && sets && { private: true }),
             ...metadata,
           },
           stop,
@@ -1437,6 +1469,7 @@ export async function runLine(options: LineOptions) {
       );
     }
     if (!enabled) throw new Refused("files_off");
+    if (!sets && part.set && part.set.n > 1) throw new Refused("input");
     const remaining = Date.parse(file.expiresAt) - Date.now();
     if (!(remaining > 0)) throw new Refused("file_expired");
     const left = Math.ceil(uploadUntil - connectedTime());
@@ -1450,9 +1483,11 @@ export async function runLine(options: LineOptions) {
         "files/answer",
         {
           method: "POST",
-          headers: uploadHeaders(
-            usageEnabled ? part : { ...part, used: undefined },
-          ),
+          headers: uploadHeaders({
+            ...part,
+            set: sets ? part.set : undefined,
+            used: usageEnabled ? part.used : undefined,
+          }),
           body,
           signal: AbortSignal.any([stop, expiry]),
         },
@@ -1547,7 +1582,12 @@ export async function runLine(options: LineOptions) {
             used: part.used,
             thread: part.thread,
             text: own("line.fileNotice"),
-            scopedText: own(fileNotice(reason, true)),
+            ...(part.set ||
+            data.outbox.some(
+              (other) => other.replyTo === part.replyTo && other.missing,
+            )
+              ? { missing: [{ n: part.set?.n ?? 1, name: part.file.name }] }
+              : { scopedText: own(fileNotice(reason, true)) }),
             linkId: part.linkId,
             replyTo: part.replyTo,
           };
@@ -1563,7 +1603,25 @@ export async function runLine(options: LineOptions) {
       const index = data.outbox.indexOf(part);
       if (index < 0) continue;
       await store.change((state) => {
-        state.outbox.splice(index, 1, ...(notice ? [notice] : []));
+        state.outbox.splice(index, 1);
+        if (notice?.missing) {
+          // Keep one refusal behind the other uploads, ahead of a question.
+          const later = state.outbox.filter((p) => p.replyTo === part.replyTo);
+          const existing = later.find((p) => p.missing);
+          if (existing?.missing) existing.missing.push(...notice.missing);
+          else {
+            const last = later.findLast((p) => p.file);
+            if (last?.used) {
+              notice.used = last.used;
+              delete last.used;
+            }
+            state.outbox.splice(
+              last ? state.outbox.indexOf(last) + 1 : index,
+              0,
+              notice,
+            );
+          }
+        } else if (notice) state.outbox.splice(index, 0, notice);
         const open = openQuestion(state, part.thread);
         if (part.question && open?.ref === part.ref) {
           if (sent) open.sent = sent;
@@ -1582,6 +1640,7 @@ export async function runLine(options: LineOptions) {
     agent?: { id?: string };
     person?: { id?: string; language?: string; telegram?: string };
     files?: number;
+    sets?: number;
     events?: number;
     question?: number;
     used?: number;
@@ -1645,6 +1704,7 @@ export async function runLine(options: LineOptions) {
       /^[1-9]\d{0,19}$/.test(chat)
         ? chat
         : undefined;
+    sets = !!workspace && row.events === 1 && row.sets === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;

@@ -278,7 +278,7 @@ it("accepts up to 50 MiB and refuses empty or oversized files", async () => {
   await truncate(path, maxFileSize + 1);
   await expect(turn.snapshot()).rejects.toThrow(refused);
   await truncate(path, maxFileSize);
-  expect((await turn.snapshot())?.size).toBe(maxFileSize);
+  expect((await turn.snapshot())?.files[0].size).toBe(maxFileSize);
 }, 30_000);
 
 it("retries only from private state and sweeps abandoned turns and copies", async () => {
@@ -286,7 +286,7 @@ it("retries only from private state and sweeps abandoned turns and copies", asyn
   const path = join(folder, "reports", "result\u202e.pdf");
   await writeFile(path, one);
   await select("reports/result\u202e.pdf");
-  const copy = (await turn.snapshot()) ?? expect.fail();
+  const copy = (await turn.snapshot())?.files[0] ?? expect.fail();
   expect(copy).toMatchObject({
     name: "result.pdf",
     mime: "application/pdf",
@@ -301,7 +301,7 @@ it("retries only from private state and sweeps abandoned turns and copies", asyn
     join(folder, extra.files.manifest),
     JSON.stringify({ path: "reports/result\u202e.pdf" }),
   );
-  const abandoned = (await extra.snapshot()) ?? expect.fail();
+  const abandoned = (await extra.snapshot())?.files[0] ?? expect.fail();
   const other = `turn-${randomUUID()}`;
   await mkdir(join(folder, other));
   await symlink(
@@ -348,7 +348,7 @@ it("uses the JPEG frame and scan, even for a document with the wrong extension",
   ]);
   expect(turn.files.images[0]).toMatch(/02\.jpg$/);
   await select(turn.files.images[0]);
-  const photo = (await turn.snapshot()) ?? expect.fail();
+  const photo = (await turn.snapshot())?.files[0] ?? expect.fail();
   expect(photo).toMatchObject({ kind: "photo", mime: "image/jpeg" });
   await files.remove(photo.key);
   await expect(files.read(photo)).rejects.toThrow(refused);
@@ -442,7 +442,7 @@ it("reads up to four questions separately from the outgoing file", async () => {
   await select("note.txt");
   await writeFile(join(folder, "note.txt"), one);
   expect(await turn.questions()).toEqual(list);
-  expect(await turn.snapshot()).toMatchObject({ name: "note.txt" });
+  expect((await turn.snapshot())?.files[0]).toMatchObject({ name: "note.txt" });
 });
 
 it("rejects malformed questions without quoting their contents", async () => {

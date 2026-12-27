@@ -548,7 +548,7 @@ it.each(["Claude", "Codex"])(
       expect(last.opened).toEqual(
         expected.map((bytes) => bytes.toString("base64")),
       );
-      const file = (await turn.snapshot()) ?? expect.fail();
+      const file = (await turn.snapshot())?.files[0] ?? expect.fail();
       await turn.close();
       expect(await files.read(file)).toEqual(pdf);
       await files.remove(file.key);

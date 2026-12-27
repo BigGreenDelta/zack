@@ -8,6 +8,13 @@ const mb = 1024 * 1024;
 /** A file attached to a page or a task. */
 export const maxFileSize = 50 * mb;
 
+/** Ten incoming documents of 20 MiB, or the same total in a reply. */
+export const maxLineSetSize = 200 * mb;
+
+export type LineFileSet = { n: number; of: number };
+export const fileAnswerRef = (id: string, set?: LineFileSet) =>
+  set && set.n > 1 ? `${id}.file.${set.n}` : `${id}.file`;
+
 /** A recording to transcribe: it goes to a model provider as a whole. */
 export const maxVoiceSize = 10 * mb;
 

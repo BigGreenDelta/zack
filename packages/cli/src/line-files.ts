@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
-import { maxFileSize } from "@zack/core/file-limit";
+import { maxFileSize, maxLineSetSize } from "@zack/core/file-limit";
 import { questionList } from "@zack/core/line-question";
 import { parseTree, visit } from "jsonc-parser";
 import { link, mkdir, open, rename, rm, rmdir, unlink } from "./home-fs.ts";
@@ -56,6 +56,8 @@ export type TurnFiles = {
   inputs: (IncomingFile & { path: string })[];
   images: string[];
 };
+export type MissingFile = { n: number; name?: string };
+export type Snapshots = { files: SpoolFile[]; missing: MissingFile[] };
 export type SpoolFile = {
   key: string;
   name: string;
@@ -413,12 +415,18 @@ function questions(bytes: Buffer) {
   return questionList.parse(value);
 }
 
-function selected(bytes: Buffer): string {
+function selected(bytes: Buffer) {
   const text = new TextDecoder("utf8", { fatal: true }).decode(bytes);
   const data = JSON.parse(text);
-  if (typeof data?.path !== "string" || parseTree(text)?.children?.length !== 1)
-    refused();
-  return data.path;
+  const tree = parseTree(text);
+  const list = Array.isArray(data) ? data : [data];
+  if (list.length < 1 || list.length > 10) refused();
+  return list.map((entry, i) => {
+    const node = tree?.type === "array" ? tree.children?.[i] : tree;
+    if (typeof entry?.path !== "string" || node?.children?.length !== 1)
+      return undefined;
+    return entry.path as string;
+  });
 }
 
 const spool = (key: string) => (uuid.test(key) ? `file-${key}` : refused());
@@ -639,12 +647,33 @@ export async function openLineFiles(folder: string, home: string) {
         });
         if (image) files.images.push(copy);
       }
-      async function snapshot(): Promise<SpoolFile | undefined> {
+      async function snapshot(): Promise<Snapshots | undefined> {
         await checkRoot(work);
         const manifest = await checked(turn, "send.json", 4096, true);
         if (!manifest) return;
-        const path = selected(manifest);
-        const data = (await checked(work, path, maxFileSize)) ?? refused();
+        const paths = selected(manifest);
+        const result: Snapshots = { files: [], missing: [] };
+        let remaining = maxLineSetSize;
+        for (const [index, path] of paths.entries()) {
+          try {
+            if (!path) refused();
+            const file = await copy(path, remaining);
+            remaining -= file.size;
+            result.files.push(file);
+          } catch {
+            if (paths.length === 1) refused();
+            result.missing.push({
+              n: index + 1,
+              name: path && cleanName(path),
+            });
+          }
+        }
+        return result;
+      }
+      async function copy(path: string, remaining: number): Promise<SpoolFile> {
+        const data =
+          (await checked(work, path, Math.min(remaining, maxFileSize))) ??
+          refused();
         const name = cleanName(path);
         const image = raster(data);
         const mime =

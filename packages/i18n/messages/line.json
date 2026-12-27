@@ -121,6 +121,10 @@
     "en": "The file expired. Please send it again.",
     "de": "Die Datei ist abgelaufen. Schick sie bitte noch einmal."
   },
+  "line.fileMissing": {
+    "en": "I couldn't send {files}.",
+    "de": "Ich konnte {files} nicht senden."
+  },
   "line.fileUnsafe": {
     "en": "I can't send that file. It must be in my work folder and at most 50 MB.",
     "de": "Ich kann diese Datei nicht senden. Sie muss in meinem Arbeitsordner liegen und darf höchstens 50 MB groß sein."

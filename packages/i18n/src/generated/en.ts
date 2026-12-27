@@ -826,6 +826,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "line.errorListened": "This agent has never listened. Run zack line where it works first.",
   "line.fileExpired": "The file expired. Please send it again.",
   "line.fileInvalid": "I couldn't send these files. Please send them again.",
+  "line.fileMissing": (p: { files: string | number }) => `I couldn't send ${p.files}.`,
   "line.fileNotice": "File attachment. If it is missing, please ask for it again.",
   "line.fileSize": "Send up to 10 files, each up to 20 MB.",
   "line.fileUnsafe": "I can't send that file. It must be in my work folder and at most 50 MB.",

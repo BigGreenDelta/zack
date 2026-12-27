@@ -10262,6 +10262,9 @@ pub fn line_file_expired_in(l: Lang) -> &'static str { match l { Lang::En => "Th
 pub fn line_file_expired() -> &'static str { line_file_expired_in(lang()) }
 pub fn line_file_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't send these files. Please send them again.", Lang::De => "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal." } }
 pub fn line_file_invalid() -> &'static str { line_file_invalid_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_file_missing_in<T0: std::fmt::Display>(l: Lang, v_files: T0) -> String { match l { Lang::En => ["I couldn't send ".to_string(), v_files.to_string(), ".".to_string()].concat(), Lang::De => ["Ich konnte ".to_string(), v_files.to_string(), " nicht senden.".to_string()].concat() } }
+pub fn line_file_missing<T0: std::fmt::Display>(v_files: T0) -> String { line_file_missing_in(lang(), v_files) }
 pub fn line_file_notice_in(l: Lang) -> &'static str { match l { Lang::En => "File attachment. If it is missing, please ask for it again.", Lang::De => "Dateianhang. Falls er fehlt, frag bitte noch einmal danach." } }
 pub fn line_file_notice() -> &'static str { line_file_notice_in(lang()) }
 pub fn line_file_size_in(l: Lang) -> &'static str { match l { Lang::En => "Send up to 10 files, each up to 20 MB.", Lang::De => "Schick bis zu 10 Dateien mit jeweils höchstens 20 MB." } }

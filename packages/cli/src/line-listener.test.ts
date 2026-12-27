@@ -2200,3 +2200,102 @@ it.each([
     expect(await readdir(folder)).toEqual([]);
   },
 );
+
+async function attachList({ files }: RunInput, count = 3, missing = 0) {
+  const paths = [];
+  for (let n = 1; n <= count; n++) {
+    const path = `private-${n}.txt`;
+    if (n !== missing) await writeFile(join(folder, path), String(n));
+    paths.push({ path });
+  }
+  await writeFile(join(folder, files?.manifest ?? ""), JSON.stringify(paths));
+}
+
+it("retries a file set with stable refs and one usage report, followed by a question", async () => {
+  enableQuestions();
+  door.used = door.sets = true;
+  const id = telegram("List");
+  door.broken.push({ path: "files/answer", how: "after" });
+  reply = async (instruction) => {
+    await attachList(instruction, 10);
+    await manifest(instruction);
+    return "**Here**";
+  };
+  const line = await start({ folder });
+  await until(
+    () => door.answers.length === 12 && !line.store.data.outbox.length,
+  );
+  expect(door.answers[0]).toMatchObject({ format: "md", text: "**Here**" });
+  expect(door.uploads.map(String)).toEqual([
+    "1",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+  ]);
+  for (let n = 1; n <= 10; n++) {
+    expect(door.answers[n]).toMatchObject({
+      ref: `${id}.file${n === 1 ? "" : `.${n}`}`,
+      set: { n, of: 10 },
+    });
+    expect(door.answers[n]).not.toHaveProperty("format");
+  }
+  expect(door.answers[11]).toMatchObject({
+    question: choices[0],
+    used: { ms: expect.any(Number) },
+  });
+  expect(door.answers.filter((part) => "used" in part)).toHaveLength(1);
+  await line.stop();
+  expect(await spool()).toEqual([]);
+});
+
+it("reports failed uploads and missing paths together after the surviving files", async () => {
+  door.files = "on";
+  door.events = door.sets = door.used = true;
+  door.broken.push(
+    { path: "files/answer", how: "files_unavailable" },
+    { path: "files/answer", how: "files_unavailable" },
+  );
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction, 4, 3);
+    return "";
+  };
+  const line = await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(door.uploads.map(String)).toEqual(["4"]);
+  expect(door.answers[0]).not.toHaveProperty("used");
+  expect(door.answers[1]).toMatchObject({
+    private: true,
+    used: { ms: expect.any(Number) },
+  });
+  for (const n of [1, 2, 3]) expect(texts()[1]).toContain(`private-${n}.txt`);
+  expect(texts()[1]).not.toContain("private-4");
+  expect(line.log.join()).not.toContain("private-");
+  expect(calls("answer")).toEqual([]);
+});
+
+it("falls back to one file and private-safe positions on an older server", async () => {
+  door.files = "on";
+  door.events = door.used = true;
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction);
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(door.uploads.map(String)).toEqual(["1"]);
+  expect(door.answers[0]).not.toHaveProperty("set");
+  expect(door.answers[1]).toMatchObject({
+    text: "I couldn't send #2, #3.",
+    used: { ms: expect.any(Number) },
+  });
+  expect(door.answers[1]).not.toHaveProperty("private");
+});
