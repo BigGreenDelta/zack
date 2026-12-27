@@ -127,6 +127,7 @@ async function personalAccess(
   id: string,
   subject: Personal,
   data: string,
+  answering: boolean,
 ) {
   const owner = await sourceOwner(db, subject.source);
   if (
@@ -166,8 +167,7 @@ async function personalAccess(
         visible.some(
           (v) =>
             v.slug === p.slug &&
-            v.name === p.name &&
-            v.statusText === p.statusText,
+            (answering || (v.name === p.name && v.statusText === p.statusText)),
         ),
       )
     )
@@ -197,7 +197,12 @@ async function personalAccess(
         ),
       );
     const titles = new Map(visible.map((t) => [t.num, t.title]));
-    if (!tasks.every((t) => titles.get(t.num) === t.title)) return false;
+    if (
+      !tasks.every((t) =>
+        answering ? titles.has(t.num) : titles.get(t.num) === t.title,
+      )
+    )
+      return false;
   }
   const [source] = await db
     .select()
@@ -218,12 +223,17 @@ async function personalAccess(
   return true;
 }
 
-export async function readable(db: Db, row: Chore, id: string) {
+export async function readable(
+  db: Db,
+  row: Chore,
+  id: string,
+  answering = false,
+) {
   const { subject, request } = row;
   if (!request) return false;
   return readFor(db, id, async (tx) => {
     if (subject.kind === "personal")
-      return personalAccess(tx, id, subject, request.data);
+      return personalAccess(tx, id, subject, request.data, answering);
     if (!(await isAreaOn(tx, "wiki"))) return false;
     const projects = await wikiProjects(tx, subject, request.data, id);
     return projects !== null && projects.join() === row.projects.join();
@@ -258,7 +268,7 @@ export async function choose(
   `),
   );
   for (const id of new Set(candidates.map((c) => c.id)))
-    if (await readable(db, row, id)) return id;
+    if (await readable(db, row, id, !!holder)) return id;
   return null;
 }
 

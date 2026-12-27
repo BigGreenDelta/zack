@@ -655,3 +655,51 @@ it("credits the listener in history without using its correction as evidence", a
     reason,
   );
 });
+
+it("accepts a personal answer after unrelated catalog edits", async () => {
+  const { db } = database;
+  await next(first);
+  await callOp(ctx(owner), "task.create", {
+    title: "Old title",
+    confirmed: true,
+  });
+  await callOp(ctx(owner), "source.ingest", {
+    kind: "transcript",
+    title: "Notes",
+    text: "Order red paper.",
+  });
+  const lease = await post(first, "next", { ...poll, wait: 10 });
+  expect(lease.data.prompt).toContain("Old title");
+  expect(lease.data.prompt).toContain("studio");
+  await db.update(s.project).set({ statusText: "Changed status" });
+  await db.update(s.task).set({ title: "New title" });
+  expect(
+    (await answer(first, lease.data.id, { tasks: [], timeline: [] })).status,
+  ).toBe(200);
+  await settle();
+  expect(await db.select().from(s.source)).toMatchObject([{ status: "ready" }]);
+});
+
+it("still rejects a personal answer if a catalog task became hidden", async () => {
+  const { db } = database;
+  await next(other);
+  await callOp(ctx(person), "task.create", {
+    title: "Visible task",
+    confirmed: true,
+  });
+  await callOp(ctx(person), "source.ingest", {
+    kind: "transcript",
+    title: "Notes",
+    text: "Order red paper.",
+  });
+  const lease = await post(other, "next", { ...poll, wait: 10 });
+  expect(lease.data.prompt).toContain("Visible task");
+  const [hidden] = await db
+    .select()
+    .from(s.project)
+    .where(eq(s.project.slug, "studio"));
+  await db.update(s.task).set({ projectId: hidden.id });
+  expect(
+    (await answer(other, lease.data.id, { tasks: [], timeline: [] })).status,
+  ).toBe(409);
+});
