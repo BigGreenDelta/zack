@@ -70,7 +70,16 @@ function tool(name: unknown, input: unknown): Step[] {
 }
 
 function claudeParts(row: unknown): unknown[] {
-  if (!object(row) || row.type !== "assistant" || !object(row.message))
+  if (
+    !object(row) ||
+    row.type !== "assistant" ||
+    row.parent_tool_use_id != null ||
+    row.error ||
+    row.isApiErrorMessage ||
+    row.isSynthetic ||
+    !object(row.message) ||
+    (row.message.role != null && row.message.role !== "assistant")
+  )
     return [];
   const parts = row.message.content;
   return Array.isArray(parts) ? parts : [];
@@ -94,27 +103,54 @@ export function claudeSteps(row: unknown): Step[] {
     if (!object(part)) return [];
     if (part.type === "text") return said(part.text);
     if (part.type === "tool_use") return tool(part.name, part.input);
+    if (part.type === "server_tool_use") {
+      if (part.name === "web_search") return tool("WebSearch", part.input);
+      if (part.name === "web_fetch") return tool("WebFetch", part.input);
+    }
     return [];
   });
 }
 
 export function codexSteps(row: unknown): Step[] {
-  if (!object(row) || !object(row.item)) return [];
+  if (
+    !object(row) ||
+    (row.type !== "item.started" && row.type !== "item.completed") ||
+    !object(row.item)
+  )
+    return [];
   const item = row.item;
-  if (row.type === "item.started") {
-    if (item.type === "command_execution") return tool("Bash", item);
-    if (
-      item.type === "mcp_tool_call" &&
-      typeof item.server === "string" &&
-      typeof item.tool === "string"
-    )
-      return tool(`mcp__${item.server}__${item.tool}`, item.arguments);
+  switch (item.type) {
+    case "agent_message":
+      return row.type === "item.completed" && item.phase !== "final_answer"
+        ? said(item.text)
+        : [];
+    case "command_execution":
+      return typeof item.command === "string" ? tool("Bash", item) : [];
+    case "mcp_tool_call":
+      if (
+        typeof item.server !== "string" ||
+        !item.server ||
+        typeof item.tool !== "string" ||
+        !item.tool
+      )
+        return [];
+      return tool(`mcp__${item.server}__${item.tool}`, item.arguments ?? {});
+    case "file_change":
+      if (!Array.isArray(item.changes)) return [];
+      return item.changes.flatMap((change) =>
+        object(change) && typeof change.path === "string"
+          ? tool("Edit", { path: change.path })
+          : [],
+      );
+    case "web_search": {
+      // The query can be empty until completion.
+      const action = object(item.action) ? item.action : {};
+      const query = item.query || action.query || action.pattern || action.url;
+      return typeof query === "string" && query
+        ? tool("WebSearch", { query })
+        : [];
+    }
+    default:
+      return [];
   }
-  if (row.type === "item.completed") {
-    if (item.type === "agent_message") return said(item.text);
-    if (item.type === "web_search") return tool("WebSearch", item);
-    if (item.type === "file_change" && Array.isArray(item.changes))
-      return item.changes.flatMap((change) => tool("Edit", change));
-  }
-  return [];
 }

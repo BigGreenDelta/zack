@@ -522,6 +522,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     let answer = "";
     let failed = "";
     let finished = false;
+    const shown = new Set<string>();
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
@@ -554,8 +555,18 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
             failed = String(row.error?.message ?? "failed");
           if (row.type === "turn.completed" || row.type === "turn.failed")
             finished = true;
-          if (!finished && !input.signal.aborted && input.onStep)
-            for (const step of codexSteps(row)) input.onStep(step);
+          if (finished || input.signal.aborted || !input.onStep) return;
+          // Some tools first give their arguments on completion. Show each once.
+          const id = row.item?.id;
+          if (row.type === "item.completed" && shown.delete(id)) return;
+          const steps = codexSteps(row);
+          if (
+            row.type === "item.started" &&
+            steps.length &&
+            typeof id === "string"
+          )
+            shown.add(id);
+          for (const step of steps) input.onStep(step);
         }),
     );
     await saved;
