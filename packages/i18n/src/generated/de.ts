@@ -2053,6 +2053,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "webAgents.agentHistory": "Verlauf ansehen",
   "webAgents.agentOff": (p: { handle: string | number }) => `${p.handle} ist aus`,
   "webAgents.agentOnAgain": (p: { handle: string | number }) => `${p.handle} ist wieder an`,
+  "webAgents.agentSettings": "Einstellungen des Agenten",
   "webAgents.allHistory": "Alles im Verlauf",
   "webAgents.allowedCapabilities": "Diese Fähigkeiten dürfen deine Agents direkt anfragen",
   "webAgents.appliesTo": "Gültig für",

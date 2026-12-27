@@ -13258,6 +13258,8 @@ pub fn web_agents_agent_off<T0: std::fmt::Display>(v_handle: T0) -> String { web
 #[allow(unused_variables)]
 pub fn web_agents_agent_on_again_in<T0: std::fmt::Display>(l: Lang, v_handle: T0) -> String { match l { Lang::En => [v_handle.to_string(), " is back on".to_string()].concat(), Lang::De => [v_handle.to_string(), " ist wieder an".to_string()].concat() } }
 pub fn web_agents_agent_on_again<T0: std::fmt::Display>(v_handle: T0) -> String { web_agents_agent_on_again_in(lang(), v_handle) }
+pub fn web_agents_agent_settings_in(l: Lang) -> &'static str { match l { Lang::En => "Agent settings", Lang::De => "Einstellungen des Agenten" } }
+pub fn web_agents_agent_settings() -> &'static str { web_agents_agent_settings_in(lang()) }
 pub fn web_agents_all_history_in(l: Lang) -> &'static str { match l { Lang::En => "See all in History", Lang::De => "Alles im Verlauf" } }
 pub fn web_agents_all_history() -> &'static str { web_agents_all_history_in(lang()) }
 pub fn web_agents_allowed_capabilities_in(l: Lang) -> &'static str { match l { Lang::En => "Capabilities your agents can request directly", Lang::De => "Diese Fähigkeiten dürfen deine Agents direkt anfragen" } }
