@@ -398,19 +398,51 @@ impl Mapper<'_> {
             .filter(|a| a["kind"] == "human")
             .filter_map(|a| uuid(a, "id"))
             .collect();
+        // Credentials that still work. Their agent never gets an owner by default.
+        let live: HashSet<Id> = self
+            .source
+            .rows("api_token")
+            .iter()
+            .filter(|t| t["revoked_at"].is_null())
+            .filter_map(|t| uuid(t, "actor_id"))
+            .collect();
         let mut seen = HashSet::new();
+        let mut lead = None;
         // Agents refer to their owner, so people come first.
         for human in [true, false] {
+            if !human {
+                lead = rows
+                    .iter()
+                    .filter(|a| a["role"] == "owner" && a["kind"] == "human")
+                    .filter_map(|a| uuid(a, "id"))
+                    .find(|id| self.enabled.contains(id));
+                match lead {
+                    Some(id) => self.lead = id,
+                    None => self
+                        .report
+                        .block("actor", "", "the workspace has no enabled owner"),
+                }
+            }
             for a in rows.iter().filter(|a| (a["kind"] == "human") == human) {
                 let id = key(a)?;
-                let owner = uuid(a, "owner_id").filter(|o| !human && humans.contains(o));
+                let mut owner = uuid(a, "owner_id").filter(|o| !human && humans.contains(o));
+                let mut archived = time(a, "removed_at");
+                let mut enabled = archived.is_none() && a["disabled_at"].is_null();
+                if !human && owner.is_none() {
+                    // The built-in v1 bot has no owner. It stays as the author of its old records.
+                    owner = lead.filter(|_| !live.contains(&id));
+                    archived = archived.or(time(a, "created_at"));
+                    enabled = false;
+                    if owner.is_some() {
+                        self.report
+                            .note("unowned v1 agents were archived under the workspace owner");
+                    }
+                }
                 if !human && owner.is_none() {
                     self.report
                         .block("actor", &id.to_string(), "this agent has no human owner");
                     continue;
                 }
-                let removed = time(a, "removed_at");
-                let enabled = removed.is_none() && a["disabled_at"].is_null();
                 self.owners.insert(id, owner.unwrap_or(id));
                 self.handles
                     .insert(id, text(a, "handle").unwrap_or("?").to_owned());
@@ -421,7 +453,7 @@ impl Mapper<'_> {
                     .and_then(|u| emails.get(u).copied())
                     .or(text(a, "invite_email"))
                     .map(str::to_lowercase)
-                    .filter(|_| human && removed.is_none());
+                    .filter(|_| human && archived.is_none());
                 if let Some(email) = &email
                     && !seen.insert(email.clone())
                 {
@@ -454,24 +486,13 @@ impl Mapper<'_> {
                     "member"
                 };
                 let row = json!({
-                    "id":id,"created_at":a["created_at"],"updated_at":a["created_at"],"archived_at":removed,
+                    "id":id,"created_at":a["created_at"],"updated_at":a["created_at"],"archived_at":archived,
                     "rev":1,"name":a["name"],"handle":a["handle"],"kind":a["kind"],"owner_id":owner,"role":role,
                     "capabilities":tags,"enabled":enabled,"policy":policy,"verified_email":email,
                     "slack_user_id":a["slack_user_id"],
                 });
                 self.push("actor", a, id, "actors", object("actor", id), row);
             }
-        }
-        let lead = rows
-            .iter()
-            .filter(|a| a["role"] == "owner" && a["kind"] == "human")
-            .filter_map(|a| uuid(a, "id"))
-            .find(|id| self.enabled.contains(id));
-        match lead {
-            Some(id) => self.lead = id,
-            None => self
-                .report
-                .block("actor", "", "the workspace has no enabled owner"),
         }
         for r in self.source.rows("removed_login") {
             let id = key(r)?;

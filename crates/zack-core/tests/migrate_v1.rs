@@ -15,8 +15,9 @@ fn base() -> String {
     url.rsplit_once('/').unwrap().0.to_owned()
 }
 
-#[tokio::test]
-async fn a_v1_workspace_moves_once() {
+async fn between_databases<F: Future<Output = ()> + Send + 'static>(
+    test: impl FnOnce(String, String) -> F,
+) {
     let server = PgPool::connect(&format!("{}/postgres", base()))
         .await
         .unwrap();
@@ -29,7 +30,7 @@ async fn a_v1_workspace_moves_once() {
     }
     let [source, target] = names.clone().map(|n| format!("{}/{n}", base()));
     // The databases go away even when an assertion fails.
-    let result = tokio::spawn(moves(source, target)).await;
+    let result = tokio::spawn(test(source, target)).await;
     for name in &names {
         sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
             .execute(&server)
@@ -39,27 +40,110 @@ async fn a_v1_workspace_moves_once() {
     result.unwrap();
 }
 
+#[tokio::test]
+async fn a_v1_workspace_moves_once() {
+    between_databases(moves).await;
+}
+#[tokio::test]
+async fn an_unowned_v1_agent_is_archived_unless_it_can_sign_in() {
+    between_databases(unowned).await;
+}
+
 async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
-async fn moves(source: String, target: String) {
-    let v1 = PgPool::connect(&source).await.unwrap();
+async fn seeded(source: &str, target: &str) -> (PgPool, PgPool) {
+    let v1 = PgPool::connect(source).await.unwrap();
     for sql in [
         include_str!("fixtures/v1_schema.sql"),
         include_str!("fixtures/v1_seed.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&v1).await.unwrap();
     }
-    let v2 = PgPool::connect(&target).await.unwrap();
+    let v2 = PgPool::connect(target).await.unwrap();
     zack_core::run_migrations(
         &v2,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
     )
     .await
     .unwrap();
+    (v1, v2)
+}
+async fn unowned(source: String, target: String) {
+    const NO_OWNER: &str =
+        "actor 10000000-0000-4000-8000-000000000009: this agent has no human owner";
+    let (v1, v2) = seeded(&source, &target).await;
+    let run = async |dry: bool| {
+        migrate_v1(&source, Some(&v2), dry, Some(KEK), None)
+            .await
+            .unwrap()
+    };
+    // The built-in bot of every v1 workspace, with what it wrote and a token that still works.
+    sqlx::raw_sql(
+        "INSERT INTO actor(id,kind,handle,name,created_at) VALUES
+           ('10000000-0000-4000-8000-000000000009','agent','zack-ki','Zack KI','2025-01-01Z');
+         INSERT INTO api_token(id,actor_id,name,prefix,token_hash) VALUES
+           ('12000000-0000-4000-8000-000000000009','10000000-0000-4000-8000-000000000009','bot','zk_bot',repeat('0',64));
+         INSERT INTO comment(id,task_id,author_id,body) VALUES
+           ('32000000-0000-4000-8000-000000000009','30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000009','From the bot');
+         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,actor_id) VALUES
+           ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','10000000-0000-4000-8000-000000000009');",
+    )
+    .execute(&v1)
+    .await
+    .unwrap();
+    let stopped = run(false).await;
+    assert!(!stopped.applied);
+    assert!(
+        stopped.blockers.iter().any(|b| b == NO_OWNER),
+        "{:?}",
+        stopped.blockers
+    );
+    assert_eq!(count(&v2, "SELECT count(*) FROM actors").await, 0);
+
+    // Without an enabled owner there is nobody to archive it under, token or not.
+    sqlx::raw_sql("UPDATE api_token SET revoked_at=now() WHERE name='bot'; UPDATE actor SET disabled_at=now() WHERE handle='ada'")
+        .execute(&v1)
+        .await
+        .unwrap();
+    let headless = run(true).await.blockers;
+    assert!(headless.iter().any(|b| b == NO_OWNER), "{headless:?}");
+    assert!(
+        headless
+            .iter()
+            .any(|b| b.contains("the workspace has no enabled owner")),
+        "{headless:?}"
+    );
+
+    // No token at all, as in production.
+    sqlx::raw_sql("DELETE FROM api_token WHERE name='bot'; UPDATE actor SET disabled_at=NULL WHERE handle='ada'")
+        .execute(&v1)
+        .await
+        .unwrap();
+    let done = run(false).await;
+    assert_eq!(done.blockers, Vec::<String>::new());
+    assert!(done.applied);
+    assert_eq!(
+        done.notes["unowned v1 agents were archived under the workspace owner"],
+        1
+    );
+    for sql in [
+        "SELECT count(*) FROM actors a JOIN actors o ON o.id=a.owner_id WHERE a.id='10000000-0000-4000-8000-000000000009'
+           AND a.handle='zack-ki' AND a.name='Zack KI' AND a.kind='agent' AND a.role='member' AND NOT a.enabled
+           AND a.archived_at='2025-01-01Z' AND o.handle='ada'",
+        "SELECT count(*) FROM comments WHERE id='32000000-0000-4000-8000-000000000009'
+           AND author_id='10000000-0000-4000-8000-000000000009' AND body='From the bot'",
+        "SELECT count(*) FROM memory_facts WHERE id='42000000-0000-4000-8000-000000000009'
+           AND author_id='10000000-0000-4000-8000-000000000009' AND text=E'Bot fact\n\nSource: chat'",
+    ] {
+        assert_eq!(count(&v2, sql).await, 1, "{sql}");
+    }
+}
+async fn moves(source: String, target: String) {
+    let (v1, v2) = seeded(&source, &target).await;
     let run = async |dry: bool, kek: Option<[u8; 32]>, previous: Option<[u8; 32]>| {
         migrate_v1(&source, Some(&v2), dry, kek, previous)
             .await
