@@ -217,15 +217,15 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
 }
 fn queue(db: &Connection) -> Result<Vec<Pending>> {
     let mut q = db.prepare_cached("SELECT key,op,input,base_rev FROM pending ORDER BY order_no")?;
-    let rows = q.query_map([], |r| {
-        Ok(Pending {
-            key: r.get(0)?,
-            op: r.get(1)?,
-            input: json(r.get(2)?),
-            base_rev: r.get(3)?,
-        })
-    })?;
-    rows.collect()
+    q.query_map([], pending_row)?.collect()
+}
+fn pending_row(r: &rusqlite::Row<'_>) -> Result<Pending> {
+    Ok(Pending {
+        key: r.get(0)?,
+        op: r.get(1)?,
+        input: json(r.get(2)?),
+        base_rev: r.get(3)?,
+    })
 }
 
 /// The replica holds workspace content, so only this user may enter its folder.
@@ -400,6 +400,36 @@ impl Store {
         Ok(())
     }
 
+    pub fn first(&self) -> Result<Option<(Pending, String)>> {
+        self.db
+            .query_row(
+                "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending ORDER BY order_no LIMIT 1",
+                [],
+                |r| Ok((pending_row(r)?, r.get(4)?)),
+            )
+            .optional()
+    }
+    pub fn issue_at(&self, id: &str, rev: &str) -> Result<Option<Value>> {
+        self.db
+            .query_row(
+                "SELECT json FROM replica WHERE kind='issue' AND id=?1 AND rev=?2",
+                params![id, rev],
+                |r| Ok(json(r.get(0)?)),
+            )
+            .optional()
+    }
+
+    /// The original attempt was definitively refused. Keep the local undo key
+    /// and queue position, but commit a new idempotency key with the new bytes.
+    pub fn rebase(&self, key: &str, rev: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3
+             WHERE key=?1",
+            params![key, rev, uuid::Uuid::new_v4().to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn pending(&self) -> Result<Vec<Pending>> {
         queue(&self.db)
     }
@@ -441,8 +471,23 @@ impl Store {
         Ok(queued)
     }
 
-    pub fn settle(&mut self, key: &str, event: Option<&str>) -> Result<bool> {
+    pub fn settle(
+        &mut self,
+        key: &str,
+        event: Option<&str>,
+        advance: Option<(&str, &str, &str)>,
+    ) -> Result<bool> {
         let tx = self.db.transaction()?;
+        // Only later, unsent writes can follow this receipt. Persist their exact
+        // new input before the first POST so replay cannot change the payload.
+        if let Some((id, from, to)) = advance {
+            tx.execute(
+                "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
+                WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
+                AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                params![id, from, to, key],
+            )?;
+        }
         let inverse: bool = tx.query_row(
             "DELETE FROM pending WHERE key=?1 RETURNING undo_after",
             [key],
@@ -604,7 +649,7 @@ mod tests {
         assert_eq!(s.pending().unwrap(), [write("first"), write("second")]);
         s.db.execute_batch("DROP TRIGGER full").unwrap();
         assert!(s.undo(&keys[1..], &done, &uncertain).unwrap());
-        assert!(s.settle("second", Some("new")).unwrap());
+        assert!(s.settle("second", Some("new"), None).unwrap());
         let queue = s.pending().unwrap();
         assert_eq!(queue.len(), 2);
         assert_eq!(queue[0], write("first"));
@@ -672,7 +717,7 @@ mod tests {
             for n in ["2", "1", "3"] {
                 s.push(&write(n)).unwrap();
             }
-            s.settle("k1", None).unwrap();
+            s.settle("k1", None, None).unwrap();
             s.conflict(&write("2"), &json!({"current_rev": "5"}))
                 .unwrap();
         }

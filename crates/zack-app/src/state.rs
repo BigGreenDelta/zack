@@ -915,7 +915,15 @@ impl State {
             return;
         }
         let number = i.number().to_string();
-        let remote = remote.clone();
+        // A revision changing under the inspector is harmless when the
+        // fields this edit actually changes are still the ones we showed.
+        let remote = if (patch.get("title").is_none() || i.title == *old_title)
+            && (patch.get("body").is_none() || i.desc == *old_desc)
+        {
+            i.remote.clone()
+        } else {
+            remote.clone()
+        };
         self.change(format!("{number} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
                 if patch.get("title").is_some() {

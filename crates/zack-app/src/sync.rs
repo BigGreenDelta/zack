@@ -421,6 +421,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
     uncertain: HashSet<String>,
+    // A second command can arrive while the first is already in flight.
+    own_revs: HashMap<String, (String, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     offline: bool,
@@ -487,6 +489,7 @@ impl Worker {
             seen: 0,
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            own_revs: HashMap::new(),
             leases: HashMap::new(),
             offline: false,
             proven: false,
@@ -797,6 +800,13 @@ impl Worker {
                     };
                     complete(&mut p, &rows);
                 }
+                if let Some(id) = p.input["id"].as_str()
+                    && let Some((from, to)) = self.own_revs.get(id)
+                    && p.input["expected"] == *from
+                {
+                    p.input["expected"] = json!(to);
+                    p.base_rev = to.clone();
+                }
                 if self.store.push(&p).is_err() {
                     let text = "Not saved. Check disk space and try again.".to_string();
                     if p.op == "issue.create" || p.input.get("evidence").is_some() {
@@ -835,31 +845,26 @@ impl Worker {
     }
 
     async fn flush(&mut self) -> Res<()> {
-        // Revisions move while the queue drains, so later writes to the same object follow along.
-        let mut revs: HashMap<String, String> = HashMap::new();
-        for p in self.store.pending().map_err(sql)? {
-            let mut input = p.input.clone();
-            let id = input["id"].as_str().unwrap_or_default().to_string();
-            if let Some(r) = revs.get(&id)
-                && input.get("expected").is_some()
-                && input["patch"].get("title").is_none()
-                && input["patch"].get("body").is_none()
-            {
-                input["expected"] = json!(r);
-            }
-            match self.call(&p, &input).await {
+        // A receipt can atomically enqueue an inverse. Drain it now, even
+        // when there is no stream hint to wake another round.
+        while let Some((p, attempt)) = self.store.first().map_err(sql)? {
+            let id = p.input["id"].as_str().unwrap_or_default();
+            match self.call(&p, &attempt).await {
                 Ok(v) => {
                     self.stale = true;
-                    if let Some(rev) = find_rev(&v["data"], &id) {
-                        revs.insert(id, rev);
-                    }
+                    let rev = find_rev(&v["data"], id);
+                    let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(p.key.clone(), e.into());
                     }
                     self.uncertain.remove(&p.key);
                     let event = v["event_id"].as_str();
-                    if self.store.settle(&p.key, event).map_err(sql)? && event.is_none() {
+                    let inverse = self.store.settle(&p.key, event, advance).map_err(sql)?;
+                    if let Some(to) = rev {
+                        self.own_revs.insert(id.into(), (p.base_rev.clone(), to));
+                    }
+                    if inverse && event.is_none() {
                         self.tell(News::Say(
                             "No undo available. Check the original change.".into(),
                         ));
@@ -888,7 +893,27 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
+                    // A change can land after the last pull. Retry only when both
+                    // revisions are known and every field being edited is unchanged.
+                    if e["code"] == "stale_revision"
+                        && p.op == "issue.update"
+                        && let Some(rev) = e["current_rev"].as_str().filter(|r| *r != p.base_rev)
+                        && let Some(fields) = p.input["patch"].as_object()
+                        && fields
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "title" | "body"))
+                        && let Some(before) = self.store.issue_at(id, &p.base_rev).map_err(sql)?
+                        && self.pull().await?
+                        && let Some(after) = self.store.issue_at(id, rev).map_err(sql)?
+                        && fields.keys().all(|k| before[k] == after[k])
+                    {
+                        self.store.rebase(&p.key, rev).map_err(sql)?;
+                        continue;
+                    }
                     let why = match e["code"].as_str() {
+                        _ if p.op == "event.undo" => {
+                            "Could not undo. Check the latest changes.".to_string()
+                        }
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
                         }
@@ -898,6 +923,7 @@ impl Worker {
                         ),
                     };
                     self.store.conflict(&p, &e).map_err(sql)?;
+                    self.uncertain.remove(&p.key);
                     self.publish();
                     self.tell(News::Rejected {
                         write: p,
@@ -944,7 +970,8 @@ impl Worker {
         }
     }
 
-    async fn call(&self, p: &Pending, input: &Value) -> Res<Value> {
+    async fn call(&self, p: &Pending, attempt: &str) -> Res<Value> {
+        let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
         // Private key.set has its own typed, memory-only path.
@@ -965,7 +992,7 @@ impl Worker {
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
-        self.post(&p.op, &p.key, body).await
+        self.post(&p.op, attempt, body).await
     }
 
     /// One try, held in memory only. Returns what to tell the person, as an error when the server
@@ -1191,6 +1218,10 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
     })?;
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
+    if status.is_server_error() && op.is_some() {
+        // The gateway can fail after the server committed the request.
+        return Err(Fail::Uncertain);
+    }
     if status.is_server_error() || status.as_u16() == 429 {
         return Err(Fail::Later(format!("server: {status}")));
     }
@@ -1503,7 +1534,8 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                     set(&mut rows, k, v.clone());
                 }
             }
-            "issue.create" => {
+            // A pull can already contain the new row while the receipt is missing.
+            "issue.create" if at.is_none() => {
                 let mut data = p.input["fields"].clone();
                 data["id"] = json!(id);
                 data["status"] = json!("triage");
@@ -1514,7 +1546,7 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                     data,
                 });
             }
-            "issue.comment" => {
+            "issue.comment" if at.is_none() => {
                 let data = json!({"id": id, "issue": p.input["issue"], "body": p.input["body"], "at": Utc::now().to_rfc3339()});
                 rows.push(Row {
                     kind: "comment".into(),
