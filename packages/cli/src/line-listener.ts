@@ -61,6 +61,8 @@ export const lineTimings = {
   steady: 5_000,
   slowDown: 60_000,
   fileWait: lineFileWaitMs,
+  /** All tries of one outgoing file, including waits between them. */
+  uploadLimit: 15 * 60_000,
   /** Time for further old messages, or the rest of a long text, to arrive. */
   gather: 1_000,
   /** The pieces of one text reach Zack at most this far apart. */
@@ -740,7 +742,7 @@ export async function runLine(options: LineOptions) {
 
   // send ---------------------------------------------------------------------
 
-  async function deliver(part: Part) {
+  async function deliver(part: Part, uploadUntil: number) {
     const { linkId, replyTo, ref, file, scopedText, text } = part;
     const resume = events && part.resume ? { resume: true } : {};
     if (!file && scopedText === undefined) {
@@ -768,7 +770,9 @@ export async function runLine(options: LineOptions) {
     if (!enabled) throw new Refused("files_off");
     const remaining = Date.parse(file.expiresAt) - Date.now();
     if (!(remaining > 0)) throw new Refused("file_expired");
-    const expiry = AbortSignal.timeout(Math.min(day, remaining));
+    const left = uploadUntil - Date.now();
+    if (left <= 0) throw new Refused("files_unavailable");
+    const expiry = AbortSignal.timeout(Math.min(day, remaining, left));
     const body = await workspace.read(file).catch(() => {
       throw new Refused("input");
     });
@@ -789,6 +793,7 @@ export async function runLine(options: LineOptions) {
   async function sendLoop() {
     let sending: Part | undefined;
     let waitUntil: number | undefined;
+    let uploadUntil = Infinity;
     let failures = 0;
     while (!signal.aborted) {
       const [part] = data.outbox;
@@ -802,11 +807,12 @@ export async function runLine(options: LineOptions) {
       if (sending !== part) {
         sending = part;
         waitUntil = undefined;
+        uploadUntil = part.file ? Date.now() + timings.uploadLimit : Infinity;
         failures = 0;
       }
       let notice: Part | undefined;
       try {
-        await deliver(part);
+        await deliver(part, uploadUntil);
       } catch (error) {
         if (signal.aborted) return;
         if (data.outbox[0] !== part) continue;
@@ -815,7 +821,11 @@ export async function runLine(options: LineOptions) {
           reason = error.reason;
           if (reason === "slow_down") {
             // A server restart can renew its window. Bound our own wait too.
-            if (part.file) waitUntil ??= Date.now() + timings.fileWait;
+            if (part.file)
+              waitUntil ??= Math.min(
+                uploadUntil,
+                Date.now() + timings.fileWait,
+              );
             const left =
               waitUntil === undefined ? Infinity : waitUntil - Date.now();
             if (left > 0) {
@@ -827,9 +837,10 @@ export async function runLine(options: LineOptions) {
         } else {
           if (!ready) continue;
           failures += 1;
-          if (!part.file || failures < 10) {
+          const left = uploadUntil - Date.now();
+          if (!part.file || (failures < 10 && left > 0)) {
             held("send an answer", failures, part.linkId ? undefined : error);
-            await pause(backoff(failures));
+            await pause(Math.min(left, backoff(failures)));
             continue;
           }
           // A proxy may refuse this file forever. Let later answers through.

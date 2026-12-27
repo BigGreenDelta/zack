@@ -1119,6 +1119,22 @@ it("gives up on a file that never gets through, so later answers go out", async 
   expect(await spool()).toEqual([]);
 });
 
+it("ends a stalled upload at the total time limit and sends later text", async () => {
+  door.files = "on";
+  door.broken.push(
+    { path: "files/answer", how: "before" },
+    { path: "files/answer", how: "hang" },
+  );
+  telegram("Attach");
+  telegram("Next");
+  reply = (input) => (runs.length === 1 ? attach(input) : "Second");
+  await start({ folder, timings: { uploadLimit: 2_000 } });
+  await until(() => door.aborted && door.answers.length === 2);
+  expect(calls("files/answer")).toHaveLength(2);
+  expect(texts()).toEqual([expect.stringContaining("unavailable"), "Second"]);
+  expect(await spool()).toEqual([]);
+});
+
 it("keeps the words of an answer whose file is refused", async () => {
   door.files = "on";
   telegram("Attach");
