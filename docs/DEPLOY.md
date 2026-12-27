@@ -2,34 +2,31 @@
 
 One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process.
 
-Every production step below is for a person to run. Probed read-only on 2026-12-27.
+Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below records the original procedure for installations still on v1.
 
-## Do not cut over until these are closed
+## V2 backup and recovery
 
-| # | Blocker | Closed when |
-|---|---|---|
-| 1 | **The importer has not run on production data yet.** `zack migrate-v1` works and is tested on the v1 schema with made-up rows: dry run, blocked apply, apply, repeated apply and vault check. | Steps 6 to 8 pass on a restored copy of production |
-| 2 | **Production runs Postgres 18.** Development uses 17. A dump from 18 is not supported on 17. | The v2 database is Postgres 18 and CI has passed on `pgvector/pgvector:pg18` once |
-| 3 | **Clients that parse the health body.** v1 answers `{"ok":true,"data":{"status","meta"}}`, v2 answers `{"status","meta"}`. Railway only looks at the status code. | Monitors and v1 clients are checked |
+Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS and libpq environment variables or a service file. Keep passwords out of command arguments. Run from the repository root.
 
-## What Railway shows
+1. Schedule a daily backup to a private directory. Copy the dump and checksum off-host together. Keep the matching vault roots and key epochs separately for the lifetime of each backup.
 
-The Railway CLI 5.75.0 on this machine is signed in and can see the project. Neither `/home/leo/zack-v2` nor `/home/leo/zack-internal` is linked, so every command needs `--project`. Used: `railway whoami`, `railway list`, `railway status --json`. No variables, logs or database content were read, and nothing was changed.
+   ```sh
+   PGDATABASE="$SOURCE" scripts/backup-v2.sh "zack-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   ```
 
-| Project `zack`, environment `production` | `web` | `Postgres` |
-|---|---|---|
-| Source | GitHub `duozokker/zack-internal`, branch `main` | Image `ghcr.io/railwayapp-templates/postgres-ssl:18` |
-| Running | Commit `be3b890`, v0.12.0, since 2026-12-23 | Since 2026-12-08 |
-| Build | `Dockerfile` | Image |
-| Health check | `/api/health`, 120 s | none |
-| Region, replicas | `europe-west4`, 1 | `europe-west4`, 1 |
-| Domain | `zack.artesiana.de` and `zack-artesiana.up.railway.app`, port 3000 | none |
-| Volume | none | 50 GB, about 1.4 GB used |
+2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Run from the directory used for the backup, with the original dump filename.
 
-- There is no v2 service yet.
-- A push to `main` of `zack-internal` deploys v1. During a cutover that would restart it.
-- DNS for `artesiana.de` is at Cloudflare. `zack.artesiana.de` is a CNAME to Railway.
-- Not checked, because it needs credentials: which variables are set, and whether production offers the `vector` extension.
+   ```sh
+   PGDATABASE="$EMPTY_TARGET" scripts/restore-v2.sh "$DUMP"
+   ```
+
+   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f scripts/restore-epoch.sql` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
+
+3. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
+
+## Runtime database limits
+
+The request pool waits up to 3 seconds for a slot. PostgreSQL limits lock waits to 2 seconds and individual statements to 14 seconds, inside the usual 15-second operation deadline. Sync keeps its 30-second budget across statements. A dropped query has 150 ms to drain before its connection closes. PostgreSQL checks for disconnected clients every 100 ms on supported systems. Migrations and offline root maintenance run separately.
 
 ## Variables
 

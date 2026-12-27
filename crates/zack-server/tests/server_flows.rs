@@ -2067,6 +2067,23 @@ async fn sync_serves_a_snapshot_then_deltas() {
     let stale = format!("/api/v1/sync?since={through}&epoch=999");
     let stale = device.read(&lab, &stale).await.is(410).json();
     assert_eq!(stale["error"]["code"], "cursor_expired");
+    // The restored sequence can catch up to a client's old position. Exercise
+    // the operator's epoch step against a copy isolated from concurrent labs.
+    let mut tx = lab.pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE restored ON COMMIT DROP AS SELECT id,access_epoch FROM workspaces WHERE id=$1")
+        .bind(lab.ws).execute(&mut *tx).await.unwrap();
+    let reset = include_str!("../../../scripts/restore-epoch.sql")
+        .replace("public.workspaces", "pg_temp.restored");
+    sqlx::raw_sql(&reset).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE workspaces w SET access_epoch=r.access_epoch FROM pg_temp.restored r WHERE w.id=r.id")
+        .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let expired = device.read(&lab, &path).await.is(410).json();
+    assert_eq!(expired["error"]["code"], "cursor_expired");
+    let fresh = device.read(&lab, "/api/v1/sync").await.is(200).json();
+    assert_ne!(fresh["epoch"], epoch);
+    assert_eq!(fresh["mode"], "snapshot");
+    assert!(fresh.to_string().contains(label["id"].as_str().unwrap()));
     device.read(&lab, "/api/v1/sync?surprise=1").await.is(400);
     lab.get("/api/v1/sync", "").await.is(401);
 }
