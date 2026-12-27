@@ -12,14 +12,17 @@ const PanelBody = part(() => import("./TaskPanel").then((m) => m.PanelBody));
 /** The task panel. Opens on any page when the URL has `?t=<num>`. */
 export function TaskPanel() {
   const t = useT();
-  const search: { t?: number } = useSearch({ strict: false });
+  const panel = useSearch({
+    strict: false,
+    select: ({ t }) => (typeof t === "number" ? t : undefined),
+  });
   const openTask = useOpenTask();
-  const [shown, setShown] = useState(search.t);
-  if (search.t !== undefined && search.t !== shown) setShown(search.t);
+  const [shown, setShown] = useState(panel);
+  if (panel !== undefined && panel !== shown) setShown(panel);
   const task = useTask(shown);
   return (
     <Sheet
-      open={search.t !== undefined}
+      open={panel !== undefined}
       onOpenChange={(open) => !open && openTask(undefined)}
       title={
         shown
@@ -29,11 +32,11 @@ export function TaskPanel() {
           : t("webTasks.task")
       }
       onClosed={() => {
-        if (search.t === undefined) setShown(undefined);
+        if (panel === undefined) setShown(undefined);
       }}
     >
       <div
-        inert={search.t === undefined}
+        inert={panel === undefined}
         className="contents tabular-nums wrap-anywhere [&_button]:touch-manipulation"
       >
         {shown !== undefined && <PanelBody key={shown} num={shown} />}

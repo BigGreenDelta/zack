@@ -5,8 +5,18 @@ import {
 } from "@zack/core/page-addresses";
 import { expect, it } from "vitest";
 import { getRouter } from "./router";
+import { Route as AppRoute } from "./routes/_app";
 
 const origin = "https://zack.example.test";
+it("keeps project keys through validation and opens numeric panel links", () => {
+  const parse = AppRoute.options.validateSearch;
+  if (typeof parse !== "function") throw new Error("Missing validator");
+  expect(parse({ t: "hOmE-2" })).toMatchObject({ t: "HOME-2" });
+  expect(parse({ t: "Z-299" })).toMatchObject({ t: 299 });
+  expect(parse({ t: 299 })).toMatchObject({ t: 299 });
+  expect(parse({ t: "HOME-0" })).toMatchObject({ t: undefined });
+});
+
 const inward = (path: string) => {
   const url = pageAddresses.input({ url: new URL(path, origin) });
   return url.href.slice(origin.length);
