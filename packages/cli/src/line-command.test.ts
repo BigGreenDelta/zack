@@ -198,6 +198,8 @@ it("documents the disk requirement for keeping attachments", async () => {
   const line = zack("line", "--help");
   expect(await line.ended).toBe(0);
   expect(line.output()).toMatch(/--no-inbox[\s\S]*disk.*hard links/);
+  expect(line.output()).toContain("Codex reads global AGENTS.md");
+  expect(line.output()).toContain("runs the Zack server or its bot");
 });
 
 it("stops with a clear sentence when the sign-in is refused", async () => {

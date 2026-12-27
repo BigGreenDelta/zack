@@ -57,9 +57,14 @@ In each thread, /new starts a new conversation and /stop ends its running answer
   --agent codex    Codex keeps a shell. By default, Codex itself confines the
                    shell to the folder with a beta feature. The listener cannot
                    verify this. Codex needs --allow-broader-permissions.
+                   Even with your settings off, Codex reads global AGENTS.md.
   --own-setup      Use your settings, skills, MCP servers and shell for your
                    linked private Telegram chat only. Off by default. Whoever
-                   controls that account can run commands on this computer.
+                   controls that account or runs the Zack server or its bot
+                   can run commands on this computer. In an untrusted folder,
+                   read-only Codex cannot send files or ask button questions.
+                   A detached Claude shell command such as nohup can keep
+                   running after the answer. Stopping the service ends it.
   --permission-mode <mode>  Override your Claude Code mode with --own-setup.
                    Modes: manual (alias default), acceptEdits, plan, dontAsk, auto,
                    bypassPermissions. Otherwise your settings decide.
