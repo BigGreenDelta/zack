@@ -247,7 +247,8 @@ export async function runChores(
         attempt + 1,
       );
       if (answer?.state !== "again") return;
-      job.prompt += `\n\n${answer.note}`;
+      // The data rule trusts instructions above it only.
+      job.system = `${answer.note}\n\n${job.system}`;
     }
     await post(`${path}/failed`, { reason: "program" });
   }

@@ -48,7 +48,11 @@ it("only shortens a slightly long explanation at a sentence boundary", () => {
     /standMd.*350/,
   );
   expect(check({ ...answer, standMd: "" })).toMatch(/standMd.*1/);
-  expect(check({ ...answer, reason: "\0" })).toMatch(/NUL/);
+  expect(check({ ...answer, reason: "\0" })).toMatch(/reason.*NUL/);
+  expect(check({ ...answer, standMd: "🚲" })).toMatchObject({ kind: "wiki" });
+  expect(check({ ...answer, standMd: "x".repeat(4001) })).toMatch(
+    /standMd.*350/,
+  );
   expect(check({ ...answer, reason: "\\u0000" })).toMatchObject({
     kind: "wiki",
   });

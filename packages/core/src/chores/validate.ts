@@ -72,6 +72,19 @@ function shortenReason(reason: string) {
   return end ? text.slice(0, end) : text;
 }
 
+// Inspect parsed fields only. Strict schemas keep all names in this path
+// independent of the answer, even for nested meeting decisions.
+function invalidText(value: unknown, field = ""): string | undefined {
+  if (typeof value === "string" && /[\0\uD800-\uDFFF]/u.test(value))
+    return `${field} must contain valid Unicode without NUL characters.`;
+  if (value && typeof value === "object") {
+    for (const [name, child] of Object.entries(value)) {
+      const note = invalidText(child, field ? `${field}.${name}` : name);
+      if (note) return note;
+    }
+  }
+}
+
 export function validate(
   job: MemoryJob | "personal",
   request: RequestData,
@@ -80,33 +93,32 @@ export function validate(
   let raw: Record<string, unknown> | null;
   try {
     raw = decode(text);
-    // PostgreSQL text and JSONB cannot represent NUL or unpaired surrogates.
-    if (
-      /\\(?:u0000|ud[89a-f][0-9a-f]{2})/i.test(
-        JSON.stringify(raw).replaceAll("\\\\", ""),
-      )
-    )
-      return "Answer must contain valid Unicode without NUL characters.";
   } catch {
     return "Answer must be one valid JSON object.";
   }
   if (job === "personal") {
     const parsed = extractionResultSchema.safeParse(raw);
-    return parsed.success
-      ? { kind: "personal" as const, value: parsed.data }
-      : issueNote(parsed.error.issues[0]);
+    if (!parsed.success) return issueNote(parsed.error.issues[0]);
+    return (
+      invalidText(parsed.data) ?? {
+        kind: "personal" as const,
+        value: parsed.data,
+      }
+    );
   }
   if (typeof raw?.reason === "string") raw.reason = shortenReason(raw.reason);
+  const data = JSON.parse(request.data);
+  if (
+    job !== "fact_check" &&
+    typeof raw?.standMd === "string" &&
+    Array.from(raw.standMd.trim()).length > data.standMaxChars
+  )
+    return `standMd must have at most ${data.standMaxChars} characters. Rewrite it more concisely.`;
   const parsed = output[job].safeParse(raw);
   if (!parsed.success) return issueNote(parsed.error.issues[0]);
   const value = parsed.data;
-  const data = JSON.parse(request.data);
-  if (
-    "standMd" in value &&
-    value.standMd &&
-    Array.from(value.standMd).length > data.standMaxChars
-  )
-    return `standMd must have at most ${data.standMaxChars} characters. Rewrite it more concisely.`;
+  const note = invalidText(value);
+  if (note) return note;
   if (job === "stand_refresh") {
     const { standSources } = value as MemoryJobOutput["stand_refresh"];
     const { entries } = data as MemoryJobInput["stand_refresh"];

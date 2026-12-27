@@ -32,7 +32,7 @@ export async function chore(args, flag, text) {
   assert.equal(process.env.CLAUDE_CODE_DISABLE_ARTIFACT, "1");
   assert.equal(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1");
   assert(!args.join(" ").includes("private"));
-  assert(text.startsWith("private instructions\n\nprivate data"));
+  assert(text.includes("private instructions\n\nprivate data"));
   const tools = text.includes("empty") ? [] : ["StructuredOutput"];
   if (text.includes("extra")) tools.push("Bash");
   const plugins = ["agents-md", "telemetry", "privacy"].map((name) => ({
@@ -81,7 +81,7 @@ export async function chore(args, flag, text) {
   }
   const answer = {
     model: flag("--model"),
-    corrected: text.endsWith("private note"),
+    corrected: text.startsWith("private note"),
   };
   say({
     type: "result",
