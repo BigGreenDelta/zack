@@ -533,13 +533,14 @@ async function startWork(
   stream: Stream,
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
-  agentId?: string,
+  agentId: string | undefined,
+  files: boolean,
   links?: (db: Db) => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
       if (!(await valid(db))) return stream.close();
-      const event = await workEvent(db, run, agentId, !!links);
+      const event = await workEvent(db, run, agentId, !!links, files);
       if (event) stream.event(event.name, event.data);
     });
   const pending = await writeTransaction(ctx.db, async (db) => {
@@ -564,6 +565,11 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const work = wantsEvents(request) && wantsWork(request);
+  const workFiles =
+    work &&
+    enabled &&
+    files &&
+    new URL(request.url).searchParams.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
@@ -696,6 +702,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     // One bot per workspace: a new connection takes the place of a lost one.
     const mine: NonNullable<typeof lineOpen.bot> = {
       instance: "",
+      workFiles,
       events: wantsEvents(request),
       files: files && enabled,
       close: () => stream.close(),
@@ -713,19 +720,27 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
+        ...(workFiles && { workFiles: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       if (work)
-        await startWork(ctx, stream, stillValid, (notify) => {
-          mine.answer = notify;
-          mine.groups = () =>
-            void stream.next(() =>
-              writeTransaction(ctx.db, async (db) => {
-                if (!(await stillValid(db))) return stream.close();
-                stream.event("groups", await groupList(db));
-              }),
-            );
-        });
+        await startWork(
+          ctx,
+          stream,
+          stillValid,
+          (notify) => {
+            mine.answer = notify;
+            mine.groups = () =>
+              void stream.next(() =>
+                writeTransaction(ctx.db, async (db) => {
+                  if (!(await stillValid(db))) return stream.close();
+                  stream.event("groups", await groupList(db));
+                }),
+              );
+          },
+          undefined,
+          workFiles,
+        );
       if (work) {
         mine.progress = progress;
         for (const { work } of lineOpen.agents.values())
@@ -763,6 +778,7 @@ async function agentStream(
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
+  const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -851,6 +867,7 @@ async function agentStream(
         }),
         ...(work && { work: 1 }),
         ...(workEvents && { workEvents: 1 }),
+        ...(workFiles && { workFiles: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -961,11 +978,13 @@ async function agentStream(
           (notify) => {
             mine.work = {
               events: progress,
+              files: workFiles,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
           },
           agent.id,
+          workFiles,
           progress && showLinks,
         );
       await send();

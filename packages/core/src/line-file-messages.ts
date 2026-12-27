@@ -122,7 +122,7 @@ async function stagedAgent(db: Db, { linkId, ref }: Turn) {
   return row?.agentId;
 }
 
-function requireFilePeer(id: string, online = true) {
+export function requireFilePeer(id: string, online = true) {
   const peer = id === "bot" ? lineOpen.bot : lineOpen.agents.get(id);
   if (peer && !peer.files) throw unavailable();
   if (peer && online) return;

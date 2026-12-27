@@ -176,6 +176,13 @@
       "when": 1798356681560,
       "tag": "0024_line_group_work",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798362084187,
+      "tag": "0025_line_group_files",
+      "breakpoints": true
     }
   ]
 }

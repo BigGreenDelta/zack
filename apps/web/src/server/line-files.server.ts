@@ -30,6 +30,10 @@ import {
   lineFileBytes,
   maxIncomingFileSize,
 } from "../../../../packages/core/src/line-files";
+import {
+  getWorkFile,
+  putWorkFile,
+} from "../../../../packages/core/src/line-work-files";
 import { boundedBody } from "./http.server";
 import { fileTurn, uploadPlace } from "./turns";
 
@@ -60,6 +64,22 @@ const file = {
     .regex(/^[\w.+-]+\/[\w.+-]+$/),
   kind: z.enum(["photo", "document"]),
 };
+const workGet = z.strictObject({ run: uuid, id: uuid });
+const workPut = z.strictObject({
+  ...file,
+  run: uuid,
+  part: z.string().regex(/^[1-9]\d{0,15}$/),
+  name: z
+    .string()
+    .min(1)
+    .regex(/^[^\p{Cs}]*$/u),
+});
+const groupPut = workPut.extend({
+  chat,
+  link: uuid,
+  thread: turn.thread,
+  ref: z.string().regex(/^[1-9]\d{0,15}$/),
+});
 const put = z.strictObject({ ...turn, ...file, agentId: uuid, part });
 const send = z.strictObject({
   ...turn,
@@ -237,6 +257,9 @@ export async function botFile(
   credential: string,
 ) {
   enabled();
+  const verify = async (db: LineContext["db"]) => {
+    if (!(await isLineCredential(db, credential))) throw noCredential();
+  };
   const linked = async (chat: Chat, linkId: string) => {
     if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
     const one = await linkOfChat(now(ctx), chat);
@@ -252,7 +275,12 @@ export async function botFile(
       return prepareLineFiles(now(ctx), one, fields);
     }
     case "POST files/put": {
-      const { chat, ...fields } = metadata(request, put);
+      const meta = metadata(request, z.union([put, groupPut]));
+      if ("run" in meta)
+        return upload(request, maxIncomingFileSize, (data) =>
+          putWorkFile(ctx.db, verify, meta, data),
+        );
+      const { chat, ...fields } = meta;
       album(fields.ref, [fields.part]);
       await linked(chat, fields.linkId);
       return upload(request, maxIncomingFileSize, async (data) => {
@@ -275,10 +303,20 @@ export async function botFile(
       return sendLineFiles(now(ctx), one, fields);
     }
     case "POST files/get": {
-      const { chat, linkId, messageId, id } = await json(request, botGet);
+      const input = await json(
+        request,
+        z.union([botGet, workGet.extend({ chat })]),
+      );
       using _turn = await fileTurn(maxFileSize);
       request.signal.throwIfAborted();
-      const { member } = await linked(chat, linkId);
+      if ("run" in input)
+        return download(
+          await getWorkFile(ctx.db, verify, input.run, input.id, {
+            chat: input.chat,
+          }),
+        );
+      const { linkId, messageId, id } = input;
+      const { member } = await linked(input.chat, linkId);
       const data = await lineFileBytes(
         now(ctx),
         { memberId: member.id, linkId, messageId, direction: "out" },
@@ -296,7 +334,7 @@ export async function agentFile(
   request: Request,
   route: string,
   listener: Listener,
-  verify: () => Promise<void>,
+  verify: (db?: LineContext["db"]) => Promise<void>,
 ) {
   const { person, agent } = listener;
   const check = async (linkId: string) => {
@@ -308,9 +346,16 @@ export async function agentFile(
   if (route !== "POST agent/files/text") enabled();
   switch (route) {
     case "POST agent/files/get": {
-      const { linkId, messageId, id } = await json(request, get);
+      const input = await json(request, z.union([get, workGet]));
       using _turn = await fileTurn(maxFileSize);
       request.signal.throwIfAborted();
+      if ("run" in input)
+        return download(
+          await getWorkFile(ctx.db, verify, input.run, input.id, {
+            agentId: agent.id,
+          }),
+        );
+      const { linkId, messageId, id } = input;
       await check(linkId);
       const data = await lineFileBytes(
         now(ctx),
@@ -324,6 +369,12 @@ export async function agentFile(
         id,
       );
       return download(data);
+    }
+    case "POST agent/files/put": {
+      const meta = metadata(request, workPut);
+      return upload(request, maxFileSize, (data) =>
+        putWorkFile(ctx.db, verify, { ...meta, agentId: agent.id }, data),
+      );
     }
     case "POST agent/files/answer": {
       const fields = metadata(request, attachment);

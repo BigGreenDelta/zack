@@ -464,7 +464,11 @@ export async function runLine(options: LineOptions) {
         Object.hasOwn(finals, error.reason) && finals[error.reason]();
       // An optional route can disappear during a server update.
       if (
-        (path === "event" || path === "work/event" || path === "work/answer") &&
+        (path === "event" ||
+          path === "work/event" ||
+          path === "work/answer" ||
+          path === "files/put" ||
+          path === "files/get") &&
         ["no_door", "listening"].includes(error.reason)
       )
         throw error;
@@ -486,6 +490,7 @@ export async function runLine(options: LineOptions) {
           ...options,
           folder: options.folder,
           make: options.groups,
+          call,
           signal,
           fail,
           post,
@@ -1750,6 +1755,7 @@ export async function runLine(options: LineOptions) {
     sessions?: number;
     work?: number;
     workEvents?: number;
+    workFiles?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1850,7 +1856,11 @@ export async function runLine(options: LineOptions) {
     }
     if (!ready) readyAt = performance.now();
     ready = true;
-    groups?.ready(row.events === 1 && row.work === 1, row.workEvents === 1);
+    groups?.ready(
+      row.events === 1 && row.work === 1,
+      row.workEvents === 1,
+      row.files === 1 && row.workFiles === 1,
+    );
     ring("confirm");
     ring("work");
     ring("send");
@@ -2029,6 +2039,7 @@ export async function runLine(options: LineOptions) {
           if (groups) {
             query.set("work", "1");
             query.set("workEvents", "1");
+            query.set("workFiles", "1");
           }
         }
         if (options.take && first) query.set("take", "1");

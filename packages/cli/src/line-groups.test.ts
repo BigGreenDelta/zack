@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -58,6 +65,7 @@ async function start(
     projects?: string;
     minutes?: number;
     privateRun?: () => Promise<string>;
+    convert?: string;
   } = {},
 ) {
   const ctrl = new AbortController();
@@ -68,6 +76,7 @@ async function start(
     folder,
     store,
     projects: options.projects,
+    convert: options.convert,
     agent: {
       name: options.agent ?? "Claude Code",
       ownSetup: true,
@@ -492,4 +501,142 @@ it("frames 50 quoted lines as data and accepts cleanup only from complete snapsh
   door.control("workLinks", { links: [] });
   await until(() => !store.data.groups[`${link}:5`]);
   expect(store.data.groupFolders).toEqual({});
+});
+
+function withFiles(names: string[] = []) {
+  const files = names.map((name, i) => {
+    const id = crypto.randomUUID();
+    const bytes = Buffer.from("privateMarker content");
+    door.inputs.set(id, bytes);
+    return {
+      id,
+      part: String(i + 1),
+      size: bytes.length,
+      name,
+      mime: "text/plain",
+      caption: "privateMarker caption",
+      forwarded: false,
+      kind: "document",
+    };
+  });
+  return {
+    ...job(),
+    workFiles: 1,
+    ...(files.length && {
+      files,
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }),
+  };
+}
+const manifest = (prompt: string) =>
+  prompt.match(/turn-[a-f0-9-]+\/send\.json/)?.[0] ?? "";
+
+it("keeps planted names as data in this topic and returns two snapshots once", async () => {
+  door.workFiles = true;
+  door.workEvents = true;
+  door.broken.push({ path: "files/put", how: "after" });
+  const names = [
+    "../CLAUDE.md",
+    ".claude/settings.json",
+    "send.json",
+    "questions.json",
+    "privateMarker.pdf",
+  ];
+  reply = async ({ cwd, prompt, onStep }) => {
+    expect(prompt).toContain("privateMarker caption");
+    onStep?.({ name: "", said: true, text: "privateMarker.pdf" });
+    onStep?.({ name: "Read", text: "privateMarker caption" });
+    await writeFile(join(cwd, "one.txt"), "first bytes");
+    await writeFile(join(cwd, "two.txt"), "second bytes");
+    await writeFile(
+      join(cwd, manifest(prompt)),
+      JSON.stringify([{ path: "two.txt" }, { path: "one.txt" }]),
+    );
+    return "answer";
+  };
+  await start({ convert: "node -e \"console.log('converted')\"" });
+  expect(door.requestedWorkFiles).toBe(true);
+  const run = send(withFiles(names));
+  await until(() => door.replies.has(run));
+  const topic = join(`${folder}-groups`, link, "5");
+  const kept = join(topic, ".telegram-inbox", "group");
+  expect((await readdir(topic)).sort()).toEqual([
+    ".telegram-inbox",
+    "one.txt",
+    "two.txt",
+  ]);
+  expect(await readdir(kept)).toHaveLength(names.length);
+  for (const name of await readdir(kept))
+    expect(await readFile(join(kept, name), "utf8")).toBe(
+      "privateMarker content",
+    );
+  const sent = [...door.workUploads.values()];
+  expect(sent.map((s) => s.bytes.toString())).toEqual([
+    "second bytes",
+    "first bytes",
+  ]);
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: expect.any(String), files: sent.map((s) => s.id) },
+  ]);
+  expect(door.calls.filter((c) => c.path === "files/put")).toHaveLength(3);
+  expect(
+    JSON.stringify([log, store.data, door.calls, door.answers]),
+  ).not.toContain("privateMarker");
+  expect((await readdir(home)).filter((s) => /^(file|turn)-/.test(s))).toEqual(
+    [],
+  );
+  door.control("workLinks", { links: [] });
+  await until(() => !store.data.groupFolders[link]);
+  await expect(readdir(topic)).rejects.toThrow();
+});
+
+it("rejects unsafe paths, a planted inbox link and invalid or expired albums without leaking names", async () => {
+  door.workFiles = true;
+  const outside = join(home, "privateMarker");
+  await start();
+  await writeFile(outside, "outside");
+  reply = async ({ cwd, prompt }) => {
+    const bad = "privateMarker";
+    if (runs.length === 1) {
+      await symlink(outside, join(cwd, bad));
+      await symlink(home, join(cwd, ".telegram-inbox"));
+    }
+    const paths =
+      runs.length === 1
+        ? [{ path: bad }, { path: "../privateMarker" }, { path: outside }]
+        : Array(11).fill({ path: bad });
+    await writeFile(join(cwd, manifest(prompt)), JSON.stringify(paths));
+    return "safe text";
+  };
+  for (const row of [
+    withFiles(),
+    withFiles(),
+    withFiles(["privateMarker"]),
+    withFiles(Array(11).fill("privateMarker")),
+    { ...withFiles(["privateMarker"]), expiresAt: new Date(0).toISOString() },
+  ]) {
+    const run = send(row);
+    await until(() => door.replies.has(run));
+  }
+  expect(runs).toHaveLength(2);
+  expect(door.workUploads.size).toBe(0);
+  expect(JSON.stringify([log, [...door.replies.values()]])).not.toMatch(
+    /privateMarker|outside/,
+  );
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(1);
+});
+
+it("keeps text working without the file capability on either end", async () => {
+  await start();
+  door.offer(withFiles(["privateMarker"]));
+  const first = send();
+  await until(() => door.replies.has(first));
+  door.workFiles = true;
+  door.rename("again");
+  const next = send();
+  await until(() => door.replies.has(next));
+  expect(runs).toHaveLength(2);
+  for (const turn of runs) expect(turn.prompt).not.toContain("send.json");
+  expect(door.calls.some((c) => c.path.startsWith("files/"))).toBe(false);
 });

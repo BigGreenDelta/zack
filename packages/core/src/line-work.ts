@@ -4,7 +4,11 @@ import { z } from "zod";
 import { actorHandle } from "./agent-handles.ts";
 import { type Db, writeTransaction } from "./db/index.ts";
 import { actor } from "./db/schema.ts";
-import { telegramLink as link, lineWork as work } from "./db/schema-ours.ts";
+import {
+  lineFile,
+  telegramLink as link,
+  lineWork as work,
+} from "./db/schema-ours.ts";
 import {
   type Chat,
   isLineCredential,
@@ -15,6 +19,7 @@ import {
   noCredential,
 } from "./line.ts";
 import { eventsEnabled } from "./line-events.ts";
+import { bindWorkFiles, workAttachments } from "./line-work-files.ts";
 import { scrubSecrets } from "./relay.ts";
 
 export const workEnabled = () =>
@@ -56,6 +61,22 @@ const send = disconnect.extend({
     .regex(/^[1-9]\d{0,18}$/)
     .nullish(),
   text: message(4096),
+  run: z.guid().toLowerCase().optional(),
+  items: z
+    .array(
+      z.strictObject({
+        id: z.guid().toLowerCase(),
+        part: z.string().regex(/^[1-9]\d{0,15}$/),
+        caption: z
+          .string()
+          .max(1024)
+          .regex(/^[^\p{Cs}]*$/u),
+        forwarded: z.literal(false),
+      }),
+    )
+    .min(1)
+    .max(10)
+    .optional(),
   context: z
     .array(z.strictObject({ chat, text: message(8000) }))
     .max(50)
@@ -228,11 +249,18 @@ async function contextFor(db: Db, lines: z.output<typeof send>["context"]) {
   if (context.length) return context;
 }
 
-async function sendWork(db: Db, input: z.output<typeof send>) {
-  await expireWork(db);
+export async function workTarget(db: Db, input: { chat: Chat; link: string }) {
   const from = await privateLink(db, input.chat);
   const [target] = await groups(db, input.link);
   if (!target?.agentId) throw unknown();
+  return { link: target.link, agentId: target.agentId, sourceId: from.id };
+}
+
+async function sendWork(db: Db, input: z.output<typeof send>) {
+  await expireWork(db);
+  if (!!input.run !== !!input.items)
+    throw new LineError("input", "Invalid work request.");
+  const target = await workTarget(db, input);
   const listener = await workListener(db, target.agentId);
   const key = `m.${input.ref}`;
   const [old] = await db
@@ -240,9 +268,12 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
     .from(work)
     .where(and(eq(work.linkId, target.link), eq(work.key, key)));
   if (old) {
-    if (old.from !== from.id) throw unknown();
+    if (old.from !== target.sourceId || (input.run && old.run !== input.run))
+      throw unknown();
     return { data: { run: old.run, online: !!listener } };
   }
+  if (input.run && (await db.$count(work, eq(work.id, input.run))))
+    throw unknown();
   const waiting = await db.$count(
     work,
     and(eq(work.linkId, target.link), isNull(work.answer), isNull(work.doneAt)),
@@ -250,25 +281,41 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
   const recent = await db.$count(
     work,
     and(
-      eq(work.fromLinkId, from.id),
+      eq(work.fromLinkId, target.sourceId),
       gt(work.createdAt, sql`clock_timestamp() - interval '1 minute'`),
     ),
   );
   if (waiting >= 20 || recent >= 10) throw busy();
   const context = await contextFor(db, input.context);
+  const files = input.items?.map((item) => item.id);
   const [row] = await db
     .insert(work)
     .values({
       kind: "group",
+      id: input.run,
       linkId: target.link,
       agentId: target.agentId,
-      fromLinkId: from.id,
+      fromLinkId: target.sourceId,
       ref: input.ref,
       key,
       thread: input.thread,
-      input: { text: cleanText(input.text, 4096), ...(context && { context }) },
+      input: {
+        text: cleanText(input.text, 4096),
+        ...(context && { context }),
+        ...(files && { files }),
+      },
     })
     .returning({ run: work.id });
+  if (files && input.items)
+    await bindWorkFiles(
+      db,
+      row.run,
+      target.agentId,
+      target.link,
+      target.sourceId,
+      files,
+      { ...input, items: input.items },
+    );
   return {
     data: { ...row, online: !!listener },
     notify: () => listener?.notify(row.run),
@@ -365,6 +412,7 @@ export async function botWork(
           .where(
             and(eq(work.id, run), eq(work.kind, "group"), isNull(work.doneAt)),
           );
+        await db.delete(lineFile).where(eq(lineFile.workId, run));
         return { data: { done: true } };
       }
       default:
@@ -426,6 +474,7 @@ export async function currentWork(db: Db, run: string, agentId?: string) {
   const [row] = await db
     .select({
       link: work.linkId,
+      sourceId: work.fromLinkId,
       thread: work.thread,
       ref: work.ref,
       at: work.createdAt,
@@ -465,12 +514,14 @@ export async function workEvent(
   run: string,
   agentId?: string,
   withContext = false,
+  files = false,
 ) {
   const row = await currentWork(db, run, agentId);
   if (!row || row.done) return;
   const { link, thread, from, input, answer, at, group, chat, ref } = row;
   if (agentId) {
     if (!answer && input) {
+      if (input.files && !files) return;
       const lines = withContext ? input.context : undefined;
       const people = lines?.length
         ? await authors(
@@ -493,6 +544,9 @@ export async function workEvent(
           thread,
           from: scrubSecrets(from),
           text: input.text,
+          ...(files && lineOpen.bot?.workFiles && { workFiles: 1 }),
+          ...(input.files &&
+            (await workAttachments(db, run, "in", input.files))),
           ...(context.length && { context }),
           at: new Date(at).toISOString(),
         },
@@ -508,7 +562,12 @@ export async function workEvent(
         thread,
         chat: { kind: "private", id: chat },
         ref,
-        parts: answer,
+        parts: await Promise.all(
+          answer.map(async ({ files: ids, ...part }) => ({
+            ...part,
+            ...(ids && files && (await workAttachments(db, run, "out", ids))),
+          })),
+        ),
       },
     };
   }
@@ -520,6 +579,7 @@ const answer = done.extend({
       z.strictObject({
         text: message(4000),
         format: z.literal("md").optional(),
+        files: z.array(z.guid().toLowerCase()).min(1).max(10).optional(),
       }),
     )
     .min(1)
@@ -539,6 +599,11 @@ export async function answerWork(
     const row = await currentWork(db, run, listener.agent.id);
     if (!row) throw unknown();
     if (row.answer || row.done) return;
+    const ids = parts.flatMap((part) => part.files ?? []);
+    if (ids.length) {
+      if (!row.sourceId) throw unknown();
+      await bindWorkFiles(db, run, row.agentId, row.link, row.sourceId, ids);
+    }
     await db
       .update(work)
       .set({

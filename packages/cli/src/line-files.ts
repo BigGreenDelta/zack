@@ -671,7 +671,8 @@ export async function openLineFiles(folder: string, home: string) {
       };
       let keptRoot: Root | undefined;
       async function destination(keep: Keep) {
-        if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
+        if (keep.telegram !== "group" && !/^[1-9]\d{0,19}$/.test(keep.telegram))
+          refused();
         const root = await childDirectory(work, ".telegram-inbox");
         await ignoreInbox(root, inbox).catch((error) => {
           if (error instanceof FileProblem) throw error;
@@ -901,6 +902,10 @@ export async function openLineFiles(folder: string, home: string) {
       }
       return {
         files,
+        addGroup: (input: IncomingFile, data: Uint8Array) =>
+          add(input, data, { telegram: "group", save: async () => {} }).catch(
+            refused,
+          ),
         add: (input: IncomingFile, data: Uint8Array, keep?: Keep) =>
           add(input, data, keep).catch(refused),
         restore: (input: IncomingFile, keep: Keep) =>

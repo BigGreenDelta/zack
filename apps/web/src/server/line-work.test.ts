@@ -9,6 +9,7 @@ import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  lineFile,
   lineWork,
   telegramLink,
 } from "../../../../packages/core/src/db/schema-ours";
@@ -27,7 +28,7 @@ let token: string;
 let agentId: string;
 const home = chat("101");
 const peer = chat("202");
-const { post, listen } = doorOf(() => ({ db: database.db, bus }));
+const { post, listen, request } = doorOf(() => ({ db: database.db, bus }));
 const bot = (path: string, body: unknown) => post(credential, path, body);
 const ctx = (actor: Actor) => ({
   actor,
@@ -1007,4 +1008,211 @@ it("expires progress on silence and omits agents without groups", async () => {
   } finally {
     clock.mockRestore();
   }
+});
+
+const fileFlags = "events=1&work=1&files=1&workFiles=1";
+const fileGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await agentStream(token, `&${fileFlags}`);
+  const stream = await botStream(`?${fileFlags}`);
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const end of [agent, stream])
+    expect(end.of("ready")[0].workFiles).toBe(1);
+  const link = await setupGroup();
+  const run = crypto.randomUUID();
+  const { text, ...source } = turn(link);
+  const meta = {
+    run,
+    part: "42",
+    name: "privateMarker.txt",
+    mime: "text/plain",
+    kind: "document",
+  };
+  return { agent, stream, link, run, meta, input: { ...source, ...meta } };
+};
+function upload(
+  who: string,
+  meta: object,
+  bytes: BodyInit = "privateMarker bytes",
+  length?: number,
+) {
+  return request(
+    who,
+    who === credential ? "files/put" : "agent/files/put",
+    "",
+    {
+      headers: {
+        authorization: `Bearer ${who}`,
+        "content-type": "application/octet-stream",
+        "x-line-meta": Buffer.from(JSON.stringify(meta)).toString("base64url"),
+        ...(length && { "content-length": String(length) }),
+      },
+      body: bytes,
+      duplex: "half",
+    } as RequestInit,
+  ).then((r) => r.json());
+}
+const attachment = (id: string, part = "42") => ({
+  id,
+  part,
+  caption: "privateMarker caption",
+  forwarded: false,
+});
+const fileParts = (run: string, files: string[]) => ({
+  run,
+  parts: [{ text: "File attachment.", files }],
+});
+
+it("binds both directions to the live asker, topic, agent and committed run", async () => {
+  const { agent, stream, input, run, link, meta } = await fileGroup();
+  const staged = await upload(credential, input);
+  expect(staged.ok).toBe(true);
+  expect(await upload(credential, input)).toEqual(staged);
+  expect((await upload(credential, input, "changed")).error.reason).toBe(
+    "unknown",
+  );
+  const id = staged.data.id;
+  const send = { ...turn(link), run, items: [attachment(id)] };
+  const second = await setupGroup("-22");
+  for (const fields of [
+    { chat: home },
+    { thread: "6" },
+    { link: second },
+    { ref: "43" },
+    { run: crypto.randomUUID() },
+    { items: [attachment(id, "44")] },
+  ])
+    await refuse("work/send", { ...send, ...fields }, "unknown");
+  expect(await runs()).toEqual([]);
+  expect((await bot("work/send", send)).data.run).toBe(run);
+  expect((await bot("work/send", send)).data.run).toBe(run);
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0]).toMatchObject({
+    run,
+    workFiles: 1,
+    files: [{ ...attachment(id), name: meta.name }],
+  });
+  const get = (who = token, job = run) =>
+    request(who, "agent/files/get", { run: job, id });
+  expect(await (await get()).text()).toBe("privateMarker bytes");
+  const other = (await bot("work/send", turn(second))).data.run;
+  expect((await get(token, other)).ok).toBe(false);
+  await callOp(ctx(owner), "agent.create", { handle: "second" });
+  const foreign = (
+    await callOp(ctx(owner), "token.create", { name: "Test", actor: "second" })
+  ).token;
+  expect((await get(foreign)).ok).toBe(false);
+  expect((await upload(foreign, meta)).ok).toBe(false);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, [id]))).error.reason,
+  ).toBe("unknown");
+  const ids = [];
+  for (const part of ["1", "2"]) {
+    const out = await upload(token, { ...meta, part }, part);
+    expect(out.ok).toBe(true);
+    ids.push(out.data.id);
+  }
+  const read = (id: string, chat = peer, job = run) =>
+    request(credential, "files/get", { chat, id, run: job });
+  expect((await read(ids[0])).ok).toBe(false);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(other, ids))).error
+      .reason,
+  ).toBe("unknown");
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, ids))).data,
+  ).toEqual({ accepted: true });
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(
+    stream.of("workAnswer")[0].parts[0].files.map((f: { id: string }) => f.id),
+  ).toEqual(ids);
+  expect((await read(id)).ok).toBe(false);
+  expect((await read(ids[0], home)).ok).toBe(false);
+  expect((await read(ids[0], peer, other)).ok).toBe(false);
+  expect(await (await read(ids[1])).text()).toBe("2");
+  expect((await get()).ok).toBe(false);
+  for (const side of [agent, stream]) expect(side.of("message")).toEqual([]);
+  const old = await botStream();
+  await old.until(() => old.of("workAnswer").length === 1);
+  expect(old.state.raw).not.toContain("privateMarker");
+  await database.db.delete(lineWork).where(eq(lineWork.id, run));
+  expect((await read(ids[0])).ok).toBe(false);
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
+it("rejects oversize, missing, expired and extra parts and never replays files to an old listener", async () => {
+  const { input, link, run } = await fileGroup();
+  const mb = 1024 * 1024;
+  expect((await upload(credential, input, "x", 20 * mb + 1)).error.reason).toBe(
+    "file_size",
+  );
+  const items = [];
+  for (let n = 1; n <= 10; n++) {
+    const part = String(n);
+    const staged = await upload(credential, { ...input, part });
+    items.push(attachment(staged.data.id, part));
+  }
+  expect(
+    (await upload(credential, { ...input, part: "11" })).error.reason,
+  ).toBe("file_size");
+  const send = { ...turn(link), run, items };
+  await refuse("work/send", { ...send, items: [...items, items[0]] }, "input");
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(0).toISOString() });
+  await refuse("work/send", send, "file_expired");
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(Date.now() + 60000).toISOString() });
+  expect((await bot("work/send", send)).status).toBe(200);
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(0).toISOString() });
+  const old = await liveAgent();
+  await old.until(() => old.of("workLinks").length > 0);
+  await quiet();
+  expect(old.of("work")).toEqual([]);
+  expect(
+    (await upload(credential, { ...input, run: crypto.randomUUID() })).error
+      .reason,
+  ).toBe("files_unavailable");
+  const again = await agentStream(token, `&${fileFlags}`);
+  await again.until(() => again.of("work").length > 0);
+  expect(again.of("work")[0].fileError).toBe("file_expired");
+  expect(again.state.raw).not.toContain("privateMarker");
+  await bot("work/done", { run });
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
+it("rechecks an upload after the group disappears and drops an unlinked member's staged bytes", async () => {
+  const { input, link, meta } = await fileGroup();
+  expect((await upload(credential, input)).ok).toBe(true);
+  await bot("unlink", { chat: peer });
+  expect(await database.db.$count(lineFile)).toBe(0);
+  await connect(member, peer);
+  const run = (await bot("work/send", turn(link))).data.run;
+  expect(
+    (await upload(token, { ...meta, run }, "x", 50 * 1024 * 1024 + 1)).error
+      .reason,
+  ).toBe("file_size");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const bytes = new ReadableStream(
+    {
+      async pull(c) {
+        started.resolve();
+        await finish.promise;
+        c.enqueue(new Uint8Array([1]));
+        c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const pending = upload(token, { ...meta, run }, bytes);
+  await started.promise;
+  await bot("work/unlink", { link });
+  finish.resolve();
+  expect((await pending).error.reason).toBe("unknown");
+  expect(await database.db.$count(lineFile)).toBe(0);
 });

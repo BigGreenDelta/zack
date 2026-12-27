@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { t } from "@zack/i18n";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome } from "./hook-events.ts";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./line-agents.ts";
 import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
+import type { FileResult, groupFiles } from "./line-group-files.ts";
 import { sessionId } from "./line-history.ts";
 import {
   childOwner,
@@ -18,8 +20,8 @@ import {
   newSession,
   ownerAlive,
 } from "./line-state.ts";
-
 import { answerLimit, type Step } from "./line-steps.ts";
+import { fileNotice, Refused } from "./line-transfer.ts";
 
 type Options = {
   changed?: () => void;
@@ -35,13 +37,14 @@ type Options = {
 };
 
 export type GroupResult =
-  | { text: string; restarted: boolean; stopped?: true }
+  | ({ text: string; restarted: boolean; stopped?: true } & FileResult)
   | { failure: "timeout" | "program" };
 
 type Job = {
   run: string;
   link: string;
   thread: string | null;
+  transfer?: ReturnType<typeof groupFiles>;
   prompt: string;
   instruction: string;
   reply: (result: GroupResult) => Promise<void>;
@@ -138,59 +141,86 @@ export async function groupRunner(
       await checkAgentFolder(path, home);
       const files = await openLineFiles(path, home);
       stop.throwIfAborted();
-      const launch = () =>
-        files.runHere(stamp, (cwd) =>
-          program({
-            cwd,
-            prompt: job.prompt,
-            instruction: job.instruction,
-            signal: stop,
-            session: { id: session.id, started: session.started },
-            onSaid(text) {
-              if (!stop.aborted && said.length < answerLimit)
-                said = (said ? `${said}\n\n${text}` : text).slice(
-                  0,
-                  answerLimit,
-                );
-            },
-            onStep(step) {
-              if (!stop.aborted) options.step?.(job.run, step);
-            },
-            beforeInput: (pid) =>
-              save(() => {
-                if (current.reset) session.reset = true;
-                data.groups[key] = session;
-                data.children[session.id] = childOwner(pid);
-              }),
-            onSession: () =>
-              save(() => {
-                session.started = true;
-                if (current.reset) session.reset = true;
-                data.groups[key] = session;
-              }),
-          }),
-        );
-      let restarted = false;
+      const transfer = job.transfer;
+      const folder = transfer ? await files.start() : undefined;
       try {
-        const text = await launch().catch(async (error) => {
-          stop.throwIfAborted();
-          if (
-            !(error instanceof AgentFailed) ||
-            error.sentence !== "listener.codexLost"
-          )
-            throw error;
-          restarted = session.started;
-          delete data.children[session.id];
-          session = newSession();
-          return launch();
-        });
-        stop.throwIfAborted();
-        return { text, restarted };
-      } finally {
-        if (!ownerAlive(data.children[session.id]))
-          await save(() => {
+        if (transfer && folder) {
+          try {
+            await transfer.receive(folder, stop);
+          } catch (error) {
+            stop.throwIfAborted();
+            const reason = error instanceof Refused ? error.reason : "input";
+            return {
+              text: "",
+              restarted: false,
+              notice: t(data.language, fileNotice(reason)),
+            };
+          }
+        }
+        const extra = transfer && folder ? transfer.prompt(folder) : "";
+        const launch = () =>
+          files.runHere(stamp, (cwd) =>
+            program({
+              cwd,
+              prompt: extra ? `${job.prompt}\n\n${extra}` : job.prompt,
+              instruction: job.instruction,
+              signal: stop,
+              session: { id: session.id, started: session.started },
+              onSaid(text) {
+                if (!stop.aborted && said.length < answerLimit)
+                  said = (said ? `${said}\n\n${text}` : text).slice(
+                    0,
+                    answerLimit,
+                  );
+              },
+              onStep(step) {
+                if (!stop.aborted && !(transfer && step.said))
+                  options.step?.(job.run, step);
+              },
+              beforeInput: (pid) =>
+                save(() => {
+                  if (current.reset) session.reset = true;
+                  data.groups[key] = session;
+                  data.children[session.id] = childOwner(pid);
+                }),
+              onSession: () =>
+                save(() => {
+                  session.started = true;
+                  if (current.reset) session.reset = true;
+                  data.groups[key] = session;
+                }),
+            }),
+          );
+        let restarted = false;
+        try {
+          const text = await launch().catch(async (error) => {
+            stop.throwIfAborted();
+            if (
+              !(error instanceof AgentFailed) ||
+              error.sentence !== "listener.codexLost"
+            )
+              throw error;
+            restarted = session.started;
             delete data.children[session.id];
+            session = newSession();
+            return launch();
           });
+          stop.throwIfAborted();
+          const result =
+            transfer && folder
+              ? await transfer.collect(folder, files, stop)
+              : {};
+          return { text, restarted, ...result };
+        } finally {
+          if (!ownerAlive(data.children[session.id]))
+            await save(() => {
+              delete data.children[session.id];
+            });
+        }
+      } finally {
+        await folder
+          ?.close()
+          .catch(() => log("could not clear a group turn folder"));
       }
     } catch (error) {
       if (cancel.signal.aborted)

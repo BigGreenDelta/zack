@@ -42,6 +42,9 @@ export async function startDoor() {
     requestedWork: false,
     requestedWorkEvents: false,
     workEvents: false,
+    workFiles: false,
+    requestedWorkFiles: false,
+    workUploads: new Map<string, { id: string; bytes: Buffer }>(),
     control(name: string, body: object) {
       if (open) send(open.response, name, body);
     },
@@ -103,6 +106,9 @@ export async function startDoor() {
               ...(door.work &&
                 door.workEvents &&
                 door.requestedWorkEvents && { workEvents: 1 }),
+              ...(door.work &&
+                door.workFiles &&
+                door.requestedWorkFiles && { workFiles: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -168,7 +174,7 @@ export async function startDoor() {
       response.writeHead(400).end(JSON.stringify({ error: "invalid_grant" }));
       return;
     }
-    const upload = path === "files/answer";
+    const upload = path === "files/answer" || path === "files/put";
     const body = upload
       ? JSON.parse(
           Buffer.from(
@@ -240,6 +246,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkFiles = url.searchParams.get("workFiles") === "1";
       door.requestedWorkEvents = url.searchParams.get("workEvents") === "1";
       door.rename("desk");
       if (door.requestedWork && door.events && door.work)
@@ -265,6 +272,31 @@ export async function startDoor() {
       if (index < 0) return no(404, "unknown");
       place = Math.max(place, index);
       return done({ ok: true, data: { taken: true } });
+    }
+    if (path.startsWith("files/") && body.run) {
+      if (
+        !door.workFiles ||
+        !door.requestedWorkFiles ||
+        !door.jobs.has(body.run)
+      )
+        return no(404, "unknown");
+      if (path === "files/get") {
+        const bytes = door.inputs.get(body.id);
+        if (!bytes) return no(404, "unknown");
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end(bytes);
+        return;
+      }
+      if (path === "files/put") {
+        const key = `${body.run}:${body.part}`;
+        const file = door.workUploads.get(key) ?? {
+          id: crypto.randomUUID(),
+          bytes: raw,
+        };
+        door.workUploads.set(key, file);
+        return done({ ok: true, data: { id: file.id, size: raw.length } });
+      }
+      return no(404, "unknown");
     }
     if (path.startsWith("files/")) {
       const parent = messages.find(
