@@ -456,8 +456,7 @@ describe("sharing and leaving", () => {
 
 describe("the model proposes only participants", () => {
   it("lets the owner accept past the agents' guards; the brief marks the task as reference data", async () => {
-    // Twelve tasks for Jonas from two meetings: past the ten drafts one agent
-    // may leave waiting, and one with a twin made after the meeting was read.
+    // Twelve tasks for Jonas, one with a twin made after the meeting was read.
     const nums: number[] = [];
     for (const round of [1, 2]) {
       const said = Array.from(

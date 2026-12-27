@@ -1,4 +1,16 @@
 {
+  "webAgents.openDrafts": {
+    "en": "Open drafts",
+    "de": "Offene Entwürfe"
+  },
+  "webAgents.noLimit": {
+    "en": "No limit",
+    "de": "Kein Limit"
+  },
+  "webAgents.draftLimitHelp": {
+    "en": "How many drafts this agent may leave waiting for one person. Leave blank for no limit.",
+    "de": "Wie viele Entwürfe dieser Agent pro Person offen lassen darf. Leer lassen für kein Limit."
+  },
   "webAgents.pageTitle": {
     "en": "Agents · Zack",
     "de": "Agents · Zack"

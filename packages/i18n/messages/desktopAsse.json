@@ -72,8 +72,8 @@
     "de": "Gehört zu"
   },
   "desktopAsse.berlinTime": {
-    "en": "Time (Berlin)",
-    "de": "Uhrzeit (Berlin)"
+    "en": "Time (workspace time)",
+    "de": "Uhrzeit (Arbeitsbereich)"
   },
   "desktopAsse.by": {
     "en": "From whom?",

@@ -253,6 +253,18 @@ it.each(["task", "project", "decide", "archive"] as const)(
       draft: null,
       published: mine,
     });
+    const [entry] = await callOp(as(), "history.list", { limit: 1 });
+    const undo = await callOp(as(), "history.revert", { id: entry.id });
+    const restored = await callOp(as(), "idea.get", { id });
+    expect(restored).toMatchObject({
+      stage: idea.stage,
+      archivedAt: null,
+      promotedProjectId: null,
+      notesMd: mine,
+      tasks: [],
+    });
+    await callOp(as(), "history.revert", { id: undo.id });
+    expect((await callOp(as(), "idea.get", { id })).notesMd).toBe(mine);
   },
 );
 
@@ -293,6 +305,19 @@ it("publishes merged asset notes as part of archiving", async () => {
   expect(
     await database.db.select().from(textDraft).where(eq(textDraft.assetId, id)),
   ).toHaveLength(0);
+  const [entry] = await callOp(as(), "history.list", { entityId: id });
+  const undo = await callOp(as(), "history.revert", { id: entry.id });
+  expect(await callOp(as(), "asset.get", { id })).toMatchObject({
+    archivedAt: null,
+    notes: combined,
+    textBy: owner.id,
+    agentWritten: false,
+  });
+  await callOp(as(), "history.revert", { id: undo.id });
+  expect(await callOp(as(), "asset.get", { id })).toMatchObject({
+    archivedAt: row.archivedAt,
+    notes: combined,
+  });
 });
 
 it("keeps both asset versions when a clash blocks archiving", async () => {

@@ -78,7 +78,7 @@ import { guardCommentUndo } from "./comment-edit.ts";
 import { defineOp, type OpContext, type RunContext } from "./define.ts";
 import { portfolioDependencies } from "./delete-portfolio.ts";
 import { splitSubpages, undoSubpages } from "./doc-tree.ts";
-import { keepDraftsOnUndo } from "./draft-loss.ts";
+import { keepDraftsOnUndo, keepPublishedText } from "./draft-loss.ts";
 import { remindDrafts } from "./draft-reminders.ts";
 import {
   actorRef,
@@ -882,6 +882,7 @@ async function agentManual(
   const requests = live.requests.filter(({ id }) => !elsewhere.has(id));
   return renderManual({
     maintenance,
+    draftLimit: ctx.actor.capabilityProfile?.draftLimit,
     handle: ctx.actor.handle,
     name: ctx.actor.name,
     person: person
@@ -1902,6 +1903,13 @@ const revert = defineOp({
           (change.after?.autonomyPreset ?? null)
       )
         conflict("Change autonomy through agent.autonomy.");
+      if (change.entity === "actor") {
+        const limit = (row: s.Snapshot | null | undefined) =>
+          (row?.capabilityProfile as OpContext["actor"]["capabilityProfile"])
+            ?.draftLimit;
+        if (limit(change.before) !== limit(change.after))
+          conflict("Change the draft limit on the Agents page.");
+      }
       if (
         change.entity === "actor" &&
         ["actionPolicy", "capabilityProfile"].some(
@@ -1974,7 +1982,10 @@ const revert = defineOp({
     }
     await keepDraftsOnUndo(ctx.db, event.changes);
     for (const change of [...event.changes].reverse())
-      await ctx.audit.reverse(change, ctx.actor.kind);
+      await ctx.audit.reverse(
+        keepPublishedText(event.op, change),
+        ctx.actor.kind,
+      );
     await undoSubpages(ctx, event.changes, along);
     await checkChoicesAfterUndo(ctx, event.changes);
     // A page's links come from its text and its accepted Verlauf entries.
