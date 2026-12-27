@@ -2452,7 +2452,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
   const taskNums: number[] = [];
   // A full pile or work that is already open (createTask looks first, so an
   // import sent again finds its own drafts): not filed, said in the result.
-  const notFiled: { title: string; for: string }[] = [];
+  const notFiled: { title: string; for: string; limit: number }[] = [];
   const alreadyThere: string[] = [];
   // What an agent takes from a conversation it files for its person: taken,
   // the task is on their plan, not on the agent's.
@@ -2474,7 +2474,7 @@ async function applyMemoryImport(ctx: RunContext, input: ImportInput) {
       );
     } catch (error) {
       if (error instanceof DraftCeiling)
-        notFiled.push({ title: t.title, for: error.who });
+        notFiled.push({ title: t.title, for: error.who, limit: error.limit });
       else if (error instanceof AlreadyThere)
         alreadyThere.push(alreadyThereNote(t.title, error));
       else throw error;

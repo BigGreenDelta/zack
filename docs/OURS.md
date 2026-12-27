@@ -15,6 +15,8 @@ People see `Proposed` for work awaiting approval. Use `labels.statusDraft` for t
 
 Keep `draft` in storage, operations and agent instructions. The task filter and CLI status flags accept both names and send `draft`. The web and desktop command palettes also match both names.
 
+On the Agents page, the signed-in agent owner or workspace owner can limit open drafts without a source per recipient (1 to 1000, blank for no limit).
+
 ## Database changes
 
 Never add files to `packages/core/src/db/migrations`: that numbering is the author's.

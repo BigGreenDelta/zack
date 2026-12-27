@@ -1176,7 +1176,7 @@ pub fn desktop_asse_automated_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn desktop_asse_automated() -> &'static str { desktop_asse_automated_in(lang()) }
 pub fn desktop_asse_belongs_to_in(l: Lang) -> &'static str { match l { Lang::En => "Belongs to", Lang::De => "Gehört zu" } }
 pub fn desktop_asse_belongs_to() -> &'static str { desktop_asse_belongs_to_in(lang()) }
-pub fn desktop_asse_berlin_time_in(l: Lang) -> &'static str { match l { Lang::En => "Time (Berlin)", Lang::De => "Uhrzeit (Berlin)" } }
+pub fn desktop_asse_berlin_time_in(l: Lang) -> &'static str { match l { Lang::En => "Time (workspace time)", Lang::De => "Uhrzeit (Arbeitsbereich)" } }
 pub fn desktop_asse_berlin_time() -> &'static str { desktop_asse_berlin_time_in(lang()) }
 pub fn desktop_asse_by_in(l: Lang) -> &'static str { match l { Lang::En => "From whom?", Lang::De => "Von wem?" } }
 pub fn desktop_asse_by() -> &'static str { desktop_asse_by_in(lang()) }
@@ -13333,6 +13333,8 @@ pub fn web_agents_disconnected_all_in(l: Lang) -> &'static str { match l { Lang:
 pub fn web_agents_disconnected_all() -> &'static str { web_agents_disconnected_all_in(lang()) }
 pub fn web_agents_done_in(l: Lang) -> &'static str { match l { Lang::En => "Done", Lang::De => "Fertig" } }
 pub fn web_agents_done() -> &'static str { web_agents_done_in(lang()) }
+pub fn web_agents_draft_limit_help_in(l: Lang) -> &'static str { match l { Lang::En => "How many drafts this agent may leave waiting for one person. Leave blank for no limit.", Lang::De => "Wie viele Entwürfe dieser Agent pro Person offen lassen darf. Leer lassen für kein Limit." } }
+pub fn web_agents_draft_limit_help() -> &'static str { web_agents_draft_limit_help_in(lang()) }
 pub fn web_agents_edit_in(l: Lang) -> &'static str { match l { Lang::En => "Edit", Lang::De => "Bearbeiten" } }
 pub fn web_agents_edit() -> &'static str { web_agents_edit_in(lang()) }
 #[allow(unused_variables)]
@@ -13416,6 +13418,8 @@ pub fn web_agents_no_default_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn web_agents_no_default() -> &'static str { web_agents_no_default_in(lang()) }
 pub fn web_agents_no_harness_in(l: Lang) -> &'static str { match l { Lang::En => "No harness found", Lang::De => "Kein Harness gefunden" } }
 pub fn web_agents_no_harness() -> &'static str { web_agents_no_harness_in(lang()) }
+pub fn web_agents_no_limit_in(l: Lang) -> &'static str { match l { Lang::En => "No limit", Lang::De => "Kein Limit" } }
+pub fn web_agents_no_limit() -> &'static str { web_agents_no_limit_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_no_machine_in<T0: std::fmt::Display>(l: Lang, v_link: T0) -> String { match l { Lang::En => ["No background worker connected. It runs only in its container, never directly on a computer. Guide: ".to_string(), v_link.to_string()].concat(), Lang::De => ["Kein Hintergrund-Worker verbunden. Er läuft nur in seinem Container, nie direkt auf einem Rechner. Anleitung: ".to_string(), v_link.to_string()].concat() } }
 pub fn web_agents_no_machine<T0: std::fmt::Display>(v_link: T0) -> String { web_agents_no_machine_in(lang(), v_link) }
@@ -13440,6 +13444,8 @@ pub fn web_agents_online() -> &'static str { web_agents_online_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_agents_online_since_in<T0: std::fmt::Display>(l: Lang, v_time: T0) -> String { match l { Lang::En => ["Connected ".to_string(), v_time.to_string()].concat(), Lang::De => ["Verbindungsbeginn · ".to_string(), v_time.to_string()].concat() } }
 pub fn web_agents_online_since<T0: std::fmt::Display>(v_time: T0) -> String { web_agents_online_since_in(lang(), v_time) }
+pub fn web_agents_open_drafts_in(l: Lang) -> &'static str { match l { Lang::En => "Open drafts", Lang::De => "Offene Entwürfe" } }
+pub fn web_agents_open_drafts() -> &'static str { web_agents_open_drafts_in(lang()) }
 pub fn web_agents_optional_effort_in(l: Lang) -> &'static str { match l { Lang::En => "Effort (optional, e.g. high)", Lang::De => "Aufwand (optional, z. B. high)" } }
 pub fn web_agents_optional_effort() -> &'static str { web_agents_optional_effort_in(lang()) }
 pub fn web_agents_optional_model_in(l: Lang) -> &'static str { match l { Lang::En => "Model (optional)", Lang::De => "Modell (optional)" } }
@@ -13877,7 +13883,7 @@ pub fn web_asse_uebersprungen_aufgabe_noch_offen_in(l: Lang) -> &'static str { m
 pub fn web_asse_uebersprungen_aufgabe_noch_offen() -> &'static str { web_asse_uebersprungen_aufgabe_noch_offen_in(lang()) }
 pub fn web_asse_uebersprungen_ziel_nicht_verfuegbar_in(l: Lang) -> &'static str { match l { Lang::En => "Skipped · target unavailable", Lang::De => "Übersprungen · Ziel nicht verfügbar" } }
 pub fn web_asse_uebersprungen_ziel_nicht_verfuegbar() -> &'static str { web_asse_uebersprungen_ziel_nicht_verfuegbar_in(lang()) }
-pub fn web_asse_uhrzeit_berlin_in(l: Lang) -> &'static str { match l { Lang::En => "Time (Berlin)", Lang::De => "Uhrzeit (Berlin)" } }
+pub fn web_asse_uhrzeit_berlin_in(l: Lang) -> &'static str { match l { Lang::En => "Time (workspace time)", Lang::De => "Uhrzeit (Arbeitsbereich)" } }
 pub fn web_asse_uhrzeit_berlin() -> &'static str { web_asse_uhrzeit_berlin_in(lang()) }
 pub fn web_asse_veraenderung_zum_vorherigen_wert_in(l: Lang) -> &'static str { match l { Lang::En => "Change from the previous value", Lang::De => "Veränderung zum vorherigen Wert" } }
 pub fn web_asse_veraenderung_zum_vorherigen_wert() -> &'static str { web_asse_veraenderung_zum_vorherigen_wert_in(lang()) }
