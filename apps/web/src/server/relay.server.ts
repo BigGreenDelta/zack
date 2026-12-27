@@ -107,7 +107,11 @@ export function configuredOrigin() {
   return configured ? URL.parse(configured)?.origin : undefined;
 }
 
-export async function identify(request: Request, db: Db): Promise<Identity> {
+export async function identify(
+  request: Request,
+  db: Db,
+  touch = true,
+): Promise<Identity> {
   const header = request.headers.get("authorization");
   const [, scheme, token] = /^(Bearer|DPoP) (\S+)$/i.exec(header ?? "") ?? [];
   const via = header
@@ -118,7 +122,11 @@ export async function identify(request: Request, db: Db): Promise<Identity> {
   let identity: Omit<Identity, "via" | "readonly"> | null = null;
   if (header) {
     if (token && scheme.toLowerCase() === "bearer" && isApiToken(token)) {
-      const record = await authenticateTokenRecord(db, token);
+      const record = await authenticateTokenRecord(
+        db,
+        token,
+        touch ? new Date() : null,
+      );
       if (record)
         identity = {
           actor: record.actor,
@@ -127,7 +135,7 @@ export async function identify(request: Request, db: Db): Promise<Identity> {
             record.actor.id,
         };
     } else if (token) {
-      const connected = await oauthActor(request, new Date(), true);
+      const connected = await oauthActor(request, new Date(), touch);
       if (connected)
         identity = {
           actor: connected.actor,

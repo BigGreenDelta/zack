@@ -1,11 +1,13 @@
 import { and, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import { z } from "zod";
+import { asServer } from "../acl/identity.ts";
 import { actorHandle } from "../agent-handles.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { visibleInboxAreas } from "../db/inbox.ts";
 import { recordIsVisible } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, validation } from "../errors.ts";
+import { deleteActorLineFiles } from "../line-files.ts";
 import { disconnect } from "./connections.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { blocked, counted, Deletion, dryRun } from "./deletion.ts";
@@ -627,6 +629,7 @@ async function removeActor(
         disabledAt: actor.disabledAt ?? stamp(ctx),
         removedAt: stamp(ctx),
       });
+      await asServer(ctx.db, () => deleteActorLineFiles(ctx.db, actor.id));
       if (actor.kind === "agent")
         await rerouteUnavailableHandoffs(ctx, actor.id);
     });

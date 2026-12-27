@@ -1,12 +1,7 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { LineMessage as Message } from "../src/line-state.ts";
 
-type Message = {
-  id: string;
-  text: string;
-  at: string;
-  replyTo: { id: string; text: string } | null;
-};
 export type Answer = {
   text: string;
   ref: string;
@@ -31,21 +26,48 @@ export async function startDoor() {
     /** Every request, for order and counts. */
     calls: [] as { path: string; body: unknown }[],
     streams: 0,
+    files: "old" as "on" | "off" | "old",
+    requestedFiles: false,
+    linkId: "00000000-0000-4000-8000-000000000100" as string | null,
+    personId: "00000000-0000-4000-8000-000000000101",
+    agentId: "00000000-0000-4000-8000-000000000102",
+    inputs: new Map<string, Buffer>(),
+    uploads: [] as Buffer[],
+    chunked: false,
+    aborted: 0,
     /** Next requests to `path` fail: before they count, or after. */
-    broken: [] as { path: string; how: "before" | "after" | "slow_down" }[],
+    broken: [] as {
+      path: string;
+      how:
+        | "before"
+        | "after"
+        | "slow_down"
+        | "hang"
+        | "holdReceipt"
+        | "files_unavailable"
+        | "unknown";
+    }[],
     refuse: undefined as { status: number; reason?: string } | undefined,
     /** Only this message can be confirmed, which confirms the earlier too. */
     confirmOnly: undefined as string | undefined,
     silent: false,
-    linked: true,
     chores: [] as { status: number; body?: unknown }[],
     language: "en",
     rename(handle: string) {
+      const ids = door.requestedFiles && door.files !== "old";
       if (open)
         send(open.response, "ready", {
-          agent: { handle },
-          person: { handle: "mia", language: door.language },
-          linked: true,
+          heartbeatMs: 20_000,
+          agent: { handle, name: "Desk", ...(ids && { id: door.agentId }) },
+          person: {
+            handle: "mia",
+            name: "Mia",
+            language: door.language,
+            ...(ids && { id: door.personId }),
+          },
+          linked: !!door.linkId,
+          ...(ids && { linkId: door.linkId }),
+          ...(ids && door.files === "on" && { files: 1 }),
         });
     },
     /** Answers like a proxy whose server is away. */
@@ -92,13 +114,24 @@ export async function startDoor() {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://door");
     const path = url.pathname.replace("/api/v1/line/agent/", "");
-    let raw = "";
-    for await (const chunk of request) raw += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
     if (path === "/api/auth/oauth2/token") {
       response.writeHead(400).end(JSON.stringify({ error: "invalid_grant" }));
       return;
     }
-    const body = raw ? JSON.parse(raw) : undefined;
+    const upload = path === "files/answer";
+    const body = upload
+      ? JSON.parse(
+          Buffer.from(
+            String(request.headers["x-line-meta"]),
+            "base64url",
+          ).toString(),
+        )
+      : raw.length
+        ? JSON.parse(raw.toString())
+        : undefined;
     door.calls.push({ path, body });
     const reply = (status: number, value: unknown) =>
       response
@@ -121,8 +154,23 @@ export async function startDoor() {
     const broken = at < 0 ? undefined : door.broken.splice(at, 1)[0].how;
     if (broken === "before") return response.destroy();
     if (broken === "slow_down") return no(409, "slow_down");
+    if (broken === "unknown") return no(404, "unknown");
+    if (broken === "files_unavailable") return no(409, "files_unavailable");
+    if (broken === "hang") {
+      response
+        .writeHead(200, { "content-type": "application/octet-stream" })
+        .write("a");
+      response.on("close", () => {
+        door.aborted += 1;
+      });
+      return;
+    }
     const done = (value: unknown) =>
-      broken === "after" ? response.destroy() : reply(200, value);
+      broken === "holdReceipt"
+        ? undefined
+        : broken === "after"
+          ? response.destroy()
+          : reply(200, value);
     if (path === "stream") {
       const instance = url.searchParams.get("instance") ?? "";
       if (open && open.instance !== instance) {
@@ -137,12 +185,8 @@ export async function startDoor() {
       });
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (door.silent) return response.write(": nothing\n\n");
-      send(response, "ready", {
-        heartbeatMs: 20_000,
-        agent: { handle: "desk", name: "Desk" },
-        person: { handle: "mia", name: "Mia", language: door.language },
-        linked: door.linked,
-      });
+      door.requestedFiles = url.searchParams.get("files") === "1";
+      door.rename("desk");
       for (const message of messages.slice(place + 1))
         send(response, "message", message);
       return;
@@ -155,7 +199,45 @@ export async function startDoor() {
       place = Math.max(place, index);
       return done({ ok: true, data: { taken: true } });
     }
-    if (path === "answer") {
+    if (path.startsWith("files/")) {
+      const parent = messages.find(
+        (m) => m.id === (body.messageId ?? body.replyTo),
+      );
+      if (
+        !door.requestedFiles ||
+        door.files === "old" ||
+        !parent ||
+        !door.linkId ||
+        body.linkId !== door.linkId ||
+        parent.linkId !== body.linkId ||
+        parent.from !== "telegram"
+      )
+        return no(404, "unknown");
+      if (path !== "files/text" && door.files === "off")
+        return no(409, "files_off");
+      if (path === "files/get") {
+        const input = door.inputs.get(body.id);
+        if (!input || !parent.files?.some((file) => file.id === body.id))
+          return no(404, "unknown");
+        response.writeHead(200, {
+          "content-type": "application/octet-stream",
+          ...(!door.chunked && { "content-length": input.length }),
+        });
+        response.write(input);
+        return response.end();
+      }
+      if (upload) {
+        if (
+          request.headers["content-type"] !== "application/octet-stream" ||
+          request.headers["accept-encoding"] !== "identity" ||
+          request.headers["cache-control"] !== "no-store" ||
+          body.ref !== `${body.replyTo}.file`
+        )
+          return no(422, "input");
+        door.uploads.push(raw);
+      }
+    }
+    if (path === "answer" || upload || path === "files/text") {
       let stored = door.answers.find((a) => a.ref === body.ref);
       if (!stored) {
         stored = { ...body, id: `answer-${door.answers.length}` } as Answer;

@@ -144,6 +144,7 @@ beforeEach(async () => {
   expect(credential).toMatch(/^zl_[A-Za-z0-9_-]{43}$/);
   expect((await bot("bot", { username: "@example_zack_bot" })).data).toEqual({
     username: "example_zack_bot",
+    files: 1,
     textLimit: 4000,
     heartbeatMs: 20_000,
     awayMs: 10_000,
@@ -165,6 +166,8 @@ it("links two members and carries their messages both ways, apart", async () => 
   expect(await connect("mia", miasChat)).toEqual({
     member: { handle: "mia", name: "mia", language: "en" },
     settings: {
+      linkId: expect.any(String),
+      linkedAt: expect.any(String),
       agent: null,
       from: "08:00",
       to: "22:00",

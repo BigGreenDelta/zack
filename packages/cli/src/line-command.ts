@@ -264,6 +264,7 @@ export async function runLineCommand(
       runLine({
         store,
         home,
+        folder: parsed.flags.exec ? undefined : folder,
         agent,
         minutes,
         chores:
