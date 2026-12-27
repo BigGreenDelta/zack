@@ -1,6 +1,10 @@
 {
   "saved.title": { "de": "Gespeichert", "en": "Saved" },
   "saved.waiting": { "de": "Wartet", "en": "Waiting" },
+  "saved.held": {
+    "de": "Wartet auf einen früheren Teil dieses Chats",
+    "en": "Waiting for an earlier part of this chat"
+  },
   "saved.sorting": { "de": "Wird einsortiert", "en": "Being sorted" },
   "saved.sorted": { "de": "Einsortiert", "en": "Sorted" },
   "saved.failed": { "de": "Nicht fertig geworden", "en": "Could not finish" },

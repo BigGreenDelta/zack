@@ -37,11 +37,13 @@ export function ChoreActivity({
       {activity(work).map((row) => {
         const waiting = row.state === "waiting";
         const state = waiting
-          ? personal(row.job)
-            ? "webAgents.choreWaitingOwn"
-            : picked
-              ? "webAgents.choreWaiting"
-              : "webAgents.choreNoPicks"
+          ? row.held
+            ? "saved.held"
+            : personal(row.job)
+              ? "webAgents.choreWaitingOwn"
+              : picked
+                ? "webAgents.choreWaiting"
+                : "webAgents.choreNoPicks"
           : row.state === "answered" && row.reason
             ? choreReason[row.reason]
             : "webAgents.choreWorking";

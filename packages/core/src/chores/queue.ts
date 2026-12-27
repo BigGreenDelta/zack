@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, type SQL, sql } from "drizzle-orm";
 import { aiJobs } from "../ai/jobs.ts";
 import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
@@ -7,6 +7,7 @@ import { chore, choreAgent } from "../db/schema-ours.ts";
 import type { Actor } from "../ops/define.ts";
 import { active, choose, seen, selectAgent } from "./access.ts";
 import { filingRequest, keepFacts, screenFacts } from "./filing.ts";
+import { held, isHeld, pressing } from "./parts.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
 import { validate } from "./validate.ts";
@@ -79,6 +80,7 @@ export async function findChore(db: Db, actor: Actor) {
         sql`(${chore.subject}->>'person'=${actor.ownerId} or
         (${chore.subject}->>'kind'='wiki' and exists
           (select 1 from ours_chore_pick where agent_id=${actor.id})))`,
+        sql`not ${held(sql`${chore.id}`)}`,
       ),
     )
     .orderBy(
@@ -86,7 +88,7 @@ export async function findChore(db: Db, actor: Actor) {
       desc(
         sql`${chore.subject}->>'kind'='file' and (${chore.subject}->>'part')::int>0`,
       ),
-      desc(chore.urgent),
+      desc(or(chore.urgent, pressing(sql`${chore.id}`)) as SQL),
       asc(chore.createdAt),
       asc(chore.id),
     );
@@ -113,6 +115,7 @@ export async function nextChore(
     row.attempts >= 3 ||
     (row.state !== "waiting" &&
       !(row.state === "leased" && Date.parse(row.leaseEnd ?? "") <= +now)) ||
+    (await isHeld(db, row)) ||
     (await choose(db, row, now, { free: true })) !== actor.id
   )
     return null;

@@ -8,7 +8,7 @@ import { when } from "../../meetings/parts";
 import { PageColumn, PageHeader } from "../../shell/PageHeader";
 import { EmptyState } from "../../ui/EmptyState";
 import { IconWiki } from "../../ui/icons";
-import { sourceQuery, stateKey, textQuery } from "./queries";
+import { savedState, sourceQuery, textQuery } from "./queries";
 import { textParts } from "./text";
 
 /** One stored chat: its note and state, where its knowledge went, every word of it. */
@@ -45,7 +45,7 @@ export function SavedPage({
             <span suppressHydrationWarning>
               {when(source.occurredAt, language)}
             </span>
-            {saved && ` · ${t(stateKey[saved.state])}`}
+            {saved && ` · ${t(savedState(saved))}`}
             {saved?.urgent && saved.state !== "sorted" && (
               <span className="text-bernstein">
                 {" · "}

@@ -6,12 +6,14 @@ import { op, opKey, opQuery } from "../../lib/api";
 export type SavedRow = OpOutput<"source.list">[number];
 type Saved = NonNullable<SavedRow["saved"]>;
 
-export const stateKey: Record<Saved["state"], PlainKey> = {
+const stateKey: Record<Saved["state"], PlainKey> = {
   waiting: "saved.waiting",
   sorting: "saved.sorting",
   sorted: "saved.sorted",
   failed: "saved.failed",
 };
+export const savedState = ({ state, held }: Saved) =>
+  held ? "saved.held" : stateKey[state];
 
 const page = 100;
 /** The stored chats themselves: waiting first, urgent on top, sorted below. */

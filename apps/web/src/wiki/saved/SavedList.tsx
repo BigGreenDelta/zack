@@ -8,7 +8,7 @@ import { cx } from "../../ui/cx";
 import { EmptyState } from "../../ui/EmptyState";
 import { IconTranscript } from "../../ui/icons";
 import { parseTime } from "../model";
-import { type SavedRow, savedQuery, stateKey } from "./queries";
+import { type SavedRow, savedQuery, savedState } from "./queries";
 
 /** "Saved" in the page tree and on the start page, with how many still wait. */
 export function SavedLink({
@@ -125,7 +125,7 @@ function Row({ row: { id, title, occurredAt, saved } }: { row: SavedRow }) {
         {(saved.state !== "sorted" || saved.note) && (
           <span className="truncate text-meta text-text-3">
             {saved.state !== "sorted" && (
-              <span className="text-text-2">{t(stateKey[saved.state])}</span>
+              <span className="text-text-2">{t(savedState(saved))}</span>
             )}
             {saved.urgent && saved.state !== "sorted" && (
               <span className="text-bernstein">
