@@ -205,8 +205,10 @@ pub fn db() -> Db {
                 remote: None,
             },
         ],
+        label_ids: Default::default(),
         views: vec![
             SavedView {
+                board: false,
                 name: s("Agent drafts"),
                 filter: Filter {
                     draft: true,
@@ -215,6 +217,7 @@ pub fn db() -> Db {
                 caption: s("Drafts waiting for approval"),
             },
             SavedView {
+                board: false,
                 name: s("Checkout agents"),
                 filter: Filter {
                     project: Some(s("checkout")),
@@ -224,6 +227,7 @@ pub fn db() -> Db {
                 caption: s("Checkout, assigned to agents"),
             },
             SavedView {
+                board: false,
                 name: s("High and urgent"),
                 filter: Filter {
                     high: true,

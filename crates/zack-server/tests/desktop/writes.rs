@@ -203,9 +203,37 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.project("billing").unwrap().health, Health::Risk);
     act!(Act::Move(vec![id.clone()], "billing".into()));
     assert_eq!(ui.state.db.issue(&id).unwrap().project, "billing");
-    ui.state.filter.high = true;
+    for status in [St::Needs, St::Blocked] {
+        ui.state.filter.st = Some(status);
+        assert!(!ui.state.can_save_view());
+        ui.state.apply(Act::SaveView);
+        assert!(ui.state.db.views.is_empty());
+    }
+    stack
+        .op(
+            "label.save",
+            json!({"id":Id::new_v4(),"expected":"0","name":"Tax","color":"#6B84A8"}),
+        )
+        .await;
+    until(&mut ui, "label", |s| s.db.label_ids.contains_key("Tax")).await;
+    let filter = zack_app::model::Filter {
+        st: Some(St::Todo),
+        project: Some("billing".into()),
+        label: Some("Tax".into()),
+        agent: Some(true),
+        draft: true,
+        high: true,
+    };
+    ui.state.apply(Act::SetFilter(filter.clone()));
+    ui.state.apply(Act::Board(true));
     act!(Act::SaveView);
-    assert!(ui.state.db.views[0].filter.high);
+    assert_eq!(ui.state.db.views.len(), 1);
+    let name = ui.state.db.views[0].name.clone();
+    ui.state.apply(Act::ClearFilter);
+    ui.state.apply(Act::Board(false));
+    ui.state.apply(Act::View(name));
+    assert!(ui.state.board);
+    assert_eq!(ui.state.filter, filter);
 
     ui.state.apply(Act::NewPage);
     ui.state.apply(Act::Edit(usize::MAX));

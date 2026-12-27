@@ -1795,13 +1795,11 @@ impl State {
             }
             Act::View(name) => {
                 self.commit_inspector();
-                self.filter = self
-                    .db
-                    .views
-                    .iter()
-                    .find(|v| v.name == name)
-                    .map(|v| v.filter.clone())
-                    .unwrap_or_default();
+                let view = self.db.views.iter().find(|v| v.name == name);
+                if let Some(v) = view {
+                    self.board = v.board;
+                }
+                self.filter = view.map(|v| v.filter.clone()).unwrap_or_default();
                 self.view = name;
                 self.screen = Screen::Issues;
                 self.proj = None;
@@ -1842,6 +1840,12 @@ impl State {
             }
             Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
             Act::SaveView => {
+                if !self.can_save_view() {
+                    return self.say(
+                        "Remove the unsupported filter to save this view.",
+                        ToastAct::None,
+                    );
+                }
                 let parts = self.filter_names();
                 let name = parts
                     .iter()
@@ -1849,6 +1853,7 @@ impl State {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let view = SavedView {
+                    board: self.board,
                     name: name.clone(),
                     filter: self.filter.clone(),
                     caption: parts.join(", "),
@@ -2470,6 +2475,20 @@ impl State {
         self.menu(title, "filter", items);
     }
     /// Names of the active filter parts, in chip order.
+    pub fn can_save_view(&self) -> bool {
+        self.live.is_none()
+            || (self.filter.st.is_none_or(|s| s.writes().is_some())
+                && self
+                    .filter
+                    .label
+                    .as_ref()
+                    .is_none_or(|l| self.db.label_ids.contains_key(l))
+                && self
+                    .filter
+                    .project
+                    .as_ref()
+                    .is_none_or(|p| self.db.project(p).is_some_and(|p| p.remote.is_some())))
+    }
     pub fn filter_names(&self) -> Vec<String> {
         self.filter_parts().into_iter().map(|p| p.0).collect()
     }

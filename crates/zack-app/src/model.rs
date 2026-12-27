@@ -390,6 +390,7 @@ impl Filter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedView {
+    pub board: bool,
     pub name: String,
     pub filter: Filter,
     pub caption: String,
@@ -477,6 +478,7 @@ pub struct Db {
     pub vault: Vec<Collection>,
     pub leases: Vec<Lease>,
     pub views: Vec<SavedView>,
+    pub label_ids: HashMap<String, String>,
     pub pages: Vec<Page>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
@@ -512,6 +514,7 @@ impl Db {
             vault: vec![],
             leases: vec![],
             views: vec![],
+            label_ids: HashMap::new(),
             pages: vec![],
             timeline: Timeline {
                 months: vec![],

@@ -1433,6 +1433,9 @@ pub fn view_input(name: &str, f: &Filter, board: bool, db: &Db) -> Value {
     {
         q["project"] = json!(p.id);
     }
+    if let Some(id) = f.label.as_ref().and_then(|l| db.label_ids.get(l)) {
+        q["labels"] = json!([id]);
+    }
     if let Some(a) = f.agent {
         q["assignee_kind"] = json!(if a { "agent" } else { "human" });
     }
@@ -1659,6 +1662,10 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
         .map(|r| (r.id.as_str(), s(&r.data["name"])))
         .collect();
 
+    db.label_ids = labels
+        .iter()
+        .map(|(id, name)| (name.clone(), (*id).to_owned()))
+        .collect();
     let mut ids: HashMap<String, String> = HashMap::new();
     let fill = |d: &Value, i: &mut Issue| {
         i.desc = s(&d["body"]);
@@ -2102,6 +2109,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             high: list("priority").iter().any(|p| p == "high"),
         };
         db.views.push(SavedView {
+            board: r.data["layout"] == "board",
             name: s(&r.data["name"]),
             filter,
             caption: String::new(),
