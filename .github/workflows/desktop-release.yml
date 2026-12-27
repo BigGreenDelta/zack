@@ -57,9 +57,9 @@ jobs:
       matrix:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, cli: true }
-          - { target: aarch64-apple-darwin, os: macos-14, cli: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, cli: true }
           # Built on Apple silicon: the SDK there covers both architectures.
-          - { target: x86_64-apple-darwin, os: macos-15, cli: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, cli: true }
           # crates/zack-cli stops with compile_error! outside Unix. Set cli to
           # true once it supports Windows.
           - { target: x86_64-pc-windows-msvc, os: windows-2025, cli: false }
