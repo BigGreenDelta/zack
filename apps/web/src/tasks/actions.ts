@@ -251,7 +251,7 @@ export function useTaskActions() {
       batch: async (jobs: TaskJob[]) => {
         const { events, failures, changed } = await applyBatch(jobs, sendNow);
         const keys = failures.length
-          ? (await client.query(taskIndexQuery).catch(() => null))?.keys
+          ? (await client.query(taskIndexQuery).catch(() => null))?.byNum
           : undefined;
         const label = failures.length
           ? t("taskSelection.failed", {
@@ -260,7 +260,7 @@ export function useTaskActions() {
               reason: failures
                 .map(
                   ({ num, error }) =>
-                    `${keys?.[num] ?? taskId(num)} · ${error instanceof BatchRefusal ? error.message : errorText(error, language)}`,
+                    `${taskId(keys?.[num] ?? num)} · ${error instanceof BatchRefusal ? error.message : errorText(error, language)}`,
                 )
                 .join(", "),
             })

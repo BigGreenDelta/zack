@@ -288,7 +288,14 @@ export default function GraphCanvas({
 }) {
   const t = useT();
   const { data: open = noTasks } = useQuery(openTasksQuery);
-  const keyFor = useTaskKeyLookup(links.length > 0);
+  const byNum = useMemo(() => new Map(open.map((t) => [t.num, t])), [open]);
+  const lookup = useTaskKeyLookup(
+    links.some((link) => !byNum.has(link.from) || !byNum.has(link.to)),
+  );
+  const keyFor = useCallback(
+    (num: number) => byNum.get(num)?.key ?? lookup(num),
+    [byNum, lookup],
+  );
   const actors = useActors();
   const me = useMe();
   const client = useQueryClient();
@@ -398,7 +405,6 @@ export default function GraphCanvas({
   );
 
   const computed = useMemo(() => {
-    const byNum = new Map(open.map((t) => [t.num, t]));
     const linked = [...new Set(links.flatMap((l) => [l.from, l.to]))];
     const loose = project
       ? open
@@ -439,7 +445,7 @@ export default function GraphCanvas({
           : undefined,
     }));
     return { nodes, edges };
-  }, [open, links, project, actors, me.id, onRemove]);
+  }, [open, byNum, links, project, actors, me.id, onRemove]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<TaskNode>(
     computed.nodes,

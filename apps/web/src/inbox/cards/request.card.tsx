@@ -479,12 +479,13 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const actors = useActors();
   const actions = useTaskActions();
   const client = useQueryClient();
-  const keyFor = useTaskKeyLookup(items.length > 0);
+  const withRequests = !!env.focus || items.some((item) => item.requestId);
+  const keyFor = useTaskKeyLookup(withRequests);
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const selection = useSelection();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const keyCard = useKeyReviewCard();
+  const keyCard = useKeyReviewCard(withRequests);
   const text = texts(t);
   const fullDate = (at: string) => dateTime(language, at);
 

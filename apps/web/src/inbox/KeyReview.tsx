@@ -494,9 +494,9 @@ export const waitingKeyReview = (row: Request, me: string) =>
  * shown (the Inbox, the Keys page): the boxes start ticked, and the decision
  * is `request.answer`. Returns `undefined` for any other request.
  */
-export function useKeyReviewCard() {
+export function useKeyReviewCard(enabled = true) {
   const me = useMe();
-  const keyFor = useTaskKeyLookup();
+  const keyFor = useTaskKeyLookup(enabled);
   const t = useT();
   const language = useLanguage();
   const actions = useTaskActions();

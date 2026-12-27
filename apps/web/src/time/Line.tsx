@@ -399,7 +399,11 @@ export function TimeLine({
                 }
               />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-body">{choice.label}</span>
+                <span className="block truncate text-body">
+                  {choice.kind === "task" && choice.task && !choice.description
+                    ? `${taskId(choice.task)} ${choice.task.title}`
+                    : choice.label}
+                </span>
                 <span className="block truncate text-meta text-text-2">
                   {choice.detail}
                 </span>
@@ -408,7 +412,7 @@ export function TimeLine({
                 {choice.kind === "project"
                   ? t("labels.fieldProject")
                   : choice.kind === "task"
-                    ? choice.task && taskId(choice.task)
+                    ? null
                     : t("webTime.zuletzt")}
               </span>
             </button>

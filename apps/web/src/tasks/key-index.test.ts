@@ -21,14 +21,12 @@ it("uses only the current reader's keys, including for blockers beyond the first
   );
   expect(taskId(index.byId.x)).toBe("HOME-12");
   expect(
-    blockerText(
-      translator("en"),
-      { blocker: null, blockedBy: [907, 2] },
-      (n) => index.keys[n] ?? taskId(n),
+    blockerText(translator("en"), { blocker: null, blockedBy: [907, 2] }, (n) =>
+      taskId(index.byNum[n] ?? n),
     ),
   ).toContain("HOME-12, Z-2");
   read.mockResolvedValueOnce([]);
   const hidden = await new QueryClient().query(taskIndexQuery);
-  expect(hidden.keys[907]).toBeUndefined();
+  expect(hidden.byNum[907]).toBeUndefined();
   expect(taskId({ num: 907 })).toBe("Z-907");
 });

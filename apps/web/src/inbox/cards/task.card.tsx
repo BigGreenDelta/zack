@@ -250,7 +250,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
   const language = useLanguage();
   const text = texts(t);
   const actions = useTaskActions();
-  const keyFor = useTaskKeyLookup(items.length > 0);
+  const keyFor = useTaskKeyLookup(items.some((item) => !!item.task));
   const openTask = useOpenTask();
   const navigate = useNavigate();
   const actors = useActors();
