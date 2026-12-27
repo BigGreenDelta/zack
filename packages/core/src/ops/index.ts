@@ -61,6 +61,7 @@ import { lineOps } from "./line.ts";
 import { meetingOps } from "./meetings.ts";
 import { memoryOps } from "./memory.ts";
 import { recordProjectActivity } from "./memory-core.ts";
+import { mentions } from "./mentions.ts";
 import { pageReviewOps } from "./page-review.ts";
 import { currentWriter, peopleOps } from "./people.ts";
 import { planOps } from "./plan.ts";
@@ -93,6 +94,7 @@ export const operations = [
   ...wikiOps,
   ...sourceOps,
   ...peopleOps,
+  mentions,
   ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,

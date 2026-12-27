@@ -325,11 +325,18 @@ In Agents, open the menu on an agent's card and choose Rename. Change the displa
 
 New agent handles end in their person's handle. The editable part follows the display name until you type your own. Clear it to follow the name again. If a suggestion is taken, the number goes before the ending, as in `home-helper-2-anna`. Older agents keep their handles until renamed.
 
-Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. The old personal handle becomes available again.
+Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. New personal renames reserve the previous handle until you release it. Earlier personal renames have no reservation.
 
-Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Renaming alone leaves the words in place. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
 
-The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+Choose `Replace and drop` on your agent's card or in Settings under your own profile. The workspace owner can do this for any agent. Each old handle becomes available when no matching mention remains. The count includes texts you cannot edit, without identifying them. Try again once a writer has finished or access has changed.
+
+- The signed-in apps use `actor.mentions`. Its list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
+- Code, addresses, delivered messages, history and old page versions stay as written. A page gets a new version. Comment edits keep their original delivery.
+- Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
+- Migration `0015_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
+
+The table `ours_agent_alias` records the old handle, actor ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
 
 Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 

@@ -116,6 +116,7 @@ import {
   syncDocLinks,
 } from "./memory-core.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
+import { undoMentions } from "./mentions.ts";
 import { currentWriteActor, publicActor } from "./people.ts";
 import { leftUndone } from "./person-agent.ts";
 import { renamePortfolioProject } from "./portfolio-evidence.ts";
@@ -1406,6 +1407,7 @@ const historyList = defineOp({
         // Key events name what happened; none of them can be undone here.
         ...(facts[i] ? { keys: facts[i], undoable: false } : {}),
         ...((forOwnerId && ctx.actor.kind === "agent") ||
+        after?.mentionsUndo ||
         meetingRecord({ ...row, before, after }) ||
         ((row.entity === "comment" || row.entity === "idea_comment") &&
           before &&
@@ -1529,6 +1531,10 @@ const revert = defineOp({
         ),
       );
     const { author, event: entry } = found(row, "Event");
+    if (entry.op === "actor.mentions")
+      return { id: await undoMentions(ctx, entry), revertsId: id };
+    if (entry.after?.mentionsUndo)
+      conflict("This replacement has already been undone.");
     const { event, along } = splitSubpages(entry);
     await guardCommentUndo(ctx, event);
     if (ctx.actor.kind === "agent" && delegatedTaskOwner(event))

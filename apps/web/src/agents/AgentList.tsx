@@ -28,6 +28,7 @@ import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
+import { OldHandles } from "./OldHandles";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
@@ -180,6 +181,7 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
+            <OldHandles id={agent.id} />
             <AgentProjects agent={agent.handle} />
             {!agent.disabledAt && me.kind === "human" && (
               <AgentDraftLimit

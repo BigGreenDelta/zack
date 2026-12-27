@@ -379,6 +379,7 @@ fn describe(
         "source.ingest" => plain(messages::desktop_history_filed_source(quoted)),
         "source.retry" => plain(messages::desktop_history_retried_source(quoted)),
         "actor.provision" => plain(messages::desktop_history_joined().into()),
+        "actor.mentions" => plain(messages::web_agents_mentions_history(get("handle").unwrap_or_default())),
         "actor.update" => plain(messages::desktop_history_updated_profile(get("name").or_else(|| get("handle")).unwrap_or_default())),
         "agent.create" => plain(messages::desktop_history_created_agent(get("handle").unwrap_or_default())),
         "token.create" => plain(match actor_name(get("actorId")) {

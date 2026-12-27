@@ -1,0 +1,448 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { agentIdFor } from "../src/agent-handles.ts";
+import { createCrmContact } from "../src/crm.ts";
+import { agentAlias } from "../src/db/schema-ours.ts";
+import { enableTestAreas } from "../src/db/testing.ts";
+import {
+  type Actor,
+  callOp,
+  invokeOpWithEvents,
+  type OpContext,
+  schema as s,
+} from "../src/index.ts";
+import { restore, rewrite } from "../src/mention-text.ts";
+import { sendRelayMessage } from "../src/relay.ts";
+import { realRules } from "./any-db.ts";
+
+let test: Awaited<ReturnType<typeof realRules>>;
+let owner: Actor, member: Actor, peer: Actor;
+const as = (actor = owner): OpContext => ({
+  db: test.db,
+  actor,
+  via: "ui",
+  now: new Date(),
+});
+const rename = async (ctx: OpContext, handle: string, newHandle: string) => {
+  await callOp(ctx, "agent.create", { handle });
+  const actor = await callOp(ctx, "actor.update", { handle, newHandle });
+  return { id: actor.id, handle: actor.handle };
+};
+beforeAll(async () => {
+  test = await realRules();
+  await enableTestAreas(test.db);
+  [owner, member, peer] = await test.db
+    .insert(s.actor)
+    .values([
+      { kind: "human", role: "owner", name: "Anna", handle: "anna" },
+      { kind: "human", name: "Lee", handle: "lee" },
+      { kind: "human", name: "Zoe", handle: "zoe" },
+    ])
+    .returning();
+  await callOp(as(), "project.create", { slug: "garden", name: "Garden" });
+}, 60000);
+afterAll(() => test.close());
+
+it("matches whole names in prose and leaves addresses and code verbatim", () => {
+  const keep = [
+    "a@bird.test @bird.test https://site.test/@bird?q=@bird @bird-lee @bird2 @bird_x @birdé ü@bird",
+    "[see](https://site.test/@bird) `@bird`",
+    "~~~ts\n@bird\n~~~",
+    "> ```\n> @bird\n> ```",
+    "    @bird",
+  ].join("\n\n");
+  const before = { body: `(@BiRd), **@bird** @bird- @new\r\n\r\n${keep}` };
+  const result = rewrite(before, new Set(["bird"]), "new", new Set(["bird-"]));
+  expect(result.values.body).toEqual(
+    `(@new), **@new** @new- @new\r\n\r\n${keep}`,
+  );
+  expect(restore(result.values, result.patches, "new")).toEqual(before);
+});
+
+it("replaces 500 occurrences, keeps new ones and frees the old handle until undone", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "swift", "fast");
+  const before = `${"@SWIFT ".repeat(499)}@fast-anna`;
+  const task = await callOp(ctx, "task.create", {
+    title: "Ask @swift",
+    body: before,
+  });
+  const preview = await callOp(ctx, "actor.mentions", {});
+  expect(preview).toContainEqual(
+    expect.objectContaining({ id: replace.id, places: 1, mentions: 500 }),
+  );
+  const result = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(result.events).toHaveLength(1);
+  expect(result.data).toMatchObject([{ handles: [], replaced: 500 }]);
+  expect(await agentIdFor(ctx.db, "swift")).toBeUndefined();
+  const read = () =>
+    test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
+  expect(await read()).toMatchObject({
+    title: "Ask @fast-anna",
+    body: `${"@fast-anna ".repeat(499)}@fast-anna`,
+  });
+  const id = result.events?.[0] ?? "";
+  await callOp(ctx, "history.revert", { id });
+  expect(await read()).toMatchObject({ title: "Ask @swift", body: before });
+  expect(await agentIdFor(ctx.db, "swift")).toBe(replace.id);
+  await expect(callOp(ctx, "history.revert", { id })).rejects.toMatchObject({
+    code: "conflict",
+  });
+  const again = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  const taker = await callOp(as(member), "agent.create", { handle: "swift" });
+  await expect(
+    callOp(ctx, "history.revert", { id: again.events?.[0] ?? "" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(await read()).toMatchObject({ title: "Ask @fast-anna" });
+  expect(await agentIdFor(ctx.db, "swift")).toBe(taker.id);
+});
+
+it("retains only blocked aliases without disclosing hidden records and lets the workspace owner finish", async () => {
+  const ctx = as(member);
+  const first = await rename(ctx, "crow", "raven");
+  const current = await callOp(ctx, "actor.update", {
+    handle: first.handle,
+    newHandle: "rook",
+  });
+  const replace = { id: first.id, handle: current.handle };
+  const hidden = await callOp(as(), "task.create", {
+    project: "garden",
+    title: "Secret @crow",
+  });
+  const open = await callOp(ctx, "task.create", { title: "Public @raven-lee" });
+  const typing = await callOp(ctx, "doc.create", {
+    slug: "bird",
+    title: "Bird",
+    bodyMd: "@crow",
+  });
+  const busy = {
+    ...ctx,
+    typingAt: (kind: string, id: string) => kind === "doc" && id === typing.id,
+  };
+  await expect(
+    callOp(as(peer), "actor.mentions", { replace }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    callOp({ ...ctx, via: "api" }, "actor.mentions", { replace }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  const result = await callOp(busy, "actor.mentions", { replace });
+  expect(result).toMatchObject([
+    {
+      handles: ["crow"],
+      denied: 1,
+      typing: 1,
+      mentions: 2,
+      places: 2,
+      replaced: 1,
+    },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("Secret");
+  expect(JSON.stringify(result)).not.toContain(hidden.id);
+  expect(
+    await test.db.query.task.findFirst({ where: eq(s.task.id, open.id) }),
+  ).toMatchObject({ title: "Public @rook-lee" });
+  expect(
+    await test.db.query.doc.findFirst({ where: eq(s.doc.id, typing.id) }),
+  ).toMatchObject({ bodyMd: "@crow" });
+  expect(await callOp(as(), "actor.mentions", { replace })).toMatchObject([
+    { handles: [], replaced: 2 },
+  ]);
+  expect(
+    await test.db.query.task.findFirst({ where: eq(s.task.id, hidden.id) }),
+  ).toMatchObject({ title: "Secret @rook-lee" });
+});
+
+it("does not redeliver comments, change earlier versions, or leak drafts into one-step history", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "finch", "bird");
+  const task = await callOp(ctx, "task.create", { title: "One" });
+  const mine = await callOp(ctx, "comment.add", {
+    id: task.num,
+    text: "Ask @Finch",
+  });
+  const other = await callOp(as(member), "comment.add", {
+    id: task.num,
+    text: "Hello @finch",
+  });
+  const receipt = await callOp(ctx, "comment.add", {
+    id: task.num,
+    text: "Finished @finch",
+  });
+  await test.db
+    .update(s.event)
+    .set({ op: "task.status" })
+    .where(eq(s.event.entityId, receipt.id));
+  const doc = await callOp(ctx, "doc.create", {
+    slug: "nest",
+    title: "@finch",
+    bodyMd: "Ask @finch",
+    agentNotes: "@Finch",
+  });
+  const target = { kind: "page" as const, id: doc.id };
+  await callOp(ctx, "draft.save", {
+    ...target,
+    replaces: "Ask @finch",
+    text: "Ask @finch\n\nPrivate draft",
+    revision: null,
+  });
+  const messages = () =>
+    Promise.all([
+      test.db.select().from(s.inboxItem),
+      test.db.select().from(s.agentSignal),
+    ]);
+  const sent = await messages();
+  const versions = () =>
+    test.db
+      .select()
+      .from(s.docVersion)
+      .where(eq(s.docVersion.docId, doc.id))
+      .orderBy(s.docVersion.at);
+  const old = await versions();
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.events).toHaveLength(1);
+  expect(changed.data).toMatchObject([
+    { handles: ["finch"], replaced: 5, denied: 1 },
+  ]);
+  expect(await messages()).toEqual(sent);
+  expect(await versions()).toEqual([
+    ...old,
+    expect.objectContaining({
+      title: "@bird-anna",
+      bodyMd: "Ask @bird-anna",
+      agentNotes: "@bird-anna",
+    }),
+  ]);
+  const read = () => callOp(ctx, "draft.get", target);
+  expect((await read()).draft).toMatchObject({
+    text: "Ask @bird-anna\n\nPrivate draft",
+    base: "Ask @bird-anna",
+    clash: false,
+  });
+  const comments = () =>
+    test.db.query.comment.findMany({ where: eq(s.comment.taskId, task.id) });
+  expect(await comments()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: mine.id, body: "Ask @bird-anna" }),
+      expect.objectContaining({ id: other.id, body: "Hello @finch" }),
+      expect.objectContaining({ id: receipt.id, body: "Finished @finch" }),
+    ]),
+  );
+  const id = changed.events?.[0] ?? "";
+  expect(
+    JSON.stringify(
+      await test.db.query.event.findFirst({ where: eq(s.event.id, id) }),
+    ),
+  ).not.toContain("Private draft");
+  await callOp(ctx, "history.revert", { id });
+  expect((await read()).draft).toMatchObject({
+    text: "Ask @finch\n\nPrivate draft",
+    base: "Ask @finch",
+  });
+  expect((await versions()).at(-1)).toMatchObject({
+    title: "@finch",
+    bodyMd: "Ask @finch",
+    agentNotes: "@Finch",
+  });
+  expect(await messages()).toEqual(sent);
+});
+
+it("covers notes, routine templates, both playbooks, rules and shared drafts", async () => {
+  const ctx = as(),
+    project = "garden";
+  const replace = await rename(ctx, "jay", "blue");
+  const body = "@jay",
+    title = "Explore";
+  const idea = await callOp(ctx, "idea.create", {
+    title,
+    project,
+    notesMd: body,
+  });
+  const contact = await createCrmContact(ctx, {
+    project,
+    name: title,
+    notes: body,
+  });
+  const asset = await callOp(ctx, "asset.create", {
+    title,
+    project,
+    kind: "produkt",
+    notes: body,
+  });
+  const routine = await callOp(ctx, "routine.create", {
+    title: body,
+    project,
+    body,
+    assignee: owner.handle,
+    time: "11:00",
+  });
+  await callOp(ctx, "agent.rules", { text: body });
+  const steps = [
+    {
+      title: body,
+      body,
+      weight: "easy" as const,
+      dayOffset: 1,
+      defaultAssignee: "agent" as const,
+    },
+  ];
+  await callOp(ctx, "playbook.create", {
+    slug: "fly",
+    name: title,
+    whenToUse: body,
+    hypothesisTemplate: body,
+    metric: "Distance",
+    defaultThreshold: "50",
+    typicalDurationDays: 7,
+    steps,
+  });
+  await callOp(ctx, "doc.create", { slug: "trip", title, kind: "playbook" });
+  await callOp(ctx, "doc.playbook", {
+    slug: "trip",
+    playbook: { purpose: body, whenToUse: body, requires: [body], steps },
+  });
+  const targets = [
+    { kind: "idea", id: idea.id },
+    { kind: "contact", id: contact.id },
+    { kind: "asset", id: asset.id },
+    { kind: "routine", id: routine.id },
+    { kind: "rules" },
+  ] as const;
+  for (const target of targets)
+    await callOp(ctx, "draft.save", {
+      ...target,
+      replaces: body,
+      text: "Next @jay",
+      revision: null,
+    });
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 20 }]);
+  for (const target of targets)
+    expect(await callOp(ctx, "draft.get", target)).toMatchObject({
+      published: "@blue-anna",
+      draft: { text: "Next @blue-anna", base: "@blue-anna" },
+    });
+  expect(
+    (await callOp(ctx, "playbook.get", { slug: "fly" })).steps[0].body,
+  ).toBe("@blue-anna");
+  expect(
+    (await test.db.query.doc.findFirst({ where: eq(s.doc.slug, "trip") }))
+      ?.playbook?.steps[0].body,
+  ).toBe("@blue-anna");
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  for (const target of targets)
+    expect(await callOp(ctx, "draft.get", target)).toMatchObject({
+      published: body,
+      draft: { text: "Next @jay", base: body },
+    });
+});
+
+it("reserves a person's old name until cleanup and rejects stale undo", async () => {
+  const ctx = as(peer);
+  const task = await callOp(ctx, "task.create", { title: "Ask @zoe" });
+  const actor = await callOp(ctx, "actor.update", {
+    handle: "zoe",
+    newHandle: "ivy",
+  });
+  const replace = { id: actor.id, handle: actor.handle };
+  await expect(
+    callOp(as(), "agent.create", { handle: "zoe" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await expect(
+    callOp(as(), "actor.mentions", { replace }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  const result = await invokeOpWithEvents(
+    { ...ctx, via: "api", app: true },
+    "actor.mentions",
+    { replace },
+  );
+  expect(result.data).toMatchObject([{ replaced: 1, handles: [] }]);
+  await callOp(ctx, "task.update", { id: task.num, title: "Different" });
+  await expect(
+    callOp(ctx, "history.revert", { id: result.events?.[0] ?? "" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(
+    await test.db.select().from(agentAlias).where(eq(agentAlias.handle, "zoe")),
+  ).toHaveLength(0);
+  await callOp(as(), "agent.create", { handle: "zoe" });
+});
+
+it("releases unused aliases without touching delivered messages or a previous history entry", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "wren", "wheels");
+  const sent = await sendRelayMessage(ctx, { to: "lee", body: "Ask @wren" });
+  const history = await test.db.select().from(s.event).orderBy(s.event.id);
+  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+    expect.objectContaining({ id: replace.id, mentions: 0, places: 0 }),
+  );
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.events).toHaveLength(1);
+  expect(await agentIdFor(ctx.db, "wren")).toBeUndefined();
+  expect(
+    await test.db.query.relayMessage.findFirst({
+      where: eq(s.relayMessage.id, sent.id),
+    }),
+  ).toMatchObject({ body: "Ask @wren" });
+  const all = await test.db.select().from(s.event).orderBy(s.event.id);
+  expect(all.filter((entry) => entry.id !== changed.events?.[0])).toEqual(
+    history,
+  );
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  expect(await agentIdFor(ctx.db, "wren")).toBe(replace.id);
+});
+
+it("checks project and client notes, idea comments and text limits", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "tern", "seabird");
+  await callOp(ctx, "project.update", { slug: "garden", note: "Ask @tern" });
+  const client = await callOp(ctx, "client.create", {
+    name: "Trees",
+    note: "Call @tern",
+  });
+  const idea = await callOp(ctx, "idea.create", { title: "Plants" });
+  const comment = await callOp(ctx, "idea.comment.add", {
+    id: idea.num,
+    text: "Ping @tern",
+  });
+  const full = `@tern ${"a".repeat(3994)}`;
+  await callOp(ctx, "agent.rules", { text: full });
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: ["tern"], replaced: 3, mentions: 1, tooLong: 1 },
+  ]);
+  expect((await callOp(ctx, "agent.rules", {})).text).toBe(full);
+  expect((await callOp(ctx, "project.get", { slug: "garden" })).note).toBe(
+    "Ask @seabird-anna",
+  );
+  expect(
+    (
+      await test.db.query.client.findFirst({
+        where: eq(s.client.id, client.id),
+      })
+    )?.note,
+  ).toBe("Call @seabird-anna");
+  expect(
+    (
+      await test.db.query.ideaComment.findFirst({
+        where: eq(s.ideaComment.id, comment.id),
+      })
+    )?.body,
+  ).toBe("Ping @seabird-anna");
+});
+
+it("scans past the usual list limit and undoes 500 separate changes together", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "heron", "crane");
+  await ctx.db.insert(s.task).values(
+    Array.from({ length: 500 }, (_, i) => ({
+      title: `Item ${i} @heron`,
+      creatorId: owner.id,
+      status: "todo" as const,
+    })),
+  );
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.events).toHaveLength(1);
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 500 }]);
+  await callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" });
+  expect(await callOp(ctx, "actor.mentions", {})).toContainEqual(
+    expect.objectContaining({ id: replace.id, mentions: 500, places: 500 }),
+  );
+}, 60000);

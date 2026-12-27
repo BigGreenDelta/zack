@@ -2,7 +2,7 @@ import { type Actor, callOp, EventBus } from "@zack/core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createCrmContact } from "../../../../packages/core/src/crm";
 import * as w from "../../../../packages/core/test/hidden-projects/world";
-import { draftChanged, editing } from "./editing.server";
+import { draftChanged, editing, typingAt } from "./editing.server";
 
 const bus = new EventBus();
 const origin = "https://zack.example.test";
@@ -325,4 +325,32 @@ it("bounds requests across a person's tabs", async () => {
   for (let i = 0; i <= 20; i++)
     statuses.push((await tab(w.tom, "doc", id)("POST")).status);
   expect(statuses).toContain(429);
+});
+
+it("keeps the old handle while a paragraph is locked in an editing room", async () => {
+  const ctx = { ...w.ctx(w.boss), typingAt };
+  await callOp(ctx, "agent.create", { handle: "skylark" });
+  const { id, handle } = await callOp(ctx, "actor.update", {
+    handle: "skylark",
+    newHandle: "morning",
+  });
+  const page = await callOp(ctx, "doc.create", {
+    slug: "meadow",
+    title: "Meadow",
+    bodyMd: "Intro\n\nAsk @skylark",
+  });
+  const writer = tab(w.founder, "doc", page.id, page.updatedAt, 1);
+  const stream = await open(writer);
+  const replace = { id, handle };
+  try {
+    expect((await writer("POST")).status).toBe(204);
+    expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+      { typing: 1, handles: ["skylark"], replaced: 0 },
+    ]);
+  } finally {
+    await stream.cancel();
+  }
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: [], replaced: 1 },
+  ]);
 });
