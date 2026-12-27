@@ -339,7 +339,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(webhooks::routes())
-        .fallback(async || Problem::new(ErrorCode::NotFound, "No such route."))
+        .fallback(html::unknown)
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)

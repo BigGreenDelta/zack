@@ -40,14 +40,29 @@ const CSS: &str = include_str!("style.css");
 /// The file is final: only its two gradient stops follow the theme, by CSS.
 const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
 const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
+/// The way back from every page that has nothing left to do. The front page signs in first.
+pub(crate) const BACK: &str = "<p class=\"back\"><a href=\"/\">← Back to inbox</a></p>";
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
     let hash = STANDARD.encode(sha256(CSS.as_bytes()));
-    format!("default-src 'none'; style-src 'sha256-{hash}'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    format!("default-src 'none'; style-src 'sha256-{hash}'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
+
+/// A program that calls a wrong address gets the plain error, a person gets a page.
+pub(crate) async fn unknown(request: Request) -> Response {
+    let person = text(request.headers(), "accept").is_some_and(|a| a.contains("text/html"));
+    if !person || request.uri().path().starts_with("/api/") {
+        return Problem::new(ErrorCode::NotFound, "No such route.").into_response();
+    }
+    notice(
+        404,
+        "There is no page here",
+        "The address is wrong or the page has moved.",
+    )
+}
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -67,8 +82,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/desktop-app",
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
-        .route("/icon.svg", routing::get(icon))
-        .route("/favicon.ico", routing::get(icon))
+        .merge(files())
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         // Cards from the vault carry this path.
@@ -79,6 +93,47 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
         .route("/install.sh", routing::get(install))
+        .layer(tower_http::compression::CompressionLayer::new())
+}
+/// Icons and the manifest. Browsers may keep them for a day.
+fn files() -> Router<Arc<App>> {
+    const FILES: [(&str, &str, &[u8]); 6] = [
+        ("/icon.svg", "image/svg+xml", ICON.as_bytes()),
+        (
+            "/favicon.ico",
+            "image/x-icon",
+            include_bytes!("web/favicon.ico"),
+        ),
+        (
+            "/apple-touch-icon.png",
+            "image/png",
+            include_bytes!("web/apple-touch-icon.png"),
+        ),
+        (
+            "/icon-192.png",
+            "image/png",
+            include_bytes!("web/icon-192.png"),
+        ),
+        (
+            "/icon-512.png",
+            "image/png",
+            include_bytes!("web/icon-512.png"),
+        ),
+        (
+            "/manifest.webmanifest",
+            "application/manifest+json",
+            include_bytes!("web/manifest.webmanifest"),
+        ),
+    ];
+    FILES
+        .into_iter()
+        .fold(Router::new(), |router, (path, kind, bytes)| {
+            let headers = [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ];
+            router.route(path, routing::get(async move || (headers, bytes)))
+        })
 }
 
 fn esc(text: &str) -> String {
@@ -117,8 +172,12 @@ fn page(status: u16, title: &str, body: &str) -> Response {
 }
 /// `attributes` go on the body element, `main` holds the cards.
 fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
+    document(status, title, attributes, "", main)
+}
+/// `head` adds tags to the head, already escaped. Everything else uses `layout`.
+fn document(status: u16, title: &str, attributes: &str, head: &str, main: &str) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header>{WORDMARK}</header><main>{main}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"Home\">{WORDMARK}</a></header><main>{main}</main></body></html>",
         esc(title)
     );
     if html.len() >= PAGE_LIMIT {
@@ -141,7 +200,7 @@ pub(crate) fn notice(status: u16, title: &str, body: &str) -> Response {
     page(
         status,
         title,
-        &format!("<h1>{}</h1><p>{}</p>", esc(title), esc(body)),
+        &format!("<h1>{}</h1><p>{}</p>{BACK}", esc(title), esc(body)),
     )
 }
 pub(crate) fn redirect(to: &str) -> Response {
@@ -1609,15 +1668,6 @@ async fn download(State(app): AppRef) -> Response {
         ),
     };
     page(200, "Download", &body)
-}
-async fn icon() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "image/svg+xml"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        ICON,
-    )
 }
 fn plain(kind: &'static str, body: String) -> Response {
     (

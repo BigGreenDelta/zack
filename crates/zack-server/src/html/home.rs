@@ -468,7 +468,9 @@ fn missing() -> Response {
     page(
         404,
         "Not found",
-        "<h1>Nothing to see here</h1><p>The link is wrong, or you have no access to what it names.</p><p><a href=\"/\">← Back to home</a></p>",
+        &format!(
+            "<h1>Nothing to see here</h1><p>The link is wrong, or you have no access to what it names.</p>{BACK}"
+        ),
     )
 }
 fn issue_path(id: &str) -> Option<String> {
@@ -679,7 +681,7 @@ async fn wiki_page(app: &App, caller: &Caller, slug: String) -> Result<Response,
     let mut text = Bounded::new(18_000);
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to workspace</a></p></div>
+        "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
 <article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
         page.updated_at.format("%b %-d, %Y"),

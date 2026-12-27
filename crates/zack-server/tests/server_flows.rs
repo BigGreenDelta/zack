@@ -182,7 +182,7 @@ impl Lab {
         Res {
             status: parts.status,
             headers: parts.headers,
-            body: String::from_utf8(body.to_vec()).unwrap(),
+            body: String::from_utf8_lossy(&body).into_owned(),
         }
     }
     async fn get(&self, path: &str, cookie: &str) -> Res {
@@ -2732,15 +2732,68 @@ async fn old_addresses_and_icons_answer() {
     let lab = Lab::new().await;
     let moved = lab.get("/desktop-app", "").await.is(302);
     assert_eq!(moved.header("location"), "/download");
-    for path in ["/icon.svg", "/favicon.ico"] {
-        let icon = lab.get(path, "").await.is(200);
-        assert_eq!(icon.header("content-type"), "image/svg+xml");
-        assert_eq!(icon.header("cache-control"), "public, max-age=86400");
-        assert!(icon.body.starts_with("<svg") && !icon.body.contains("<script"));
+    let icon = lab.get("/icon.svg", "").await.is(200);
+    assert!(icon.body.starts_with("<svg") && !icon.body.contains("<script"));
+    let manifest = lab.get("/manifest.webmanifest", "").await.is(200);
+    let mut files = vec![
+        ("/icon.svg".to_owned(), "image/svg+xml"),
+        ("/manifest.webmanifest".into(), "application/manifest+json"),
+        ("/favicon.ico".into(), "image/x-icon"),
+        ("/apple-touch-icon.png".into(), "image/png"),
+    ];
+    for icon in manifest.json()["icons"].as_array().unwrap() {
+        files.push((icon["src"].as_str().unwrap().into(), "image/png"));
+    }
+    for (path, kind) in files {
+        let file = lab.get(&path, "").await.is(200);
+        assert_eq!(file.header("content-type"), kind, "{path}");
+        assert_eq!(file.header("cache-control"), "public, max-age=86400");
     }
     // Everything else is still the plain answer for programs.
     let unknown = lab.get("/nope", "").await.is(404);
     assert_eq!(unknown.json()["error"]["code"], "not_found");
+    // A person gets a page with a way on.
+    for (path, page) in [("/nope", true), ("/api/v1/nope", false)] {
+        let request = Request::get(path).header(header::ACCEPT, "text/html,*/*;q=0.8");
+        let reply = lab.send(request.body(Body::empty()).unwrap()).await.is(404);
+        assert_eq!(
+            reply.body.contains("<a href=\"/\">← Back to inbox</a>"),
+            page
+        );
+        if page {
+            check_page("unknown address", &reply);
+        }
+    }
+}
+
+#[tokio::test]
+async fn pages_fit_a_phone_and_travel_compressed() {
+    let lab = Lab::new().await;
+    let page = lab.get("/", "").await.is(200);
+    for text in [
+        "viewport-fit=cover",
+        "(prefers-color-scheme:light)\" content=\"#FAFAFB\"",
+        "(prefers-color-scheme:dark)\" content=\"#0B0C0F\"",
+        "href=\"/apple-touch-icon.png\"",
+        "href=\"/manifest.webmanifest\"",
+        "env(safe-area-inset-bottom)",
+        // The wordmark leads home from everywhere.
+        "<header><a href=\"/\"",
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+    let request = Request::get("/").header(header::ACCEPT_ENCODING, "gzip, br");
+    let reply = lab.router.clone();
+    let reply = reply.oneshot(request.body(Body::empty()).unwrap());
+    let reply = reply.await.unwrap();
+    assert_eq!(reply.headers()[header::CONTENT_ENCODING], "gzip");
+    let sent = axum::body::to_bytes(reply.into_body(), PAGE_LIMIT).await;
+    let sent = sent.unwrap().len();
+    println!(
+        "BYTES front page, compressed: {sent} of {}",
+        page.body.len()
+    );
+    assert!(sent * 2 < page.body.len());
 }
 
 struct Pending {
