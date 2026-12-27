@@ -480,6 +480,7 @@ function content(
 ): {
   text: string;
   excerpt?: string;
+  ownCommand?: true;
   question?: LineQuestion;
   used?: LineUsed;
   set?: LineFileSet;
@@ -499,6 +500,7 @@ export async function store(
   input: LinePick & {
     text: string;
     excerpt?: string;
+    ownCommand?: true;
     ref: string;
     link?: string;
     replyTo?: string;
@@ -521,11 +523,13 @@ export async function store(
       input.used ||
       input.set ||
       input.placeholder ||
-      input.excerpt
+      input.excerpt ||
+      input.ownCommand
         ? JSON.stringify(
             {
               text,
               excerpt: input.excerpt,
+              ownCommand: input.ownCommand,
               question: input.question,
               used: input.used,
               set: input.set,
@@ -589,6 +593,7 @@ export const excerptInput = {
 
 export const sendInput = z.object({
   ...excerptInput,
+  ownCommand: z.literal(true).optional(),
   ...linePick,
   ref,
   thread: z
@@ -745,6 +750,13 @@ export function sendToAgent(
     const { id } = await whileLinked(ctx, link, async (ctx) =>
       store(ctx, member, agentId, fromTelegram, {
         excerpt: await selectedExcerpt(ctx, link, agentId, input),
+        ...(lineOpen.bot?.prompts &&
+          input.ownCommand &&
+          !input.replyTo &&
+          !input.excerpt &&
+          !input.excerptRef &&
+          /^[1-9]\d{0,19}$/.test(input.ref) &&
+          input.text.startsWith("/") && { ownCommand: true }),
         text: input.text,
         ref: input.ref,
         thread: input.thread,
@@ -1209,6 +1221,10 @@ export async function forAgent(
           data: {
             id: row.id,
             text: content(row).text,
+            ...(options?.prompts &&
+              extra.chat === "private" &&
+              !row.replyToId &&
+              content(row).ownCommand && { ownCommand: true }),
             ...(options?.prompts &&
               extra.chat === "private" &&
               row.metadata.thread && { excerpt: content(row).excerpt }),

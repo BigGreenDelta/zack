@@ -2162,3 +2162,39 @@ it("only projects verified topic excerpts to a listener that asked", async () =>
   await old.until(() => old.of("message").length === 6);
   expect(old.of("message").every((m) => !("excerpt" in m))).toBe(true);
 });
+
+it("only marks directly typed personal commands with both streams opted in", async () => {
+  await connect("mia", miasChat);
+  const desk = await agentStream(
+    "desk",
+    `instance=${instance}&take=1&files=1&events=1&threads=1&prompts=1`,
+  );
+  const send = (ref: string, more: object = {}) =>
+    bot("send", {
+      chat: chat(miasChat),
+      agent: "desk",
+      ref,
+      text: "/review",
+      ownCommand: true,
+      ...more,
+    });
+  const source = await send("1");
+  await listen(credential, "stream?events=1&prompts=1");
+  await send("2");
+  await send("3", { replyTo: source.data.id });
+  await send("pick.4");
+  await send("5", { excerpt: "quote" });
+  await send("6", { text: "Forwarded message:\n/review" });
+  await desk.until(() => desk.of("message").length === 6);
+  expect(desk.of("message").map((m) => !!m.ownCommand)).toEqual([
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  const old = await liveDesk();
+  await old.until(() => old.of("message").length === 6);
+  expect(old.of("message").every((m) => !m.ownCommand)).toBe(true);
+});

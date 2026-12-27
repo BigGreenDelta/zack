@@ -1024,3 +1024,58 @@ it("only streams main visible deltas, restarting at each answer", async () => {
   ).toBe("Final");
   expect(onLive.mock.calls).toEqual([["first"], ["Final"]]);
 });
+
+it("checks the command list in the same print process before a personal command", async () => {
+  const shim = join(home, "commands.mjs");
+  await writeFile(
+    shim,
+    `#!/usr/bin/env node
+import {createInterface} from "node:readline";
+const say = (value) => console.log(JSON.stringify(value));
+const commands = [
+  {name:"example:check-list",source:"user"},
+  {name:"code-review",aliases:["review"],builtin:true},
+  {name:"clear",aliases:["reset"],builtin:true},
+  {name:"config",builtin:true}, {name:"loop",builtin:true}
+];
+for await (const line of createInterface({input:process.stdin})) {
+  if (line.startsWith("{")) {
+    const row = JSON.parse(line);
+    if(row.type === "control_request") {
+      say({type:"control_response",response:{request_id:row.request_id,subtype:"success",response:{commands}}});
+      continue;
+    }
+    say({type:"system",subtype:"init"});
+    say({type:"result",is_error:false,result:row.message.content});
+  } else {
+    say({type:"system",subtype:"init"});
+    say({type:"result",is_error:false,result:line}); break;
+  }
+}`,
+    { mode: 0o755 },
+  );
+  const agent = await claudeAgent({ folder, program: shim, ownSetup: true });
+  const send = (prompt: string, mark = true, scheduled = false) =>
+    agent.run({
+      privateChat: true,
+      prompt,
+      ownCommand: mark ? prompt : undefined,
+      ...(scheduled && { schedule: true }),
+      env: {},
+      signal: AbortSignal.timeout(5000),
+      session: { id: crypto.randomUUID(), started: false },
+      onSession: async () => {},
+    });
+  for (const text of ["/example:check-list words", "/review changes"])
+    expect(await send(text)).toBe(text);
+  for (const text of [
+    "/unknown",
+    "/reset",
+    "/config",
+    "/loop",
+    "/review-other",
+  ])
+    expect(await send(text)).toBe(`Message from your person:\n${text}`);
+  expect(await send("/review", false)).toBe("Message from your person:");
+  expect(await send("/review", true, true)).toBe("Message from your person:");
+});

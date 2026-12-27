@@ -882,6 +882,21 @@ export async function runLine(options: LineOptions) {
       agent.ownSetup === true &&
       messages.every(privateChat) &&
       (!head.context || head.context.replies.flat().every(privateChat));
+    const ownCommand =
+      personal &&
+      promptsEnabled &&
+      head.ownCommand &&
+      !native &&
+      !summary &&
+      !head.pick &&
+      !head.context &&
+      !head.replyTo &&
+      !head.excerpt &&
+      !hasFiles(head) &&
+      !head.runs &&
+      messages.length === 1
+        ? head.text
+        : undefined;
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
@@ -1159,6 +1174,7 @@ export async function runLine(options: LineOptions) {
           usage,
           language: data.language,
           command: native,
+          ownCommand,
           model: head.model,
           effort: head.effort,
           markdown: formatted,
@@ -1398,6 +1414,8 @@ export async function runLine(options: LineOptions) {
         hasFiles(next) ||
         !sameConversation(head, next) ||
         isCommand(next) ||
+        head.ownCommand ||
+        next.ownCommand ||
         next.excerpt ||
         (open && repliesTo(head, open) !== repliesTo(next, open)) ||
         next.from !== head.from ||
@@ -2254,6 +2272,14 @@ export async function runLine(options: LineOptions) {
               row.excerpt.length <= 1024
             )
               message.excerpt = row.excerpt;
+            if (
+              promptsEnabled &&
+              privateChat(message) &&
+              agent.ownSetup &&
+              agent.name === "Claude Code" &&
+              row.ownCommand === true
+            )
+              message.ownCommand = true;
             return take(message);
           });
           taking.catch(fail);
