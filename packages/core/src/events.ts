@@ -17,7 +17,12 @@ import type { LiveEvent } from "./contract.ts";
 import type { Db } from "./db/index.ts";
 import { requireRecordChange } from "./db/record-areas.ts";
 import * as s from "./db/schema.ts";
-import { isOurEntity, taskField, taskFieldValue } from "./db/schema-ours.ts";
+import {
+  isOurEntity,
+  projectGrouping,
+  taskField,
+  taskFieldValue,
+} from "./db/schema-ours.ts";
 import { conflict } from "./errors.ts";
 import { releaseAtEnd } from "./ops/handoff-consent.ts";
 import { redactKeyReview } from "./ops/key-review-privacy.ts";
@@ -132,6 +137,7 @@ const tables = {
   key_lease: s.keyLease,
   ssh_registration: s.sshRegistration,
   invitation: s.invitation,
+  project_grouping: projectGrouping,
   task_field: taskField,
   task_field_value: taskFieldValue,
 };
@@ -805,7 +811,10 @@ async function assertNoDependents(db: Db, entity: Entity, id: string) {
             : entity === "playbook"
               ? [["experiments", s.experiment, s.experiment.playbookId]]
               : entity === "task_field"
-                ? [["values", taskFieldValue, taskFieldValue.fieldId]]
+                ? [
+                    ["values", taskFieldValue, taskFieldValue.fieldId],
+                    ["grouping", projectGrouping, projectGrouping.fieldId],
+                  ]
                 : entity === "project"
                   ? [["fields", taskField, taskField.projectId]]
                   : [];

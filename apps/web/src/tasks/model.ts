@@ -18,6 +18,12 @@ export type Actor = OpOutput<"actor.list">[number];
 export type Project = OpOutput<"project.list">[number];
 export type Tier = Project["tier"];
 
+/** Only products already using Sales keep the old two-sided layout. */
+export const showsSides = (project?: Project) =>
+  project?.tier === "produkt" &&
+  !project.grouping &&
+  (project.hasSales || project.open.sales > 0);
+
 export const pinboardFilter = {
   assignee: null,
   statuses: ["todo", "backlog", "doing"],

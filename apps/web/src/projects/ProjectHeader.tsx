@@ -13,6 +13,7 @@ import { tierHintKey } from "../shell/terms";
 import { areaViews, type ProjectView } from "../shell/views";
 import { sideKey, tierKey } from "../tasks/labels";
 import type { Project } from "../tasks/model";
+import { showsSides } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { FieldMessage, Textarea } from "../ui/Input";
@@ -152,7 +153,7 @@ export function ProjectHeader({
   const menu: MenuEntry[] = !mayAdmin(project)
     ? []
     : [
-        ...(project.tier === "produkt"
+        ...(showsSides(project)
           ? (["sales", "produkt"] as const).map((side) => ({
               label: t("webProjects.focusOn", { side: t(sideKey[side]) }),
               icon:
@@ -164,7 +165,7 @@ export function ProjectHeader({
                 ),
             }))
           : []),
-        ...(project.tier === "produkt" ? (["separator"] as const) : []),
+        ...(showsSides(project) ? (["separator"] as const) : []),
         {
           label: t("webProjects.edit"),
           icon: <IconPencil size={14} />,

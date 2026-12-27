@@ -61,7 +61,7 @@ import {
 } from "./composer-storage";
 import { DictateButton } from "./Dictate";
 import { fieldKey, priorityKey, sideKey, weightKey } from "./labels";
-import { dueLabel, taskId } from "./model";
+import { dueLabel, showsSides, taskId } from "./model";
 import {
   type FieldKind,
   NONE,
@@ -206,6 +206,7 @@ export function ComposerForm({
   seed: {
     project?: string;
     side?: Fields["side"];
+    customFields?: Record<string, string | null>;
     pinnwand?: boolean;
     backlog?: boolean;
     audio?: File;
@@ -285,15 +286,17 @@ export function ComposerForm({
       multiple: draft?.multiple ?? false,
       withOptions: draft?.withOptions ?? false,
       answers: draft?.answers ?? ["", ""],
-      customFields: draft?.customFields ?? {},
-      detailsOpen: Boolean(
-        draft &&
-          (draft.body.trim() ||
-            draft.withOptions ||
-            draft.weight !== "easy" ||
-            Object.keys(draft.customFields ?? {}).length > 0 ||
-            draft.side !== null),
-      ),
+      customFields: { ...draft?.customFields, ...seed.customFields },
+      detailsOpen:
+        Boolean(seed.customFields) ||
+        Boolean(
+          draft &&
+            (draft.body.trim() ||
+              draft.withOptions ||
+              draft.weight !== "easy" ||
+              Object.keys(draft.customFields ?? {}).length > 0 ||
+              draft.side !== null),
+        ),
     };
   });
 
@@ -424,7 +427,7 @@ export function ComposerForm({
     customFields,
   ]);
 
-  const known = {
+  const available = {
     handles: actors.list.map((a) => a.handle),
     projects: projects.list.map((p) => p.slug).filter(mayEdit),
   };
@@ -458,6 +461,13 @@ export function ComposerForm({
   const read = useParsedDate(
     !fields.dueOn && title.trim().length >= 2 ? title.slice(0, 400) : "",
   );
+  const projectToken =
+    !picked.has("project") && extractTokens(title, available).values.project;
+  const slug = projectToken || fields.project;
+  const known = {
+    ...available,
+    sides: !!slug && showsSides(projects.bySlug.get(slug)),
+  };
   const typed = read ? dateInTitle(title, read, known, ignoredDates) : null;
   const dueTime = (typed ?? cutDate)?.time ?? null;
   const recurrence = typed?.recurrence
@@ -480,14 +490,15 @@ export function ComposerForm({
   const ownCount = Object.keys(ownValues).length;
 
   const product = effective.project
-    ? projects.bySlug.get(effective.project)?.tier === "produkt"
+    ? showsSides(projects.bySlug.get(effective.project))
     : false;
   const values: PickerValues = {
     ...effective,
     assignee: effective.assignee === undefined ? me.handle : effective.assignee,
   };
 
-  const token = active ? null : activeToken(title, caret);
+  const candidate = active ? null : activeToken(title, caret);
+  const token = candidate?.field === "side" && !product ? null : candidate;
   const listField: FieldKind | null = token?.field ?? active;
 
   const dueSearchText = active === "due" ? query.trim() : "";
@@ -761,9 +772,8 @@ export function ComposerForm({
       return;
     }
 
-    const tier = final.project
-      ? projects.bySlug.get(final.project)?.tier
-      : undefined;
+    const withSides =
+      final.project && showsSides(projects.bySlug.get(final.project));
     const trimmedBody = body.trim();
     const dueTimeLabel = dueTime
       ? t("webTasks.composerDueTime", { time: dueTime })
@@ -789,7 +799,7 @@ export function ComposerForm({
         body: withTimeBody,
         assignee: final.assignee,
         project: final.project ?? undefined,
-        side: tier === "produkt" ? (final.side ?? undefined) : undefined,
+        side: withSides ? (final.side ?? undefined) : undefined,
         weight: final.weight,
         priority: final.priority,
         dueOn: final.dueOn ?? undefined,
@@ -805,7 +815,7 @@ export function ComposerForm({
       if (!seed.pinnwand)
         saveComposerDefaults(me.handle, {
           project: final.project,
-          side: tier === "produkt" ? final.side : null,
+          side: withSides ? final.side : null,
         });
     };
     await send(args, sent, stay, remember);

@@ -35,6 +35,7 @@
     "items": [
       "operation field.add",
       "operation field.archive",
+      "operation field.group",
       "operation field.list",
       "operation field.restore",
       "operation field.update"

@@ -5,7 +5,7 @@ import {
 } from "../history/describe";
 import { translateError } from "../lib/errors";
 import { parseAlleSearch, toTaskFilter } from "../views/filters";
-import { choiceChanges, choiceRows } from "./choices";
+import { choiceChanges, choiceRows, groupingChoices } from "./choices";
 import { fieldText, type TaskField, valuesFor } from "./data";
 import { usableFieldSearch } from "./filters";
 
@@ -201,4 +201,14 @@ it("translates the refusals a person can meet", () => {
   ).toBe(
     "Not undone: Season no longer has this choice (Cold): Z-1, Z-2 …. Add it again, or change these tasks first.",
   );
+});
+
+it("validates the first choices before creating a grouping field", () => {
+  expect(groupingChoices("").problem).toBe("fields.choicesMissing");
+  expect(groupingChoices(" , ").problem).toBe("fields.choicesMissing");
+  expect(groupingChoices("A, a ").problem).toBe("fields.choicesDistinct");
+  expect(groupingChoices("A, B ")).toEqual({
+    choices: ["A", "B"],
+    problem: null,
+  });
 });

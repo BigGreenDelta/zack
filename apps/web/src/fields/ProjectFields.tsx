@@ -27,6 +27,7 @@ import {
   useTaskFields,
 } from "./data";
 import { selectStyle } from "./FieldControl";
+import { useGrouping } from "./GroupingSetting";
 
 /** The way from a project's settings to its custom fields. */
 export function ProjectFieldsButton({
@@ -81,6 +82,7 @@ export function ProjectFields({
 function FieldList({ project }: { project: Project }) {
   const t = useT();
   const { run } = useTaskActions();
+  const grouping = useGrouping(project);
   const { data } = useQuery(
     opQuery("field.list", { project: project.slug, archived: true }),
   );
@@ -105,6 +107,20 @@ function FieldList({ project }: { project: Project }) {
       icon: <IconPencil size={14} />,
       onSelect: () => setEditing(field.id),
     },
+    ...(field.kind === "choice"
+      ? [
+          {
+            label:
+              grouping.id === field.id
+                ? t("fields.groupStop")
+                : t("fields.groupUse"),
+            onSelect: () =>
+              void grouping
+                .set(grouping.id === field.id ? null : field.id)
+                .catch(() => undefined),
+          },
+        ]
+      : []),
     {
       label: t("fields.moveUp"),
       icon: <IconArrowUp size={14} />,

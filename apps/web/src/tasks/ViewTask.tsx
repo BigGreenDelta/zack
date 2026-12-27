@@ -15,7 +15,7 @@ import {
   statusKey,
   weightKey,
 } from "./labels";
-import { dueLabel, type TaskDetail, taskId } from "./model";
+import { dueLabel, showsSides, type TaskDetail, taskId } from "./model";
 import { Comments } from "./panel/Comments";
 import { History } from "./panel/History";
 import { hasStand, TaskStand } from "./panel/Stand";
@@ -109,7 +109,7 @@ export function ViewTask({
               {project.name}
             </Chip>
           )}
-          {project?.tier === "produkt" && task.side && (
+          {showsSides(project) && task.side && (
             <Chip>{t(sideKey[task.side])}</Chip>
           )}
           {task.plannedOn && !closed && (

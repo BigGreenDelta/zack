@@ -134,7 +134,7 @@
     }
   },
   "Operations": {
-    "limit": 192,
+    "limit": 193,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
     "baseline": {
@@ -175,6 +175,7 @@
       "project.get": 1,
       "project.create": 1,
       "project.update": 1,
+      "field.group": 1,
       "project.status": 1,
       "project.archive": 1,
       "project.restore": 1,
@@ -447,14 +448,15 @@
     }
   },
   "Operations / project": {
-    "limit": 16,
+    "limit": 17,
     "target": 11,
-    "why": "One project tool includes the existing eight project and three timeline operations.",
+    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping.",
     "baseline": {
       "project.list": 1,
       "project.get": 1,
       "project.create": 1,
       "project.update": 1,
+      "field.group": 1,
       "project.status": 1,
       "project.archive": 1,
       "project.restore": 1,
