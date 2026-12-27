@@ -22,18 +22,25 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     } else {
         ""
     };
+    let health = delivery::health(&app, &mut tx, p.workspace).await?;
+    let age = health["oldest_due_seconds"]
+        .as_i64()
+        .map(|age| format!("{age} s"))
+        .unwrap_or_else(|| "none".into());
     let status =
         if !delivery::audience(&app).is_some_and(|ids| ids.is_empty() || ids.contains(&p.actor)) {
             "Delivery is off for you."
         } else if row.get("slack_muted") {
             "Slack notifications are muted."
+        } else if health["running"] != true {
+            "Delivery is waiting for the Slack worker or installation."
         } else if row.get("matched") {
             "Direct messages are enabled."
         } else {
             "No Slack account matches your verified email."
         };
     let mut body = format!(
-        r#"<h1>Slack</h1><p>{status}</p>
+        r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
         <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
@@ -121,6 +128,8 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Respons
             if changed != 1 {
                 return Err(InvalidInput.into());
             }
+            sqlx::query("UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1 AND recipient=$2
+                AND status='pending' AND reason='quiet_hours'").bind(p.workspace).bind(p.actor).execute(&mut *tx).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
         }
         _ => return Err(Forbidden.into()),

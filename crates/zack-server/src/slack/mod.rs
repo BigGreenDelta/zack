@@ -4,7 +4,7 @@ mod delivery;
 mod settings;
 
 use crate::{App, db, keys::sha256, sync::advance};
-pub(crate) use delivery::{run, verify_answer};
+pub(crate) use delivery::{health, run, verify_answer};
 use reqwest::Client;
 use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};
@@ -25,6 +25,9 @@ pub(crate) const SCOPES: &str = "chat:write,im:write,im:history,users:read,users
 pub(crate) struct Api {
     http: Client,
     base: String,
+    heartbeat: std::sync::atomic::AtomicI64,
+    #[cfg(test)]
+    panic_after_claim: std::sync::atomic::AtomicBool,
 }
 #[derive(Debug, Clone, Copy)]
 enum Failure {
@@ -54,6 +57,9 @@ impl Api {
                 .build()
                 .expect("HTTP client"),
             base: "https://slack.com/api".into(),
+            heartbeat: Default::default(),
+            #[cfg(test)]
+            panic_after_claim: Default::default(),
         }
     }
     async fn call(&self, token: &Secret, method: &str, args: Value) -> Result<Value, Failure> {
@@ -220,6 +226,39 @@ fn member<'a>(user: &'a Value, team: &str) -> Option<(&'a str, &'a str)> {
     }
     Some((user["id"].as_str()?, user["profile"]["email"].as_str()?))
 }
+async fn directory(
+    app: &App,
+    bot: &Secret,
+    team: &str,
+) -> Result<(Vec<String>, Vec<String>), Failure> {
+    let mut users = Vec::new();
+    let mut emails = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let page = app
+            .slack
+            .call(bot, "users.list", json!({"limit":200,"cursor":cursor}))
+            .await?;
+        for user in page["members"]
+            .as_array()
+            .ok_or(Failure::Retry("malformed_response", 0))?
+        {
+            if let Some((id, email)) = member(user, team) {
+                users.push(id.to_owned());
+                emails.push(email.to_lowercase());
+            }
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .into();
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    Ok((users, emails))
+}
+
 async fn connect(
     app: &App,
     ws: Id,
@@ -237,29 +276,7 @@ async fn connect(
     if admin.is_some_and(|(_, expected)| expected != team) {
         return Err(Forbidden);
     }
-    let mut users = Vec::new();
-    let mut emails = Vec::new();
-    let mut cursor = String::new();
-    loop {
-        let page = app
-            .slack
-            .call(&bot, "users.list", json!({"limit":200,"cursor":cursor}))
-            .await
-            .map_err(|_| Unavailable)?;
-        for user in page["members"].as_array().ok_or(Unavailable)? {
-            if let Some((id, email)) = member(user, team) {
-                users.push(id.to_owned());
-                emails.push(email.to_lowercase());
-            }
-        }
-        cursor = page["response_metadata"]["next_cursor"]
-            .as_str()
-            .unwrap_or_default()
-            .into();
-        if cursor.is_empty() {
-            break;
-        }
-    }
+    let (users, emails) = directory(app, &bot, team).await.map_err(|_| Unavailable)?;
     let mut tx = app
         .scoped(ws, admin.map(|a| a.0.actor).unwrap_or_default())
         .await?;
@@ -384,6 +401,12 @@ pub(crate) async fn confirm(
         WHERE c.workspace_id=$1 AND o.id=$2 AND c.enabled AND c.slack_bot IS NOT NULL AND c.external_account_id=$3")
         .bind(ws).bind(outbox).bind(team).fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
     drop(tx);
+    if row
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("slack_retry_at")
+        .is_some_and(|at| at > chrono::Utc::now())
+    {
+        return Err(Unavailable);
+    }
     let bot = token(app.core.root.as_ref().ok_or(Unavailable)?, &row)?;
     let user = match app
         .slack
@@ -394,6 +417,12 @@ pub(crate) async fn confirm(
         Err(Failure::Revoked) => {
             disconnect(app, ws, row.get("id"), row.get("rev"), "reconnect").await?;
             return Err(Forbidden);
+        }
+        Err(Failure::Retry("rate_limited", delay)) => {
+            let mut tx = app.scoped(ws, Id::nil()).await?;
+            delivery::pause(&mut tx, ws, row.get("id"), delay).await?;
+            tx.commit().await.map_err(db)?;
+            return Err(Unavailable);
         }
         Err(Failure::Retry(..)) => return Err(Unavailable),
         _ => return Err(Forbidden),

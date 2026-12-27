@@ -954,7 +954,12 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
         .as_str()
         .is_some_and(|s| s.starts_with("zack.answer."))
     {
-        return answer_button(&app, team, nonce, &body, &payload).await;
+        return tokio::time::timeout(
+            Duration::from_millis(2500),
+            answer_button(&app, team, nonce, &body, &payload),
+        )
+        .await
+        .map_err(|_| ErrorCode::Unavailable)?;
     }
     let subject: Option<Id> = action["value"].as_str().and_then(|v| v.parse().ok());
     let safe = object!({ "type": "action", "subject": subject });
@@ -1103,16 +1108,27 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
     reply
 }
 
-/// Intake, live card checks, the ordinary answer reducer and its wake signal
-/// commit together. The button names an option, never provider-supplied prose.
+/// Only persist the verified option and delivery identifiers. A slow directory
+/// lookup must not keep Slack waiting, or lose an acknowledged tap on restart.
+#[derive(Serialize, Deserialize)]
+struct Tap {
+    outbox: Id,
+    expected: i64,
+    digest: [u8; 32],
+    index: usize,
+    team: String,
+    uid: String,
+    channel: String,
+    ts: String,
+}
 async fn answer_button(
-    app: &App,
+    app: &Arc<App>,
     team: &str,
     nonce: &str,
     body: &[u8],
     payload: &Value,
 ) -> Result<Response, Problem> {
-    use zack_proto::{ErrorCode::*, Reply, RequestAnswerInput};
+    use zack_proto::ErrorCode::*;
     let action = &payload["actions"][0];
     let (outbox, expected, digest, index) =
         crate::slack::verify_answer(app, action["value"].as_str().ok_or(Forbidden)?)?;
@@ -1125,15 +1141,114 @@ async fn answer_button(
         return Err(Forbidden.into());
     }
     let ws = app.home().await?.ok_or(Forbidden)?;
-    let email = crate::slack::confirm(app, ws, outbox, team, uid).await?;
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let connector:Id=sqlx::query_scalar(
+        "SELECT c.id FROM notification_outbox o
+         JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
+         JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.enabled AND a.archived_at IS NULL
+         WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
+           AND o.dm=$5 AND o.provider_receipt=$6 AND o.status='sent'")
+        .bind(ws).bind(outbox).bind(team).bind(uid).bind(channel).bind(ts)
+        .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
+    let tap = Tap {
+        outbox,
+        expected,
+        digest,
+        index,
+        team: team.into(),
+        uid: uid.into(),
+        channel: channel.into(),
+        ts: ts.into(),
+    };
+    let safe = object!({"type":"answer","tap":tap});
+    let Intake::New(delivery) = intake(
+        &mut tx,
+        ws,
+        connector,
+        &format!("action:{nonce}"),
+        body,
+        &safe,
+    )
+    .await?
+    else {
+        return Ok(status("duplicate"));
+    };
+    tx.commit().await.map_err(db)?;
+    let app = app.clone();
+    let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
+    match tokio::time::timeout(Duration::from_millis(1200), task).await {
+        Ok(v) => v.map_err(|_| Unavailable)?,
+        Err(_) => Ok(status("accepted")),
+    }
+}
+
+pub(crate) async fn recover_answer(app: &App, ws: Id) -> Result<(), ErrorCode> {
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let pending:Option<Id>=sqlx::query_scalar(
+        "UPDATE connector_deliveries SET attempts=attempts+1,slack_next_attempt=now()+interval '30 seconds'
+         WHERE workspace_id=$1 AND id=(
+           SELECT d.id FROM connector_deliveries d JOIN connectors c ON c.workspace_id=d.workspace_id AND c.id=d.connector_id
+           WHERE d.workspace_id=$1 AND d.state='pending' AND d.safe_payload->>'type'='answer'
+           AND coalesce(d.slack_next_attempt,d.received_at+interval '15 seconds')<=now()
+           AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())
+           ORDER BY received_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED) RETURNING id")
+        .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    if let Some(id) = pending {
+        let _ = process_answer(app, ws, id).await;
+    }
+    Ok(())
+}
+
+async fn process_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Problem> {
+    let result = apply_answer(app, ws, delivery).await;
+    if let Err(ref err) = result {
+        let mut tx = app.scoped(ws, Id::nil()).await?;
+        sqlx::query("UPDATE connector_deliveries SET state=CASE WHEN $3 AND attempts<8 THEN 'pending' ELSE 'failed' END
+            WHERE workspace_id=$1 AND id=$2 AND state='pending'")
+            .bind(ws).bind(delivery).bind(err.0.code==ErrorCode::Unavailable).execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+    }
+    result
+}
+
+async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Problem> {
+    use zack_proto::{ErrorCode::*, Reply, RequestAnswerInput};
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    let (value, nonce): (Value, String) = sqlx::query_as(
+        "SELECT safe_payload->'tap',delivery_id FROM connector_deliveries
+        WHERE workspace_id=$1 AND id=$2 AND state='pending'",
+    )
+    .bind(ws)
+    .bind(delivery)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    drop(tx);
+    let Tap {
+        outbox,
+        expected,
+        digest,
+        index,
+        team,
+        uid,
+        channel,
+        ts,
+    } = serde_json::from_value(value).map_err(|_| InvalidInput)?;
+    let email = crate::slack::confirm(app, ws, outbox, &team, &uid).await?;
     let mut tx = app.scoped(ws, Id::nil()).await?;
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
         .bind(ws)
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+    let pending:bool=sqlx::query_scalar("SELECT state='pending' FROM connector_deliveries WHERE workspace_id=$1 AND id=$2 FOR UPDATE")
+        .bind(ws).bind(delivery).fetch_one(&mut *tx).await.map_err(db)?;
+    if !pending {
+        return Ok(status("duplicate"));
+    }
     let row=sqlx::query(
-        "SELECT o.connector_id,r.id,r.rev,r.state,r.body,a.id AS person FROM notification_outbox o
+        "SELECT r.id,r.rev,r.state,r.body,r.deadline<=clock_timestamp() AS expired,a.id AS person FROM notification_outbox o
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
          JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
          JOIN requests r ON r.workspace_id=o.workspace_id AND o.item='request:'||r.id::text AND r.target_id=a.id
@@ -1147,21 +1262,10 @@ async fn answer_button(
     let actor: Id = row.get("person");
     let id: Id = row.get("id");
     let card: Value = row.get("body");
-    let safe = object!({"type":"answer","request":id,"person":actor});
-    let Intake::New(delivery) = intake(
-        &mut tx,
-        ws,
-        row.get("connector_id"),
-        &format!("action:{nonce}"),
-        body,
-        &safe,
-    )
-    .await?
-    else {
-        return Ok(status("duplicate"));
-    };
     if row.get::<i64, _>("rev") != expected
         || !matches!(row.get::<&str, _>("state"), "pending" | "fallback")
+        || (row.get::<&str, _>("state") == "pending"
+            && row.get::<Option<bool>, _>("expired") == Some(true))
         || digest != sha256(card.to_string().as_bytes())
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
@@ -1173,8 +1277,13 @@ async fn answer_button(
     // Give this signed action its own non-login audit identity. It is never
     // exposed as an active installation and borrows no device credentials.
     let connection = sqlx::query_scalar(
-        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)
-        VALUES($1,$2,'Slack answer','slack-action','') RETURNING id",
+        "WITH person AS (UPDATE actors SET slack_action_id=coalesce(slack_action_id,gen_random_uuid())
+             WHERE workspace_id=$1 AND id=$2 RETURNING slack_action_id)
+         INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key)
+         SELECT $1,slack_action_id,$2,'Slack answer','slack-action','' FROM person
+         ON CONFLICT(workspace_id,id) DO UPDATE SET revoked_at=NULL
+           WHERE connections.actor_id=$2 AND connections.client_id='slack-action' AND connections.revoked_at IS NOT NULL
+         RETURNING id",
     )
     .bind(ws)
     .bind(actor)
@@ -1190,7 +1299,7 @@ async fn answer_button(
     let call = Call {
         core: &app.core,
         auth: principal,
-        idempotency_key: Some(nonce),
+        idempotency_key: nonce.strip_prefix("action:"),
     };
     let input = RequestAnswerInput {
         id,
