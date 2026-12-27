@@ -1,9 +1,10 @@
 import { eq } from "drizzle-orm";
+import { asServer } from "../acl/identity.ts";
 import { mayEdit } from "../acl/recipients.ts";
 import * as s from "../db/schema.ts";
 import type { OpContext, RunContext } from "./define.ts";
 import { stamp } from "./fields.ts";
-import { hasMore, revertFacts } from "./import-undo.ts";
+import { hasMore, pageAgain, revertFacts } from "./import-undo.ts";
 import { recordAppliedChange, syncDocLinks } from "./memory-core.ts";
 
 /**
@@ -83,6 +84,34 @@ export const publishedPage = (event: Pick<Event, "changes">) =>
     ({ entity, before, after }) =>
       entity === "doc" && !before && after?.draft === false,
   )?.id;
+
+/**
+ * The page undoing this event takes back: the event published it for an agent,
+ * or brought it back after somebody took it back. Any other undo that brought a
+ * page back, of an archive or a merge, is undone like every other change.
+ */
+export async function pageToTakeBack(
+  { db }: RunContext,
+  event: Event,
+  author: string | null,
+) {
+  if (author === "agent") return publishedPage(event);
+  const page = pageAgain(event);
+  if (!page) return undefined;
+  // Undos form a chain. What its first entry did says what they are about.
+  return asServer(db, async () => {
+    for (let { revertsId } = event; revertsId; ) {
+      const [undone] = await db
+        .select({ event: s.event, author: s.actor.kind })
+        .from(s.event)
+        .leftJoin(s.actor, eq(s.event.actorId, s.actor.id))
+        .where(eq(s.event.id, revertsId));
+      if (undone?.author === "agent" && publishedPage(undone.event) === page)
+        return page;
+      revertsId = undone?.event.revertsId ?? null;
+    }
+  });
+}
 
 /**
  * Takes a page back that an agent published: it goes to the archive whole, with
