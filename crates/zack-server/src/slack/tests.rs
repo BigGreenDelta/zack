@@ -260,7 +260,11 @@ impl Lab {
         let data = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":uid},"channel":{"id":msg["channel"]},
             "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":msg["blocks"][1]["elements"][0]["action_id"],
             "value":msg["blocks"][1]["elements"][0]["value"]}]});
-        let body = json!({"payload":data.to_string()}).to_string();
+        self.signed("/api/slack/actions", json!({"payload":data.to_string()}))
+            .await
+    }
+    async fn signed(&self, path: &str, data: Value) -> (StatusCode, Value) {
+        let body = data.to_string();
         let now = Utc::now().timestamp();
         use ring::hmac;
         let tag = hmac::sign(
@@ -270,7 +274,7 @@ impl Lab {
         let result = self
             .router()
             .oneshot(
-                Request::post("/api/slack/actions")
+                Request::post(path)
                     .header("x-slack-request-timestamp", now)
                     .header(
                         "x-slack-signature",
@@ -592,4 +596,84 @@ async fn restricted_rollout_quiet_hours_and_private_cards() {
     assert_eq!(f.posts.len(), 1);
     assert!(!f.posts[0].1.to_string().contains("Hidden"));
     assert!(!f.posts[0].1.to_string().contains("zack.answer"));
+}
+
+#[tokio::test]
+async fn incomplete_history_root_rotation_and_signed_uninstall() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let mut l = Lab::new(&url).await;
+    l.install().await;
+    l.enable().await;
+    l.ask().await;
+    let job = claim(&l.app, l.ws).await.unwrap().unwrap();
+    deliver(&l.app, &job).await.unwrap();
+    // Simulate Slack having no retained message when the sender comes back.
+    l.fake.lock().unwrap().posts.clear();
+    l.sql("UPDATE notification_outbox SET claim_until=now() WHERE workspace_id=$1")
+        .await;
+    l.drain().await;
+    assert!(l.fake.lock().unwrap().posts.is_empty());
+    assert_eq!(
+        l.count("status='parked' AND reason='unknown_delivery'")
+            .await,
+        1
+    );
+
+    let mut rotation = VaultRoot::new(2, [3; 32]);
+    rotation.previous_keys.push((1, [2; 32]));
+    assert_eq!(
+        crate::vault::rewrap(&l.app.core.pool, &rotation, Some(l.ws))
+            .await
+            .unwrap(),
+        1
+    );
+    let new = VaultRoot::new(2, [3; 32]);
+    crate::vault::check_root(&l.app.core.pool, &new, Some(l.ws))
+        .await
+        .unwrap();
+    let row = sqlx::query("SELECT * FROM connectors WHERE workspace_id=$1")
+        .bind(l.ws)
+        .fetch_one(&l.db)
+        .await
+        .unwrap();
+    assert!(token(&new, &row).unwrap().expose() == CANARY);
+
+    let uninstall = |id: &str, at: i64| json!({"team_id":"T1","event_id":id,"event_time":at,"event":{"type":"app_uninstalled"}});
+    let now = Utc::now().timestamp();
+    let old = uninstall("old", now - 60);
+    assert_eq!(
+        l.signed("/api/slack/events", old.clone()).await.1["status"],
+        "accepted"
+    );
+    assert_eq!(
+        l.signed("/api/slack/events", old).await.1["status"],
+        "duplicate"
+    );
+    assert_eq!(
+        l.signed("/api/slack/events", uninstall("current", now + 1))
+            .await
+            .1["status"],
+        "accepted"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT enabled AND slack_envelope IS NULL FROM connectors WHERE workspace_id=$1"
+        )
+        .bind(l.ws)
+        .fetch_one(&l.db)
+        .await
+        .unwrap()
+    );
+    for table in [
+        "audit_events",
+        "notification_outbox",
+        "connector_deliveries",
+        "sync_log",
+    ] {
+        let leaked:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT FROM {table} t WHERE workspace_id=$1 AND strpos(row_to_json(t)::text,$2)>0)"))
+            .bind(l.ws).bind(CANARY).fetch_one(&l.db).await.unwrap();
+        assert!(!leaked, "credential in {table}");
+    }
 }
