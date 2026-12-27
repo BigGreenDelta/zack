@@ -57,6 +57,7 @@ export type RelayMessage = {
   sender: RelayActor;
   recipient: RelayActor | null;
   task: number | null;
+  taskKey?: string;
 };
 type Channels = {
   me: string;
@@ -171,14 +172,17 @@ const time = (iso: string) =>
 
 /** The channel as a person reads it: @jp, Z-12, #web, room:team. */
 export function channelLabel(
-  message: Pick<RelayMessage, "channel" | "sender" | "recipient">,
+  message: Pick<RelayMessage, "channel" | "sender" | "recipient" | "taskKey">,
   me?: string,
 ) {
   if (message.channel.startsWith("dm:")) {
     const other = message.sender.id === me ? message.recipient : message.sender;
     return other ? `@${other.handle}` : "dm";
   }
-  return message.channel.replace(/^task:/, "Z-").replace(/^project:/, "#");
+  return (
+    message.taskKey ??
+    message.channel.replace(/^task:/, "Z-").replace(/^project:/, "#")
+  );
 }
 
 export function formatMessage(message: RelayMessage, me?: string) {
@@ -281,7 +285,8 @@ export async function runChatCommand(
     const lines = data.channels.map((c) => {
       const label = c.with
         ? `@${c.with.handle}${c.with.kind === "agent" ? " (agent)" : ""}`
-        : c.channel.replace(/^task:/, "Z-").replace(/^project:/, "#");
+        : (c.latest?.taskKey ??
+          c.channel.replace(/^task:/, "Z-").replace(/^project:/, "#"));
       const latest = c.latest
         ? ` · ${time(c.latest.createdAt)} @${c.latest.sender.handle}: ${c.latest.body.replace(/\s+/g, " ").slice(0, 80)}`
         : "";

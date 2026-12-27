@@ -58,3 +58,26 @@ it("prints the advertised npm command without replacing npm's installed bundle",
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+it("opens a project key through its visible task, never its suffix", async () => {
+  const { taskUrl } = await import("./local.ts");
+  const client = await import("./client.ts");
+  const origin = "https://board.example.test";
+  const credentials = { url: origin, token: "example" };
+  vi.spyOn(client, "getCredentials").mockResolvedValue(credentials);
+  const call = vi.spyOn(client, "invoke").mockResolvedValue({ num: 99 });
+  try {
+    expect(await taskUrl(origin, "HOME-12")).toBe(`${origin}/?t=99`);
+    expect(call).toHaveBeenCalledWith(credentials, "task.get", {
+      id: "HOME-12",
+    });
+    expect(await taskUrl(origin, "Z-12")).toBe(`${origin}/?t=12`);
+    expect(call).toHaveBeenCalledTimes(1);
+    call.mockRejectedValue(new Error("Task not found"));
+    await expect(taskUrl(origin, "HIDDEN-12")).rejects.toThrow(
+      "Task not found",
+    );
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
