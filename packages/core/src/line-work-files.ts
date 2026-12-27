@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, like, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 import { type Db, writeTransaction } from "./db/index.ts";
 import { lineFile as file, lineWork as work } from "./db/schema-ours.ts";
 import { maxLineSetSize } from "./file-limit.ts";
@@ -6,6 +6,7 @@ import { type Chat, LineError, lineOpen } from "./line.ts";
 import { requireFilePeer } from "./line-file-messages.ts";
 import {
   descriptor,
+  displayName,
   LineFileError,
   type LineUpload,
   storeLineFile,
@@ -95,7 +96,32 @@ export async function putWorkFile(
       )
     )
       throw unknown();
-    const retry = staged.find((s) => s.part === part);
+    let retry = staged.find((s) => s.part === part);
+    // A turn that ran again after a restart may write other bytes. Nothing
+    // has seen the old ones yet, so take the new ones instead.
+    if (retry && !incoming) {
+      const [gone] = await tx
+        .delete(file)
+        .where(
+          and(
+            eq(file.workId, run),
+            eq(file.direction, "out"),
+            eq(file.part, part),
+            or(
+              ne(file.size, data.length),
+              ne(file.name, displayName(name)),
+              ne(file.mime, mime),
+              ne(file.kind, kind),
+              ne(file.data, data),
+            ),
+          ),
+        )
+        .returning({ id: file.id });
+      if (gone) {
+        staged.splice(staged.indexOf(retry), 1);
+        retry = undefined;
+      }
+    }
     if (
       incoming &&
       (await tx.$count(work, eq(work.id, run))) &&

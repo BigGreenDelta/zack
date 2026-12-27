@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
+import { openLineFiles } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { groupParts } from "./line-groups.ts";
 import { runLine } from "./line-listener.ts";
@@ -800,4 +801,79 @@ it("skips a quoted line without a readable name and still answers", async () => 
   expect(runs[0].prompt.split("\n")[1]).toBe(
     '[{"from":"Member","text":"one two"}]',
   );
+});
+
+it("clears the turn folder a killed listener left in the topic", async () => {
+  door.workFiles = true;
+  await start();
+  const first = send(withFiles());
+  await until(() => door.replies.has(first));
+  await stop();
+  const topic = join(`${folder}-groups`, link, "5");
+  const turns = async (path: string) =>
+    (await readdir(path)).filter((name) => name.startsWith("turn-"));
+  await (await openLineFiles(topic, home)).start();
+  expect(await turns(topic)).toHaveLength(1);
+  await start();
+  const second = send(withFiles());
+  await until(() => door.replies.has(second));
+  expect([...(await turns(topic)), ...(await turns(home))]).toEqual([]);
+});
+
+it("takes files after a turn changed the ignore file of the inbox", async () => {
+  door.workFiles = true;
+  reply = async ({ cwd }) => {
+    await writeFile(join(cwd, ".telegram-inbox", ".gitignore"), "x");
+    return "answer";
+  };
+  await start();
+  for (const _ of [1, 2]) {
+    const run = send(withFiles(["note.txt"]));
+    await until(() => door.replies.has(run));
+    expect(door.replies.get(run)).toEqual([{ text: "answer", format: "md" }]);
+  }
+});
+
+it("keeps the words of an answer whose files the server no longer has", async () => {
+  door.workFiles = true;
+  door.broken.push({ path: "work/answer", how: "unknown" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, "one.txt"), "one");
+    await writeFile(join(cwd, manifest(prompt)), '{"path":"one.txt"}');
+    return "answer";
+  };
+  await start();
+  const run = send(withFiles());
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: expect.any(String) },
+  ]);
+});
+
+it("runs nothing when the server says the files expired", async () => {
+  door.workFiles = true;
+  await start();
+  const expired = { ...job(), workFiles: 1, fileError: "file_expired" };
+  const run = send(expired);
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([{ text: expect.any(String) }]);
+  expect(runs).toHaveLength(0);
+});
+
+it("sends a refused card again as plain text and forgets the list", async () => {
+  door.workQuestions = true;
+  door.broken.push({ path: "work/answer", how: "input" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    return "answer";
+  };
+  await start();
+  const run = send(askJob("start"));
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: "Which day?\n1. Today\n2. Tomorrow" },
+  ]);
+  await until(() => !store.data.groups[`${link}:5`].questions);
 });

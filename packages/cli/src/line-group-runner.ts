@@ -183,6 +183,8 @@ export async function groupRunner(
       const files = await openLineFiles(path, home);
       stop.throwIfAborted();
       const transfer = job.transfer;
+      // A killed listener leaves the folder of its turn in the topic.
+      await files.cleanTurns();
       const folder =
         transfer || job.questions ? await files.start() : undefined;
       try {

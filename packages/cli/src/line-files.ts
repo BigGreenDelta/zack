@@ -680,6 +680,8 @@ export async function openLineFiles(folder: string, home: string) {
           refused();
         const root = await childDirectory(work, ".telegram-inbox");
         await ignoreInbox(root, inbox).catch((error) => {
+          // Everyone in the topic can have it changed. Files still go on.
+          if (keep.telegram === "group") return;
           if (error instanceof FileProblem) throw error;
           throw new FileProblem("line.fileIgnore");
         });
@@ -974,6 +976,12 @@ export async function openLineFiles(folder: string, home: string) {
     },
     sweep: (keep: ReadonlySet<string>, protectedTurns?: ReadonlySet<string>) =>
       sweep(keep, protectedTurns).catch(refused),
+    /** Only while no turn of this folder runs. */
+    cleanTurns: async () => {
+      for (const name of await readdir(state.path).catch(refused))
+        if (name.startsWith("turn-") && uuid.test(name.slice(5)))
+          await clean(name).catch(() => undefined);
+    },
     clean: (name: string) => {
       if (!name.startsWith("turn-") || !uuid.test(name.slice(5))) refused();
       return clean(name).catch(refused);

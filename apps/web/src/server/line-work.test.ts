@@ -1470,3 +1470,69 @@ it("leaves out words of a person who is switched off before delivery", async () 
     { from: owner.name, text: "still here" },
   ]);
 });
+
+it("takes the new bytes of a part when a turn ran again before its answer", async () => {
+  const { link, meta } = await fileGroup();
+  const run = (await bot("work/send", turn(link))).data.run;
+  const out = { ...meta, run, part: "1" };
+  const first = await upload(token, out, "first");
+  expect(await upload(token, out, "first")).toEqual(first);
+  const second = await upload(token, out, "second");
+  expect(second.ok).toBe(true);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, [second.data.id])))
+      .data.accepted,
+  ).toBe(true);
+  expect((await upload(token, out, "third")).error.reason).toBe("unknown");
+  const read = await request(credential, "files/get", {
+    chat: peer,
+    id: second.data.id,
+    run,
+  });
+  expect(await read.text()).toBe("second");
+  expect(await database.db.$count(lineFile)).toBe(1);
+});
+
+it("refuses a run ID, a late part and a switched off server for group files", async () => {
+  const { input, link, run, meta, agent } = await fileGroup();
+  const staged = await upload(credential, input);
+  const refused = async (who: string, fields: object) => {
+    const result = await upload(who, fields);
+    return result.error?.reason;
+  };
+  for (const change of [
+    { chat: home },
+    { thread: "6" },
+    { ref: "43" },
+    { link: await setupGroup("-22") },
+  ])
+    expect(await refused(credential, { ...input, part: "43", ...change })).toBe(
+      "unknown",
+    );
+  const caption = "Bearer abcdefghijkl";
+  const items = [{ ...attachment(staged.data.id), caption }];
+  await bot("work/send", { ...turn(link), run, items });
+  await agent.until(() => agent.of("work").length > 0);
+  expect(agent.of("work")[0].files[0].caption).toBe("[redacted]");
+  expect(await refused(credential, { ...input, part: "43" })).toBe("unknown");
+  const get = () =>
+    request(token, "agent/files/get", { run, id: staged.data.id });
+  vi.stubEnv("ZACK_LINE_FILES", "off");
+  expect(await refused(token, { ...meta, part: "1" })).toBe("files_off");
+  expect((await get()).ok).toBe(false);
+  vi.stubEnv("ZACK_LINE_FILES", undefined);
+  expect((await get()).ok).toBe(true);
+  expect((await upload(token, { ...meta, part: "1" })).ok).toBe(true);
+  expect((await answer(run)).status).toBe(200);
+  expect(await refused(token, { ...meta, part: "2" })).toBe("unknown");
+  expect(await database.db.$count(lineFile)).toBe(2);
+});
+
+it("refuses a card number that another question already used", async () => {
+  const { link, pick, ask } = await askGroup();
+  expect((await ask(card)).data.accepted).toBe(true);
+  expect((await bot("work/send", pick)).status).toBe(200);
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await ask(card, next)).data.accepted).toBe(true);
+  await refuse("work/send", { ...pick, replyTo: next }, "not_yours");
+});
