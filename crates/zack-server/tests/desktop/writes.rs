@@ -38,8 +38,9 @@ async fn until(ui: &mut Window, what: &str, ready: impl Fn(&State) -> bool) {
 async fn desktop_writes() {
     let stack = Stack::new().await;
     let (key, tokens) = stack.desktop().await;
+    let (port, proxy) = relay(&stack.origin, 0).await;
     let login = sync::Login {
-        origin: stack.origin.clone(),
+        origin: format!("http://127.0.0.1:{port}"),
         token: text(&tokens["access_token"]).into(),
         key: Some(key),
         profile: None,
@@ -85,6 +86,46 @@ async fn desktop_writes() {
     ui.state.comment.text = "Looks good".into();
     act!(Act::Comment);
     assert_eq!(ui.state.db.issue(&id).unwrap().act[0].text, "Looks good");
+    // The second comment must never leave the device, even though the
+    // preceding comment has already been acknowledged and is undoable.
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    ui.state.comment.text = "Cancelled".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "offline comment", |s| s.offline && s.queued == 1).await;
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "offline undo", |s| s.offline && s.queued != 1).await;
+    assert!(store::unsent(&file).unwrap().is_empty());
+    ui.state.comment.text = "Replay me".into();
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "offline replay", |s| s.offline && s.queued == 1).await;
+    let pending = store::unsent(&file).unwrap().pop().unwrap();
+    drop(ui);
+    let (_, proxy) = relay(&stack.origin, port).await;
+    ui = window(&login, &file);
+    until(&mut ui, "restart", |s| {
+        s.db.issue(&id).is_some_and(|i| i.act.len() == 2)
+            && store::unsent(&file).unwrap().is_empty()
+    })
+    .await;
+    check(&stack, &mut ui, "replay").await;
+    let comments = stack.op("issue.get", json!({"ref":id})).await;
+    let bodies: Vec<_> = comments["comments"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| text(&c["body"]))
+        .collect();
+    assert_eq!(bodies, ["Looks good", "Replay me"]);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1 AND idempotency_key=$2",
+    )
+    .bind(stack.ws)
+    .bind(pending.key)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
     ui.state.apply(Act::Close);
 
     ui.state.apply(Act::NewProject);
@@ -189,6 +230,7 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.leases.len(), 1);
     act!(Act::Revoke(root));
     assert!(ui.state.db.leases.is_empty());
+    proxy.abort();
 }
 use zack_app::{
     model::{Health, St},
@@ -244,4 +286,26 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
     }
     let expected = sync::project(rows, chrono::Local::now().date_naive());
     until(ui, what, |s| s.db == expected).await;
+}
+
+/// Only forwards bytes. Dropping this task cuts existing TCP connections too.
+async fn relay(origin: &str, port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::net::{TcpListener, TcpStream};
+    let address = origin.trim_start_matches("http://").to_owned();
+    let socket = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (
+        port,
+        tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                let (mut client, _) = socket.accept().await.unwrap();
+                let server = address.clone();
+                connections.spawn(async move {
+                    let mut stream = TcpStream::connect(server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                });
+            }
+        }),
+    )
 }

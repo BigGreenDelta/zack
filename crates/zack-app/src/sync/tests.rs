@@ -673,7 +673,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
 
         // Nothing was lost: signed in as before, the old write goes out.
         device.sign_in(&origin, "old-token-2");
-        h.undo();
+        h.undo(vec![]);
         until(&mut h, &mut rest, |n| queued(n, 0));
         let sent = ("Bearer old-token-2", "POST /api/v1/op/issue.update");
         assert_eq!(posts(&fake), vec![(sent.0.into(), sent.1.into())]);
@@ -1012,7 +1012,7 @@ fn a_token_of_another_actor_under_the_same_ids_closes_the_open_window() {
 
         // With the right login back, the window opens again and both edits go out.
         device.sign_in(&origin, "old-token-2");
-        ui.update(|s, _| s.live.as_mut().unwrap().undo());
+        ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![]));
         wait(&mut ui, "the rows again", |s| {
             s.locked.is_none() && s.db.issue("Z-42").is_some() && s.queued == 0
         });
@@ -1087,7 +1087,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
     let mut rest = VecDeque::new();
     locked_unseen(&mut h, &mut rest);
     // Neither does a later round.
-    h.undo();
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| {
         assert!(!matches!(n, News::Db(_)));
         matches!(n, News::Locked(t) if t.starts_with("Not saved."))
@@ -1100,7 +1100,7 @@ fn a_token_of_another_installation_of_the_same_actor_is_refused() {
 
     // The token of this installation opens the window and sends the write.
     device.sign_in(&origin, a);
-    h.undo();
+    h.undo(vec![]);
     until(&mut h, &mut rest, |n| queued(n, 0));
     let sent = (format!("Bearer {a}"), "POST /api/v1/op/issue.update".into());
     assert_eq!(posts(&fake), vec![sent]);

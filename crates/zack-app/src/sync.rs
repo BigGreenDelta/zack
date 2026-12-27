@@ -36,7 +36,7 @@ enum Cmd {
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
     Retry(String),
-    Undo,
+    Undo(Vec<String>),
 }
 
 /// The UI's end of the worker.
@@ -50,31 +50,41 @@ pub struct Handle {
     rx: mpsc::Receiver<(u64, News)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
+    stopped: bool,
 }
 impl Handle {
-    pub fn send(&mut self, op: &str, base_rev: String, input: Value) {
-        self.sent += 1;
+    fn submit(&mut self, cmd: Cmd) {
+        if self.tx.send(cmd).is_ok() {
+            self.sent += 1;
+        } else {
+            self.stopped = true;
+        }
+    }
+    pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
         let key = uuid::Uuid::new_v4().to_string();
-        let _ = self.tx.send(Cmd::Write(Pending {
-            key,
+        self.submit(Cmd::Write(Pending {
+            key: key.clone(),
             op: op.into(),
             input,
             base_rev,
         }));
+        key
     }
     pub fn save_key(&mut self, name: KeyName, value: Secret) {
-        self.sent += 1;
-        let _ = self.tx.send(Cmd::Key(name, value));
+        self.submit(Cmd::Key(name, value));
     }
     pub fn retry(&mut self, key: String) {
-        self.sent += 1;
-        let _ = self.tx.send(Cmd::Retry(key));
+        self.submit(Cmd::Retry(key));
     }
-    pub fn undo(&mut self) {
-        self.sent += 1;
-        let _ = self.tx.send(Cmd::Undo);
+    pub fn undo(&mut self, keys: Vec<String>) {
+        self.submit(Cmd::Undo(keys));
     }
     pub fn drain(&mut self) -> Vec<News> {
+        if std::mem::take(&mut self.stopped) {
+            return vec![News::Locked(
+                "Not saved. Sync stopped. Restart Zack and try again.".into(),
+            )];
+        }
         let sent = self.sent;
         self.rx
             .try_iter()
@@ -387,6 +397,7 @@ pub fn start(
         tx,
         rx,
         sent: 0,
+        stopped: false,
     })
 }
 
@@ -398,8 +409,9 @@ struct Worker {
     out: mpsc::Sender<(u64, News)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
-    /// Events of our own writes, newest last, for Undo.
-    done: Vec<String>,
+    /// Server receipts keyed by the exact local write that produced them.
+    done: HashMap<String, String>,
+    uncertain: HashSet<String>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     offline: bool,
@@ -420,6 +432,7 @@ struct Worker {
 
 /// Why a request did not work.
 enum Fail {
+    Uncertain,
     /// No answer or a temporary one. Keep the write and try again.
     Later(String),
     /// The server said no.
@@ -461,7 +474,8 @@ impl Worker {
             out,
             wake,
             seen: 0,
-            done: vec![],
+            done: HashMap::new(),
+            uncertain: HashSet::new(),
             leases: HashMap::new(),
             offline: false,
             proven: false,
@@ -478,7 +492,12 @@ impl Worker {
         }
     }
     fn link(&self) {
-        let queued = self.store.pending().map(|p| p.len()).unwrap_or(0);
+        let Ok(pending) = self.store.pending() else {
+            return self.tell(News::Say(
+                "Cannot read the queue. Check disk space and restart Zack.".into(),
+            ));
+        };
+        let queued = pending.len();
         self.tell(News::Link {
             offline: self.offline,
             queued,
@@ -641,7 +660,9 @@ impl Worker {
             // Start at zero. The old rows stay on screen until the new ones are complete. Rows this
             // login was never confirmed for are not on screen, and stay as they are until then.
             if self.confirmed().unwrap_or(false) {
-                let _ = self.store.reset();
+                if let Err(e) = self.store.reset() {
+                    return self.failed(sql(e));
+                }
             }
             pulled = self.pull().await;
         }
@@ -697,10 +718,15 @@ impl Worker {
                 return false;
             }
             Fail::Later(e) => {
+                if e.starts_with("local replica:") {
+                    self.tell(News::Say(
+                        "Cannot sync local changes. Check disk space and retry.".into(),
+                    ));
+                }
                 tracing::info!("offline: {e}");
                 UNCONFIRMED.into()
             }
-            Fail::Reset => UNCONFIRMED.into(),
+            Fail::Reset | Fail::Uncertain => UNCONFIRMED.into(),
         };
         // An empty window would look like an empty workspace, and take edits for it.
         if !self.locked && self.withheld() {
@@ -743,43 +769,38 @@ impl Worker {
                 };
             }
             Cmd::Write(mut p) => {
-                complete(&mut p, &self.store.rows().unwrap_or_default());
-                Some(p)
+                if matches!(p.op.as_str(), "page.save" | "project.save") {
+                    let Ok(rows) = self.store.rows() else {
+                        return self.tell(News::Say(
+                            "Not saved. Cannot read the local copy. Restart Zack and try again."
+                                .into(),
+                        ));
+                    };
+                    complete(&mut p, &rows);
+                }
+                self.store.push(&p).map(|_| true)
             }
-            Cmd::Undo => self.done.pop().map(|e| Pending {
-                key: uuid::Uuid::new_v4().to_string(),
-                op: "event.undo".into(),
-                input: json!({ "event_id": e }),
-                base_rev: "0".into(),
-            }),
-            Cmd::Retry(key) => {
-                self.store
-                    .take_conflict(&key)
-                    .ok()
-                    .flatten()
-                    .map(|(local, remote)| {
-                        let mut input = local["input"].clone();
-                        let rev = remote["current_rev"]
-                            .as_str()
-                            .or(input["expected"].as_str())
-                            .unwrap_or("0")
-                            .to_string();
-                        if input.get("expected").is_some() {
-                            input["expected"] = json!(rev);
-                        }
-                        Pending {
-                            key: uuid::Uuid::new_v4().to_string(),
-                            op: local["op"].as_str().unwrap_or_default().into(),
-                            input,
-                            base_rev: rev,
-                        }
-                    })
+            Cmd::Undo(keys) => {
+                if keys.is_empty() {
+                    return;
+                }
+                let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
+                    Ok(true) => "Undo queued",
+                    Ok(false) => "Unsent changes cancelled",
+                    Err(_) => "Undo failed. Check disk space and try again.",
+                };
+                return self.tell(News::Say(msg.into()));
             }
+            Cmd::Retry(key) => self.store.retry(&key),
         };
-        match write.map(|p| self.store.push(&p)) {
-            Some(Err(e)) => self.tell(News::Say(format!("Not saved: {e}"))),
-            None => self.tell(News::Say("Nothing left to undo on the server".into())),
-            Some(Ok(())) => {}
+        match write {
+            Err(_) => self.tell(News::Say(
+                "Not saved. Check disk space and try again.".into(),
+            )),
+            Ok(false) => self.tell(News::Say(
+                "That edit is no longer waiting for retry.".into(),
+            )),
+            Ok(true) => {}
         }
     }
 
@@ -802,9 +823,18 @@ impl Worker {
                     }
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        self.done.push(e.into());
+                        self.done.insert(p.key.clone(), e.into());
                     }
-                    self.store.settle(&p.key).map_err(sql)?;
+                    self.uncertain.remove(&p.key);
+                    let event = v["event_id"].as_str();
+                    if self.store.settle(&p.key, event).map_err(sql)? && event.is_none() {
+                        self.tell(News::Say(
+                            "No undo available. Check the original change.".into(),
+                        ));
+                    }
+                    if p.op == "event.undo" {
+                        self.tell(News::Say("Undone".into()));
+                    }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
                 Err(Fail::No(e)) if e["code"] == "unauthenticated" => return Err(Fail::No(e)),
@@ -833,6 +863,10 @@ impl Worker {
                         key: p.key.clone(),
                         text: why,
                     });
+                }
+                Err(Fail::Uncertain) => {
+                    self.uncertain.insert(p.key.clone());
+                    return Err(Fail::Later("delivery not confirmed".into()));
                 }
                 Err(e) => return Err(e),
             }
@@ -1120,10 +1154,13 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
     response(r, None).await
 }
 async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
-    let res = r
-        .send()
-        .await
-        .map_err(|e| Fail::Later(e.without_url().to_string()))?;
+    let res = r.send().await.map_err(|e| {
+        if op.is_some() && !e.is_connect() {
+            Fail::Uncertain
+        } else {
+            Fail::Later(e.without_url().to_string())
+        }
+    })?;
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() || status.as_u16() == 429 {
@@ -1131,7 +1168,13 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
     }
     let body = res.json::<Value>().await;
     if !status.is_client_error() {
-        let v = body.map_err(|e| Fail::Later(format!("{status}: {}", e.without_url())))?;
+        let v = body.map_err(|e| {
+            if op.is_some() {
+                Fail::Uncertain
+            } else {
+                Fail::Later(format!("{status}: {}", e.without_url()))
+            }
+        })?;
         return match v.get("error") {
             None if status.is_success() => {
                 if let Some(name) = op {
@@ -1144,7 +1187,7 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
                         zack_proto::operation(name).is_some_and(|op| (op.accepts_reply)(&v))
                     };
                     if !valid {
-                        return Err(Fail::Later(format!("invalid {name} reply")));
+                        return Err(Fail::Uncertain);
                     }
                 }
                 Ok(v)

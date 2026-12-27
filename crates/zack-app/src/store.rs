@@ -64,6 +64,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
     if !known {
         tx.execute_batch("ALTER TABLE checkpoint ADD COLUMN proven TEXT")?;
     }
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='undo_after'")?
+        .exists([])?
+    {
+        tx.execute_batch("ALTER TABLE pending ADD COLUMN undo_after INTEGER NOT NULL DEFAULT 0")?;
+    }
     tx.commit()
 }
 
@@ -371,7 +377,10 @@ impl Store {
     }
 
     pub fn push(&mut self, p: &Pending) -> Result<()> {
-        self.db.execute(
+        Self::insert(&self.db, p)
+    }
+    fn insert(db: &Connection, p: &Pending) -> Result<()> {
+        db.execute(
             "INSERT INTO pending(key,op,input,base_rev,order_no)
              VALUES(?1,?2,?3,?4,(SELECT coalesce(max(order_no),0)+1 FROM pending))",
             params![p.key, p.op, p.input.to_string(), p.base_rev],
@@ -383,9 +392,55 @@ impl Store {
         queue(&self.db)
     }
 
-    pub fn settle(&mut self, key: &str) -> Result<()> {
-        self.db.execute("DELETE FROM pending WHERE key=?1", [key])?;
-        Ok(())
+    fn inverse(tx: &Connection, event: &str) -> Result<()> {
+        Self::insert(
+            tx,
+            &Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                op: "event.undo".into(),
+                input: serde_json::json!({"event_id":event}),
+                base_rev: "0".into(),
+            },
+        )
+    }
+
+    /// Cancel a whole local action. A missing reply is not proof of non-delivery:
+    /// in that case keep the original key and invert its receipt when it arrives.
+    pub fn undo(
+        &mut self,
+        keys: &[String],
+        done: &std::collections::HashMap<String, String>,
+        uncertain: &std::collections::HashSet<String>,
+    ) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let mut queued = false;
+        for key in keys.iter().rev() {
+            if let Some(event) = done.get(key) {
+                Self::inverse(&tx, event)?;
+                queued = true;
+            } else if uncertain.contains(key) {
+                tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
+                queued = true;
+            } else {
+                tx.execute("DELETE FROM pending WHERE key=?1", [key])?;
+            }
+        }
+        tx.commit()?;
+        Ok(queued)
+    }
+
+    pub fn settle(&mut self, key: &str, event: Option<&str>) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let inverse: bool = tx.query_row(
+            "DELETE FROM pending WHERE key=?1 RETURNING undo_after",
+            [key],
+            |r| r.get(0),
+        )?;
+        if inverse && let Some(event) = event {
+            Self::inverse(&tx, event)?;
+        }
+        tx.commit()?;
+        Ok(inverse)
     }
 
     /// A rejected write leaves the queue and is kept for Retry.
@@ -408,19 +463,43 @@ impl Store {
         rows.collect()
     }
 
-    /// Take a conflict out for a retry.
-    pub fn take_conflict(&mut self, key: &str) -> Result<Option<(Value, Value)>> {
-        let found = self
-            .db
+    /// Requeue and remove the conflict in one transaction. If the disk fills up,
+    /// the original edit is still available.
+    pub fn retry(&mut self, key: &str) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let found = tx
             .query_row(
-                "SELECT local,remote FROM conflicts WHERE key=?1",
+                "DELETE FROM conflicts WHERE key=?1 RETURNING local,remote",
                 [key],
                 |r| Ok((json(r.get(0)?), json(r.get(1)?))),
             )
             .optional()?;
-        self.db
-            .execute("DELETE FROM conflicts WHERE key=?1", [key])?;
-        Ok(found)
+        let Some((local, remote)) = found else {
+            return Ok(false);
+        };
+        let mut input = local["input"].clone();
+        let rev = remote["current_rev"]
+            .as_str()
+            .or(input["expected"].as_str())
+            .unwrap_or("0")
+            .to_string();
+        if input.get("expected").is_some() {
+            input["expected"] = serde_json::json!(rev);
+        }
+        Self::insert(
+            &tx,
+            &Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                op: local["op"]
+                    .as_str()
+                    .ok_or(rusqlite::Error::InvalidQuery)?
+                    .into(),
+                input,
+                base_rev: rev,
+            },
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 
@@ -533,7 +612,7 @@ mod tests {
             for n in ["2", "1", "3"] {
                 s.push(&write(n)).unwrap();
             }
-            s.settle("k1").unwrap();
+            s.settle("k1", None).unwrap();
             s.conflict(&write("2"), &json!({"current_rev": "5"}))
                 .unwrap();
         }
@@ -546,10 +625,15 @@ mod tests {
             (c.len(), c[0].0.as_str(), &c[0].2["current_rev"]),
             (1, "k2", &json!("5"))
         );
-        assert_eq!(
-            s.take_conflict("k2").unwrap().unwrap().0["op"],
-            "issue.update"
-        );
+        s.db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        assert!(s.retry("k2").is_err());
+        assert_eq!(s.conflicts().unwrap(), c);
+        s.db.execute_batch("DROP TRIGGER full").unwrap();
+        assert!(s.retry("k2").unwrap());
+        assert_eq!(s.pending().unwrap()[1].op, "issue.update");
         assert!(s.conflicts().unwrap().is_empty());
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -321,7 +321,7 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
-    undo: Vec<(Db, Option<String>)>,
+    undo: Vec<(Db, Option<String>, Vec<String>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -553,7 +553,7 @@ impl State {
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
-        self.undo.push((self.db.clone(), self.item.clone()));
+        self.undo.push((self.db.clone(), self.item.clone(), vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -584,7 +584,12 @@ impl State {
             input["expected"] = json!(r.rev);
             base = r.rev;
         }
-        live.send(op, base, input);
+        let key = live.send(op, base, input);
+        if !self.guard
+            && let Some(step) = self.undo.last_mut()
+        {
+            step.2.push(key);
+        }
     }
     fn remote(&self, issue: &str) -> Option<Remote> {
         self.db.issue(issue).and_then(|i| i.remote.clone())
@@ -935,11 +940,14 @@ impl State {
             );
         }
         self.guard = false;
-        let Some((db, item)) = self.undo.pop() else {
+        let Some((db, item, keys)) = self.undo.pop() else {
             return;
         };
         if let Some(live) = &mut self.live {
-            live.undo();
+            if !keys.is_empty() {
+                live.undo(keys);
+                return self.say("Undo requested", ToastAct::None);
+            }
         }
         self.db = db;
         self.item = item;
