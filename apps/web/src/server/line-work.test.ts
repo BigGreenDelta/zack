@@ -1008,3 +1008,60 @@ it("expires progress on silence and omits agents without groups", async () => {
     clock.mockRestore();
   }
 });
+
+it("shows no run of another agent, no answered run, and ends a silent one", async () => {
+  const { agent, stream, link, run } = await liveGroup();
+  await callOp(ctx(member), "agent.create", { handle: "other" });
+  const { token: other } = await callOp(ctx(member), "token.create", {
+    name: "Test",
+    actor: "other",
+  });
+  const foreign = await liveAgent(other);
+  const group = await bot("work/link", {
+    chat: peer,
+    group: "-33",
+    title: "Group",
+    agent: "other",
+  });
+  expect(group.status).toBe(200);
+  // Its own group is linked, but this run belongs to the first agent.
+  expect((await progress(working(run), other)).data).toEqual({ sent: true });
+  await stream.until(() => stream.of("workState").length === 1);
+  expect(stream.of("workState")[0].runs).toEqual([]);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  await progress(working(run));
+  await stream.until(() => stream.of("workState").length === 2);
+  expect(stream.of("workState")[1].runs).toHaveLength(1);
+  const silent = timers.mock.calls.find(([, ms]) => ms === 45_000)?.[0];
+  timers.mockRestore();
+  silent?.();
+  await stream.until(() => stream.of("workState").length === 3);
+  expect(stream.of("workState")[2].runs).toEqual([]);
+  await answer(run);
+  await progress(working(run, 2));
+  await stream.until(() => stream.of("workState").length === 4);
+  expect(stream.of("workState")[3].runs).toEqual([]);
+  await foreign.close();
+  await agent.close();
+  expect(link).toBeTruthy();
+});
+
+it("leaves out words of a person who is switched off before delivery", async () => {
+  const { agent, link, run } = await liveGroup();
+  await answer(run);
+  await agent.close();
+  const context = [
+    { chat: peer, text: "switched off" },
+    { chat: home, text: "still here" },
+  ];
+  await bot("work/send", { ...turn(link, "43"), chat: home, context });
+  await database.db
+    .update(schema.actor)
+    .set({ disabledAt: new Date().toISOString() })
+    .where(eq(schema.actor.id, member.id));
+  const next = await liveAgent();
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("work")[0].context).toEqual([
+    { from: owner.name, text: "still here" },
+  ]);
+});

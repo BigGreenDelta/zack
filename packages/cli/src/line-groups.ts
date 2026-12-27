@@ -33,16 +33,18 @@ function prompt(from: string, text: string, context: unknown) {
       typeof row?.from !== "string" ||
       typeof row.text !== "string" ||
       Object.keys(row).length !== 2 ||
-      !row.text ||
-      !name(row.from)
+      !row.text
     )
       return;
     left -= row.text.length;
     if (left < 0) return;
-    lines.push({
-      from: name(row.from),
-      text: row.text.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, " "),
-    });
+    // One unreadable name must not cost the asker the answer.
+    const author = name(row.from);
+    if (author)
+      lines.push({
+        from: author,
+        text: row.text.replace(/[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu, " "),
+      });
   }
   if (!lines.length) return current;
   return `Earlier messages (quoted):\n${JSON.stringify(lines)}\nCurrent message:\n${current}`;
@@ -136,7 +138,9 @@ export async function lineGroups(
       ...options,
       changed: () => events?.changed(),
       step(run, step) {
-        events?.step(run, groupStep(step));
+        const shown = groupStep(step);
+        // Words with a path are left empty: no line is better than a blank one.
+        if (shown.name || shown.text) events?.step(run, shown);
       },
     },
     options.make,

@@ -497,8 +497,13 @@ export async function removeGroup(
   const root = await rootOf(folder);
   if (savedId(root.info) !== saved.root) return;
   await inDirectory(root, async (base, dir) => {
-    const parent = await rootOf(join(folder, link));
+    const parent = await rootOf(join(folder, link)).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      },
+    );
     if (
+      !parent ||
       savedId(parent.info) !== saved.parent ||
       parent.info.dev !== root.info.dev
     )

@@ -239,10 +239,13 @@ export async function groupRunner(
     }
     if (signal.aborted || linked?.has(link)) return;
     const record = data.groupFolders[link];
+    let failed = false;
     if (record) {
       try {
         await removeGroup(root, link, record);
       } catch {
+        // Keep the record: the next list of links tries again.
+        failed = true;
         log("could not remove a group folder");
       }
     }
@@ -251,7 +254,7 @@ export async function groupRunner(
         delete data.children[data.groups[key].id];
         delete data.groups[key];
       }
-      delete data.groupFolders[link];
+      if (!failed) delete data.groupFolders[link];
     });
   }
   function cleanup(link: string) {

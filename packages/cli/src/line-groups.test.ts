@@ -333,6 +333,7 @@ it("reports two topics, stops once with visible words, and starts the waiting tu
     if (prompt.endsWith("other")) return later.promise;
     onSaid?.("Visible words");
     onStep?.({ name: "Read", text: "/privateMarker/file" });
+    onStep?.({ name: "", said: true, text: "in /privateMarker/file" });
     onStep?.({ name: "", said: true, text: "Looking up Bearer abcdefghijkl" });
     return new Promise((_, reject) =>
       signal.addEventListener("abort", () => reject(signal.reason)),
@@ -492,4 +493,20 @@ it("frames 50 quoted lines as data and accepts cleanup only from complete snapsh
   door.control("workLinks", { links: [] });
   await until(() => !store.data.groups[`${link}:5`]);
   expect(store.data.groupFolders).toEqual({});
+});
+
+it("skips a quoted line without a readable name and still answers", async () => {
+  door.workEvents = true;
+  await start();
+  const id = send({
+    ...job(),
+    context: [
+      { from: "\u200b", text: "nameless" },
+      { from: "Member", text: "one\u0085two" },
+    ],
+  } as ReturnType<typeof job>);
+  await until(() => door.replies.has(id));
+  expect(runs[0].prompt.split("\n")[1]).toBe(
+    '[{"from":"Member","text":"one two"}]',
+  );
 });
