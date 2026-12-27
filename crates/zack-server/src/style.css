@@ -57,3 +57,28 @@ dt,dd{padding:7px 10px}
 form,fieldset{margin-top:12px}
 legend{line-height:20px;margin-bottom:6px}
 button{margin-top:8px}}
+.wide header,.wide main{max-width:640px}
+.wide .card+.card{margin-top:12px}
+.wide .card>:first-child{margin-top:0}
+.wide dl{grid-template-columns:88px 1fr}
+.wide dl+p{margin-top:14px}
+.bar{display:flex;align-items:center;gap:16px;margin-bottom:8px;font-size:14px;line-height:20px}
+.bar p{flex:1;min-width:0;margin:0}
+.bar b,.say b{color:var(--ink);font-weight:500}
+.bar form{margin:0}
+.bar button{width:auto;min-height:44px;margin:0;padding:0 14px;white-space:nowrap}
+.rows{list-style:none;padding:0;margin-bottom:-8px}
+.rows li{border-top:1px solid var(--line)}
+.rows li:first-child{border-top:0}
+.rows a,.rows div{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 0;color:var(--ink);text-decoration:none}
+.rows a:hover b{color:var(--link)}
+.rows .chip{flex:none;font-size:12px;line-height:18px}
+.rows b,.rows small{display:block;overflow-wrap:anywhere}
+.rows b{font-weight:500}
+.rows small{font-size:13px;line-height:20px;color:var(--ink3)}
+.say{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
+h3{font-size:15px;line-height:24px;font-weight:600;margin-top:16px}
+hr{border:0;border-top:1px solid var(--line);margin-top:16px}
+ol{padding-left:24px;margin-top:8px;color:var(--ink2)}
+li,blockquote{overflow-wrap:anywhere}
+blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;color:var(--ink2)}
