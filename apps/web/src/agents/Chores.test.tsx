@@ -22,6 +22,11 @@ import {
 } from "./chores";
 
 const viewer = vi.hoisted(() => ({ id: "june", role: "owner", key: false }));
+vi.mock("@tanstack/react-router", () => ({
+  Link: (props: { params: { id: string }; children: ReactNode }) => (
+    <a href={`/wiki/saved/${props.params.id}`}>{props.children}</a>
+  ),
+}));
 vi.mock("../ui/Toast", () => ({ toast: vi.fn() }));
 vi.mock("../shell/data", () => ({
   useMe: () => viewer,
@@ -221,7 +226,7 @@ it("separates waiting from completed work and explains who can take it", () => {
   const chats = [chat("one", true), chat("two", false)];
   expect(activity(chats)).toHaveLength(2);
   const own = render(<PersonalChores />, { work: chats });
-  expect(own).toContain("Chat two");
+  expect(own).toContain('<a href="/wiki/saved/two">Chat two</a>');
   expect(own.match(/Urgent/g)).toHaveLength(1);
 });
 

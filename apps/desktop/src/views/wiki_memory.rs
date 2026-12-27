@@ -60,7 +60,7 @@ fn danger(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'stati
 }
 
 /// A page or project named in a list: it opens on a press.
-fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(super) fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("link")
@@ -74,7 +74,7 @@ fn title_link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 's
 }
 
 /// A quiet text link.
-fn link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(super) fn link(key: &str, caption: &str, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .role("link")
@@ -778,12 +778,23 @@ pub fn links(state: &State) -> El {
 
 /// One of the quiet views, with a way back to the pages.
 pub fn view(state: &State, view: View) -> El {
-    let back = row().child(link("wiki-view-back", messages::desktop_wiki_memory_back_to_pages(), |s, tx| s.wiki_show(tx)));
+    let back = match view {
+        View::Chat => super::wiki_saved::back(),
+        _ => row().child(link("wiki-view-back", messages::desktop_wiki_memory_back_to_pages(), |s, tx| s.wiki_show(tx))),
+    };
     let body = match view {
         View::Archive => archive(state),
         View::Import => imports(state),
+        View::Saved => super::wiki_saved::list(state),
+        View::Chat => super::wiki_saved::chat(state),
     };
-    col().key(if view == View::Archive { "wiki-archive-view" } else { "wiki-import-view" }).w_full().pt(16.0).gap(16.0).child(back).child(body)
+    let key = match view {
+        View::Archive => "wiki-archive-view",
+        View::Import => "wiki-import-view",
+        View::Saved => "wiki-saved-view",
+        View::Chat => "wiki-saved-chat",
+    };
+    col().key(key).w_full().pt(16.0).gap(16.0).child(back).child(body)
 }
 
 fn section_head(key: &str, title: String, note: Option<&str>) -> El {
@@ -797,7 +808,7 @@ fn section_head(key: &str, title: String, note: Option<&str>) -> El {
         .children(note.map(|n| label(n, META, text_3())))
 }
 
-fn empty_state(key: &str, text: &str) -> El {
+pub(super) fn empty_state(key: &str, text: &str) -> El {
     col().key(key).w_full().py(40.0).items_center().child(label(text, LEDE, text_2()).wrap())
 }
 
@@ -930,7 +941,7 @@ fn periods(state: &State) -> El {
     if views.periods.is_none() {
         return el();
     }
-    let [dormant, pages, playbooks] = &views.period_fields;
+    let [dormant, pages, playbooks, agent_pages, agent_changes] = &*views.period_fields;
     let field = |edit: &TextEdit, key: &str, caption: &str, on: fn(&mut State) -> &mut TextEdit| {
         col()
             .grow(1.0)
@@ -950,6 +961,14 @@ fn periods(state: &State) -> El {
                 .child(field(dormant, "wiki-period-dormant", messages::desktop_wiki_memory_project_dormant_days(), |s| &mut s.wiki.views.period_fields[0]))
                 .child(field(pages, "wiki-period-pages", messages::desktop_wiki_memory_page_review_days(), |s| &mut s.wiki.views.period_fields[1]))
                 .child(field(playbooks, "wiki-period-playbooks", messages::desktop_wiki_memory_playbook_review_days(), |s| &mut s.wiki.views.period_fields[2])),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .flex_wrap()
+                .child(field(agent_pages, "wiki-agent-pages", messages::agent_limits_pages(), |s| &mut s.wiki.views.period_fields[3]))
+                .child(field(agent_changes, "wiki-agent-changes", messages::agent_limits_changes(), |s| &mut s.wiki.views.period_fields[4])),
         )
         .child(row().w_full().justify_end().child(button(
             "wiki-periods-save",

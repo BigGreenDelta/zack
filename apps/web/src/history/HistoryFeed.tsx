@@ -412,6 +412,8 @@ export function HistoryFeed(filters: HistoryFilters) {
       void navigate({ to: "/wiki/$slug", params: { slug: target.slug } });
     else if (target.to === "idea")
       void navigate({ to: "/ideen/$ref", params: { ref: `I-${target.num}` } });
+    else if (target.to === "saved")
+      void navigate({ to: "/wiki/saved/$id", params: { id: target.id } });
     else
       void navigate({
         to: "/projekte/$slug",

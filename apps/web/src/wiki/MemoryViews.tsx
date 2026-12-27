@@ -5,6 +5,7 @@ import { opQuery } from "../lib/api";
 import type { MemoryView } from "../shell/views";
 import { ImportReview } from "./ImportReview";
 import { MemoryArchive } from "./MemoryArchive";
+import { SavedList } from "./saved/SavedList";
 
 /** Quiet links at the foot of the page tree; the import link shows only when a batch exists. */
 export function MemoryViewLinks() {
@@ -45,7 +46,13 @@ export function MemoryViewPage({ view }: { view: MemoryView }) {
       >
         {t("webWiki.alleSeiten")}
       </Link>
-      {view === "archiv" ? <MemoryArchive /> : <ImportReview />}
+      {view === "archiv" ? (
+        <MemoryArchive />
+      ) : view === "saved" ? (
+        <SavedList />
+      ) : (
+        <ImportReview />
+      )}
     </>
   );
 }

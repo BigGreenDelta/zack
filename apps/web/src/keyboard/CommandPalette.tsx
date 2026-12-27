@@ -18,6 +18,7 @@ import { openQuickIdea } from "../ideas/QuickIdeaDialog";
 import { opQuery } from "../lib/api";
 import { typedEarly } from "../lib/part";
 import { useSignOut } from "../lib/sign-out";
+import { toDate } from "../projects/time";
 import { useSettings } from "../settings/find-settings";
 import { openSettings } from "../settings/SettingsDialog";
 import { openSettingsAt } from "../settings/settings-place";
@@ -1299,6 +1300,22 @@ export function Palette({ close }: { close: () => void }) {
           ),
         });
       }
+
+      // Ours: saved chats below the pages, or the one named by its id.
+      for (const { id, title, at } of wiki ? results.saved : [])
+        entries.push({
+          id: `saved:${id}`,
+          groupId: "saved",
+          groupLabel: t("saved.title"),
+          label: title,
+          category: trimmed.includes(id) ? "id-match" : "saved",
+          serverMatched: true,
+          icon: <IconTranscript size={14} />,
+          hint: formatDayMonth(language, toDate(at)),
+          onSelect: run(
+            () => void navigate({ to: "/wiki/saved/$id", params: { id } }),
+          ),
+        });
     }
 
     // Empty query: preserve our curated contextual group order!

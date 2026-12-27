@@ -1,0 +1,10 @@
+{
+  "agentLimits.pages": {
+    "de": "Neue Seiten je Agent und Tag",
+    "en": "New pages per agent and day"
+  },
+  "agentLimits.changes": {
+    "de": "Änderungen je Agent und Tag",
+    "en": "Changes per agent and day"
+  }
+}

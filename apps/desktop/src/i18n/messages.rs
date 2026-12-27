@@ -2,6 +2,10 @@
 // `name()` answers in the current language, `name_in(lang)` in a given one.
 use super::{Lang, int, lang};
 
+pub fn agent_limits_changes_in(l: Lang) -> &'static str { match l { Lang::En => "Changes per agent and day", Lang::De => "Änderungen je Agent und Tag" } }
+pub fn agent_limits_changes() -> &'static str { agent_limits_changes_in(lang()) }
+pub fn agent_limits_pages_in(l: Lang) -> &'static str { match l { Lang::En => "New pages per agent and day", Lang::De => "Neue Seiten je Agent und Tag" } }
+pub fn agent_limits_pages() -> &'static str { agent_limits_pages_in(lang()) }
 pub fn agent_rules_budget_hint_in(l: Lang) -> &'static str { match l { Lang::En => "Monthly budget and models of Zack’s own analyses.", Lang::De => "Monatsbudget und Modelle für Zacks eigene Auswertungen." } }
 pub fn agent_rules_budget_hint() -> &'static str { agent_rules_budget_hint_in(lang()) }
 pub fn agent_rules_changed_empty_in(l: Lang) -> &'static str { match l { Lang::En => "The rules were removed.", Lang::De => "Die Regeln wurden entfernt." } }
@@ -10941,6 +10945,24 @@ pub fn runner_unreadable_in(l: Lang) -> &'static str { match l { Lang::En => "Th
 pub fn runner_unreadable() -> &'static str { runner_unreadable_in(lang()) }
 pub fn runner_waiting_ended_in(l: Lang) -> &'static str { match l { Lang::En => "T3 confirmed that the waiting run ended.", Lang::De => "T3 bestätigt, dass der wartende Lauf beendet ist." } }
 pub fn runner_waiting_ended() -> &'static str { runner_waiting_ended_in(lang()) }
+pub fn saved_empty_in(l: Lang) -> &'static str { match l { Lang::En => "No saved chats yet.", Lang::De => "Noch keine gespeicherten Chats." } }
+pub fn saved_empty() -> &'static str { saved_empty_in(lang()) }
+pub fn saved_failed_in(l: Lang) -> &'static str { match l { Lang::En => "Could not finish", Lang::De => "Nicht fertig geworden" } }
+pub fn saved_failed() -> &'static str { saved_failed_in(lang()) }
+pub fn saved_missing_in(l: Lang) -> &'static str { match l { Lang::En => "This saved chat does not exist, or you may not see it.", Lang::De => "Diesen gespeicherten Chat gibt es nicht, oder du darfst ihn nicht sehen." } }
+pub fn saved_missing() -> &'static str { saved_missing_in(lang()) }
+pub fn saved_no_pages_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing from it went into a page.", Lang::De => "Daraus ging nichts in eine Seite." } }
+pub fn saved_no_pages() -> &'static str { saved_no_pages_in(lang()) }
+pub fn saved_pages_in(l: Lang) -> &'static str { match l { Lang::En => "Went into", Lang::De => "Eingeflossen in" } }
+pub fn saved_pages() -> &'static str { saved_pages_in(lang()) }
+pub fn saved_sorted_in(l: Lang) -> &'static str { match l { Lang::En => "Sorted", Lang::De => "Einsortiert" } }
+pub fn saved_sorted() -> &'static str { saved_sorted_in(lang()) }
+pub fn saved_sorting_in(l: Lang) -> &'static str { match l { Lang::En => "Being sorted", Lang::De => "Wird einsortiert" } }
+pub fn saved_sorting() -> &'static str { saved_sorting_in(lang()) }
+pub fn saved_title_in(l: Lang) -> &'static str { match l { Lang::En => "Saved", Lang::De => "Gespeichert" } }
+pub fn saved_title() -> &'static str { saved_title_in(lang()) }
+pub fn saved_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Waiting", Lang::De => "Wartet" } }
+pub fn saved_waiting() -> &'static str { saved_waiting_in(lang()) }
 pub fn server_agent_labels_analysing_in(l: Lang) -> &'static str { match l { Lang::En => "Analysing", Lang::De => "Werte aus" } }
 pub fn server_agent_labels_analysing() -> &'static str { server_agent_labels_analysing_in(lang()) }
 #[allow(unused_variables)]
