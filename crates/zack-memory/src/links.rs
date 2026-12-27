@@ -275,15 +275,33 @@ impl Resolved {
     }
 }
 
-/// Targets the viewer may see, by names the viewer may know, in document order.
+/// Keep the offsets into each page even when targets repeat or are invisible.
 pub(crate) async fn visible(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    targets: &[Target],
-) -> Result<Vec<Ref>, ErrorCode> {
-    let found = resolve(tx, viewer.workspace, Some(viewer.reader), targets).await?;
-    Ok(found.iter().map(Resolved::canonical).collect())
+    pages: &mut [zack_proto::Page],
+) -> Result<(), ErrorCode> {
+    let mut targets = Vec::new();
+    let mut positions = Vec::new();
+    for (index, page) in pages.iter().enumerate() {
+        for target in parse(&page.markdown) {
+            positions.push(index);
+            targets.push(target);
+        }
+    }
+    let mut seen = HashSet::new();
+    for (ord, kind, id, _, _) in
+        resolve_rows(tx, viewer.workspace, Some(viewer.reader), &targets).await?
+    {
+        let index = positions[ord as usize - 1];
+        if seen.insert((index, kind.clone(), id)) {
+            pages[index].links.push(object_ref(&kind, id));
+        }
+    }
+    Ok(())
 }
+
+type Match = (i64, String, Id, String, Option<Id>);
 
 /// Resolves targets by workspace key, in document order. Unknown keys are omitted. A
 /// shared page name wins over private ones. Without a reader nothing is hidden, and a
@@ -294,6 +312,31 @@ async fn resolve(
     reader: Option<Id>,
     targets: &[Target],
 ) -> Result<Vec<Resolved>, ErrorCode> {
+    let rows = resolve_rows(tx, workspace, reader, targets).await?;
+    let (mut at, mut found) = (HashMap::new(), Vec::<Resolved>::new());
+    for (_, kind, id, title, owner) in rows {
+        let place = *at.entry((kind.clone(), id)).or_insert(found.len());
+        match found.get_mut(place) {
+            // One shared name is enough.
+            Some(known) if owner.is_none() => known.owner = None,
+            Some(_) => {}
+            None => found.push(Resolved {
+                kind,
+                id,
+                title,
+                owner,
+            }),
+        }
+    }
+    Ok(found)
+}
+
+async fn resolve_rows(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    reader: Option<Id>,
+    targets: &[Target],
+) -> Result<Vec<Match>, ErrorCode> {
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -308,7 +351,7 @@ async fn resolve(
         slugs.push(slug);
         numbers.push(number);
     }
-    let rows: Vec<(String, Id, String, Option<Id>)> = sqlx::query_as(
+    sqlx::query_as(
         &format!("WITH RECURSIVE {HIDDEN}, t AS MATERIALIZED (
             SELECT * FROM unnest($3::text[],$4::text[],$5::bigint[]) WITH ORDINALITY t(qualifier,slug,number,ord)
          ), named(ord,pick,kind,id,title,owner) AS (
@@ -326,7 +369,7 @@ async fn resolve(
             SELECT n.*,rank() OVER (PARTITION BY ord ORDER BY pick,owner IS NOT NULL) AS place FROM named n
             WHERE $2::uuid IS NULL OR (n.owner IS NULL OR n.owner=$2)
                 AND NOT EXISTS (SELECT FROM hidden h WHERE h.kind=n.kind AND h.id=n.id)
-         ) SELECT kind,id,title,owner FROM placed WHERE place=1 ORDER BY ord,id"),
+         ) SELECT ord,kind,id,title,owner FROM placed WHERE place=1 ORDER BY ord,id"),
     )
     .bind(workspace)
     .bind(reader)
@@ -335,23 +378,7 @@ async fn resolve(
     .bind(numbers)
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)?;
-    let (mut at, mut found) = (HashMap::new(), Vec::<Resolved>::new());
-    for (kind, id, title, owner) in rows {
-        let place = *at.entry((kind.clone(), id)).or_insert(found.len());
-        match found.get_mut(place) {
-            // One shared name is enough.
-            Some(known) if owner.is_none() => known.owner = None,
-            Some(_) => {}
-            None => found.push(Resolved {
-                kind,
-                id,
-                title,
-                owner,
-            }),
-        }
-    }
-    Ok(found)
+    .map_err(db)
 }
 
 /// The text links are derived from.
@@ -370,6 +397,11 @@ pub(crate) async fn sync(tx: &mut Tx<'_>, workspace: Id, text: Text<'_>) -> Resu
     let source = text.source.to_string();
     let mut found = resolve(tx, workspace, None, &parse(text.markdown)).await?;
     found.retain(|r| r.canonical() != *text.source);
+    if found.is_empty() {
+        sqlx::query("DELETE FROM memory_edges WHERE workspace_id=$1 AND from_id=$2 AND predicate='wikilink' AND source_ref=$3")
+        .bind(workspace).bind(text.entity).bind(source).execute(&mut **tx).await.map_err(db)?;
+        return Ok(());
+    }
     let kinds: Vec<_> = found.iter().map(|r| r.kind.clone()).collect();
     let ids: Vec<_> = found.iter().map(|r| r.id).collect();
     let titles: Vec<_> = found.iter().map(|r| r.title.clone()).collect();

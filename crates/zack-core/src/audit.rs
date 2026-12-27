@@ -1,8 +1,6 @@
 //! What happened in the workspace, for those who may know, and taking it back.
 
-use crate::access::{
-    Cursor, Get, Viewer, concealed, db, json, object, page_size, resolve, total, unjson,
-};
+use crate::access::{Cursor, Get, Viewer, concealed, db, json, object, page_size, resolve, unjson};
 use crate::backlinks::Around;
 use crate::sync::{Audience, Frame, after, before};
 use crate::{Call, Output, Tx, index, issue_visible};
@@ -58,25 +56,25 @@ macro_rules! readable {
     () => {
         concat!(
             "SELECT e.*,e.undoable AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) AS open
-             FROM audit_events e LEFT JOIN sync_log l ON l.workspace_id=e.workspace_id AND l.sync_seq=e.sync_seq
+             FROM audit_events e LEFT JOIN LATERAL (SELECT audiences FROM sync_log WHERE workspace_id=e.workspace_id AND sync_seq=e.sync_seq LIMIT 1) l ON true
              CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
              WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
                ELSE (s.a->>'workspace')::boolean OR s.a->'actors' ? $2::text OR $4 AND s.a->'owners' ? $3::text END)
-             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN issues i ON i.workspace_id=e.workspace_id AND i.id=CASE
+             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM issues i WHERE i.workspace_id=e.workspace_id AND i.id=CASE
                  WHEN x LIKE 'issue:%' THEN split_part(x,':',2)::uuid
-                 WHEN x LIKE 'comment:%' THEN (SELECT c.issue_id FROM comments c WHERE c.workspace_id=e.workspace_id AND c.id=split_part(x,':',2)::uuid) END
+                 WHEN x LIKE 'comment:%' THEN (SELECT c.issue_id FROM comments c WHERE c.workspace_id=e.workspace_id AND c.id=split_part(x,':',2)::uuid) END LIMIT 1) i ON true
                WHERE NOT ",
             issue_visible!(),
-            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN pages p ON p.workspace_id=e.workspace_id AND p.id=CASE
+            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM pages p WHERE p.workspace_id=e.workspace_id AND p.id=CASE
                  WHEN x LIKE 'page:%' THEN split_part(x,':',2)::uuid
-                 WHEN x LIKE 'fact:%' THEN (SELECT f.page_id FROM memory_facts f WHERE f.workspace_id=e.workspace_id AND f.id=split_part(x,':',2)::uuid) END
+                 WHEN x LIKE 'fact:%' THEN (SELECT f.page_id FROM memory_facts f WHERE f.workspace_id=e.workspace_id AND f.id=split_part(x,':',2)::uuid) END LIMIT 1) p ON true
                WHERE NOT ",
             $crate::page_visible!(),
-            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN saved_views v ON v.workspace_id=e.workspace_id
-                 AND v.id=CASE WHEN x LIKE 'saved_view:%' THEN split_part(x,':',2)::uuid END
+            ") AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM saved_views v WHERE v.workspace_id=e.workspace_id
+                 AND v.id=CASE WHEN x LIKE 'saved_view:%' THEN split_part(x,':',2)::uuid END LIMIT 1) v ON true
                WHERE v.visibility<>'workspace' AND v.owner_id<>$2 AND NOT ($4 AND v.owner_id=$3))
-             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN requests r ON r.workspace_id=e.workspace_id
-                 AND r.id=CASE WHEN x LIKE 'request:%' THEN split_part(x,':',2)::uuid END
+             AND NOT EXISTS(SELECT FROM unnest(e.subjects) x JOIN LATERAL (SELECT * FROM requests r WHERE r.workspace_id=e.workspace_id
+                 AND r.id=CASE WHEN x LIKE 'request:%' THEN split_part(x,':',2)::uuid END LIMIT 1) r ON true
                JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id WHERE NOT ",
             issue_visible!(),
             ")"
@@ -139,11 +137,16 @@ pub async fn event_list(
     };
     let cursors = Cursor::new(call.auth, &("event.list", &subject))?;
     let position: Option<(i64, Id)> = cursors.read(input.cursor.as_deref())?;
+    // PostgreSQL estimates the cost of checking the full history before applying LIMIT.
+    sqlx::query("SET LOCAL jit=off")
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     let rows = sqlx::query(concat!(
-        "WITH found AS (",
         readable!(),
-        " AND ($5::text IS NULL OR e.subjects @> ARRAY[$5])), counted AS (SELECT *,count(*) OVER () AS total FROM found)
-         SELECT * FROM counted WHERE $6::bigint IS NULL OR (sync_seq,id)<($6,$7) ORDER BY sync_seq DESC,id DESC LIMIT $8"
+        " AND ($5::text IS NULL OR e.subjects @> ARRAY[$5])
+         AND (e.sync_seq,e.id)<(coalesce($6,9223372036854775807),$7)
+         ORDER BY e.sync_seq DESC,e.id DESC LIMIT $8"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -166,7 +169,8 @@ pub async fn event_list(
             _ => None,
         },
         items,
-        total_count: total(&rows)?,
+        // Only count the visible page and its lookahead.
+        total_count: rows.len() as u32,
     })
 }
 

@@ -5,7 +5,7 @@
 
 use crate::access::{
     Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, now, object,
-    provenance, redact, resolve, unjson, visible, visible_facts,
+    provenance, redact, resolve_many, unjson, visible, visible_facts,
 };
 use crate::backlinks::{self, Around};
 use crate::{Call, Output, Tx, human_of, issue_visible};
@@ -571,13 +571,11 @@ pub(crate) struct Progress {
     signals: usize,
 }
 pub(crate) async fn progress(tx: &mut Tx<'_>, workspace: Id) -> Result<Progress, ErrorCode> {
-    let seq = pending_seq(tx, workspace).await?;
     let (events, touches, signals): (i32, i32, i32) = sqlx::query_as(
         "SELECT COALESCE(max(cardinality(event_ids)),0),COALESCE(max(jsonb_array_length(mutations)),0),
-                COALESCE(max(jsonb_array_length(signals)),0) FROM sync_log WHERE workspace_id=$1 AND sync_seq=$2",
+                COALESCE(max(jsonb_array_length(signals)),0) FROM sync_log WHERE workspace_id=$1 AND sync_seq=(SELECT sync_seq+1 FROM workspaces WHERE id=$1)",
     )
     .bind(workspace)
-    .bind(seq.get())
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -597,20 +595,22 @@ pub(crate) async fn attributed(
     op: &str,
     before: Progress,
 ) -> Result<Id, ErrorCode> {
-    if progress(tx, auth.workspace).await?.events == before.events {
-        let mut frame = Frame::default();
-        let id = frame.event(op, vec![], vec![], false, Audience::actors([auth.actor]));
-        frame.stage(tx, auth).await?;
+    let staged: Option<Option<Id>> = sqlx::query_scalar(
+        "SELECT event_ids[$2] FROM sync_log WHERE workspace_id=$1
+        AND sync_seq=(SELECT sync_seq+1 FROM workspaces WHERE id=$1)",
+    )
+    .bind(auth.workspace)
+    .bind(i32::try_from(before.events + 1).map_err(|_| Unavailable)?)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    if let Some(id) = staged.flatten() {
         return Ok(id);
     }
-    let seq = pending_seq(tx, auth.workspace).await?;
-    sqlx::query_scalar("SELECT event_ids[$3] FROM sync_log WHERE workspace_id=$1 AND sync_seq=$2")
-        .bind(auth.workspace)
-        .bind(seq.get())
-        .bind(i32::try_from(before.events + 1).map_err(|_| Unavailable)?)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)
+    let mut frame = Frame::default();
+    let id = frame.event(op, vec![], vec![], false, Audience::actors([auth.actor]));
+    frame.stage(tx, auth).await?;
+    Ok(id)
 }
 
 /// Take the sequence number everything was staged under and name the keys that caused it.
@@ -1287,22 +1287,10 @@ async fn rows(
             crate::connectors::connectors(tx, viewer.workspace, ids).await?,
             Connector
         ),
-        "page" => {
-            for id in ids {
-                if !visible(tx, viewer, kind, *id).await? {
-                    continue;
-                }
-                let input = PageGetInput {
-                    r#ref: object("page", *id),
-                    version: None,
-                };
-                match zack_memory::pages::get(tx, auth_of(viewer), input).await {
-                    Ok(page) => push(page.id, page.rev, PublicDto::Page(Box::new(page))),
-                    Err(NotFound) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
+        "page" => each!(
+            zack_memory::pages::current(tx, auth_of(viewer), ids).await?,
+            Page
+        ),
         "fact" => {
             let found = facts(tx, viewer.workspace, ids).await?;
             let named: Vec<Id> = found
@@ -1318,10 +1306,17 @@ async fn rows(
             }
         }
         "memory_edge" => {
-            for edge in edges(tx, viewer.workspace, ids, Some(viewer.reader())).await? {
-                if resolve(tx, viewer, &edge.from).await.is_ok()
-                    && resolve(tx, viewer, &edge.to).await.is_ok()
-                    && resolve(tx, viewer, &edge.source_ref).await.is_ok()
+            let edges = edges(tx, viewer.workspace, ids, Some(viewer.reader())).await?;
+            let references = edges
+                .iter()
+                .flat_map(|edge| [&edge.from, &edge.to, &edge.source_ref])
+                .cloned()
+                .collect();
+            let open = resolve_many(tx, viewer, &references).await?;
+            for edge in edges {
+                if [&edge.from, &edge.to, &edge.source_ref]
+                    .iter()
+                    .all(|r| open.contains_key(*r))
                 {
                     push(edge.id, edge.rev, PublicDto::GraphEdge(Box::new(edge)));
                 }
