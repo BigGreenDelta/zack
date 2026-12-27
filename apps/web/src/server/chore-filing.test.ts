@@ -708,7 +708,11 @@ it("takes out a short code as a word of its own, and a value that looks like an 
 });
 
 /** Files a chat with one fact, on a new page or on one that exists. */
-async function filed(title: string, text: string, where: object) {
+async function filed(
+  title: string,
+  text: string,
+  where: Record<string, unknown>,
+) {
   await save(title, text);
   await answer(bob, await next(bob), [fact(text, where)]);
 }
