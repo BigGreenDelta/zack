@@ -95,7 +95,6 @@ export const operations = [
   ...wikiOps,
   ...sourceOps,
   ...peopleOps,
-  mentions,
   ...invitationOps,
   ...removeActorOps,
   ...deleteContentOps,
@@ -150,6 +149,7 @@ export const operations = [
   ...allPagesOps,
   ...groupOps,
   ...agentProjectOps,
+  mentions,
 ] as const;
 type Operation = (typeof operations)[number];
 export type OpName = Operation["name"];
