@@ -39,6 +39,7 @@ export function zackProvider(
           return await invokeOpWithEvents(
             {
               ...ctx,
+              externalAgentCreation: true,
               via: name.startsWith("key.") ? "mcp" : ctx.via,
               deadline,
               readonly: ctx.readonly || dryRun,

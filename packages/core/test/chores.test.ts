@@ -295,26 +295,27 @@ it("approves Collaborate only for the connection on the card", async () => {
 it("keeps picks and open requests attached to the same agent across a rename", async () => {
   await toggle(member, false);
   const opened = await request();
-  await callOp(as(member), "actor.update", {
+  const { handle } = await callOp(as(member), "actor.update", {
     handle: "sun",
     newHandle: "star",
   });
+  expect(handle).not.toBe(agent.handle);
   expect((await show()).picks).toMatchObject([
-    { agent: "star", project: "art" },
+    { agent: handle, project: "art" },
   ]);
   expect((await show(member)).requests).toMatchObject([
-    { id: opened.id, agent: "star", state: "requested" },
+    { id: opened.id, agent: handle, state: "requested" },
   ]);
   await decide(opened.id, true);
   expect((await show()).picks).toMatchObject([
-    { agent: "star", enabled: true },
+    { agent: handle, enabled: true },
   ]);
-  await callOp(as(owner), "actor.update", { handle: "star", disabled: true });
-  await save([{ agent: "star", project: "art" }]);
+  await callOp(as(owner), "actor.update", { handle, disabled: true });
+  await save([{ agent: handle, project: "art" }]);
   expect((await show()).picks[0].warnings).toContainEqual({
     reason: "removed",
     fix: "owner",
   });
-  await expect(save([{ agent: "star", project: null }])).rejects.toThrow();
+  await expect(save([{ agent: handle, project: null }])).rejects.toThrow();
   await save([]);
 });

@@ -61,7 +61,7 @@ zack() { env HOME="$work/home" ZACK_URL="$url" ZACK_TOKEN="$(cat "$work/person")
   bun "$root/packages/cli/src/main.ts" "$@" </dev/null; }
 mkdir -p "$work/home"
 scout="scout-$stamp"
-zack agent create "$scout" --json >/dev/null
+scout="$(zack agent create "$scout" --json | jq -er '.data.handle')"
 zack token create "$scout-token" --actor "$scout" --json | jq -er '.data.token' >"$work/$scout"
 as() { op "$2" "$3" -H "authorization: Bearer $(cat "$work/$1")"; }
 

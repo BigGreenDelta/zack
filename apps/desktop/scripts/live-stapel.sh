@@ -58,9 +58,9 @@ session area.set '{"area":"keys","enabled":true}' >/dev/null
 
 stamp="$(date +%s)"
 zack() { ZACK_URL="$url" ZACK_TOKEN="$(cat "$work/person")" XDG_CONFIG_HOME="$work/cli" bun "$root/packages/cli/src/main.ts" "$@" </dev/null; }
-planer="planer-$stamp" messer="messer-$stamp" foto="foto-$stamp"
-for agent in "$planer" "$messer" "$foto"; do
-  zack agent create "$agent" --json >/dev/null
+for role in planer messer foto; do
+  agent="$(zack agent create "$role-$stamp" --json | jq -er '.data.handle')"
+  printf -v "$role" %s "$agent"
   zack token create "$agent-token" --actor "$agent" --json | jq -er '.data.token' >"$work/$agent"
 done
 as() { op "$2" "$3" -H "authorization: Bearer $(cat "$work/$1")"; }

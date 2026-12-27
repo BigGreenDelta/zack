@@ -265,6 +265,7 @@ async function context(
     cliVersion: request.headers.get("x-zack-cli-version") ?? undefined,
     harnessSession: request.headers.get("x-zack-session") ?? undefined,
     grants: await createGrants(request.headers, app ? actor.userId : null),
+    externalAgentCreation: true,
     via: bearerOnly
       ? "mcp"
       : !header

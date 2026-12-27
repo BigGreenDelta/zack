@@ -120,7 +120,12 @@ export async function agentEvent(
     if (!running(feed, run)) return { sent: false };
     const sent = await lineOpen.bot?.forward?.(feed, {
       run,
-      steps: steps.map((step) => ({ ...step, text: scrubSecrets(step.text) })),
+      steps: steps.map((step) => {
+        const text = scrubSecrets(step.text).slice(0, 120);
+        return step.said
+          ? { ...step, text }
+          : { name: scrubSecrets(step.name).slice(0, 48), text };
+      }),
     });
     return { sent: sent ?? false };
   }
@@ -131,6 +136,7 @@ export async function agentEvent(
   if (!one) return { sent: false };
   const runs: LineState["runs"] = [];
   for (const { id, startedAt } of input.runs) {
+    if (runs.some((run) => run.id === id.toLowerCase())) continue;
     const about = await aboutMessage(ctx.db, one, id, true, agent.id);
     if (about)
       runs.push({

@@ -41,7 +41,7 @@ session token.create '{"name":"desktop-live"}' | jq -er '.data.token' >"$work/pe
 
 agent="live-agent-$(date +%s)"
 zack() { ZACK_URL="$url" ZACK_TOKEN="$(cat "$work/person")" XDG_CONFIG_HOME="$work/cli" bun "$root/packages/cli/src/main.ts" "$@" </dev/null; }
-zack agent create "$agent" --json >/dev/null
+agent="$(zack agent create "$agent" --json | jq -er '.data.handle')"
 zack token create "$agent-token" --actor "$agent" --json | jq -er '.data.token' >"$work/agent"
 as_agent() { post -H "authorization: Bearer $(cat "$work/agent")" --data "$2" "$url/api/v1/op/$1"; }
 
@@ -114,7 +114,7 @@ echo "PASS 2 clarification: one turn's second Enter waited for step two; request
 # 3. A credential handed to the person: the agent it names has never connected, so the
 # owner delivers it. A made-up value.
 helper="live-helfer-$(date +%s)"
-zack agent create "$helper" --json >/dev/null
+helper="$(zack agent create "$helper" --json | jq -er '.data.handle')"
 handoff="$(as_agent request.handoff "$(jq -nc --arg d "$deadline" --arg h "$helper" '{need:"Zugang zur Lantern-Testumgebung",
   why:"Ohne Zugang kein Testversand.",done:"Der Testversand läuft durch.",form:"credential",
   target:$h,deadline:$d}')" | jq -er '.data.id')"

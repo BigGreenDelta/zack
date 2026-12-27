@@ -622,6 +622,7 @@ async function agentStream(
           seq: 0,
           valid: () => stillValid().catch(() => false),
           stop(event) {
+            if (linkId === undefined) return false;
             stream.event("event", event);
             return !stream.closed;
           },
@@ -697,7 +698,7 @@ async function agentStream(
       )
         stream.next(async () => {
           if (!(await stillValid().catch(() => false))) return stream.close();
-          if (event.entity === "actor" && event.id === agent.id) {
+          if (event.entity === "actor") {
             const current = await ctx.db.query.actor.findFirst({
               columns: { handle: true, name: true },
               where: (a, { eq }) => eq(a.id, agent.id),

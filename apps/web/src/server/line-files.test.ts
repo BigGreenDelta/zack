@@ -191,7 +191,7 @@ it("negotiates per connection, preserving identities through renames and refresh
   await desk.until(() => desk.of("ready").length >= 2);
   expect(desk.of("ready")[1]).toMatchObject({
     ...expected,
-    agent: { id: agentId, handle: "table" },
+    agent: { id: agentId, handle: "table-member" },
   });
   const replacement = await connect();
   expect(replacement.linkId).not.toBe(linkId);

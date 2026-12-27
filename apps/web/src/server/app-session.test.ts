@@ -27,6 +27,12 @@ const state = vi.hoisted(() => ({
   poolWrites: [] as string[],
 }));
 vi.mock("./runtime.server", () => ({ getRuntime: async () => state.runtime }));
+vi.mock("./code-worker.server", async () => {
+  const { executeCode } = await import(
+    "../../../../packages/core/src/code/sandbox.ts"
+  );
+  return { executeInWorker: executeCode };
+});
 vi.mock("@tanstack/react-start/server", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   setCookie: (name: string) => void state.cookiesSet.push(name),
@@ -264,9 +270,10 @@ it("refuses a token a person created for every browser-only operation", async ()
 it("refuses an agent's token for every browser-only operation", async () => {
   const agent = await op(browser(), "agent.create", { handle: "gatebot" });
   expect(agent.status, JSON.stringify(agent.body)).toBe(200);
+  expect(agent.body.handle).toBe("gatebot-owner");
   const token = await op(browser(), "token.create", {
     name: "Agent",
-    actor: "gatebot",
+    actor: agent.body.handle,
   });
   expect(token.status).toBe(200);
   for (const [name, input] of await gated()) {
@@ -756,4 +763,32 @@ it("localizes Inbox copy from the request without borrowing cookies", async () =
       workspace: true,
     });
   }
+});
+
+it("adds the personal ending to CLI and Code Mode agent handles", async () => {
+  const personal = await op(browser(), "token.create", { name: "Creator" });
+  const credential = { bearer: personal.body.token };
+  const created = await op(
+    credential,
+    "agent.create",
+    { handle: "cli-helper" },
+    { "x-zack-via": "cli" },
+  );
+  expect(created.body.handle).toBe("cli-helper-owner");
+  const { postCode } = await import("./http.server");
+  const response = await postCode(
+    new Request(`${origin}/api/v1/code`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...headersFor(credential),
+      },
+      body: JSON.stringify({
+        code: 'return await zack.agent.create({handle:"code-helper"})',
+      }),
+    }),
+  );
+  expect(await response.json()).toMatchObject({
+    data: { result: { handle: "code-helper-owner" } },
+  });
 });
