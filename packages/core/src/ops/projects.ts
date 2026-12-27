@@ -45,6 +45,7 @@ import { candidates, visibleReferences } from "../task-text.ts";
 import { isTimeOwner, timeOwner } from "../time/access.ts";
 import { dayAt, range, timezone } from "../time/calendar.ts";
 import { cents, clientRef, getClient } from "../time/master.ts";
+import { recordNewPage } from "./agent-pages.ts";
 import {
   defineOp,
   idempotencyKey,
@@ -1682,7 +1683,8 @@ async function splitDocSuggestions<T extends { recipientId: string }>(
 }
 const docCreate = defineOp({
   name: "doc.create",
-  summary: "Create a page (an agent's is a draft).",
+  summary:
+    "Create a page (an agent's is a draft unless its person publishes them).",
   kind: "write",
   positional: ["slug", "title"],
   input: z.strictObject({
@@ -1718,6 +1720,7 @@ const docCreate = defineOp({
       },
       settings,
     );
+    await recordNewPage(ctx, created, "eigene Seite");
     return docView(ctx, created);
   },
 });
