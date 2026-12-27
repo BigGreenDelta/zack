@@ -391,9 +391,17 @@
     "en": "Task",
     "de": "Aufgabe"
   },
+  "webTasks.openFullPage": {
+    "en": "Open full page",
+    "de": "Als ganze Seite öffnen"
+  },
+  "webTasks.openInPanel": {
+    "en": "Open in panel",
+    "de": "Im Seitenbereich öffnen"
+  },
   "webTasks.taskNotFound": {
-    "en": "{taskId} does not exist.",
-    "de": "{taskId} gibt es nicht."
+    "en": "This task was not found.",
+    "de": "Diese Aufgabe wurde nicht gefunden."
   },
   "webTasks.approveOpen": {
     "en": "Approve (To do)",

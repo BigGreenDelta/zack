@@ -92,7 +92,7 @@
     }
   },
   "Keyboard help shortcuts": {
-    "limit": 15,
+    "limit": 16,
     "target": 15,
     "why": "Let colleagues learn the first shortcuts without scrolling.",
     "baseline": {
@@ -105,6 +105,7 @@
       "list.down": 1,
       "list.up": 1,
       "list.open": 1,
+      "task.fullPage": 1,
       "task.done": 1,
       "task.start": 1,
       "task.backlog": 1,
