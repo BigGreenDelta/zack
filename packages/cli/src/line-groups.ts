@@ -8,6 +8,7 @@ import type { GroupProgram } from "./line-group-claude.ts";
 import { type GroupCall, groupFiles } from "./line-group-files.ts";
 import { type GroupResult, groupRunner } from "./line-group-runner.ts";
 import { sessionId } from "./line-history.ts";
+import { jobRequest } from "./line-jobs.ts";
 import { splitMarkdown } from "./line-markdown.ts";
 import { lineJson, Refused } from "./line-transfer.ts";
 
@@ -57,9 +58,11 @@ function work(
   events: boolean,
   files: boolean,
   questions: boolean,
+  jobs: boolean,
 ) {
   try {
     const row = JSON.parse(frame);
+    if (row?.kind === "job") return jobs ? jobRequest(row) : undefined;
     if (
       row &&
       Object.keys(row).every(
@@ -201,18 +204,20 @@ export async function lineGroups(
   let enabled = false;
   let files = false;
   let questions = false;
+  let jobs = false;
 
   async function reply(
     run: string,
     result: GroupResult,
+    expires?: number,
   ): Promise<undefined | "plain"> {
     const body = {
       run,
       parts: groupParts(result, store.data.language, minutes),
     };
     let failures = 0;
-    while (!signal.aborted) {
-      if (enabled) {
+    while (!signal.aborted && (!expires || Date.now() < expires)) {
+      if (enabled && (!expires || jobs)) {
         try {
           const answer = await lineJson(await post("work/answer", body));
           if (answer?.ok === true && answer.data?.accepted === true)
@@ -256,7 +261,10 @@ export async function lineGroups(
       progress = false,
       transfers = false,
       cards = false,
+      scheduled = false,
     ) {
+      jobs = allowed && scheduled;
+      if (allowed) runner.links();
       questions = allowed && cards;
       files = allowed && transfers;
       enabled = allowed;
@@ -314,8 +322,15 @@ export async function lineGroups(
     },
     take(frame: string) {
       if (!enabled) return;
-      const row = work(frame, !!events, files, questions);
+      const row = work(frame, !!events, files, questions, jobs);
       if (!row) return log("ignored invalid group work");
+      if ("notification" in row) {
+        runner.enqueue({
+          ...row,
+          reply: (result) => reply(row.run, result, row.notification.expires),
+        });
+        return;
+      }
       runner.enqueue({
         ...row,
         transfer:
@@ -335,6 +350,7 @@ export async function lineGroups(
         reply: (result) => reply(row.run, result),
       });
     },
+    start: runner.start,
     settled: runner.settled,
   };
 }

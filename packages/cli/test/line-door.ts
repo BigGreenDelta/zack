@@ -44,6 +44,8 @@ export async function startDoor() {
     workEvents: false,
     workFiles: false,
     workQuestions: false,
+    workJobs: false,
+    requestedWorkJobs: false,
     requestedWorkQuestions: false,
     requestedWorkFiles: false,
     workUploads: new Map<string, { id: string; bytes: Buffer }>(),
@@ -114,6 +116,9 @@ export async function startDoor() {
               ...(door.work &&
                 door.workQuestions &&
                 door.requestedWorkQuestions && { workQuestions: 1 }),
+              ...(door.work &&
+                door.workJobs &&
+                door.requestedWorkJobs && { workJobs: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
@@ -251,6 +256,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkJobs = url.searchParams.get("workJobs") === "1";
       door.requestedWorkQuestions =
         url.searchParams.get("workQuestions") === "1";
       door.requestedWorkFiles = url.searchParams.get("workFiles") === "1";
@@ -266,6 +272,19 @@ export async function startDoor() {
       return done({ ok: true, data: { sent: true } });
     if (path === "work/event" && door.workEvents && door.requestedWorkEvents)
       return done({ ok: true, data: { sent: true } });
+    if (path === "work/schedule") {
+      const row = door.jobs.get(body.run) as
+        | Record<string, unknown>
+        | undefined;
+      if (
+        row?.target !== "private" ||
+        row.link !== body.link ||
+        door.linkId !== body.link ||
+        "text" in row
+      )
+        return no(404, "unknown");
+      return done({ ok: true, data: { prompt: row.prompt } });
+    }
     if (path === "work/answer") {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))
         return no(404, "unknown");

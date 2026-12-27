@@ -26,7 +26,10 @@ if (args[0] === "auth") {
 const flag = (name) => args[args.indexOf(name) + 1];
 const text = await readPrompt(args);
 const home = process.env.HOME;
-if (args.includes("--no-session-persistence")) {
+if (
+  args.includes("--no-session-persistence") &&
+  !args.includes("--session-id")
+) {
   const { chore } = await import("./chore-standin.mjs");
   await chore(args, flag, text);
   process.exit(0);
@@ -62,7 +65,7 @@ writeFileSync(
   JSON.stringify({ args, env: process.env, cwd: process.cwd(), text }),
 );
 const say = (row) => console.log(JSON.stringify(row));
-const tools = flag("--tools").split(",");
+const tools = flag("--tools").split(",").filter(Boolean);
 if (JSON.parse(flag("--mcp-config")).mcpServers.zack)
   tools.push("mcp__zack__run");
 if (text.includes("offer more")) tools.push("Bash");

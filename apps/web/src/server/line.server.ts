@@ -69,6 +69,8 @@ import {
   botWork,
   expireWork,
   groupList,
+  privateSchedule,
+  waitingJobs,
   workEnabled,
   workEvent,
   workLinks,
@@ -266,7 +268,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         username,
         ...(filesEnabled() && { files: 1 }),
         ...(eventsEnabled() && { events: 1 }),
-        ...(workEnabled() && { work: 1 }),
+        ...(workEnabled() && { work: 1, workJobs: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -403,6 +405,11 @@ async function listenerRoute(
         ),
       );
     }
+    case "POST agent/work/schedule": {
+      const input = await body(request, z.unknown(), 1024);
+      await verify();
+      return ok(await privateSchedule(ctx.db, listener, input));
+    }
     case "POST agent/work/answer":
       return ok(
         await answerWork(
@@ -534,8 +541,9 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId: string | undefined,
-  caps: { workFiles: boolean; workQuestions: boolean },
+  caps: { workFiles: boolean; workQuestions: boolean; workJobs: boolean },
   links?: (db: Db) => Promise<void>,
+  beforeReplay?: () => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
@@ -550,10 +558,19 @@ async function startWork(
     }
     if (!agentId) stream.event("groups", await groupList(db));
     await links?.(db);
-    const rows = await workQueue(db, agentId);
+    const rows = await workQueue(db, agentId, caps.workJobs);
+    // A capable listener may have connected while the bot was away.
+    if (!agentId && caps.workJobs) {
+      for (const row of await waitingJobs(db)) {
+        const feed = lineOpen.agents.get(row.agentId)?.work;
+        if (feed?.jobs) feed.notify(row.run);
+      }
+    }
     attach((run) => void stream.next(() => send(run)));
     return rows;
   });
+  // Offer unread private messages before a job can take a private slot.
+  await beforeReplay?.();
   for (const { run } of pending) {
     if (stream.closed) return;
     await send(run);
@@ -567,6 +584,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const work = wantsEvents(request) && wantsWork(request);
   const query = new URL(request.url).searchParams;
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
@@ -702,6 +720,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       instance: "",
       workFiles,
       workQuestions,
+      workJobs,
       events: wantsEvents(request),
       files: files && enabled,
       close: () => stream.close(),
@@ -721,6 +740,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workJobs && { workJobs: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       if (work)
@@ -739,7 +759,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
               );
           },
           undefined,
-          { workFiles, workQuestions },
+          { workFiles, workQuestions, workJobs },
         );
       if (work) {
         mine.progress = progress;
@@ -779,6 +799,7 @@ async function agentStream(
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
@@ -870,6 +891,7 @@ async function agentStream(
         ...(workEvents && { workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workJobs && { workJobs: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -982,15 +1004,17 @@ async function agentStream(
               events: progress,
               files: workFiles,
               questions: workQuestions,
+              jobs: workJobs,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
           },
           agent.id,
-          { workFiles, workQuestions },
+          { workFiles, workQuestions, workJobs },
           progress && showLinks,
+          workJobs ? send : undefined,
         );
-      await send();
+      if (!workJobs) await send();
     });
     return () => {
       unsubscribe?.();

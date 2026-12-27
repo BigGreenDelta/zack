@@ -1471,6 +1471,510 @@ it("leaves out words of a person who is switched off before delivery", async () 
   ]);
 });
 
+const jobFlags = "events=1&work=1&workJobs=1";
+const jobBot = () => botStream(`?${jobFlags}`);
+const jobAgent = (who = token) =>
+  agentStream(who, `&${jobFlags}&workEvents=1&workQuestions=1`);
+const job = (link: string, key = "m.42") => ({
+  kind: "job",
+  chat: home,
+  link,
+  agent: "desk",
+  key,
+  prompt: "ownerMarker Bearer abcdefghijkl",
+  text: "privateMarker Bearer abcdefghijkl",
+});
+
+it("routes jobs only over opted-in work streams, with a private owner and no fake sender", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await jobAgent();
+  const stream = await jobBot();
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const side of [agent, stream])
+    expect(side.of("ready")[0].workJobs).toBe(1);
+  const link = await setupGroup();
+  for (const target of [linkId, link]) {
+    const { data } = await bot("work/send", { ...job(target), thread: "5" });
+    expect(data).toEqual({
+      run: expect.any(String),
+      online: true,
+      duplicate: false,
+    });
+    const { run } = data;
+    await agent.until(() => agent.of("work").some((row) => row.run === run));
+    expect(agent.of("work").at(-1)).toEqual({
+      kind: "job",
+      run,
+      link: target,
+      target: target === link ? "group" : "private",
+      prompt: "ownerMarker [redacted]",
+      text: "privateMarker [redacted]",
+      expiresAt: expect.any(String),
+    });
+    expect(
+      (
+        await post(token, "agent/work/answer", {
+          run,
+          parts: [{ text: "no", question: card }],
+        })
+      ).error.reason,
+    ).toBe("input");
+    expect(
+      (
+        await post(token, "agent/work/answer", {
+          run,
+          parts: [{ text: "no", files: [crypto.randomUUID()] }],
+        })
+      ).error.reason,
+    ).toBe("input");
+    expect((await bot("work/stop", { chat: home, run })).data.sent).toBe(false);
+    await post(token, "agent/work/event", {
+      instance: "group-test",
+      kind: "state",
+      seq: 1,
+      runs: [{ run, startedAt: new Date().toISOString() }],
+    });
+    expect((await answer(run, "result Bearer abcdefghijkl")).data).toEqual({
+      accepted: true,
+    });
+    await stream.until(() =>
+      stream.of("workAnswer").some((row) => row.run === run),
+    );
+    expect(stream.of("workAnswer").at(-1)).toEqual({
+      kind: "job",
+      run,
+      link: target,
+      group: target === link ? "-11" : null,
+      thread: "5",
+      chat: home,
+      ref: null,
+      key: "m.42",
+      parts: [{ text: "result [redacted]", format: "md" }],
+    });
+    expect((await bot("work/done", { run })).data).toEqual({ done: true });
+  }
+  expect(stream.of("workState").flatMap((row) => row.runs)).toEqual([]);
+  expect(await runs()).toMatchObject(
+    [0, 1].map(() => ({
+      fromLinkId: null,
+      ref: null,
+      input: null,
+      answer: null,
+      doneAt: expect.any(String),
+    })),
+  );
+  expect((await bot("work/send", { ...turn(link), chat: home })).status).toBe(
+    200,
+  );
+  expect(stream.state.raw).not.toMatch(
+    /ownerMarker|privateMarker|abcdefghijkl/,
+  );
+  for (const side of [agent, stream]) expect(side.of("message")).toEqual([]);
+});
+
+const schedule = (link: string, key = "scheduled") => ({
+  ...job(link, key),
+  text: undefined,
+});
+const checkSchedule = (run: string, link: string, who = token) =>
+  post(who, "agent/work/schedule", { run, link });
+
+it("replays unread private messages and mentions ahead of queued schedules", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const live = await jobAgent();
+  const link = await setupGroup();
+  await live.close();
+  const { run } = (await bot("work/send", schedule(linkId))).data;
+  const mention = (await bot("work/send", { ...turn(link), chat: home })).data;
+  const dm = await bot("send", { chat: home, ref: "99", text: "interactive" });
+  expect(dm.status).toBe(200);
+  const agent = await jobAgent();
+  await agent.until(
+    () => agent.of("work").length === 2 && agent.of("message").length === 1,
+  );
+  expect(
+    agent.frames
+      .filter((f) => f.event === "message" || f.event === "work")
+      .map((f) => f.data.run ?? f.data.id),
+  ).toEqual([dm.data.id, mention.run, run]);
+});
+
+it("rechecks a private schedule before launch and never approves a group or webhook", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await jobAgent();
+  await jobBot();
+  const group = await setupGroup();
+  const prompt = "😀".repeat(1000);
+  const { run } = (await bot("work/send", { ...schedule(linkId), prompt }))
+    .data;
+  const other = (await bot("work/send", schedule(group))).data;
+  const hook = (await bot("work/send", job(linkId))).data;
+  await agent.until(() => agent.of("work").length === 3);
+  const frame = agent.of("work").find((row) => row.run === run);
+  expect(frame).toEqual({
+    kind: "job",
+    run,
+    link: linkId,
+    target: "private",
+    prompt,
+    expiresAt: expect.any(String),
+  });
+  expect((await checkSchedule(run, linkId)).data).toEqual({ prompt });
+  for (const [id, link] of [
+    [run, group],
+    [other.run, group],
+    [hook.run, linkId],
+  ])
+    expect((await checkSchedule(id, link)).error.reason).toBe("unknown");
+  expect((await bot("work/send", schedule(linkId, "m.42"))).data).toMatchObject(
+    { run: hook.run, duplicate: true },
+  );
+  expect((await checkSchedule(hook.run, linkId)).error.reason).toBe("unknown");
+  await answer(run);
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+  const pending = (await bot("work/send", schedule(linkId, "next"))).data;
+  await bot("unlink", { chat: home });
+  expect((await checkSchedule(pending.run, linkId)).error.reason).toBe(
+    "unknown",
+  );
+});
+
+it("never replays old or damaged job bodies as schedules", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const invalid = [
+    { text: "old data" },
+    { prompt: "no source" },
+    { source: "webhook" as const, prompt: "lost data" },
+    { source: "schedule" as const, prompt: "mixed", text: "webhook" },
+  ];
+  const ids = [];
+  for (const [index, input] of invalid.entries()) {
+    const { run } = (await bot("work/send", job(linkId, String(index)))).data;
+    ids.push(run);
+    await database.db
+      .update(lineWork)
+      .set({ input })
+      .where(eq(lineWork.id, run));
+  }
+  const last = (await bot("work/send", job(linkId))).data;
+  const agent = await jobAgent();
+  await agent.until(() => agent.of("work").some((row) => row.run === last.run));
+  expect(agent.of("work").map((row) => row.run)).toEqual([last.run]);
+  for (const run of ids)
+    expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+});
+
+it("refuses foreign job routes, pin changes and attempts to add capabilities", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  await callOp(ctx(member), "agent.create", { handle: "foreign" });
+  await callOp(ctx(owner), "agent.create", { handle: "second" });
+  const second = (
+    await callOp(ctx(owner), "token.create", {
+      name: "Second",
+      actor: "second",
+    })
+  ).token;
+  const agent = await jobAgent();
+  await jobAgent(second);
+  const stream = await jobBot();
+  const link = await setupGroup();
+  for (const patch of [
+    { link: other.linkId },
+    { agent: "foreign" },
+    { link, agent: "second" },
+    { chat: peer, link, agent: "foreign" },
+    { chat: peer, agent: "foreign" },
+  ])
+    await refuse("work/send", { ...schedule(linkId), ...patch }, "not_yours");
+  for (const patch of [
+    { key: "" },
+    { key: "x\n" },
+    { key: "ą" },
+    { key: "x".repeat(129) },
+    { prompt: undefined },
+    { prompt: "" },
+    { prompt: null },
+    { prompt: "😀".repeat(1001) },
+    { prompt: "\0" },
+    { prompt: "\ud800" },
+    { source: "schedule" },
+    { target: "private" },
+    { text: null },
+    { text: "\ud800" },
+    { text: "" },
+    { text: "a".repeat(4001) },
+    { text: "\0" },
+    { thread: "0" },
+    { ref: "1" },
+    { from: "owner" },
+    { context: [] },
+    { run: crypto.randomUUID() },
+    { tools: ["Bash"] },
+    { folder: "." },
+    { instruction: "privateMarker" },
+  ])
+    await refuse("work/send", { ...job(linkId), ...patch }, "input");
+  expect(await runs()).toHaveLength(0);
+  const { run } = (await bot("work/send", schedule(linkId))).data;
+  await agent.until(() => agent.of("work").length === 1);
+  expect((await checkSchedule(run, linkId, second)).error.reason).toBe(
+    "unknown",
+  );
+  expect((await answer(run, "hidden", second)).error.reason).toBe("unknown");
+  expect(
+    (await bot("settings", { chat: home, set: { agent: "second" } })).status,
+  ).toBe(200);
+  await refuse("work/send", schedule(linkId), "not_yours");
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+  expect((await answer(run)).error.reason).toBe("unknown");
+  const group = (await bot("work/send", job(link))).data;
+  await agent.until(() => agent.of("work").length === 2);
+  await bot("work/unlink", { link });
+  expect((await answer(group.run)).error.reason).toBe("unknown");
+  expect(stream.of("workAnswer")).toEqual([]);
+});
+
+it("keeps jobs pending through older peers and rechecks the target before replay", async () => {
+  const { linkId } = await connect(owner, home);
+  const oldBot = await botStream();
+  const oldAgent = await agentStream();
+  for (const side of [oldAgent, oldBot])
+    expect(side.of("ready")[0].workJobs).toBeUndefined();
+  await refuse("work/send", job(linkId), "unknown");
+  const stream = await jobBot();
+  const { run, online } = (await bot("work/send", job(linkId))).data;
+  expect(online).toBe(false);
+  expect((await answer(run)).error.reason).toBe("unknown");
+  await stream.close();
+  await oldAgent.close();
+  expect(oldAgent.of("work")).toEqual([]);
+  const legacy = await botStream();
+  const agent = await jobAgent();
+  await agent.until(() => agent.of("workLinks").length > 0);
+  expect(agent.of("work")).toEqual([]);
+  const current = await jobBot();
+  await agent.until(() => agent.of("work").length === 1);
+  await current.close();
+  const older = await botStream();
+  expect((await answer(run)).data).toEqual({ accepted: true });
+  await older.close();
+  for (const side of [legacy, older]) expect(side.of("workAnswer")).toEqual([]);
+  const resumed = await jobBot();
+  await resumed.until(() => resumed.of("workAnswer").length === 1);
+  expect(resumed.of("workAnswer")[0].run).toBe(run);
+  await resumed.close();
+  await connect(owner, home);
+  const next = await jobBot();
+  await next.until(() => next.of("groups").length > 0);
+  expect(next.of("workAnswer")).toEqual([]);
+  expect(await runs()).toEqual([]);
+});
+
+it("keeps a job key for 48 hours through concurrent retries, restarts and lost receipts", async () => {
+  const { linkId } = await connect(owner, home);
+  const stream = await jobBot();
+  const input = {
+    ...job(linkId, `${" ".repeat(127)}~`),
+    text: "a".repeat(4000),
+  };
+  const submit = () => bot("work/send", input);
+  const pair = await Promise.all([submit(), submit()]);
+  expect(pair.map((row) => row.data.duplicate).sort()).toEqual([false, true]);
+  const run = pair[0].data.run;
+  expect(pair[1].data.run).toBe(run);
+  await stream.close();
+  lineOpen.returned.clear();
+  lineOpen.fileClosed.clear();
+  const again = await jobBot();
+  const live = await jobAgent();
+  await live.until(() => live.of("work").length === 1);
+  const replay = await bot("work/send", { ...input, text: "replacement" });
+  expect(replay.data).toEqual({ run, online: true, duplicate: true });
+  await refuse("work/send", { ...input, thread: "1" }, "not_yours");
+  expect(live.of("work")[0].text).toBe(input.text);
+  await live.close();
+  const resumed = await jobAgent();
+  await resumed.until(() => resumed.of("work").length === 1);
+  expect(resumed.of("work")[0].run).toBe(run);
+  await again.close();
+  expect((await answer(run, "first")).status).toBe(200);
+  expect((await answer(run, "late")).status).toBe(200);
+  const delivery = await jobBot();
+  await delivery.until(() => delivery.of("workAnswer").length === 1);
+  expect(delivery.of("workAnswer")[0].parts[0].text).toBe("first");
+  await delivery.close();
+  expect((await bot("work/done", { run })).data).toEqual({ done: true });
+  const final = await jobBot();
+  await final.until(() => final.of("groups").length === 1);
+  expect((await submit()).data).toEqual({ run, online: true, duplicate: true });
+  expect(final.of("workAnswer")).toEqual([]);
+  const [receipt] = await runs();
+  expect(receipt).toMatchObject({ input: null, answer: null });
+  expect(Date.parse(receipt.expiresAt) - Date.parse(receipt.createdAt)).toBe(
+    48 * 3600000,
+  );
+  await database.db.update(lineWork).set({
+    createdAt: sql`clock_timestamp()-interval '49 hours'`,
+    expiresAt: sql`clock_timestamp()-interval '1 hour'`,
+  });
+  const fresh = await submit();
+  expect(fresh.data.run).not.toBe(run);
+  expect(fresh.data.duplicate).toBe(false);
+  expect(await runs()).toHaveLength(1);
+});
+
+it("erases expired jobs without reopening their keys or delivering stale answers", async () => {
+  const { linkId } = await connect(owner, home);
+  const stream = await jobBot();
+  const live = await jobAgent();
+  const first = job(linkId, "one"),
+    second = job(linkId, "two");
+  const sent = await bot("work/send", first);
+  const waiting = await bot("work/send", second);
+  await live.until(() => live.of("work").length === 2);
+  await stream.close();
+  await answer(sent.data.run);
+  await database.db.update(lineWork).set({
+    createdAt: sql`clock_timestamp()-interval '25 hours'`,
+    expiresAt: sql`clock_timestamp()-interval '1 hour'`,
+  });
+  expect((await answer(waiting.data.run)).error.reason).toBe("unknown");
+  await live.close();
+  const botAgain = await jobBot();
+  const agentAgain = await jobAgent();
+  await agentAgain.until(() => agentAgain.of("workLinks").length > 0);
+  for (const request of [first, second])
+    expect((await bot("work/send", request)).data.duplicate).toBe(true);
+  expect(botAgain.of("workAnswer")).toEqual([]);
+  expect(agentAgain.of("work")).toEqual([]);
+  for (const row of await runs()) {
+    expect(row).toMatchObject({
+      input: null,
+      answer: null,
+      doneAt: expect.any(String),
+    });
+    expect(Date.parse(row.expiresAt) - Date.parse(row.createdAt)).toBe(
+      48 * 3600000,
+    );
+  }
+});
+
+it("bounds 200 jobs across group and private links without taking another owner's or a group's allowance", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  await callOp(ctx(member), "agent.create", { handle: "another" });
+  await jobBot();
+  standIn();
+  const link = await setupGroup();
+  for (let i = 0; i < 200; i++) {
+    const response = await bot(
+      "work/send",
+      job(i % 2 ? link : linkId, `source.${i}`),
+    );
+    if (i < 20)
+      expect(response.data).toMatchObject({ online: false, duplicate: false });
+    else expect(response.error).toMatchObject({ reason: "slow_down" });
+  }
+  expect(await runs()).toHaveLength(20);
+  expect((await bot("work/send", job(linkId, "source.0"))).data.duplicate).toBe(
+    true,
+  );
+  expect(
+    (
+      await bot("work/send", {
+        ...job(other.linkId),
+        chat: peer,
+        agent: "another",
+      })
+    ).status,
+  ).toBe(200);
+  expect((await bot("work/send", turn(link))).status).toBe(200);
+  const [first] = await runs();
+  await bot("work/done", { run: first.id });
+  expect((await bot("work/send", job(linkId, "new"))).status).toBe(200);
+});
+
+it("withdraws a pending job on done and ignores a late answer", async () => {
+  const { linkId } = await connect(owner, home);
+  const stream = await jobBot();
+  const agent = await jobAgent();
+  const { run } = (await bot("work/send", job(linkId))).data;
+  await agent.until(() => agent.of("work").length === 1);
+  await bot("work/done", { run });
+  await agent.until(() => agent.of("workStop").length === 1);
+  expect(agent.of("workStop")).toEqual([{ run }]);
+  expect((await answer(run)).data).toEqual({ accepted: true });
+  expect((await bot("work/send", job(linkId))).data.duplicate).toBe(true);
+  expect(await runs()).toMatchObject([
+    { doneAt: expect.any(String), input: null, answer: null },
+  ]);
+  expect(stream.of("workAnswer")).toEqual([]);
+});
+
+it("accepts a job only when chat, link and agent belong to one person", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  await callOp(ctx(member), "agent.create", { handle: "foreign" });
+  await jobBot();
+  await jobAgent();
+  const group = await setupGroup();
+  for (const from of [home, peer])
+    for (const link of [linkId, group, other.linkId])
+      for (const agent of ["desk", "foreign"]) {
+        const input = { ...schedule(link), chat: from, agent };
+        const mine = from === home && link !== other.linkId && agent === "desk";
+        const theirs =
+          from === peer && link === other.linkId && agent === "foreign";
+        if (mine || theirs)
+          expect((await bot("work/send", input)).status).toBe(200);
+        else await refuse("work/send", input, "not_yours");
+      }
+});
+
+it("starts and delivers nothing after the agent moved to another person", async () => {
+  const { linkId } = await connect(owner, home);
+  await connect(member, peer);
+  const stream = await jobBot();
+  const agent = await jobAgent();
+  const queued = (await bot("work/send", schedule(linkId, "queued"))).data;
+  const answered = (await bot("work/send", schedule(linkId, "answered"))).data;
+  await agent.until(() => agent.of("work").length === 2);
+  await stream.close();
+  expect((await answer(answered.run)).status).toBe(200);
+  await database.db
+    .update(schema.actor)
+    .set({ ownerId: member.id })
+    .where(eq(schema.actor.id, agentId));
+  expect((await checkSchedule(queued.run, linkId)).status).not.toBe(200);
+  expect((await answer(queued.run)).status).not.toBe(200);
+  await agent.close();
+  const later = await jobBot();
+  const next = await jobAgent();
+  await next.until(() => next.of("workLinks").length > 0);
+  await later.until(() => later.of("groups").length > 0);
+  // A replayed answer would arrive before the receipt of this request.
+  await bot("work/done", { run: crypto.randomUUID() });
+  expect(next.of("work")).toEqual([]);
+  expect(later.of("workAnswer")).toEqual([]);
+});
+
+it("sends no waiting job to a listener that did not ask for jobs", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const { run } = (await bot("work/send", schedule(linkId))).data;
+  const older = await agentStream(token, "&events=1&work=1&workEvents=1");
+  await older.until(() => older.of("workLinks").length > 0);
+  const link = await setupGroup();
+  await connect(member, peer);
+  await bot("work/send", turn(link));
+  await older.until(() => older.of("work").length > 0);
+  expect(older.of("work").map((row) => row.kind)).not.toContain("job");
+  expect((await checkSchedule(run, linkId)).error.reason).toBe("unknown");
+});
+
 it("takes the new bytes of a part when a turn ran again before its answer", async () => {
   const { link, meta } = await fileGroup();
   const run = (await bot("work/send", turn(link))).data.run;

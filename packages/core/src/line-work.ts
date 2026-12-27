@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { actorHandle } from "./agent-handles.ts";
@@ -87,6 +87,25 @@ const send = disconnect.extend({
         lines.reduce((size, line) => size + line.text.length, 0) <= 8000,
     )
     .optional(),
+});
+const prompt = message(2000).refine((value) => !value.includes("\0"));
+const payload = message(4000).refine((value) => !value.includes("\0"));
+// A missing or malformed payload must never promote a webhook to a schedule.
+const schedule = z.strictObject({ source: z.literal("schedule"), prompt });
+const storedJob = z.union([
+  schedule,
+  z.strictObject({ source: z.literal("webhook"), prompt, text: payload }),
+]);
+const job = send.pick({ chat: true, link: true, thread: true }).extend({
+  kind: z.literal("job"),
+  agent: setup.shape.agent,
+  key: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[ -~]+$/),
+  prompt,
+  text: payload.optional(),
 });
 const done = z.strictObject({ run: z.guid() });
 const stop = done.extend({ chat });
@@ -207,8 +226,33 @@ async function linkGroup(db: Db, input: z.output<typeof setup>) {
   return { ...row, agent: { handle: agent.handle, name: agent.name } };
 }
 
-export const expireWork = (db: Db) =>
-  db.delete(work).where(sql`${work.expiresAt} <= clock_timestamp()`);
+const receiptEnd = sql`${work.createdAt} + interval '48 hours'`;
+const expired = sql`${work.expiresAt} <= clock_timestamp()`;
+
+export async function expireWork(db: Db) {
+  // A job that timed out still owns its key for the second day.
+  await db
+    .delete(work)
+    .where(
+      and(
+        expired,
+        or(
+          eq(work.kind, "group"),
+          isNotNull(work.doneAt),
+          sql`${receiptEnd} <= clock_timestamp()`,
+        ),
+      ),
+    );
+  await db
+    .update(work)
+    .set({
+      input: null,
+      answer: null,
+      doneAt: work.expiresAt,
+      expiresAt: receiptEnd,
+    })
+    .where(and(eq(work.kind, "job"), isNull(work.doneAt), expired));
+}
 
 function authors(db: Db, ids: string[], by: "chat" | "link") {
   return db
@@ -276,6 +320,119 @@ async function closeQuestion(db: Db, link: string, thread?: string | null) {
     );
 }
 
+// A private link may have no pin. A group always needs its pinned agent.
+// Use this same route check for acceptance, both streams and the answer.
+function jobRoutes(db: Db) {
+  return db
+    .select({
+      link: link.id,
+      kind: link.kind,
+      target: link.chatId,
+      chat: sql<string>`${home.chatId}`.as("owner_chat"),
+      agentId: sql<string>`${actor.id}`.as("job_agent"),
+    })
+    .from(link)
+    .innerJoin(owner, eq(owner.id, link.actorId))
+    .innerJoin(home, and(eq(home.actorId, owner.id), eq(home.kind, "private")))
+    .innerJoin(actor, eq(actor.ownerId, owner.id))
+    .where(
+      and(
+        eq(owner.kind, "human"),
+        isNull(owner.disabledAt),
+        isNull(owner.removedAt),
+        eq(actor.kind, "agent"),
+        active,
+        or(
+          and(group, eq(link.agentId, actor.id)),
+          and(
+            eq(link.id, home.id),
+            or(isNull(link.agentId), eq(link.agentId, actor.id)),
+          ),
+        ),
+      ),
+    )
+    .as("route");
+}
+
+async function sendJob(db: Db, input: z.output<typeof job>) {
+  if (!lineOpen.bot?.workJobs) throw unknown();
+  await expireWork(db);
+  const { member } = await privateLink(db, input.chat);
+  const [agent] = await db
+    .select({ id: actor.id, owner: actor.ownerId })
+    .from(actor)
+    .where(
+      and(
+        eq(actor.kind, "agent"),
+        active,
+        actorHandle(input.agent.replace(/^@/, "").toLowerCase()),
+      ),
+    );
+  if (!agent) throw unknown();
+  if (agent.owner !== member) throw foreign();
+  const route = jobRoutes(db);
+  const [target] = await db
+    .select()
+    .from(route)
+    .where(
+      and(
+        eq(route.link, input.link),
+        eq(route.chat, input.chat.id),
+        eq(route.agentId, agent.id),
+      ),
+    );
+  if (!target) throw foreign();
+  const listener = await workListener(db, agent.id);
+  const online = !!listener?.jobs;
+  // This namespace cannot collide with group message or pick receipts.
+  const key = `j.${input.key}`;
+  const [old] = await db
+    .select({ run: work.id, agentId: work.agentId, thread: work.thread })
+    .from(work)
+    .where(and(eq(work.linkId, target.link), eq(work.key, key)));
+  if (old) {
+    if (old.agentId !== agent.id || old.thread !== (input.thread ?? null))
+      throw foreign();
+    return { data: { run: old.run, online, duplicate: true } };
+  }
+  // One allowance across all of the owner's agents and destinations.
+  // Include undelivered answers. Retries above never cost another slot.
+  const waiting = await db.$count(
+    work,
+    and(
+      eq(work.kind, "job"),
+      isNull(work.doneAt),
+      inArray(
+        work.linkId,
+        db.select({ id: link.id }).from(link).where(eq(link.actorId, member)),
+      ),
+    ),
+  );
+  if (waiting >= 20) throw busy();
+  const [row] = await db
+    .insert(work)
+    .values({
+      kind: "job",
+      linkId: target.link,
+      agentId: agent.id,
+      key,
+      thread: input.thread,
+      input: {
+        prompt: cleanText(input.prompt, 2000),
+        ...(input.text === undefined
+          ? { source: "schedule" as const }
+          : { source: "webhook" as const, text: cleanText(input.text, 4000) }),
+      },
+    })
+    .returning({ run: work.id });
+  return {
+    data: { ...row, online, duplicate: false },
+    notify: () => {
+      if (listener?.jobs) listener.notify(row.run);
+    },
+  };
+}
+
 async function sendWork(db: Db, input: z.output<typeof send>) {
   await expireWork(db);
   if (
@@ -326,7 +483,12 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
     throw unknown();
   const waiting = await db.$count(
     work,
-    and(eq(work.linkId, target.link), isNull(work.answer), isNull(work.doneAt)),
+    and(
+      eq(work.kind, "group"),
+      eq(work.linkId, target.link),
+      isNull(work.answer),
+      isNull(work.doneAt),
+    ),
   );
   const recent = await db.$count(
     work,
@@ -461,20 +623,43 @@ export async function botWork(
         };
       }
       case "POST work/send":
+        if ((body as { kind?: unknown } | null)?.kind === "job")
+          return sendJob(db, parse(job, body));
         return sendWork(db, parse(send, body));
       case "POST work/done": {
         const { run } = parse(done, body);
+        // A source switched off before delivery can withdraw a queued job.
+        const [pending] = await db
+          .select({ agent: work.agentId })
+          .from(work)
+          .where(
+            and(
+              eq(work.id, run),
+              eq(work.kind, "job"),
+              isNull(work.doneAt),
+              isNull(work.answer),
+            ),
+          );
         await db
           .update(work)
           .set({
             input: null,
             answer: null,
             doneAt: sql`clock_timestamp()`,
-            expiresAt: sql`case when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
+            expiresAt: sql`case when ${work.kind} = 'job' then ${receiptEnd} when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
           })
-          .where(and(eq(work.id, run), alive, isNull(work.doneAt)));
+          .where(and(eq(work.id, run), liveWork(true), isNull(work.doneAt)));
         await db.delete(lineFile).where(eq(lineFile.workId, run));
-        return { data: { done: true } };
+        const listener = pending && lineOpen.agents.get(pending.agent)?.work;
+        return {
+          data: { done: true },
+          notify: () => {
+            if (listener?.jobs)
+              void listener.events?.control(async (_, emit) =>
+                emit("workStop", { run: run.toLowerCase() }),
+              );
+          },
+        };
       }
       default:
         throw unknown();
@@ -508,26 +693,42 @@ export async function groupList(db: Db) {
   };
 }
 
-const alive = and(
-  eq(work.kind, "group"),
-  gt(work.expiresAt, sql`clock_timestamp()`),
-);
+const liveWork = (jobs: boolean) =>
+  and(
+    jobs ? inArray(work.kind, ["group", "job"]) : eq(work.kind, "group"),
+    gt(work.expiresAt, sql`clock_timestamp()`),
+  );
+
+export function waitingJobs(db: Db) {
+  return db
+    .select({ run: work.id, agentId: work.agentId })
+    .from(work)
+    .where(
+      and(
+        eq(work.kind, "job"),
+        gt(work.expiresAt, sql`clock_timestamp()`),
+        isNull(work.doneAt),
+        isNull(work.answer),
+      ),
+    )
+    .orderBy(work.createdAt, work.id);
+}
 
 /** Snapshot IDs only. Each delivery checks the links again. */
-export function workQueue(db: Db, agentId?: string) {
+export function workQueue(db: Db, agentId: string | undefined, jobs: boolean) {
   return db
     .select({ run: work.id })
     .from(work)
     .where(
       and(
-        alive,
+        liveWork(jobs && !!lineOpen.bot?.workJobs),
         isNull(work.doneAt),
         agentId
           ? and(eq(work.agentId, agentId), isNull(work.answer))
           : isNotNull(work.answer),
       ),
     )
-    .orderBy(work.createdAt, work.id);
+    .orderBy(work.kind, work.createdAt, work.id);
 }
 
 export async function currentWork(db: Db, run: string, agentId?: string) {
@@ -562,7 +763,7 @@ export async function currentWork(db: Db, run: string, agentId?: string) {
     .innerJoin(actor, eq(actor.id, link.actorId))
     .where(
       and(
-        alive,
+        liveWork(false),
         eq(work.id, run),
         agentId ? eq(work.agentId, agentId) : undefined,
         eq(actor.kind, "human"),
@@ -572,17 +773,110 @@ export async function currentWork(db: Db, run: string, agentId?: string) {
   return row;
 }
 
+async function currentJob(db: Db, run: string, agentId?: string) {
+  const route = jobRoutes(db);
+  const [row] = await db
+    .select({
+      link: work.linkId,
+      key: work.key,
+      thread: work.thread,
+      input: work.input,
+      answer: work.answer,
+      done: work.doneAt,
+      expiresAt: work.expiresAt,
+      kind: route.kind,
+      target: route.target,
+      chat: route.chat,
+    })
+    .from(work)
+    .innerJoin(
+      route,
+      and(eq(route.link, work.linkId), eq(route.agentId, work.agentId)),
+    )
+    .where(
+      and(
+        eq(work.kind, "job"),
+        eq(work.id, run),
+        gt(work.expiresAt, sql`clock_timestamp()`),
+        agentId ? eq(work.agentId, agentId) : undefined,
+      ),
+    );
+  return row;
+}
+
+// A queued schedule may have lost its pin or been withdrawn since the frame.
+export async function privateSchedule(
+  db: Db,
+  listener: Listener,
+  body: unknown,
+) {
+  const { run, link } = parse(done.extend({ link: z.guid() }), body);
+  const id = listener.agent.id;
+  if (!workEnabled() || !(await workListener(db, id))?.jobs) throw unknown();
+  const row = await currentJob(db, run, id);
+  if (
+    !row ||
+    row.link !== link ||
+    row.kind !== "private" ||
+    row.done ||
+    row.answer
+  )
+    throw unknown();
+  const result = schedule.safeParse(row.input);
+  if (!result.success) throw unknown();
+  return { prompt: result.data.prompt };
+}
+
+async function jobEvent(db: Db, run: string, agentId?: string) {
+  const row = await currentJob(db, run, agentId);
+  if (!row || row.done || !lineOpen.bot?.workJobs) return;
+  const { link, thread, input, answer, expiresAt } = row;
+  if (agentId) {
+    const parsed = storedJob.safeParse(input);
+    if (parsed.success && !answer) {
+      const { source, ...content } = parsed.data;
+      return {
+        name: "work",
+        data: {
+          kind: "job",
+          run,
+          link,
+          target: row.kind,
+          ...content,
+          expiresAt: new Date(expiresAt).toISOString(),
+        },
+      };
+    }
+  } else if (answer)
+    return {
+      name: "workAnswer",
+      data: {
+        kind: "job",
+        run,
+        key: row.key.slice(2),
+        link,
+        thread,
+        ref: null,
+        group: row.kind === "group" ? row.target : null,
+        chat: { kind: "private", id: row.chat },
+        parts: answer,
+      },
+    };
+}
+
 export async function workEvent(
   db: Db,
   run: string,
   agentId?: string,
   withContext = false,
-  { workFiles: files, workQuestions: questions } = {
+  { workFiles: files, workQuestions: questions, workJobs: jobs } = {
     workFiles: false,
     workQuestions: false,
+    workJobs: false,
   },
 ) {
   const row = await currentWork(db, run, agentId);
+  if (!row && jobs) return jobEvent(db, run, agentId);
   if (!row || row.done) return;
   const { link, thread, from, input, answer, at, group, chat, ref } = row;
   if (agentId) {
@@ -673,10 +967,16 @@ export async function answerWork(
     await verify(db);
     if (!workEnabled()) throw unknown();
     const row = await currentWork(db, run, listener.agent.id);
-    if (!row) throw unknown();
-    if (row.answer || row.done) return;
+    if (!row) {
+      if (!(await workListener(db, listener.agent.id))?.jobs) throw unknown();
+      const job = await currentJob(db, run, listener.agent.id);
+      if (!job) throw unknown();
+      if (job.answer || job.done) return;
+      if (parts.some((part) => part.files || part.question))
+        throw new LineError("input", "Jobs accept text only.");
+    } else if (row.answer || row.done) return;
     const questionOpen = !!parts.at(-1)?.question;
-    if (questionOpen) {
+    if (row && questionOpen) {
       if (
         !(await workListener(db, row.agentId))?.questions ||
         !lineOpen.bot?.workQuestions
@@ -686,7 +986,7 @@ export async function answerWork(
     }
     const ids = parts.flatMap((part) => part.files ?? []);
     if (ids.length) {
-      if (!row.sourceId) throw unknown();
+      if (!row?.sourceId) throw unknown();
       await bindWorkFiles(db, run, row.agentId, row.link, row.sourceId, ids);
     }
     await db

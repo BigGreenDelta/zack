@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AgentFailed } from "./line-agents.ts";
+import { openLineFiles } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { groupRunner } from "./line-group-runner.ts";
 import { childOwner, LineStore } from "./line-state.ts";
@@ -384,4 +385,82 @@ it("remembers a new conversation asked for before the program has started", asyn
   await runner?.settled();
   expect(runs).toHaveLength(2);
   expect(runs[1].session.id).not.toBe(runs[0].session.id);
+});
+
+it("recovers only marked job folders after a kill and waits for the old child", async () => {
+  const first = await open();
+  await first?.settled();
+  const root = `${folder}-groups`;
+  const files = await openLineFiles(root, home);
+  const before = await files.start();
+  const during = await files.start();
+  const id = during.name.slice(5);
+  const unknown = join(root, `turn-${crypto.randomUUID()}`);
+  await mkdir(unknown);
+  await writeFile(join(unknown, "keep"), "outside");
+  await writeFile(join(root, during.name, "job"), "temporary");
+  await store.change((data) => {
+    data.children[id] = childOwner(process.ppid);
+  });
+  store = await LineStore.open(home);
+  const again = await open();
+  const next = {
+    ...job(),
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 60000,
+    },
+  };
+  again?.enqueue(next);
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  expect(runs).toEqual([]);
+  expect(await readFile(join(root, during.name, "job"), "utf8")).toBe(
+    "temporary",
+  );
+  delete store.data.children[id];
+  await again?.settled();
+  expect(next.reply).toHaveBeenCalledOnce();
+  expect(runs[0].session.id).not.toBe(id);
+  expect(await readdir(root)).toEqual([unknown.split(/[/\\]/).at(-1)]);
+  for (const turn of [before, during])
+    await expect(stat(join(home, turn.name))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+});
+
+it("drops queued and running jobs on expiry without leaking a partial result", async () => {
+  const runner = await open();
+  const running = Promise.withResolvers<void>();
+  program = async (input) => {
+    running.resolve();
+    await new Promise((resolve) =>
+      input.signal.addEventListener("abort", resolve, { once: true }),
+    );
+    return "late";
+  };
+  const one = {
+    ...job(),
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 500,
+    },
+  };
+  const two = {
+    ...job(),
+    notification: {
+      private: false,
+      profile: "group" as const,
+      expires: Date.now() + 500,
+    },
+  };
+  runner?.enqueue(one);
+  await running.promise;
+  runner?.enqueue(two);
+  await runner?.settled();
+  expect(runs).toHaveLength(1);
+  expect(one.reply).not.toHaveBeenCalled();
+  expect(two.reply).not.toHaveBeenCalled();
+  expect(await readdir(`${folder}-groups`)).toEqual([]);
 });

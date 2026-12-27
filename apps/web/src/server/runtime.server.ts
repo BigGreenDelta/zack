@@ -17,6 +17,7 @@ import {
 import { and, eq, isNull } from "drizzle-orm";
 
 import { deleteExpiredLineFiles } from "../../../../packages/core/src/line-files";
+import { expireWork } from "../../../../packages/core/src/line-work";
 import { webMailer } from "./mail.server";
 import { workNotifier } from "./runner-delivery.server";
 import { slackConfig } from "./slack/config";
@@ -116,6 +117,9 @@ function createRuntime() {
         );
     };
     const tick = () => {
+      void expireWork(db).catch(() =>
+        console.error("Could not delete expired line work."),
+      );
       void deleteExpiredLineFiles(db, new Date()).catch(() =>
         console.error("Could not delete expired line files."),
       );

@@ -939,3 +939,35 @@ console.log(JSON.stringify({type:"result",is_error:false,result:"Done"}));
   },
   20000,
 );
+
+it.each([true, false])(
+  "uses a fresh private schedule with own setup %s and no transcript",
+  async (ownSetup) => {
+    const agent = await claudeAgent({ folder, program, ownSetup });
+    const session = { id: crypto.randomUUID(), started: false };
+    await agent.run({
+      privateChat: ownSetup,
+      schedule: true,
+      session,
+      signal: AbortSignal.timeout(5000),
+      env: {},
+      onSession: async () => {},
+      prompt: "/scheduled",
+    });
+    const { args, text } = await lastRun();
+    const flag = (key: string) => args[args.indexOf(key) + 1];
+    expect(flag("--session-id")).toBe(session.id);
+    expect(args).toContain("--no-session-persistence");
+    expect(args).not.toContain("--resume");
+    expect(JSON.parse(flag("--mcp-config")).mcpServers.zack).toBeDefined();
+    expect(flag("--append-system-prompt")).toContain("Do not ask questions");
+    if (ownSetup) {
+      expect(flag("--setting-sources")).toBe("user,project,local");
+      expect(flag("--disallowedTools")).toContain("AskUserQuestion");
+      expect(text).toBe("Message from your person:\n/scheduled");
+    } else {
+      expect(args).toContain("--restricted");
+      expect(flag("--tools")).not.toContain("Bash");
+    }
+  },
+);

@@ -60,10 +60,12 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    verify this. Codex needs --allow-broader-permissions.
                    Even with your settings off, Codex reads global AGENTS.md.
   --own-setup      Use your settings, skills, MCP servers and shell for your
-                   linked private Telegram chat only. Off by default. Whoever
-                   controls that account or runs the Zack server or its bot
-                   can run commands on this computer. In an untrusted folder,
-                   read-only Codex cannot send files or ask button questions.
+                   linked private Telegram chat. With Claude Code this includes
+                   your private schedules. Groups and webhooks never use it.
+                   Off by default. Whoever controls that account or
+                   runs the Zack server or its bot can run commands on this
+                   computer. In an untrusted folder, read-only Codex cannot
+                   send files or ask button questions.
                    A detached Claude shell command such as nohup can keep
                    running after the answer. Stopping the service ends it.
   --permission-mode <mode>  Override your Claude Code mode with --own-setup.
@@ -78,10 +80,10 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    For --agent: a new or an empty one, or the one it had.
   --projects <folder>  Allow choosing its immediate subfolders, including
                    existing files and Claude Code conversations there.
-  --no-groups      Turn off group answers. With Claude Code, groups use a
-                   separate folder and session per topic, with file tools
-                   and web search only, even with --own-setup. Two group
-                   turns can run alongside your private threads.
+  --no-groups      Turn off group answers, schedules and webhooks.
+                   Claude Code uses a separate folder and session per group
+                   topic, with file tools and web search only. Two group turns
+                   can run alongside your private threads.
   --no-own-sessions  Hide Claude Code conversations started outside this line.
   --minutes <n>    Longest time for one answer. Default: 15
   --parallel <n>   Threads to run at once with --agent. Default: 3, maximum: 8

@@ -38,6 +38,7 @@ import {
 } from "./line-follow-ups.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { lineGroups } from "./line-groups.ts";
+import type { PrivateSchedule } from "./line-jobs.ts";
 import { splitMarkdown } from "./line-markdown.ts";
 import { claudeCommand } from "./line-model.ts";
 import {
@@ -467,6 +468,7 @@ export async function runLine(options: LineOptions) {
         (path === "event" ||
           path === "work/event" ||
           path === "work/answer" ||
+          path === "work/schedule" ||
           path === "files/put" ||
           path === "files/get") &&
         ["no_door", "listening"].includes(error.reason)
@@ -484,12 +486,78 @@ export async function runLine(options: LineOptions) {
       signal: signalForPost,
     });
 
+  const parallel = workspace ? (options.parallel ?? 3) : 1;
+  let occupied = 0;
+  let schedules = false;
+  const canSchedule = () =>
+    ready &&
+    schedules &&
+    occupied < parallel &&
+    data.queue.every((m) => running.get(m.thread ?? "")?.messages.includes(m));
+
+  const schedule: PrivateSchedule = async (run, target, input) => {
+    const stop = input.signal;
+    let failures = 0;
+    while (!stop.aborted) {
+      if (ready && (!schedules || target !== linkId)) return;
+      if (!canSchedule()) {
+        await untilAborted(bells.work.promise, stop);
+        continue;
+      }
+      // Check the current pin and original prompt after waiting for a slot.
+      try {
+        const result = await lineJson(
+          await post("work/schedule", { run, link: target }, stop),
+        );
+        if (
+          result?.ok !== true ||
+          result.data?.prompt !== input.prompt ||
+          Object.keys(result.data).length !== 1
+        )
+          return;
+      } catch (error) {
+        if (error instanceof Refused && error.reason !== "slow_down") return;
+        await sleep(backoff(++failures), undefined, { signal: stop });
+        continue;
+      }
+      stop.throwIfAborted();
+      // An interactive message could have arrived during the check.
+      if (!canSchedule() || target !== linkId) continue;
+      occupied++;
+      try {
+        let denied = false;
+        const answer = await agent.run({
+          ...input,
+          schedule: true,
+          privateChat: agent.ownSetup === true,
+          cwd: options.folder,
+          language: data.language,
+          markdown: true,
+          env: { ZACK_LINE_SESSION: input.session.id },
+          onDenied: () => {
+            denied = true;
+          },
+        });
+        return denied
+          ? [answer, own("listener.permissionDenied")]
+              .filter(Boolean)
+              .join("\n")
+          : answer;
+      } finally {
+        occupied--;
+        ring("work");
+      }
+    }
+  };
+
   const groups =
     options.groups && options.folder && agent.name === "Claude Code"
       ? await lineGroups({
           ...options,
           folder: options.folder,
           make: options.groups,
+          canSchedule,
+          schedule,
           call,
           signal,
           fail,
@@ -1430,8 +1498,6 @@ export async function runLine(options: LineOptions) {
 
   async function workLoop() {
     // Keep the slot through gathering and child cleanup, even after Stop.
-    const parallel = workspace ? (options.parallel ?? 3) : 1;
-    let occupied = 0;
     try {
       while (!signal.aborted) {
         if (ready) {
@@ -1495,6 +1561,7 @@ export async function runLine(options: LineOptions) {
             ring("send");
             continue;
           }
+          if (canSchedule()) groups?.start();
         }
         await bells.work.promise;
       }
@@ -1757,6 +1824,7 @@ export async function runLine(options: LineOptions) {
     workEvents?: number;
     workFiles?: number;
     workQuestions?: number;
+    workJobs?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1857,11 +1925,13 @@ export async function runLine(options: LineOptions) {
     }
     if (!ready) readyAt = performance.now();
     ready = true;
+    schedules = sets && row.work === 1 && row.workJobs === 1 && !!linkId;
     groups?.ready(
       row.events === 1 && row.work === 1,
       row.workEvents === 1,
       row.files === 1 && row.workFiles === 1,
       row.workQuestions === 1,
+      row.workJobs === 1,
     );
     ring("confirm");
     ring("work");
@@ -2043,6 +2113,7 @@ export async function runLine(options: LineOptions) {
             query.set("workEvents", "1");
             query.set("workFiles", "1");
             query.set("workQuestions", "1");
+            query.set("workJobs", "1");
           }
         }
         if (options.take && first) query.set("take", "1");
