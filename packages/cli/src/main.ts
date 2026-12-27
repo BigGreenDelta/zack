@@ -202,16 +202,21 @@ function globals(raw: string[]) {
   return clean;
 }
 
-async function untilStopped<T>(run: (signal: AbortSignal) => Promise<T>) {
+async function untilStopped<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  hangup = false,
+) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  if (hangup) process.on("SIGHUP", stop);
   try {
     return await run(controller.signal);
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    if (hangup) process.off("SIGHUP", stop);
   }
 }
 
@@ -495,7 +500,9 @@ async function main(argv: string[]) {
   if (first === "line")
     return help
       ? console.log(lineUsage)
-      : runLineCommand(rest, json, untilStopped);
+      : runLineCommand(rest, json, (run) =>
+          untilStopped(run, process.platform !== "win32"),
+        );
   if (first === "crm") {
     if (help) {
       console.log(crmUsage);
