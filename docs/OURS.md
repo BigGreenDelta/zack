@@ -459,6 +459,7 @@ Both streams add the switches below to their events request and check the matchi
 - `prompts=1` enables exact selections in private topics. On `send` or `files/send`, the bot can include `excerpt` (up to 1,024 UTF-16 units) with the original `replyTo` or a person's earlier message number as `excerptRef`. The bot checks the rendered selection, protection, link and topic. The server checks the source and conversation. The listener labels the selection as quoted data in place of the whole parent.
 - The same switch includes UTF-8 file excerpts in private and group prompts, up to 40,000 characters across a turn. Converted Markdown takes priority. File paths remain available. Group turns still have no converter.
 - With `prompts=1` and `--own-setup`, the bot can mark a directly typed private command with `ownCommand: true` on `send`. Never mark a forward, reply, selection, button, transcription or split message. The listener asks the same Claude Code process for its command list before submitting the text. The list stays local. User, project and plugin commands work with their arguments. An unrecognized command stays ordinary text.
+- `approvals=1` carries tool calls that wait for the person, see [Allow and Deny](#allow-and-deny-for-tools).
 - The additional built-ins allowed when offered are `/code-review` (including `/review`), `/security-review`, `/simplify`, `/verify`, `/dataviz`, `/claude-api` and `/deep-research`. Other built-ins keep the text prefix, including session resets, configuration changes, diagnostics and recurring work. The existing listener and session commands keep their own rules.
 - For group questions add `workStopCard=1` with group events and `workQuestions=1`. With both streams opted in, `work/stop` returns `question` and the listener receives the same field on `workStop`. Only remove the card whose run matches that ID. A null value leaves the open card alone. Group reset still clears the topic.
 
@@ -589,12 +590,33 @@ zack line --agent codex --allow-broader-permissions --own-setup
 
 - Off by default. The switch applies to messages from your current private Telegram link, including its topics. With Claude Code it also applies to schedules you set up for that link. Trust anyone who can edit those prompts. Groups and webhooks never get this access. Messages from the app, older servers without a private chat marker and background chores keep their usual limits. Custom programs cannot use this switch.
 - With this switch on, closed Claude Code turns cannot write `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md` in the work folder or below it. Closed Codex turns get read-only rules for those names, `.claude` and `.mcp.json` at the work folder root. Codex 0.180.0 can still create them in subfolders. Check instructions before trusting a folder, especially if you previously worked there with the switch off.
-- Claude Code reads user, project and local settings, including skills, plugins, hooks, MCP servers and CLAUDE.md. Its permissions apply. Override them with `--permission-mode manual` (also called `default`), `acceptEdits`, `plan`, `dontAsk`, `auto` or `bypassPermissions`. The last mode bypasses permission checks. Requests for human approval are refused.
+- Claude Code reads user, project and local settings, including skills, plugins, hooks, MCP servers and CLAUDE.md. Its permissions apply. Override them with `--permission-mode manual` (also called `default`), `acceptEdits`, `plan`, `dontAsk`, `auto` or `bypassPermissions`. The last mode bypasses permission checks. Requests for human approval are refused, unless you start with `--approvals`.
 - Codex uses its own configuration, rules and sandbox. Its normal project trust and hook checks still apply. Approvals that need a human are refused. Keep `--allow-broader-permissions` for Codex. In an untrusted folder, Codex defaults to read-only. It cannot write the files needed to send attachments or ask questions with buttons.
 - The listener sends generic tool names without arguments or spoken previews. Open Telegram for the reply. The app shows a notice. Wait for delivery before unlinking. Undelivered private replies stay hidden in the app and cannot go to a new link.
 - If the server is downgraded while a private reply is waiting, the listener keeps that reply and says so in its log. Later replies go through. It arrives once the server supports private delivery again. A waiting question also holds the later messages of its thread. `/new` or `/stop` drops the question.
 - Use the same account and configuration folders as the terminal. The service keeps `PATH`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and, with this switch, `SHELL`. The listener still passes only selected variables. Configure any other programs you need in the agent's own settings.
 - To switch back, restart the listener or install the service again without `--own-setup` and `--permission-mode`. The conversation stays, including what the agent has already seen. Use `/new` for a fresh conversation.
+
+### Allow and Deny for tools
+
+```sh
+zack line --agent claude --own-setup --approvals
+```
+
+With this switch Claude Code asks you in your private Telegram chat before a tool that your settings and its mode neither allow nor refuse. Without it such a call is refused, as before. Off by default. It needs `--own-setup` with Claude Code, and a server and a bot that know it. Groups, schedules, webhooks, chores, drafts, messages from the app and Codex never ask.
+
+- Allow runs that one call, once, exactly as Claude Code asked for it. It adds no rule. Deny, Stop, no answer within 5 minutes and any unknown answer refuse it. Claude Code is told, goes on without it and says so, and one line below the answer says it too.
+- A turn shows one call at a time. If nobody answers, the calls that waited behind it are refused as well. The wait counts towards `--minutes` and keeps one of the `--parallel` places. A typed message is not an answer.
+- The card names the tool, the folder without its path and the command, file or address, up to 1,000 characters. The masks for steps hide secrets. `partial` says that something is hidden or cut off, `outside` that a file is not in the folder. A command keeps other paths as written, with the folder and your home shortened. The contents of a file to write are not shown. Names from `.telegram-inbox` can appear, since only the chat that sent them gets the card.
+- A waiting call is only in the memory of the listener and the server. It is in no table, log, push or event of the app. It survives a restart of the bot or the server and a lost connection, up to its 5 minutes. When the listener itself ends, Claude Code refuses the call and stops. The message is then tried again with the usual note, and a call gets a new card. The old card can no longer allow anything.
+- `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` stay off, as without the switch. Another question of the program to its host, such as one from an MCP server, is cancelled at once.
+
+How it works: `line-approvals.ts` starts Claude Code with `--permission-prompt-tool stdio` and streaming input. Claude Code 2.1.358 then sends a `control_request` with `can_use_tool` only for calls that need an answer, and it takes the first `control_response` alone. If its input closes, it refuses the call.
+
+- Both streams ask with `approvals=1` beside `events=1` and check `approvals: 1` in `ready`.
+- The listener's `state` carries `approvals: { id, run, tool, text, partial?, outside?, folder, until }[]`, at most one for each run. Such a state may have 64 KiB. The bot gets the same list in its `state`, also after a reconnect. A call that is not in the newest state is over.
+- If the connected bot did not ask for them, the reply to `agent/event` has `approvals: false` and the listener refuses the call at once. Without any bot it waits for one.
+- The bot answers with `POST event` and `{ kind: "approve", chat, linkId, agent, id, answer }`, `answer` being `allow` or `deny`. The first answer counts and gets `sent: true`, also when it is repeated. Another one gets `sent: false`.
 
 ### Listener files and limits
 

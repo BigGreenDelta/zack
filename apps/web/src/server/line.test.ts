@@ -2371,12 +2371,16 @@ it("takes one answer for a waiting call, from its own chat, link and agent", asy
   await emit({ ...snapshot(2, run), approvals: [call, second] });
   await again.until(() => again.of("state").length === 2);
   expect(again.of("state")[1].approvals).toEqual([second]);
+  // The receipt of the tap was lost, and the call is over by now.
+  await emit({ ...snapshot(3, run), approvals: [second] });
+  expect((await bot("event", first)).data).toEqual({ sent: true });
+  expect((await bot("event", late)).data).toEqual({ sent: false });
 
   // The answer was lost with the listener's stream: the call waits again.
   const back = await approvalDesk();
   await emit({ ...snapshot(1, run), approvals: [call] });
-  await again.until(() => again.of("state").length === 3);
-  expect(again.of("state")[2].approvals).toEqual([call]);
+  await again.until(() => again.of("state").length === 4);
+  expect(again.of("state")[3].approvals).toEqual([call]);
   expect((await bot("event", deny)).data).toEqual({ sent: true });
   await back.until(() => back.of("event").length === 1);
 

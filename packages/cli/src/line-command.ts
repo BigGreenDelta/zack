@@ -378,7 +378,7 @@ export async function runLineCommand(
     const store = await LineStore.open(home);
     if (agent.ownSetup)
       log(
-        `own setup on for private Telegram chats (${agent.name}, ${parsed.flags["permission-mode"] ?? "your settings"}). Whoever controls the linked account can run commands on this computer.`,
+        `own setup on for private Telegram chats (${agent.name}, ${parsed.flags["permission-mode"] ?? "your settings"}${parsed.switches.has("approvals") ? ", with approvals" : ""}). Whoever controls the linked account can run commands on this computer.`,
       );
     else log("the agent folder is ready. Own setup off.");
     await untilStopped((signal) =>

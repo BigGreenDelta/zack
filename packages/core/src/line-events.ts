@@ -144,7 +144,7 @@ export type AgentFeed = {
   recent: number[];
   live?: Map<string, number>;
   asks?: Map<string, Pending>;
-  /** The first answer to each call that still waits. */
+  /** The first answer to each of the last calls. */
   answered?: Map<string, string>;
   seq: number;
   state?: Omit<LineState, "chat" | "agent">;
@@ -277,9 +277,6 @@ export async function agentEvent(
   if (feed.live)
     for (const id of feed.live.keys())
       if (!runs.some((run) => run.id === id)) feed.live.delete(id);
-  for (const id of feed.answered?.keys() ?? [])
-    if (!input.approvals?.some((approval) => approval.id === id))
-      feed.answered?.delete(id);
   feed.state = {
     linkId: one.link.id,
     program,
@@ -374,6 +371,8 @@ function answerApproval(
     return false;
   feed.answered ??= new Map<string, string>();
   feed.answered.set(id, answer);
+  for (const old of feed.answered.keys())
+    if (feed.answered.size > 64) feed.answered.delete(old);
   // A bot that comes back must not offer it again. A new object here would
   // drop a state that is on its way.
   state.approvals = state.approvals.filter((approval) => approval.id !== id);
