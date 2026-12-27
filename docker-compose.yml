@@ -1,0 +1,47 @@
+# Zack v2 and Postgres on this computer:
+#
+#   docker compose up --build -d --wait
+#   open http://localhost:3000        # any email address, the first one becomes the owner
+#   docker compose logs zack          # sign-in codes are printed here
+#
+# ZACK_DEV_MODE uses a public vault key and prints sign-in codes. Never store
+# real secrets here, and keep both ports bound to 127.0.0.1.
+# If a port is taken: ZACK_PORT=3100 ZACK_DB_PORT=54600 docker compose up ...
+name: zack-v2-local
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: zack
+      POSTGRES_PASSWORD: zack
+      POSTGRES_DB: zack_v2
+    ports:
+      - "127.0.0.1:${ZACK_DB_PORT:-54518}:5432"
+    volumes:
+      - zack-v2-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the init phase answers only on the Unix socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U zack -d zack_v2"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  zack:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${ZACK_PORT:-3000}:3000"
+    environment:
+      DATABASE_URL: postgres://zack:zack@db:5432/zack_v2
+      ZACK_PUBLIC_ORIGIN: http://localhost:${ZACK_PORT:-3000}
+      # A localhost origin listens on loopback only, which Docker cannot reach.
+      ZACK_BIND_ADDR: 0.0.0.0
+      ZACK_DEV_MODE: "1"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+volumes:
+  zack-v2-data:

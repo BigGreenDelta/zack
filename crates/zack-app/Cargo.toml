@@ -1,0 +1,33 @@
+[package]
+name = "zack-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "zack_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zack-app"
+path = "src/main.rs"
+
+[features]
+# Release builds only carry `--snap`, `--tree`, `--script` and `--scene` with this on.
+tooling = ["rune/tooling"]
+
+[dependencies]
+zack-proto.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+reqwest.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+base64.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+rune         = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }

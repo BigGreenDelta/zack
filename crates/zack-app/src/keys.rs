@@ -1,0 +1,378 @@
+//! Keyboard. Every shortcut ends in the same [`Act`] a click would send, and lands in the next frame.
+use crate::model::*;
+use crate::state::*;
+use crate::theme::{Accent, Theme};
+use rune::{Key, KeyEvent, Tx};
+
+enum K<'a> {
+    Char(&'a str),
+    Enter,
+    Esc,
+    Up,
+    Down,
+    Left,
+    Right,
+    Tab,
+    Other,
+}
+fn key(e: &KeyEvent) -> K<'_> {
+    match &e.key {
+        Key::Text(t) => K::Char(t),
+        Key::Enter => K::Enter,
+        Key::Escape => K::Esc,
+        Key::Up => K::Up,
+        Key::Down => K::Down,
+        Key::Left => K::Left,
+        Key::Right => K::Right,
+        Key::Tab => K::Tab,
+        _ => K::Other,
+    }
+}
+/// J and ↓ are 1, K and ↑ are -1.
+fn step(k: &K) -> i32 {
+    match k {
+        K::Down | K::Char("j" | "J") => 1,
+        K::Up | K::Char("k" | "K") => -1,
+        _ => 0,
+    }
+}
+fn digit(k: &K) -> Option<usize> {
+    match k {
+        K::Char(c) => c.parse::<usize>().ok().filter(|n| (1..=9).contains(n)),
+        _ => None,
+    }
+}
+
+/// `on_key_capture`: true means the key is used up.
+pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let k = key(e);
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    if e.is_command('k') {
+        let open = matches!(s.ov, Some(Overlay::Palette { .. }));
+        return go(
+            s,
+            if open {
+                Act::CloseOverlay
+            } else {
+                Act::Palette
+            },
+        );
+    }
+    if let Some(ov) = s.ov.clone() {
+        if matches!(k, K::Esc) {
+            return go(s, Act::CloseOverlay);
+        }
+        return overlay(s, ov, &k, e, tx);
+    }
+    if tx.text_focused() {
+        // Enter is handled by the field itself. Everything else is typing.
+        if matches!(k, K::Esc) {
+            tx.instant();
+            tx.blur();
+            if s.editing.is_some() {
+                s.run(Act::EndEdit, tx);
+            } else {
+                s.commit_inspector();
+            }
+            return true;
+        }
+        return false;
+    }
+    if e.mods.cmd || e.mods.ctrl || e.mods.alt {
+        return false;
+    }
+    // A focused button keeps its own Enter and Space.
+    let on_button = tx.focused().is_some() && matches!(k, K::Enter | K::Char(" "));
+    if on_button {
+        return false;
+    }
+    let now = tx.clock();
+    if s.chord_take(now)
+        && let K::Char(c) = &k
+    {
+        let to = match c.to_lowercase().as_str() {
+            "i" => Some(Screen::Inbox),
+            "m" => Some(Screen::My),
+            "a" => Some(Screen::Issues),
+            "p" => Some(Screen::Projects),
+            "v" => Some(Screen::Views),
+            "w" => Some(Screen::Wiki),
+            "k" => Some(Screen::Agents),
+            _ => None,
+        };
+        if let Some(to) = to {
+            tx.instant();
+            s.pointer = false;
+            s.run(Act::Go(to), tx);
+            return true;
+        }
+    }
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    match &k {
+        K::Char("V") if e.mods.shift => return go(s, Act::ThemePicker),
+        K::Char("g" | "G") => {
+            s.chord_start(now);
+            return true;
+        }
+        K::Char("[") => return go(s, Act::Mini),
+        K::Char("c" | "C") => return go(s, Act::New(String::new())),
+        K::Char("z" | "Z") => return go(s, Act::Undo { sure: false }),
+        K::Char("?") => return go(s, Act::Shortcuts),
+        K::Esc => {
+            let a = if s.sure.is_some() {
+                Act::Sure(None)
+            } else if s.team {
+                Act::Team
+            } else if s.open.is_some() {
+                Act::Close
+            } else if !s.sel.is_empty() {
+                Act::Unselect
+            } else if s.proj.is_some() {
+                Act::Go(Screen::Projects)
+            } else {
+                return false;
+            };
+            return go(s, a);
+        }
+        _ => {}
+    }
+    if s.screen == Screen::Inbox && s.open.is_none() {
+        return inbox(s, &k, tx);
+    }
+    if s.is_list() {
+        return list(s, &k, e.mods.shift, tx);
+    }
+    false
+}
+
+fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    let turn =
+        |sel: usize, n: usize, down: bool| (sel + if down { 1 } else { n.max(1) - 1 }) % n.max(1);
+    match ov {
+        Overlay::Palette { sel } => match k {
+            K::Down | K::Up => {
+                let sel = turn(sel, s.result_count(), matches!(k, K::Down));
+                s.ov = Some(Overlay::Palette { sel });
+                tx.instant();
+                tx.scroll_into_view(format!("pal-{sel}"));
+                true
+            }
+            K::Enter => go(s, Act::PaletteRun(sel)),
+            K::Tab => true,
+            _ => false,
+        },
+        Overlay::Menu(mut m) => {
+            match k {
+                K::Down | K::Up => {
+                    m.sel = turn(m.sel, m.items.len(), matches!(k, K::Down));
+                    tx.instant();
+                    tx.scroll_into_view(format!("menu-{}", m.sel));
+                    s.ov = Some(Overlay::Menu(m));
+                }
+                K::Enter => return go(s, Act::MenuRun(m.sel)),
+                _ => {
+                    if let Some(n) = digit(k).filter(|n| *n <= m.items.len()) {
+                        return go(s, Act::MenuRun(n - 1));
+                    }
+                }
+            }
+            true
+        }
+        Overlay::Peek { id } => match k {
+            K::Char(" ") => go(s, Act::CloseOverlay),
+            K::Enter => go(s, Act::Open(id)),
+            _ => {
+                let d = step(k);
+                if d != 0 {
+                    let o = s.order();
+                    let at = o.iter().position(|x| *x == id).map(|n| n as i32 + d);
+                    if let Some(next) = at.and_then(|n| o.get(usize::try_from(n).ok()?)) {
+                        s.cur = next.clone();
+                        s.ov = Some(Overlay::Peek { id: next.clone() });
+                        tx.instant();
+                        tx.scroll_into_view(format!("row-{next}"));
+                    }
+                }
+                true
+            }
+        },
+        Overlay::Theme => {
+            if let Some(t) = digit(k).and_then(|n| Theme::ALL.get(n - 1)) {
+                return go(s, Act::Theme(*t));
+            }
+            let at = Accent::ALL
+                .iter()
+                .position(|a| *a == s.t.accent_name)
+                .unwrap_or(0);
+            match k {
+                K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
+                K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
+                K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
+                _ => true,
+            }
+        }
+        Overlay::Keys => {
+            if matches!(k, K::Char("?")) {
+                return go(s, Act::CloseOverlay);
+            }
+            true
+        }
+        // ⌘Enter sends from any field of a dialog. Plain Enter belongs to the title.
+        Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
+        Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
+        Overlay::NewIssue
+        | Overlay::NewProject
+        | Overlay::AddKey { .. }
+        | Overlay::Connect
+        | Overlay::Question { .. } => false,
+    }
+}
+
+fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    let d = step(k);
+    if d != 0 {
+        let mut all: Vec<String> = s.db.inbox.iter().map(|a| a.id.clone()).collect();
+        if !s.fold_quiet {
+            all.extend(s.db.quiet.iter().map(|q| q.id.clone()));
+        }
+        let at = s
+            .item
+            .as_ref()
+            .and_then(|i| all.iter().position(|x| x == i))
+            .map_or(-1, |n| n as i32);
+        let to = (at + d).clamp(0, all.len() as i32 - 1);
+        if let Some(id) = usize::try_from(to).ok().and_then(|n| all.get(n)) {
+            let row = format!("item-{id}");
+            go(s, Act::Item(id.clone()));
+            tx.scroll_into_view(row);
+        }
+        return true;
+    }
+    let Some(id) = s.item.clone() else {
+        return false;
+    };
+    if matches!(k, K::Char("e" | "E")) {
+        return go(s, Act::Dismiss(id));
+    }
+    let Some(ask) = s.ask(&id).cloned() else {
+        return false;
+    };
+    match k {
+        K::Char("r" | "R") => {
+            tx.instant();
+            tx.focus("reply", false);
+            true
+        }
+        K::Char("h" | "H") => go(s, Act::SnoozeMenu(id)),
+        K::Char(" ") if !ask.issue.is_empty() => {
+            s.ov = Some(Overlay::Peek { id: ask.issue });
+            tx.instant();
+            true
+        }
+        K::Enter if !ask.opts.is_empty() => go(s, Act::Choose(id, 0)),
+        _ => match digit(k).filter(|n| *n <= ask.opts.len()) {
+            Some(n) if ask.kind == AskKind::Multi => go(s, Act::Tick(id, n - 1)),
+            Some(n) => go(s, Act::Choose(id, n - 1)),
+            None => false,
+        },
+    }
+}
+
+fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
+    let order = s.order();
+    let mut go = |s: &mut State, a: Act| {
+        s.pointer = false;
+        tx.instant();
+        s.run(a, tx);
+        true
+    };
+    let d = step(k);
+    if d != 0 {
+        if order.is_empty() {
+            return true;
+        }
+        let at = order
+            .iter()
+            .position(|x| *x == s.cur)
+            .map_or(-1, |n| n as i32);
+        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].clone();
+        if shift {
+            let cur = s.cur.clone();
+            s.sel.extend([cur, next.clone()]);
+        }
+        let row = format!("row-{next}");
+        if s.open.is_some() {
+            go(s, Act::Open(next));
+        } else {
+            s.pointer = false;
+            s.cur = next;
+            tx.instant();
+        }
+        tx.scroll_into_view(row);
+        return true;
+    }
+    if s.is_board() && matches!(k, K::Left | K::Right) {
+        let pool = s.pool();
+        let at =
+            s.db.issue(&s.cur)
+                .and_then(|i| St::ORDER.iter().position(|x| *x == i.st))
+                .unwrap_or(0);
+        let first = |st: &St| {
+            let open = !(*st == St::Done && s.fold.contains(st));
+            pool.iter()
+                .find(|i| i.st == *st && open)
+                .map(|i| i.id.clone())
+        };
+        let next = match k {
+            K::Right => St::ORDER[at + 1..].iter().find_map(first),
+            _ => St::ORDER[..at].iter().rev().find_map(first),
+        };
+        if let Some(id) = next {
+            tx.instant();
+            tx.scroll_into_view(format!("row-{id}"));
+            s.cur = id;
+        }
+        return true;
+    }
+    if s.db.issue(&s.cur).is_none() {
+        return false;
+    }
+    let cur = s.open.clone().unwrap_or_else(|| s.cur.clone());
+    match k {
+        K::Char(" ") if s.open.is_none() => {
+            s.ov = Some(Overlay::Peek { id: cur });
+            tx.instant();
+            true
+        }
+        K::Enter => go(s, Act::Open(cur)),
+        K::Char("x" | "X") => go(s, Act::Pick(cur)),
+        K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
+        K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
+        K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),
+        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
+        _ => false,
+    }
+}

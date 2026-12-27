@@ -1,0 +1,1681 @@
+//! The phone companion: plain forms without script, each page far below 50 kB.
+//! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+use crate::{
+    App, AppRef, Problem,
+    api::{self, DEADLINE},
+    auth::{self, Caller, Secret, Via},
+    db, fields,
+    keys::{b64, random, sha256},
+    oauth::{self, Purpose},
+    read, text,
+};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{Path, Request, State},
+    http::{HeaderValue, header, request::Parts},
+    response::{IntoResponse, Response},
+    routing,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{TimeDelta, Utc};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::Row;
+use std::{
+    fmt::Write,
+    sync::{Arc, LazyLock},
+};
+use zack_core::{Deadline, Output, Tx, access::Viewer, issue_visible};
+use zack_proto::{
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, Minutes, PageGetInput,
+    ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time, operation,
+};
+
+/// Every page stays strictly below this many uncompressed UTF-8 bytes.
+pub const PAGE_LIMIT: usize = 50_000;
+const CSS: &str = include_str!("style.css");
+/// The file is final: only its two gradient stops follow the theme, by CSS.
+const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
+const PRE_COOKIE: &str = "zack_pre";
+
+static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let hash = STANDARD.encode(sha256(CSS.as_bytes()));
+    format!("default-src 'none'; style-src 'sha256-{hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        .parse()
+        .expect("policy characters")
+});
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/connect/{code}", routing::get(connect).post(connect_post))
+        .route("/approve/{id}", routing::get(approve).post(approve_post))
+        // Cards from the vault carry this path.
+        .route(
+            "/requests/{id}",
+            routing::get(async |Path(id): Path<Id>| redirect(&format!("/approve/{id}"))),
+        )
+        .route("/download", routing::get(download))
+        .route("/setup.md", routing::get(setup))
+        .route("/install.sh", routing::get(install))
+}
+
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if c.is_control() && c != '\n' => out.push(' '),
+            // Direction overrides could make a name read as something else.
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+/// Characters that `esc` leaves out or replaces.
+fn unprintable(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\r' | '\t')
+        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+/// Escaped and cut, so no stored text can push a page over its limit.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return esc(text);
+    }
+    esc(&text.chars().take(max).chain(['…']).collect::<String>())
+}
+
+fn page(status: u16, title: &str, body: &str) -> Response {
+    let mut html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{} · Zack</title><style>{CSS}</style></head><body><header>{WORDMARK}</header><main><article class=\"card\">{body}</article></main></body></html>",
+        esc(title)
+    );
+    if html.len() >= PAGE_LIMIT {
+        tracing::error!(bytes = html.len(), "page over its limit");
+        html =
+            "<!doctype html><title>Zack</title><p>This page is too large. Open it in the Zack app."
+                .into();
+    }
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CONTENT_SECURITY_POLICY, &*POLICY)
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .body(html.into())
+        .expect("static headers")
+}
+pub(crate) fn notice(status: u16, title: &str, body: &str) -> Response {
+    page(
+        status,
+        title,
+        &format!("<h1>{}</h1><p>{}</p>", esc(title), esc(body)),
+    )
+}
+pub(crate) fn redirect(to: &str) -> Response {
+    Response::builder()
+        .status(303)
+        .header(header::LOCATION, to)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::empty())
+        .expect("own paths only")
+}
+fn failed(code: ErrorCode) -> Response {
+    let (title, body) = match code {
+        ErrorCode::RateLimited => ("Too many attempts", "Wait a few minutes, then try again."),
+        ErrorCode::InvalidInput => (
+            "This form is incomplete",
+            "Go back, check the fields and send it again.",
+        ),
+        ErrorCode::Forbidden | ErrorCode::Unauthenticated => (
+            "This page is out of date",
+            "Reload the page and try again. Nothing was changed.",
+        ),
+        ErrorCode::NotFound => (
+            "Nothing to decide here",
+            "The link is wrong, or the request is not addressed to you.",
+        ),
+        _ => (
+            "Zack is not reachable right now",
+            "Try again in a moment. Nothing was changed.",
+        ),
+    };
+    notice(code.http_status(), title, body)
+}
+fn note(message: Option<&str>) -> String {
+    message.map_or(String::new(), |m| {
+        format!("<div class=\"note\" role=\"alert\">{}</div>", esc(m))
+    })
+}
+
+// Form protection
+
+/// Bound to the browser: its session once signed in, a random cookie before.
+fn csrf(app: &App, holder: &str, resource: &str) -> String {
+    let until = (Utc::now() + TimeDelta::hours(1)).timestamp().to_be_bytes();
+    let head = [until.as_slice(), &random::<16>()].concat();
+    let tag = app
+        .keys
+        .mac("csrf", &[holder.as_bytes(), resource.as_bytes(), &head]);
+    b64(&[head.as_slice(), &tag].concat())
+}
+fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
+    let Some(bytes) = crate::keys::unb64(token).filter(|b| b.len() == 56) else {
+        return false;
+    };
+    let (head, tag) = bytes.split_at(24);
+    let until = i64::from_be_bytes(head[..8].try_into().expect("checked length"));
+    until > Utc::now().timestamp()
+        && app
+            .keys
+            .verify("csrf", &[holder.as_bytes(), resource.as_bytes(), head], tag)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Form {
+    csrf: String,
+    action: String,
+    email: String,
+    challenge: Option<Id>,
+    otp: String,
+    magic: String,
+    /// Consent: the agent may read its owner's private records.
+    private: Option<String>,
+    rev: Option<Rev>,
+    minutes: Option<u16>,
+    answer: String,
+}
+
+/// The signed-in person. Agents and API tokens have no business on these pages.
+async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
+    match auth::authenticate(app, parts, &[]).await {
+        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
+        Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
+        Err(code) => Err(code),
+    }
+}
+fn holder(caller: &Caller) -> String {
+    caller.family.unwrap_or_default().to_string()
+}
+
+struct SignIn<'a> {
+    path: &'a str,
+    /// What the visitor is about to look at, already escaped.
+    intro: &'a str,
+}
+impl SignIn<'_> {
+    fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
+        let pre = pre_cookie(parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
+        let token = csrf(app, &pre, self.path);
+        // Opening a mailed link signs nobody in. The button does.
+        let magic = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("m=")))
+            .filter(|m| {
+                m.len() == 43
+                    && m.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            });
+        let form = match magic {
+            Some(magic) => format!(
+                "<input type=\"hidden\" name=\"magic\" value=\"{magic}\"><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>"
+            ),
+            None => "<label class=\"f\">Your email<input class=\"t\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" required maxlength=\"254\"></label><button class=\"p\" name=\"action\" value=\"email\">Send me a code</button>".into(),
+        };
+        self.wrap(app, status, message, &pre, &token, &form)
+    }
+    fn code(
+        &self,
+        app: &App,
+        pre: &str,
+        status: u16,
+        message: Option<&str>,
+        challenge: Id,
+    ) -> Response {
+        let token = csrf(app, pre, self.path);
+        let form = format!(
+            "<p>If this address has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button>"
+        );
+        self.wrap(app, status, message, pre, &token, &form)
+    }
+    fn wrap(
+        &self,
+        app: &App,
+        status: u16,
+        message: Option<&str>,
+        pre: &str,
+        token: &str,
+        form: &str,
+    ) -> Response {
+        let body = format!(
+            "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{form}</form>",
+            note(message),
+            self.intro,
+            esc(self.path)
+        );
+        let mut reply = page(status, "Sign in", &body);
+        reply.headers_mut().insert(
+            header::SET_COOKIE,
+            auth::set_cookie(app, PRE_COOKIE, pre, 3600),
+        );
+        reply
+    }
+    /// Handles the two sign-in steps. Success returns to the same page.
+    async fn post(&self, app: &Arc<App>, parts: &Parts, form: &Form) -> Response {
+        let Some(pre) = pre_cookie(parts).filter(|pre| csrf_valid(app, pre, self.path, &form.csrf))
+        else {
+            return self.show(
+                app,
+                parts,
+                403,
+                Some("This page was open too long. Start again."),
+            );
+        };
+        match form.action.as_str() {
+            "email" => {
+                match auth::start_login(app, parts, &form.email, None, Some(self.path)).await {
+                    Ok(challenge) => self.code(app, pre, 200, None, challenge),
+                    Err(ErrorCode::InvalidInput) => {
+                        self.show(app, parts, 400, Some("Enter a complete email address."))
+                    }
+                    Err(code) => failed(code),
+                }
+            }
+            "verify" => {
+                let secret = match form.challenge {
+                    Some(challenge) => Secret::Code {
+                        challenge,
+                        code: &form.otp,
+                    },
+                    None => Secret::Link(&form.magic),
+                };
+                match auth::finish_login(app, parts, secret).await {
+                    Ok((_, cookie)) => {
+                        let mut reply = redirect(self.path);
+                        reply.headers_mut().insert(header::SET_COOKIE, cookie);
+                        reply
+                    }
+                    Err(ErrorCode::Unauthenticated) => match form.challenge {
+                        Some(challenge) => {
+                            let hint = "This code is wrong, used or expired. After five attempts you need a new one.";
+                            self.code(app, pre, 401, Some(hint), challenge)
+                        }
+                        None => self.show(
+                            app,
+                            parts,
+                            401,
+                            Some("This link was used or has expired. Ask for a new code."),
+                        ),
+                    },
+                    Err(code) => failed(code),
+                }
+            }
+            _ => self.show(app, parts, 401, Some("Sign in first. Nothing was changed.")),
+        }
+    }
+}
+fn pre_cookie(parts: &Parts) -> Option<&str> {
+    auth::cookie(&parts.headers, PRE_COOKIE).filter(|v| {
+        v.len() == 22
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    })
+}
+async fn sign_out(app: &App, caller: &Caller, path: &str) -> Response {
+    if oauth::end_session(app, caller).await.is_err() {
+        return failed(ErrorCode::Unavailable);
+    }
+    let mut reply = redirect(path);
+    reply.headers_mut().insert(
+        header::SET_COOKIE,
+        auth::set_cookie(app, auth::session_cookie(app), "", 0),
+    );
+    reply
+}
+fn signed_in_as(caller: &Caller) -> String {
+    format!(
+        "<p class=\"fine\">Signed in as {}.</p><button class=\"q\" name=\"action\" value=\"signout\">Use another account</button>",
+        cut(&caller.name, 80)
+    )
+}
+
+// Device consent
+
+struct Device {
+    workspace: Id,
+    id: Id,
+    code: String,
+    state: String,
+    due: bool,
+    purpose: Purpose,
+}
+async fn device(app: &App, code: &str) -> Result<Option<Device>, ErrorCode> {
+    let Some(code) = oauth::normal_code(code) else {
+        return Ok(None);
+    };
+    let mut tx = app.at_home().await?;
+    let row = sqlx::query(
+        "SELECT workspace_id,id,state,purpose,expires_at<=now() AS due FROM auth_challenges
+         WHERE kind='device' AND verifier_digest=$1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(sha256(code.as_bytes()).as_slice())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    row.map(|row| {
+        Ok(Device {
+            workspace: row.get("workspace_id"),
+            id: row.get("id"),
+            state: row.get("state"),
+            due: row.get("due"),
+            purpose: serde_json::from_str(row.get("purpose"))
+                .map_err(|_| ErrorCode::Unavailable)?,
+            code,
+        })
+    })
+    .transpose()
+}
+fn device_intro(device: &Device) -> String {
+    let p = &device.purpose;
+    let acts = match &p.agent {
+        Some(agent) => format!("{}, your agent", cut(agent, 120)),
+        None => "You. It can approve and decide in your name".into(),
+    };
+    let scopes: Vec<&str> = p
+        .scopes
+        .iter()
+        .map(|scope| match scope.as_str() {
+            "read" => "Read issues, pages and requests",
+            "write" => "Create and change them",
+            "keys" => "Ask for keys and use the ones you release",
+            _ => "Read private records",
+        })
+        .collect();
+    format!(
+        "<h1>Connect {}?</h1><p>Only continue if you started this yourself and your terminal shows the same code.</p><dl><dt>Code</dt><dd><code>{}</code></dd><dt>Device</dt><dd>{}</dd><dt>Acts as</dt><dd>{acts}</dd><dt>May</dt><dd>{}</dd></dl>",
+        cut(&p.label, 120),
+        device.code,
+        cut(&p.label, 120),
+        scopes.join("<br>")
+    )
+}
+fn device_closed(device: &Device) -> Option<Response> {
+    Some(match (device.state.as_str(), device.due) {
+        ("consumed", _) => notice(
+            200,
+            "Connected",
+            "This device is connected. You can close this page.",
+        ),
+        ("denied", _) => notice(
+            200,
+            "Connection denied",
+            "The device got no access. You can close this page.",
+        ),
+        (_, true) | ("expired", _) => notice(
+            410,
+            "This code has expired",
+            "Run zack connect again to get a new one.",
+        ),
+        ("authorized", _) => notice(
+            200,
+            "Approved",
+            "The device connects on its own within a few seconds. You can close this page.",
+        ),
+        _ => return None,
+    })
+}
+fn unknown_code() -> Response {
+    notice(
+        404,
+        "This code does not exist",
+        "Check the code in your terminal, or run zack connect again.",
+    )
+}
+async fn consent(
+    app: &App,
+    caller: &Caller,
+    device: &Device,
+    status: u16,
+    message: Option<&str>,
+) -> Response {
+    let path = format!("/connect/{}", device.code);
+    let token = csrf(app, &holder(caller), &path);
+    let workspace = match workspace_name(app, caller).await {
+        Ok(name) => name,
+        Err(code) => return failed(code),
+    };
+    let foreign = device.purpose.pinned && device.workspace != caller.principal.workspace;
+    let private = if device.purpose.agent.is_some() {
+        "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>Also let it read my private issues and pages</span></label>"
+    } else {
+        ""
+    };
+    let buttons = if foreign {
+        "<p>This request belongs to another workspace. Sign in with an account there.</p>".into()
+    } else {
+        format!(
+            "{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
+        )
+    };
+    let body = format!(
+        "{}{}<p>Workspace: {}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{buttons}{}</form>",
+        note(message),
+        device_intro(device),
+        cut(&workspace, 80),
+        signed_in_as(caller)
+    );
+    page(status, "Connect a device", &body)
+}
+async fn workspace_name(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    sqlx::query_scalar("SELECT slug FROM workspaces WHERE id=$1")
+        .bind(p.workspace)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)
+}
+
+/// Codes have about 30 bits. Guessing is slowed per address.
+fn guess(app: &App, parts: &Parts) -> Result<(), ErrorCode> {
+    auth::throttle(app, parts, "code", 120)
+}
+async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        guess(&app, &parts)?;
+        let Some(device) = device(&app, &code).await? else {
+            return Ok(unknown_code());
+        };
+        if let Some(closed) = device_closed(&device) {
+            return Ok(closed);
+        }
+        Ok(match person(&app, &parts).await? {
+            Some(caller) => consent(&app, &caller, &device, 200, None).await,
+            None => {
+                let path = format!("/connect/{}", device.code);
+                SignIn {
+                    path: &path,
+                    intro: &device_intro(&device),
+                }
+                .show(&app, &parts, 200, None)
+            }
+        })
+    };
+    run.await.unwrap_or_else(failed)
+}
+async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        guess(&app, &parts)?;
+        let Some(device) = device(&app, &code).await? else {
+            return Ok(unknown_code());
+        };
+        if let Some(closed) = device_closed(&device) {
+            return Ok(closed);
+        }
+        let path = format!("/connect/{}", device.code);
+        let Some(caller) = person(&app, &parts).await? else {
+            let intro = device_intro(&device);
+            return Ok(SignIn {
+                path: &path,
+                intro: &intro,
+            }
+            .post(&app, &parts, &form)
+            .await);
+        };
+        if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+            let message = "This page was open too long. Decide again.";
+            return Ok(consent(&app, &caller, &device, 403, Some(message)).await);
+        }
+        let state = match form.action.as_str() {
+            "approve" => "authorized",
+            "deny" => "denied",
+            "signout" => return Ok(sign_out(&app, &caller, &path).await),
+            _ => return Err(ErrorCode::InvalidInput),
+        };
+        let p = caller.principal;
+        if device.purpose.pinned && device.workspace != p.workspace {
+            return Ok(consent(&app, &caller, &device, 403, None).await);
+        }
+        let mut purpose = device.purpose.clone();
+        if form.private.is_some() && purpose.agent.is_some() {
+            purpose.scopes.push(auth::PRIVATE.into());
+        }
+        let mut tx = app.scoped(device.workspace, p.actor).await?;
+        // The request joins the workspace of the person who answers it.
+        let changed = sqlx::query(
+            "UPDATE auth_challenges SET state=$3,workspace_id=$4,actor_id=$5,purpose=$6
+             WHERE workspace_id=$1 AND id=$2 AND state='pending' AND expires_at>now()",
+        )
+        .bind(device.workspace)
+        .bind(device.id)
+        .bind(state)
+        .bind(p.workspace)
+        .bind(p.actor)
+        .bind(serde_json::to_string(&purpose).map_err(|_| ErrorCode::Unavailable)?)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        tx.commit().await.map_err(db)?;
+        tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, state, changed, "device decision");
+        // The page then shows whichever decision won.
+        Ok(redirect(&path))
+    };
+    run.await.unwrap_or_else(failed)
+}
+async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
+    let (parts, body): (Parts, Bytes) = read(request).await.map_err(|p: Problem| p.0.code)?;
+    if !auth::same_origin(app, &parts.headers) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let form = text(&parts.headers, "content-type")
+        .is_some_and(|t| t.starts_with("application/x-www-form-urlencoded"));
+    if !form {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let form = fields(&parts.headers, &body).await?;
+    Ok((parts, form))
+}
+
+// Decisions
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Ask,
+    Handoff,
+    Takeover,
+    Approval,
+    Key,
+    Proposal,
+}
+struct Issue {
+    number: i64,
+    title: String,
+    stand: Option<Value>,
+}
+struct Decision {
+    id: Id,
+    kind: Kind,
+    /// It belongs to an issue this person may not read. Nothing else is filled in then.
+    withheld: bool,
+    rev: i64,
+    state: String,
+    due: bool,
+    question: String,
+    context: Vec<String>,
+    requester: String,
+    receiver: Option<String>,
+    machine: Option<String>,
+    issue: Option<Issue>,
+    keys: Vec<String>,
+    minutes: Option<u16>,
+    target: Option<Target>,
+    options: Vec<String>,
+    recommended: Option<String>,
+    changes: Vec<(String, String, String)>,
+    /// A change to something this person cannot read, or that is gone.
+    unseen: bool,
+    expires: Option<Time>,
+}
+/// What the card shows of each value, of the list, and of all values together.
+const VALUE: usize = 600;
+const FIELDS: usize = 20;
+const VALUES: usize = 20_000;
+const TOO_LARGE: &str =
+    "Change too large for quick approval — review full diff in Zack desktop app";
+const UNSEEN: &str =
+    "The current version is not available to you, so this cannot be approved here.";
+
+impl Decision {
+    /// The changes that fit on the card, escaped, and whether that is all of them in
+    /// full. Nobody approves a change from a card that shows only a part of it.
+    fn shown(&self) -> (Vec<[String; 3]>, bool) {
+        let mut left = VALUES;
+        let mut whole = !self.unseen;
+        let mut rows = vec![];
+        for (name, before, after) in &self.changes {
+            let row = [cut(name, 40), cut(before, VALUE), cut(after, VALUE)];
+            let size: usize = row.iter().map(String::len).sum();
+            if rows.len() == FIELDS || size > left {
+                whole = false;
+                break;
+            }
+            left -= size;
+            whole &= name.chars().count() <= 40
+                && [before, after]
+                    .iter()
+                    .all(|v| v.chars().count() <= VALUE && !v.contains(unprintable));
+            rows.push(row);
+        }
+        (rows, whole)
+    }
+    /// Why this card may not offer an approval.
+    fn blocked(&self) -> Option<&'static str> {
+        if self.unseen {
+            Some(UNSEEN)
+        } else {
+            (!self.shown().1).then_some(TOO_LARGE)
+        }
+    }
+    fn open(&self) -> bool {
+        let live = match self.kind {
+            Kind::Handoff => self.state == "pending_release",
+            Kind::Ask => matches!(self.state.as_str(), "pending" | "fallback"),
+            _ => self.state == "pending",
+        };
+        // An answer after the fallback is still welcome.
+        live && (!self.due || self.state == "fallback")
+    }
+    fn outcome(&self) -> &'static str {
+        match self.state.as_str() {
+            _ if self.due && matches!(self.state.as_str(), "pending" | "pending_release") => {
+                "The deadline has passed."
+            }
+            "released" => "You released this work.",
+            "answered" => "This is answered.",
+            "delivered" => "This work was delivered.",
+            "approved" | "accepted" => "This was approved.",
+            "rejected" => "This was rejected.",
+            "expired" => "The deadline has passed.",
+            "withdrawn" => "The request was withdrawn.",
+            "revoked" => "The access was revoked.",
+            "open" => "Nobody has picked this up yet.",
+            _ => "There is nothing left to decide.",
+        }
+    }
+}
+fn line(value: &Value) -> String {
+    match value {
+        Value::Null => "empty".into(),
+        Value::String(s) if s.is_empty() => "empty".into(),
+        Value::Array(items) if items.is_empty() => "empty".into(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, ErrorCode> {
+    sqlx::query_scalar("SELECT name FROM actors WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// The handoff that decides about a key request, while one is waiting.
+async fn deciding_handoff(app: &App, caller: &Caller, key: Id) -> Result<Option<Id>, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND key_batch_id=$2 AND id<>$2
+         AND kind='handoff' AND state IN ('open','pending_release') LIMIT 1",
+    )
+    .bind(p.workspace)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)
+}
+
+/// Loads what this person may decide. Everything else is `None`, whether it is
+/// missing, foreign or addressed to somebody else. Core checks again on POST.
+///
+/// The text of a request is as private as its issue, by the rule Core projects requests
+/// with. The same statement decides that and reads the text, so hidden text never leaves
+/// the database. Whoever approves keys sees those in any case, only without the issue.
+async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>, ErrorCode> {
+    let (workspace, me) = (caller.principal.workspace, caller.principal.actor);
+    let mut tx = app.scoped(workspace, me).await?;
+    let viewer = Viewer::load(&mut tx, caller.principal).await?;
+    let row = sqlx::query(concat!(
+        "SELECT r.id,r.kind,r.rev,r.state,r.deadline,r.requester_id,r.issue_id,r.claimed_by,
+                r.target_id,coalesce(r.key_batch_id,b.id) AS batch,coalesce(r.deadline<=now(),false) AS due,
+                hidden.issue AND r.kind<>'key' AS withheld,
+                CASE WHEN hidden.issue THEN '{}'::jsonb ELSE r.body END AS body
+         FROM requests r
+         CROSS JOIN LATERAL (SELECT EXISTS(SELECT FROM issues i WHERE i.workspace_id=r.workspace_id
+           AND i.id=r.issue_id AND NOT ",
+        issue_visible!(),
+        ") AS issue) hidden
+         LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
+         LEFT JOIN actors receiver ON receiver.workspace_id=r.workspace_id
+           AND receiver.id=coalesce(r.claimed_by,r.target_id)
+         WHERE r.workspace_id=$1 AND r.id=$5 AND r.archived_at IS NULL
+           AND (r.target_id=$2 OR (r.kind='handoff' AND $2 IN (receiver.id,receiver.owner_id)))"
+    ))
+    .bind(workspace)
+    .bind(me)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        let Some((mut found, draft)) = proposal(&mut tx, &viewer, id).await? else {
+            return Ok(None);
+        };
+        drop(tx);
+        compare(app, caller, &mut found, draft).await?;
+        return Ok(Some(found));
+    };
+    let body: Value = row.get("body");
+    let field = |name: &str| body[name].as_str().map(str::to_owned);
+    let kind = match row.get("kind") {
+        "ask" => Kind::Ask,
+        "handoff" => Kind::Handoff,
+        "takeover" => Kind::Takeover,
+        "approval" => Kind::Approval,
+        "key" => Kind::Key,
+        _ => return Ok(None),
+    };
+    let requester = actor_name(&mut tx, workspace, row.get("requester_id")).await?;
+    let worker: Option<Id> = row
+        .get::<Option<Id>, _>("claimed_by")
+        .or(row.get("target_id"));
+    let mut found = Decision {
+        id,
+        kind,
+        withheld: row.get("withheld"),
+        rev: row.get("rev"),
+        state: row.get("state"),
+        due: row.get("due"),
+        question: String::new(),
+        context: vec![],
+        requester,
+        receiver: None,
+        machine: None,
+        issue: None,
+        keys: vec![],
+        minutes: None,
+        target: None,
+        options: vec![],
+        recommended: field("recommended"),
+        changes: vec![],
+        unseen: false,
+        expires: row.get("deadline"),
+    };
+    if found.withheld {
+        return Ok(Some(found));
+    }
+    // Past its deadline an ask with a fallback stays answerable, even before the sweep.
+    if kind == Kind::Ask && found.due && found.state == "pending" && field("fallback").is_some() {
+        found.state = "fallback".into();
+    }
+    if let (Kind::Handoff, Some(worker)) = (kind, worker) {
+        found.receiver = Some(actor_name(&mut tx, workspace, worker).await?);
+    }
+    if let Some(batch) = row.get::<Option<Id>, _>("batch") {
+        let batch = sqlx::query(concat!(
+            "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN EXISTS(SELECT FROM issues i
+                      WHERE i.workspace_id=b.workspace_id AND i.id=b.issue_id AND NOT ",
+            issue_visible!(),
+            ") THEN 'For a private issue' ELSE b.reason END AS reason,b.target_actor_id,b.target_connection_id,
+                    a.name,c.device_label
+             FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
+             JOIN connections c ON c.workspace_id=b.workspace_id AND c.id=b.target_connection_id
+             WHERE b.workspace_id=$1 AND b.id=$5"
+        ))
+        .bind(workspace)
+        .bind(me)
+        .bind(viewer.owner)
+        .bind(viewer.delegated)
+        .bind(batch)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if let Some(batch) = batch {
+            // References only. No value is ever loaded for this page.
+            found.keys = batch
+                .get::<Value, _>("refs")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["ref"].as_str().map(str::to_owned))
+                .collect();
+            found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
+            found.target = Some(Target {
+                actor: batch.get("target_actor_id"),
+                connection: batch.get("target_connection_id"),
+            });
+            found.machine = Some(batch.get("device_label"));
+            if kind == Kind::Key {
+                // key.grant compares against the batch, not its request row.
+                found.rev = batch.get("rev");
+                found.receiver = Some(batch.get("name"));
+                found.context.push(batch.get("reason"));
+            }
+        }
+    }
+    let receiver = found.receiver.clone().unwrap_or_default();
+    match kind {
+        Kind::Ask => {
+            found.question = field("question").unwrap_or_default();
+            found.options = body["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o.as_str().map(str::to_owned))
+                .collect();
+            if let Some(fallback) = field("fallback") {
+                found.context.push(format!("Without an answer: {fallback}"));
+            }
+        }
+        Kind::Handoff => {
+            found.question = format!("Release the work to {receiver}?");
+            found
+                .context
+                .extend(["need", "reason"].iter().filter_map(|n| field(n)));
+            if let Some(success) = field("success") {
+                found.context.push(format!("Finished when: {success}"));
+            }
+            if found.keys.is_empty() && body["_key_batch"].is_object() {
+                let lost =
+                    "The requested keys changed since. You can release the work without them.";
+                found.context.push(lost.into());
+            }
+        }
+        Kind::Takeover => {
+            found.question = field("instruction").unwrap_or_default();
+            found
+                .context
+                .extend(field("where").map(|w| format!("Where: {w}")));
+        }
+        Kind::Approval => {
+            found.question = "Approve this change?".into();
+            for change in body["changes"].as_array().into_iter().flatten() {
+                found.changes.push((
+                    line(&change["field"]),
+                    line(&change["before"]),
+                    line(&change["after"]),
+                ));
+            }
+        }
+        Kind::Key => {
+            let n = found.keys.len();
+            found.question = format!(
+                "Give {receiver} {n} {}?",
+                if n == 1 { "key" } else { "keys" }
+            );
+        }
+        Kind::Proposal => {}
+    }
+    if let Some(issue) = row.get("issue_id") {
+        found.issue = visible_issue(&mut tx, &viewer, issue).await?;
+    }
+    Ok(Some(found))
+}
+/// A private issue stays off the card unless this person may read it.
+async fn visible_issue(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    id: Id,
+) -> Result<Option<Issue>, ErrorCode> {
+    let row = sqlx::query(concat!(
+        "SELECT i.number,i.title,i.stand FROM issues i
+         WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
+        issue_visible!()
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(row.map(|r| Issue {
+        number: r.get("number"),
+        title: r.get("title"),
+        stand: r.get("stand"),
+    }))
+}
+/// What a proposal would write, and the record it would change.
+struct Draft {
+    fields: Value,
+    target: Option<Input>,
+    /// A page is saved whole, so a project it leaves out is cleared.
+    replaces: bool,
+}
+/// Puts the current values next to the proposed ones. The reads check access. Core
+/// rejects an approval once the record moved past the revision of the proposal.
+async fn compare(
+    app: &App,
+    caller: &Caller,
+    found: &mut Decision,
+    draft: Draft,
+) -> Result<(), ErrorCode> {
+    let mut current = Value::Null;
+    let update = draft.target.is_some() && found.open();
+    if let Some(input) = draft.target.filter(|_| update) {
+        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+        let deadline = Deadline::now() + DEADLINE;
+        match api::run(app, caller, op, input, None, deadline, false).await {
+            Ok(api::Reply {
+                data: Output::Public(value),
+                ..
+            }) => current = value,
+            Err(ErrorCode::NotFound) => found.unseen = true,
+            Ok(_) => return Err(ErrorCode::Unavailable),
+            Err(code) => return Err(code),
+        }
+    }
+    let update = update && !found.unseen;
+    let mut after = draft.fields;
+    if update && draft.replaces && after.get("project").is_none() {
+        after["project"] = Value::Null;
+    }
+    for (name, after) in after.as_object().into_iter().flatten() {
+        if matches!(name.as_str(), "id" | "expected" | "evidence") {
+            continue;
+        }
+        let (before, after) = (line(&current[name]), line(after));
+        // `renew_backlog` is an instruction and has no current value.
+        if !update || name == "renew_backlog" {
+            found.changes.push((name.clone(), String::new(), after));
+        } else if before != after {
+            found.changes.push((name.clone(), before, after));
+        }
+    }
+    Ok(())
+}
+async fn proposal(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    id: Id,
+) -> Result<Option<(Decision, Draft)>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author FROM proposals p
+         JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.author_id
+         WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL",
+    )
+    .bind(viewer.workspace)
+    .bind(id)
+    .bind(viewer.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else { return Ok(None) };
+    let input: Value = row.get("frozen_input");
+    let op: &str = row.get("op");
+    let fields = match op {
+        "issue.create" => &input["fields"],
+        "issue.update" => &input["patch"],
+        _ => &input,
+    };
+    let title = fields["title"].as_str().unwrap_or_default().to_owned();
+    let mut context = vec![];
+    let evidence: Option<Value> = row.get("evidence");
+    if let Some(text) = evidence.as_ref().and_then(|e| e["note"].as_str()) {
+        context.push(format!("Reason given: {text}"));
+    }
+    let issue = if op == "issue.update" {
+        visible_issue(tx, viewer, row.get("target_id")).await?
+    } else {
+        None
+    };
+    let object = |kind: &str| Ref::Object {
+        kind: kind.into(),
+        id: row.get("target_id"),
+    };
+    let target = match op {
+        "issue.create" => None,
+        "issue.update" => Some(Input::IssueGet(Box::new(IssueGetInput {
+            r#ref: object("issue"),
+            limit: Some(1),
+            cursor: None,
+        }))),
+        _ if row.get::<i64, _>("base_rev") == 0 => None,
+        _ => Some(Input::PageGet(Box::new(PageGetInput {
+            r#ref: object("page"),
+            version: None,
+        }))),
+    };
+    let draft = Draft {
+        fields: fields.clone(),
+        target,
+        replaces: op == "page.save",
+    };
+    let found = Decision {
+        id,
+        kind: Kind::Proposal,
+        withheld: false,
+        rev: row.get("rev"),
+        state: row.get("state"),
+        due: row.get("due"),
+        question: match op {
+            "issue.create" => format!("Create the issue “{title}”?"),
+            "issue.update" => "Change this issue?".into(),
+            _ => format!("Publish the page “{title}”?"),
+        },
+        context,
+        requester: row.get("author"),
+        receiver: None,
+        machine: None,
+        issue,
+        keys: vec![],
+        minutes: None,
+        target: None,
+        options: vec![],
+        recommended: None,
+        changes: vec![],
+        unseen: false,
+        expires: row.get("expires_at"),
+    };
+    Ok(Some((found, draft)))
+}
+
+const LEASES: [(u16, &str); 5] = [
+    (15, "15m"),
+    (30, "30m"),
+    (60, "1h"),
+    (480, "8h"),
+    (1440, "24h"),
+];
+
+/// Everything this person may know about a request on an issue that is hidden from them.
+fn withheld(status: u16) -> Response {
+    notice(
+        status,
+        "This belongs to a private issue",
+        "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
+    )
+}
+fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
+    if d.withheld {
+        return withheld(status);
+    }
+    let mut out = note(message);
+    let why = match d.kind {
+        Kind::Handoff => "hands over",
+        Kind::Key => "asks for keys",
+        Kind::Proposal => "suggests",
+        _ => "asks",
+    };
+    let _ = write!(
+        out,
+        "<div class=\"top\"><b>{}</b><span>{why}</span>",
+        cut(&d.requester, 80)
+    );
+    if let Some(issue) = &d.issue {
+        let _ = write!(
+            out,
+            "<span class=\"chip\">Z-{} {}</span>",
+            issue.number,
+            cut(&issue.title, 60)
+        );
+    }
+    let _ = write!(out, "</div><h1>{}</h1>", cut(&d.question, 1000));
+    for text in &d.context {
+        let _ = write!(out, "<p>{}</p>", cut(text, 1500));
+    }
+    if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
+        let _ = write!(
+            out,
+            "<div class=\"route\"><b>{}</b><span>to</span><b>{}</b>",
+            cut(&d.requester, 80),
+            cut(receiver, 80)
+        );
+        // Many agents are named after their machine. Once is enough then.
+        if let Some(machine) = d.machine.as_ref().filter(|m| *m != receiver) {
+            let _ = write!(out, "<span>on {}</span>", cut(machine, 80));
+        }
+        out.push_str("</div>");
+    } else if let Some(machine) = &d.machine {
+        let _ = write!(out, "<p>For use on {}</p>", cut(machine, 80));
+    }
+    let mut rows = String::new();
+    if !d.keys.is_empty() {
+        rows.push_str("<dt>Keys</dt><dd>");
+        for key in d.keys.iter().take(30) {
+            let (collection, name) = key.split_once('/').unwrap_or(("", key));
+            let _ = write!(
+                rows,
+                "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
+                cut(name, 120),
+                cut(collection, 60)
+            );
+        }
+        if d.keys.len() > 30 {
+            let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - 30);
+        }
+        rows.push_str("</dd>");
+    }
+    let stand = d.issue.as_ref().and_then(|i| i.stand.as_ref());
+    for (label, name) in [("Done", "done"), ("Next", "next")] {
+        if let Some(text) = stand
+            .and_then(|s| s[name].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", cut(text, 300));
+        }
+    }
+    let shown = d.shown().0;
+    for [name, before, after] in &shown {
+        let _ = write!(rows, "<dt>{name}</dt><dd>");
+        if !before.is_empty() {
+            let _ = write!(rows, "<span class=\"fine\">{before} becomes</span> ");
+        }
+        let _ = write!(rows, "{after}</dd>");
+    }
+    if d.changes.len() > shown.len() {
+        let _ = write!(
+            rows,
+            "<dt>More</dt><dd>{} further fields. Open the app to see all.</dd>",
+            d.changes.len() - shown.len()
+        );
+    }
+    if let (true, Some(expires)) = (d.open(), d.expires) {
+        let _ = write!(
+            rows,
+            "<dt>Until</dt><dd>{}</dd>",
+            expires.format("%b %-d, %H:%M UTC")
+        );
+    }
+    if !rows.is_empty() {
+        let _ = write!(out, "<dl>{rows}</dl>");
+    }
+    if !d.open() {
+        let _ = write!(out, "<p class=\"ok\" role=\"status\">{}</p>", d.outcome());
+        return page(status, "Decision", &out);
+    }
+    let path = format!("/approve/{}", d.id);
+    let form = format!(
+        "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
+        csrf(app, &holder(caller), &path),
+        d.rev
+    );
+    out.push_str(&form);
+    if !d.keys.is_empty() {
+        // The vault accepts only the requested time for a key card. A release
+        // of work may choose another one.
+        let fixed = d.kind == Kind::Key;
+        out.push_str("<fieldset><legend>Access ends by itself after</legend><div class=\"seg\">");
+        for (minutes, label) in LEASES {
+            let on = d.minutes == Some(minutes);
+            let _ = write!(
+                out,
+                "<label><input type=\"radio\" name=\"minutes\" value=\"{minutes}\"{}{}><span>{label}</span></label>",
+                if on { " checked" } else { "" },
+                if fixed && !on { " disabled" } else { "" }
+            );
+        }
+        out.push_str("</div>");
+        if fixed {
+            out.push_str("<p class=\"fine\">This is the time that was asked for. Another one needs a new request.</p>");
+        }
+        out.push_str("</fieldset>");
+    }
+    let button = |class: &str, action: &str, label: &str| {
+        format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
+    };
+    match d.kind {
+        Kind::Handoff if !d.keys.is_empty() => {
+            out.push_str(&button(
+                "p",
+                "with_key",
+                if d.keys.len() == 1 {
+                    "Release with key"
+                } else {
+                    "Release with keys"
+                },
+            ));
+            out.push_str(&button("", "without_key", "Release without key"));
+            out.push_str(&button("", "reject", "Reject"));
+        }
+        Kind::Handoff => {
+            out.push_str(&button("p", "without_key", "Release"));
+            out.push_str(&button("", "reject", "Reject"));
+        }
+        Kind::Ask => {
+            for (n, option) in d.options.iter().enumerate().take(12) {
+                let best = d.recommended.as_ref() == Some(option);
+                out.push_str(&button(
+                    if best { "p" } else { "" },
+                    &format!("option:{n}"),
+                    &cut(option, 300),
+                ));
+            }
+            // Its own form: Enter in the field must not press the first option.
+            let _ = write!(out, "</form>{form}");
+            out.push_str("<label class=\"f\">Or answer in your own words<input class=\"t\" name=\"answer\" maxlength=\"4000\"></label>");
+            out.push_str(&button("", "answer", "Send answer"));
+        }
+        _ => {
+            match d.blocked() {
+                Some(reason) => {
+                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
+                }
+                None => out.push_str(&button("p", "approve", "Approve")),
+            }
+            out.push_str(&button("", "reject", "Reject"));
+        }
+    }
+    let _ = write!(out, "{}</form>", signed_in_as(caller));
+    page(status, "Decision", &out)
+}
+
+const APPROVE_INTRO: &str = "<h1>Sign in to decide</h1><p>Somebody is waiting for your decision. Details appear after you sign in.</p>";
+
+async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+        let path = format!("/approve/{id}");
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(SignIn {
+                path: &path,
+                intro: APPROVE_INTRO,
+            }
+            .show(&app, &parts, 200, None));
+        };
+        if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
+            return Ok(redirect(&format!("/approve/{handoff}")));
+        }
+        let found = decision(&app, &caller, id)
+            .await?
+            .ok_or(ErrorCode::NotFound)?;
+        Ok(card(&app, &caller, &found, 200, None))
+    };
+    run.await.unwrap_or_else(failed)
+}
+
+/// The typed operation behind a button, or `None` for a button this card lacks.
+fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
+    let expected = Rev::new(d.rev)?;
+    let minutes = match form.minutes {
+        Some(n) => Some(Minutes::try_from(n)?),
+        None => d.minutes.map(Minutes::try_from).transpose()?,
+    };
+    let action = form.action.as_str();
+    let answer = |reply: Reply| {
+        Input::RequestAnswer(Box::new(RequestAnswerInput {
+            id: d.id,
+            expected,
+            reply,
+        }))
+    };
+    let review = match action {
+        "approve" => Some(Review::Approve),
+        "reject" => Some(Review::Reject),
+        _ => None,
+    };
+    Ok(match (d.kind, action) {
+        (Kind::Handoff, "with_key") if !d.keys.is_empty() => {
+            Some(answer(Reply::ReleaseWithKey { minutes }))
+        }
+        (Kind::Handoff, "without_key") => Some(answer(Reply::ReleaseWithoutKey)),
+        (Kind::Handoff | Kind::Takeover | Kind::Approval, "reject") => {
+            Some(answer(Reply::Reject {}))
+        }
+        (Kind::Takeover | Kind::Approval, "approve") => Some(answer(Reply::Approve {})),
+        (Kind::Ask, "answer") => {
+            let text = form.answer.trim();
+            if text.is_empty() || text.chars().count() > 4000 {
+                return Err(ErrorCode::InvalidInput);
+            }
+            Some(answer(Reply::Answer { text: text.into() }))
+        }
+        (Kind::Ask, _) => action
+            .strip_prefix("option:")
+            .and_then(|n| d.options.get(n.parse::<usize>().ok()?))
+            .map(|text| answer(Reply::Answer { text: text.clone() })),
+        (Kind::Key, _) => match (review, d.target, minutes) {
+            (Some(decision), Some(target), Some(minutes)) => {
+                Some(Input::KeyGrant(Box::new(KeyGrantInput {
+                    id: d.id,
+                    expected,
+                    decision,
+                    target,
+                    minutes,
+                })))
+            }
+            _ => None,
+        },
+        (Kind::Proposal, _) => review.map(|decision| {
+            Input::ProposalResolve(Box::new(ProposalResolveInput {
+                id: d.id,
+                expected,
+                decision,
+            }))
+        }),
+        _ => None,
+    })
+}
+
+async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
+    let run = async {
+        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+        let path = format!("/approve/{id}");
+        let (parts, form) = submitted(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(SignIn {
+                path: &path,
+                intro: APPROVE_INTRO,
+            }
+            .post(&app, &parts, &form)
+            .await);
+        };
+        let valid = csrf_valid(&app, &holder(&caller), &path, &form.csrf);
+        if valid && form.action == "signout" {
+            return Ok(sign_out(&app, &caller, &path).await);
+        }
+        if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
+            return Ok(redirect(&format!("/approve/{handoff}")));
+        }
+        let current = decision(&app, &caller, id)
+            .await?
+            .ok_or(ErrorCode::NotFound)?;
+        // Nobody decides about something that is hidden from them.
+        if current.withheld {
+            return Ok(withheld(403));
+        }
+        let again = |status, message| Ok(card(&app, &caller, &current, status, Some(message)));
+        if !valid {
+            return again(
+                403,
+                "This page was open too long. Check the card and decide again.",
+            );
+        }
+        if form.rev.map(Rev::get) != Some(current.rev) {
+            return again(
+                409,
+                "This changed while the page was open. Here is the current version, nothing was decided.",
+            );
+        }
+        if !current.open() {
+            return again(410, "This is already closed. Your tap changed nothing.");
+        }
+        if let Some(reason) = current.blocked().filter(|_| form.action == "approve") {
+            return again(413, reason);
+        }
+        let input = match command(&current, &form) {
+            Ok(Some(input)) => input,
+            Ok(None) => return Err(ErrorCode::InvalidInput),
+            Err(_) => return again(400, "Pick an option or write an answer first."),
+        };
+        // One form decides once. A double tap finds the token spent.
+        let workspace = caller.principal.workspace;
+        let spent = app
+            .keys
+            .macs("nonce", &[workspace.as_bytes(), form.csrf.as_bytes()]);
+        if !auth::burn(&app, workspace, "csrf", &spent, TimeDelta::minutes(61)).await? {
+            return Ok(redirect(&path));
+        }
+        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+        let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
+        let deadline = Deadline::now() + DEADLINE;
+        match api::run(&app, &caller, op, input, Some(key), deadline, false).await {
+            Ok(_) => Ok(redirect(&path)),
+            Err(code) => {
+                let latest = decision(&app, &caller, id)
+                    .await?
+                    .ok_or(ErrorCode::NotFound)?;
+                let message = match code {
+                    ErrorCode::StaleRevision => {
+                        "This changed while you decided. Here is the current version, nothing was decided."
+                    }
+                    ErrorCode::KeyChanged => {
+                        "A key was replaced since this request. Reject it and ask for a new one."
+                    }
+                    ErrorCode::TargetMismatch => {
+                        "The device that asked is no longer connected. Nothing was released."
+                    }
+                    ErrorCode::Forbidden | ErrorCode::NotFound => {
+                        "You may not decide this. Nothing was changed."
+                    }
+                    ErrorCode::Expired | ErrorCode::InvalidTransition | ErrorCode::Consumed => {
+                        "This is already closed. Your tap changed nothing."
+                    }
+                    ErrorCode::InvalidInput => {
+                        "Zack did not accept this choice. Nothing was changed."
+                    }
+                    _ => "Zack could not save the decision. Try again.",
+                };
+                Ok(card(
+                    &app,
+                    &caller,
+                    &latest,
+                    code.http_status(),
+                    Some(message),
+                ))
+            }
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+
+// Download and setup
+
+/// What `.github/workflows/desktop-release.yml` builds: name, target, whether the
+/// command exists there, and the archive of the desktop app.
+const PLATFORMS: [(&str, &str, bool, &str); 4] = [
+    (
+        "macOS, Apple silicon",
+        "aarch64-apple-darwin",
+        true,
+        "tar.gz",
+    ),
+    ("macOS, Intel", "x86_64-apple-darwin", true, "tar.gz"),
+    ("Linux, x86-64", "x86_64-unknown-linux-gnu", true, "tar.gz"),
+    ("Windows, x86-64", "x86_64-pc-windows-msvc", false, "zip"),
+];
+/// Links to the files of one release. App archives carry its version, which only a
+/// base ending in the release tag tells.
+fn links(base: &str) -> (String, String) {
+    let base = base.trim_end_matches('/');
+    let version = base
+        .rsplit('/')
+        .next()
+        .and_then(|tag| tag.strip_prefix("v2-desktop-"))
+        .filter(|v| !v.is_empty());
+    let item = |name: &str, file: String| {
+        format!(
+            "<li><a href=\"{}/{}\">{name}</a></li>",
+            esc(base),
+            esc(&file)
+        )
+    };
+    let (mut commands, mut apps) = (String::new(), String::new());
+    for (name, target, command, archive) in PLATFORMS {
+        if command {
+            commands += &item(name, format!("zack-{target}"));
+        }
+        if let Some(version) = version {
+            apps += &item(name, format!("zack-v2-{version}-{target}.{archive}"));
+        }
+    }
+    (commands, apps)
+}
+/// Both settings together. A download without a pinned key is not offered.
+fn release(app: &App) -> Option<(String, String)> {
+    let base = app
+        .config
+        .release_base_url
+        .as_deref()?
+        .trim_end_matches('/');
+    let key = app
+        .config
+        .release_public_key
+        .as_deref()?
+        .trim()
+        .replace("\\n", "\n");
+    let plain = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_graphic() && !b"'\"\\$`<>".contains(&b))
+    };
+    let pem = key.starts_with("-----BEGIN PUBLIC KEY-----")
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=- \n".contains(&b));
+    (base.starts_with("https://") && plain(base) && pem).then(|| (base.to_owned(), key))
+}
+async fn download(State(app): AppRef) -> Response {
+    let origin = esc(&app.core.public_origin);
+    let body = match release(&app) {
+        Some((base, _)) => {
+            let (commands, mut apps) = links(&base);
+            if !apps.is_empty() {
+                apps = format!(
+                    "<h2>Desktop app</h2><p>The app is not signed by Apple or Microsoft yet, so your system warns when you open it.</p><ul>{apps}</ul>"
+                );
+            }
+            format!(
+                "<h1>Get zack</h1><p>One native binary for your terminal and your agents.</p><h2>macOS and Linux</h2><pre>curl -fsSL {origin}/install.sh | sh</pre><p>The script checks the release signature before it installs anything.</p><h2>Command only</h2><ul>{commands}</ul>{apps}<p><a href=\"{0}/SHA256SUMS\">Checksums</a> and <a href=\"{0}/SHA256SUMS.sig\">signature</a></p><h2>Connect</h2><pre>zack connect --url {origin}</pre>",
+                esc(&base)
+            )
+        }
+        None => format!(
+            "<h1>Get zack</h1><p>This server has no signed release yet. Build the command from the source checkout:</p><pre>cargo install --locked --path crates/zack-cli</pre><h2>Connect</h2><pre>zack connect --url {origin}</pre>"
+        ),
+    };
+    page(200, "Download", &body)
+}
+fn plain(kind: &'static str, body: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+async fn setup(State(app): AppRef) -> Response {
+    let origin = &app.core.public_origin;
+    let install = if release(&app).is_some() {
+        format!("curl -fsSL {origin}/install.sh | sh")
+    } else {
+        "cargo install --locked --path crates/zack-cli   # in the source checkout".into()
+    };
+    plain(
+        "text/markdown; charset=utf-8",
+        format!(
+            "# Set up Zack\n\n1. Install the command.\n\n   ```sh\n   {install}\n   ```\n\n2. Connect this device. The command prints a link and waits.\n\n   ```sh\n   zack connect --url {origin}\n   ```\n\n3. Open the link on any device, compare the code and approve it.\n\nThe command then sets up the coding clients it finds. Running it again repairs a\nmissing entry and keeps a healthy connection.\n\n4. Check it.\n\n   ```sh\n   zack prime\n   ```\n\nAn agent that cannot open a browser prints the link for its person and keeps\nwaiting. Never paste a token or key value into a chat, an issue or a config file.\nStore a key with `zack keys set collection/NAME`, which reads it without echo.\n"
+        ),
+    )
+}
+async fn install(State(app): AppRef) -> Response {
+    let (base, key) = release(&app).unwrap_or_default();
+    let script = include_str!("install.sh")
+        .replace("@BASE@", &base)
+        .replace("@KEY@", &key)
+        .replace("@ORIGIN@", &app.core.public_origin);
+    plain("text/x-shellscript; charset=utf-8", script)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_escaped_and_cut() {
+        assert_eq!(
+            esc("<b a='1'>&\u{202E}\u{7}"),
+            "&lt;b a=&#39;1&#39;&gt;&amp; "
+        );
+        assert_eq!(cut("ééé", 2), "éé…");
+        assert_eq!(cut("<<", 2), "&lt;&lt;");
+    }
+    #[test]
+    fn buttons_map_to_typed_input() {
+        let mut d = Decision {
+            id: Id::new_v4(),
+            kind: Kind::Handoff,
+            withheld: false,
+            rev: 3,
+            state: "pending_release".into(),
+            due: false,
+            question: String::new(),
+            context: vec![],
+            requester: String::new(),
+            receiver: None,
+            machine: None,
+            issue: None,
+            keys: vec!["pay/KEY".into()],
+            minutes: Some(60),
+            target: None,
+            options: vec!["Yes".into()],
+            recommended: None,
+            changes: vec![],
+            unseen: false,
+            expires: None,
+        };
+        let press = |d: &Decision, action: &str, minutes| {
+            command(
+                d,
+                &Form {
+                    action: action.into(),
+                    minutes,
+                    ..Form::default()
+                },
+            )
+        };
+        assert!(
+            matches!(press(&d, "with_key", Some(480)), Ok(Some(Input::RequestAnswer(v)))
+            if v.reply == Reply::ReleaseWithKey { minutes: Some(Minutes::EightHours) } && v.expected.get() == 3)
+        );
+        assert!(press(&d, "with_key", Some(7)).is_err());
+        assert!(matches!(press(&d, "approve", None), Ok(None)));
+        d.keys.clear();
+        assert!(matches!(press(&d, "with_key", None), Ok(None)));
+        d.kind = Kind::Ask;
+        assert!(matches!(press(&d, "option:0", None), Ok(Some(_))));
+        assert!(matches!(press(&d, "option:1", None), Ok(None)));
+        assert!(press(&d, "answer", None).is_err());
+        d.kind = Kind::Key;
+        // Without a target there is nothing to grant.
+        assert!(matches!(press(&d, "approve", None), Ok(None)));
+
+        // Only a change that is shown in full can be approved.
+        d.kind = Kind::Proposal;
+        let change = |n: usize, after: &str| vec![("body".into(), "a".into(), after.into()); n];
+        for (n, after, open) in [
+            (1, "x".repeat(VALUE), true),
+            (1, "x".repeat(VALUE + 1), false),
+            (1, "safe \u{202E}lave".into(), false),
+            (FIELDS, "x".into(), true),
+            (FIELDS + 1, "x".into(), false),
+            (FIELDS, "<".repeat(VALUE), false),
+        ] {
+            d.changes = change(n, &after);
+            assert_eq!(d.blocked().is_none(), open, "{n} of {}", after.len());
+        }
+        d.changes = change(1, "x");
+        d.unseen = true;
+        assert_eq!(d.blocked(), Some(UNSEEN));
+    }
+    #[test]
+    fn downloads_match_the_release_workflow() {
+        let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
+        let mut built: Vec<_> = workflow
+            .lines()
+            .filter_map(|l| l.split_once("- { target: ")?.1.split_once(','))
+            .map(|(target, rest)| (target, rest.contains("cli: true")))
+            .collect();
+        let mut offered: Vec<_> = PLATFORMS.iter().map(|p| (p.1, p.2)).collect();
+        built.sort();
+        offered.sort();
+        assert_eq!(built, offered);
+        for (_, target, _, archive) in PLATFORMS {
+            assert_eq!(archive == "zip", target.contains("windows"));
+        }
+        let (commands, apps) = links("https://x.test/releases/download/v2-desktop-0.1.0/");
+        assert_eq!(commands.matches("<a ").count(), 3);
+        assert!(commands.contains("/v2-desktop-0.1.0/zack-aarch64-apple-darwin\""));
+        assert!(apps.contains("/zack-v2-0.1.0-x86_64-pc-windows-msvc.zip\""));
+        assert!(apps.contains("/zack-v2-0.1.0-x86_64-unknown-linux-gnu.tar.gz\""));
+        // Without the tag the archive names are unknown, so none are offered.
+        assert_eq!(links("https://cdn.x.test/zack").1, "");
+    }
+}

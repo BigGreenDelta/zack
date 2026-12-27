@@ -1,0 +1,478 @@
+//! All Issues and My Issues: list, board, filters, selection.
+use super::widgets::*;
+use crate::icons;
+use crate::model::*;
+use crate::state::{Act, Prop, Screen, State};
+use rune::{Cx, El, col, el, row};
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = &s.t;
+    let my = s.screen == Screen::My;
+    let tabs = if my {
+        vec![]
+    } else {
+        ["All", "Active"]
+            .into_iter()
+            .map(String::from)
+            .chain(s.db.views.iter().map(|v| v.name.clone()))
+            .map(|v| (v.clone(), s.view == v, Act::View(v)))
+            .collect()
+    };
+    let mut tools = vec![];
+    if !my {
+        tools.push(
+            button(
+                t,
+                Kind::Quiet,
+                Some(&icons::FILTER),
+                "Filter",
+                "",
+                Act::FilterMenu,
+            )
+            .key("filter"),
+        );
+    }
+    let part = |i, name: &str, board| {
+        let c = if s.board == board { t.ink } else { t.ink3 };
+        (
+            Some(ic(i, 14.0, c)),
+            name.to_string(),
+            s.board == board,
+            Act::Board(board),
+        )
+    };
+    tools.push(segment(
+        t,
+        "Layout",
+        vec![
+            part(&icons::LIST, "List", false),
+            part(&icons::BOARD, "Board", true),
+        ],
+    ));
+    let mut e = col().grow(1.0).min_h(0.0).child(header(
+        t,
+        if my { "My Issues" } else { "All Issues" },
+        tabs,
+        tools,
+    ));
+    let saved = s.db.views.iter().any(|v| v.filter == s.filter);
+    if !my && !s.filter.is_empty() && !saved {
+        e = e.child(
+            row()
+                .h(40.0)
+                .pl(16.0)
+                .pr(10.0)
+                .gap(6.0)
+                .items_center()
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                .children(s.filter_parts().into_iter().map(|(name, rest)| {
+                    let chip = row()
+                        .h(22.0)
+                        .px(8.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(11.0)
+                        .border(1.0, t.line2)
+                        .hover_fill(t.hover)
+                        .child(txt(&name, META, t.ink2))
+                        .child(ic(&icons::X, 12.0, t.ink2));
+                    let chip = chip.role("button").label(format!("Remove filter {name}"));
+                    focusable(chip.on_press(on(Act::SetFilter(rest))), t)
+                }))
+                .child(gap())
+                .child(button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)),
+        );
+    }
+    e = e.child(if s.board {
+        board(s, cx.window_size().0)
+    } else {
+        scroll("issues")
+            .role("listbox")
+            .label("Issues")
+            .pb(72.0)
+            .child(groups(s, cx))
+    });
+    if !s.sel.is_empty() {
+        e = e.child(capsule(s));
+    }
+    e
+}
+
+/// Where the lists start below the window's top: the panel's margin and its header.
+const BAR: f32 = 52.0;
+
+/// Grouped rows, used by the issue lists, project pages and cycles.
+pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
+    let t = &s.t;
+    let height = cx.window_size().1;
+    let pool = s.pool();
+    if pool.is_empty() {
+        let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
+        return match (s.screen, &s.proj) {
+            (Screen::My, _) => empty(t, "Nothing assigned to you", "Press C to add one.", None),
+            (Screen::Projects, _) => empty(t, "No issues yet", "Press C to add one.", None),
+            _ => empty(t, "No issue matches", "", Some(clear)),
+        };
+    }
+    col().children(St::ORDER.into_iter().filter_map(|st| {
+        let list: Vec<&Issue> = pool.iter().copied().filter(|i| i.st == st).collect();
+        if list.is_empty() {
+            return None;
+        }
+        let folded = s.fold.contains(&st);
+        let key = format!("group-{st:?}");
+        let mut head = row()
+            .h(32.0)
+            .pl(40.0)
+            .pr(16.0)
+            .gap(10.0)
+            .items_center()
+            .fill(t.group)
+            .child(ring(t, st))
+            .child(txt(st.name(), MEDIUM, t.ink2))
+            .child(txt(list.len().to_string(), num(BODY), t.ink3))
+            .child(gap());
+        if folded {
+            head = head.child(ic(&icons::CHEV, 12.0, t.ink3));
+        }
+        if t.glass() {
+            // Only a header that sticks (or is about to) covers rows. Elsewhere the pane shows through.
+            if cx.window_layout_with(&key, |r| r[1] < BAR + 32.0) == Some(true) {
+                let [top, bottom] = t.sticky(BAR, 32.0, height);
+                head = head.gradient(top, bottom);
+            }
+        }
+        let head = focusable(
+            head.key(key)
+                .sticky_top(0.0)
+                .role("button")
+                .label(format!("{}, {}", st.name(), list.len()))
+                .expanded(!folded)
+                .on_press(on(Act::Fold(st))),
+            t,
+        );
+        let mut g = col().key(format!("g-{st:?}")).child(head);
+        if !folded {
+            g = g.children(list.into_iter().map(|i| issue_row(s, i)));
+        }
+        Some(g)
+    }))
+}
+
+fn hover_cursor(id: String) -> impl Fn(&mut State, bool, &mut rune::Tx) + 'static {
+    move |s, over, _| {
+        // Hover moves the cursor, so Space always peeks what you look at. A menu keeps its row.
+        if over && s.ov.is_none() {
+            s.cur = id.clone();
+        }
+    }
+}
+fn open(id: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
+    move |s, tx| {
+        s.pointer = true;
+        let act = if tx.mods().shift {
+            Act::PickTo(id.clone())
+        } else {
+            Act::Open(id.clone())
+        };
+        s.run(act, tx);
+    }
+}
+
+pub fn issue_row(s: &State, i: &Issue) -> El {
+    let t = &s.t;
+    let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
+    let done = i.st == St::Done;
+    let mut e = row()
+        .h(36.0)
+        .mx(8.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(6.0);
+    if sel {
+        e = e.fill(t.accent.tint);
+    } else if cur {
+        e = e.fill(t.cursor);
+    }
+    // Every row reserves the checkbox, so nothing moves when it appears.
+    let mut pick = el().size(14.0, 14.0);
+    if sel || cur || !s.sel.is_empty() {
+        pick = focusable(
+            pick.child(checkbox(t, sel))
+                .role("checkbox")
+                .checked(sel)
+                .label(format!("Select {}", i.number()))
+                .on_press(on(Act::Pick(i.id.clone()))),
+            t,
+        );
+    }
+    if cur {
+        // Keyboard focus. The fill alone is too faint on some themes.
+        e = e.child(tick(t));
+    }
+    let (style, ink) = if done {
+        (BODY, t.ink3)
+    } else {
+        (MEDIUM, t.ink)
+    };
+    e = e
+        .child(pick)
+        .child(issue_ring(t, i))
+        .child(
+            row()
+                .w(38.0)
+                .items_center()
+                .child(number(t, i, META, t.ink3)),
+        )
+        .child(cut(&i.title, style, ink));
+    if i.draft {
+        e = e.child(txt(format!("by {}", s.db.name(&i.who)), META, t.ink3));
+    }
+    e = e.child(gap());
+    if i.draft {
+        e = e.child(approve(s, i));
+    } else {
+        e = e.children(i.labels.iter().map(|l| tag(t, l)));
+    }
+    if let Some((n, st)) = i.pr {
+        e = e.child(pr_chip(t, n, st, false));
+    }
+    if s.screen != Screen::Projects || s.proj.is_none() {
+        let p = s.db.project(&i.project);
+        let mut c = row().w(92.0).gap(7.0).items_center();
+        if let Some(p) = p {
+            c = c.child(bead(t, p.bead)).child(cut(&p.name, META, t.ink3));
+        }
+        e = e.child(c);
+    }
+    e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
+        row()
+            .w(34.0)
+            .justify_end()
+            .child(txt(&i.up, num(META), t.ink3)),
+    );
+    if i.draft {
+        e = e.child(
+            dashed(s)
+                .pin(Some(0.0), Some(4.0), Some(0.0), Some(4.0))
+                .radius(6.0),
+        );
+    }
+    e.key(format!("row-{}", i.id))
+        .role("option")
+        .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .checked(sel)
+        .on_hover_change(hover_cursor(i.id.clone()))
+        .on_press(open(i.id.clone()))
+}
+fn dashed(s: &State) -> El {
+    el().border(1.0, s.t.draft).border_dash(2.0, 3.0).inert()
+}
+fn approve(s: &State, i: &Issue) -> El {
+    micro(
+        &s.t,
+        "Approve",
+        format!("Approve: {}", i.title),
+        Act::Approve(i.id.clone()),
+    )
+    .key(format!("approve-{}", i.id))
+}
+
+// ── Board ──────────────────────────────────────────────────────────────────
+
+fn board(s: &State, width: f32) -> El {
+    let t = &s.t;
+    let pool = s.pool();
+    // Same shares as the layout below, so a title can be cut between words before it is drawn.
+    let rail = s.fold.contains(&St::Done);
+    let n = St::ORDER.len() as f32;
+    let side = if s.mini { 52.0 } else { 220.0 };
+    let inner = width - side - 8.0 - 2.0 - 24.0 - 8.0 * (n - 1.0);
+    let share = if rail {
+        (inner - 44.0) / (n - 1.0)
+    } else {
+        inner / n
+    };
+    let line = share.max(216.0) - 8.0 - 28.0;
+    row()
+        .key("board")
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(12.0)
+        .gap(8.0)
+        .scroll_x()
+        .children(St::ORDER.into_iter().map(|st| {
+            let list: Vec<&Issue> = pool.iter().copied().filter(|i| i.st == st).collect();
+            let over = s.drop_on == Some(st);
+            let count = txt(list.len().to_string(), num(BODY), t.ink3);
+            let mut e = col().key(format!("col-{st:?}")).radius(8.0);
+            if over {
+                e = e.fill(t.hover);
+            }
+            e = e
+                .on_payload_hover(move |s: &mut State, h, _| {
+                    let inside = !h.left();
+                    if inside {
+                        s.drop_on = Some(st);
+                    } else if s.drop_on == Some(st) {
+                        s.drop_on = None;
+                    }
+                })
+                .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
+                    s.drop_on = None;
+                    s.pointer = true;
+                    if s.db.issue(id).is_some_and(|i| i.st != st) {
+                        s.run(Act::Status(vec![id.clone()], st), tx);
+                    }
+                });
+            if st == St::Done && s.fold.contains(&st) {
+                let rail = e
+                    .w(44.0)
+                    .py(9.0)
+                    .gap(6.0)
+                    .items_center()
+                    .border(1.0, t.line)
+                    .hover_fill(t.hover)
+                    .child(ring(t, st))
+                    .child(txt("Done", META_M, t.ink2))
+                    .child(count)
+                    .child(ic(&icons::CHEV, 12.0, t.ink3))
+                    .self_start()
+                    .role("button")
+                    .label(format!("Done, {}. Show column", list.len()))
+                    .help("Show done")
+                    .on_press(on(Act::Fold(st)));
+                return focusable(rail, t);
+            }
+            let mut head = row()
+                .h(32.0)
+                .px(8.0)
+                .gap(10.0)
+                .items_center()
+                .child(ring(t, st))
+                .child(txt(st.name(), MEDIUM, t.ink2))
+                .child(count);
+            if st == St::Done {
+                head = head.child(gap()).child(ic(&icons::CHEV, 12.0, t.ink3));
+                head = head
+                    .role("button")
+                    .label("Hide done")
+                    .on_press(on(Act::Fold(st)));
+            }
+            // Equal shares of the panel, never narrower than 216.
+            e.w(0.0)
+                .grow(1.0)
+                .min_w(216.0)
+                .min_h(0.0)
+                .child(head)
+                .child(
+                    scroll(&format!("cards-{st:?}"))
+                        .children(list.into_iter().map(|i| card(s, i, line))),
+                )
+        }))
+}
+
+/// At most `lines` lines, ending on a whole word. Rune's own line clamp cuts inside words.
+fn clamp(title: &str, width: f32, lines: f32) -> String {
+    let fits = |s: &str| {
+        rune::text::measure(s, &[], MEDIUM, Some(width)).1 <= MEDIUM.line_height * lines + 0.5
+    };
+    if fits(title) {
+        return title.to_string();
+    }
+    let mut end = title.len();
+    while let Some(at) = title[..end].rfind(' ') {
+        end = at;
+        let cut = format!("{}…", title[..end].trim_end_matches([',', '.', ';', ':']));
+        if fits(&cut) {
+            return cut;
+        }
+    }
+    title.to_string()
+}
+
+fn card(s: &State, i: &Issue, line: f32) -> El {
+    let t = &s.t;
+    let mut foot = row().h(22.0).gap(7.0).items_center().child(prio(t, i.prio));
+    if let Some(p) = s.db.project(&i.project) {
+        foot = foot
+            .child(bead(t, p.bead))
+            .child(cut(&p.name, META, t.ink3));
+    }
+    foot = foot.child(gap());
+    if i.draft {
+        foot = foot.child(approve(s, i));
+    } else if let Some((n, st)) = i.pr {
+        foot = foot.child(pr_chip(t, n, st, false));
+    }
+    let mut e = col()
+        .mx(4.0)
+        .mb(6.0)
+        .px(13.0)
+        .py(11.0)
+        .radius(8.0)
+        .fill(t.elevated)
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(number(t, i, META, t.ink3))
+                .child(gap())
+                .child(badge(s, &i.who)),
+        )
+        .child(
+            para(clamp(&i.title, line, 3.0), MEDIUM, t.ink)
+                .max_lines(3)
+                .mt(4.0)
+                .mb(8.0),
+        )
+        .child(foot);
+    let edge = if s.cur == i.id { t.accent.mark } else { t.line };
+    e = if i.draft {
+        e.border(1.0, t.draft).border_dash(2.0, 3.0)
+    } else {
+        e.border(1.0, edge)
+    };
+    if !i.draft {
+        e = e.drag_payload(i.id.clone());
+    }
+    e.key(format!("row-{}", i.id))
+        .role("option")
+        .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .on_hover_change(hover_cursor(i.id.clone()))
+        .on_press(open(i.id.clone()))
+}
+
+/// Floating bar for the selection.
+fn capsule(s: &State) -> El {
+    let t = &s.t;
+    let b = |l: &str, p: Prop| {
+        button(t, Kind::Quiet, None, l, "", Act::BulkMenu(p)).key(format!("bulk-{p:?}"))
+    };
+    let bar = row()
+        .key("capsule")
+        .h(44.0)
+        .pl(14.0)
+        .pr(8.0)
+        .gap(6.0)
+        .items_center()
+        .role("toolbar")
+        .label("Selection")
+        .child(txt(format!("{} selected", s.sel.len()), num(BOLD), t.ink).mr(6.0))
+        .child(b("Status", Prop::Status))
+        .child(b("Assign", Prop::Who))
+        .child(b("Priority", Prop::Priority))
+        .child(b("Project", Prop::Project))
+        .child(icon_button(
+            t,
+            &icons::X,
+            "Clear selection, Esc",
+            Act::Unselect,
+        ));
+    row()
+        .pin(Some(0.0), None, Some(0.0), Some(16.0))
+        .justify_center()
+        .raise()
+        .child(sheen(t, overlay(t, bar)))
+}

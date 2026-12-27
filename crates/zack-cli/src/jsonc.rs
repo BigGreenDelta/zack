@@ -1,0 +1,357 @@
+//! JSON and JSONC with source spans. Edits splice text, so everything else keeps its bytes.
+use crate::argv;
+use serde::Deserialize;
+use serde_json::Value;
+
+pub struct Node {
+    start: usize,
+    end: usize,
+    kind: Kind,
+}
+enum Kind {
+    Scalar(Value),
+    Array(Vec<Node>),
+    Object(Vec<Member>),
+}
+struct Member {
+    key: String,
+    key_start: usize,
+    value: Node,
+}
+type Parsed<T> = Result<T, String>;
+
+struct Parser<'a> {
+    text: &'a str,
+    at: usize,
+}
+pub fn parse(text: &str) -> Parsed<Node> {
+    let mut p = Parser { text, at: 0 };
+    if text.starts_with('\u{feff}') {
+        p.at = 3;
+    }
+    let node = p.value(0)?;
+    p.space()?;
+    if p.at < text.len() {
+        return Err(p.error("unexpected text after the document"));
+    }
+    Ok(node)
+}
+/// Rejects repeated keys, which a map would silently collapse.
+pub fn check_unique(text: &str) -> Parsed<()> {
+    parse(text)?.unique()
+}
+
+impl Parser<'_> {
+    fn error(&self, what: &str) -> String {
+        let line = self.text[..self.at.min(self.text.len())]
+            .matches('\n')
+            .count()
+            + 1;
+        format!("{what} on line {line}")
+    }
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+    fn space(&mut self) -> Parsed<()> {
+        loop {
+            let rest = &self.text[self.at..];
+            if rest.starts_with([' ', '\t', '\r', '\n']) {
+                self.at += 1;
+            } else if rest.starts_with("//") {
+                self.at += rest.find('\n').unwrap_or(rest.len());
+            } else if rest.starts_with("/*") {
+                self.at += rest
+                    .find("*/")
+                    .ok_or_else(|| self.error("unclosed comment"))?
+                    + 2;
+            } else {
+                return Ok(());
+            }
+        }
+    }
+    fn string(&mut self) -> Parsed<String> {
+        let start = self.at;
+        if self.peek() != Some(b'"') {
+            return Err(self.error("expected a string"));
+        }
+        self.at += 1;
+        loop {
+            match self.peek() {
+                Some(b'"') => break,
+                Some(b'\\') => self.at += 2,
+                Some(_) => self.at += 1,
+                None => return Err(self.error("unclosed string")),
+            }
+        }
+        self.at += 1;
+        serde_json::from_str(&self.text[start..self.at]).map_err(|_| self.error("invalid string"))
+    }
+    fn value(&mut self, depth: usize) -> Parsed<Node> {
+        if depth > 128 {
+            return Err(self.error("nesting is too deep"));
+        }
+        self.space()?;
+        let start = self.at;
+        let kind = match self.peek() {
+            Some(b'"') => Kind::Scalar(self.string()?.into()),
+            Some(b'{') => {
+                self.at += 1;
+                let mut members = vec![];
+                while !self.closes(b'}', members.is_empty())? {
+                    let key_start = self.at;
+                    let key = self.string()?;
+                    self.space()?;
+                    if self.peek() != Some(b':') {
+                        return Err(self.error("expected ':'"));
+                    }
+                    self.at += 1;
+                    let value = self.value(depth + 1)?;
+                    members.push(Member {
+                        key,
+                        key_start,
+                        value,
+                    });
+                }
+                Kind::Object(members)
+            }
+            Some(b'[') => {
+                self.at += 1;
+                let mut items = vec![];
+                while !self.closes(b']', items.is_empty())? {
+                    items.push(self.value(depth + 1)?);
+                }
+                Kind::Array(items)
+            }
+            Some(_) => {
+                let rest = &self.text[self.at..];
+                let len = rest
+                    .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+                    .unwrap_or(rest.len());
+                let value = serde_json::from_str(&rest[..len])
+                    .map_err(|_| self.error("unexpected value"))?;
+                self.at += len;
+                Kind::Scalar(value)
+            }
+            None => return Err(self.error("unexpected end")),
+        };
+        Ok(Node {
+            start,
+            end: self.at,
+            kind,
+        })
+    }
+    /// Moves to the next element, or past the closing bracket. A trailing comma is fine.
+    fn closes(&mut self, bracket: u8, first: bool) -> Parsed<bool> {
+        self.space()?;
+        if !first && self.peek() == Some(b',') {
+            self.at += 1;
+            self.space()?;
+        } else if !first && self.peek() != Some(bracket) {
+            return Err(self.error("expected ','"));
+        }
+        let closed = self.peek() == Some(bracket);
+        self.at += usize::from(closed);
+        Ok(closed)
+    }
+}
+
+impl Node {
+    fn unique(&self) -> Parsed<()> {
+        match &self.kind {
+            Kind::Scalar(_) => Ok(()),
+            Kind::Array(items) => items.iter().try_for_each(Self::unique),
+            Kind::Object(members) => {
+                let mut seen = std::collections::HashSet::new();
+                members.iter().try_for_each(|m| {
+                    if !seen.insert(&m.key) {
+                        return Err(format!("duplicate key {:?}", m.key));
+                    }
+                    m.value.unique()
+                })
+            }
+        }
+    }
+    fn strings(&self) -> Option<Vec<argv::Item>> {
+        let Kind::Array(items) = &self.kind else {
+            return None;
+        };
+        let item = |node: &Node| match &node.kind {
+            Kind::Scalar(Value::String(value)) => Some(argv::Item {
+                span: node.start..node.end,
+                value: value.clone(),
+            }),
+            _ => None,
+        };
+        items.iter().map(item).collect()
+    }
+    pub fn to_value(&self) -> Value {
+        match &self.kind {
+            Kind::Scalar(v) => v.clone(),
+            Kind::Array(items) => items.iter().map(Self::to_value).collect(),
+            Kind::Object(members) => members
+                .iter()
+                .map(|m| (m.key.clone(), m.value.to_value()))
+                .collect(),
+        }
+    }
+}
+
+pub fn set(text: &str, path: &[&str], value: &Value) -> Parsed<String> {
+    if text.trim().is_empty() {
+        let mut text = pretty(&nest(path, value), "");
+        text.push('\n');
+        return Ok(text);
+    }
+    let root = parse(text)?;
+    let mut node = &root;
+    let mut indent = String::new();
+    for (depth, key) in path.iter().enumerate() {
+        let Kind::Object(members) = &node.kind else {
+            return Err(format!("{} is not an object", path[..depth].join(".")));
+        };
+        let mut found = members.iter().filter(|m| m.key == *key);
+        match (found.next(), found.next()) {
+            (Some(_), Some(_)) => return Err(format!("duplicate key {key:?}")),
+            (Some(member), None) => {
+                indent = line_indent(text, member.key_start).into();
+                node = &member.value;
+            }
+            (None, _) => {
+                return Ok(insert(
+                    text,
+                    node,
+                    members,
+                    key,
+                    &nest(&path[depth + 1..], value),
+                ));
+            }
+        }
+    }
+    if let (Some(items), Ok(new)) = (node.strings(), Vec::<String>::deserialize(value)) {
+        return Ok(argv::splice(text, node.start + 1, &items, &new, |at| {
+            let mut p = Parser { text, at };
+            // The document parsed, so its comments are closed.
+            let _ = p.space();
+            p.at
+        }));
+    }
+    let value = match text.trim().contains('\n') {
+        true => pretty(value, &indent),
+        false => value.to_string(),
+    };
+    Ok([&text[..node.start], &value, &text[node.end..]].concat())
+}
+fn nest(path: &[&str], value: &Value) -> Value {
+    path.iter().rev().fold(value.clone(), |inner, key| {
+        Value::Object([(key.to_string(), inner)].into_iter().collect())
+    })
+}
+fn line_indent(text: &str, at: usize) -> &str {
+    let line = &text[text[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+fn pretty(value: &Value, indent: &str) -> String {
+    format!("{value:#}").replace('\n', &format!("\n{indent}"))
+}
+fn insert(text: &str, object: &Node, members: &[Member], key: &str, value: &Value) -> String {
+    // One-line documents stay on one line.
+    let compact = value.to_string();
+    let key = Value::from(key);
+    let close = object.end - 1;
+    let last = members.last();
+    let after = last.map_or(object.start + 1, |m| m.value.end);
+    if last.is_some() && !text[object.start..object.end].contains('\n') {
+        return format!("{},{key}:{compact}{}", &text[..after], &text[after..]);
+    }
+    let outer = line_indent(text, object.start);
+    let indent = match last {
+        Some(m) => line_indent(text, m.key_start).to_owned(),
+        None => format!("{outer}  "),
+    };
+    let tail = text[after..close].trim_end();
+    // Comments may sit between the last value and an existing trailing comma.
+    let comma = if last.is_none() || has_comma(tail) {
+        ""
+    } else {
+        ","
+    };
+    let value = pretty(value, &indent);
+    let kept_end = after + tail.len();
+    let gap = &text[kept_end..close];
+    let gap = if gap.contains('\n') {
+        gap.to_owned()
+    } else {
+        format!("\n{outer}")
+    };
+    format!(
+        "{}{comma}{tail}\n{indent}{key}: {value}{gap}{}",
+        &text[..after],
+        &text[close..]
+    )
+}
+fn has_comma(tail: &str) -> bool {
+    let mut p = Parser { text: tail, at: 0 };
+    p.space().is_ok() && p.peek() == Some(b',')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn splices_without_touching_neighbours() {
+        let value = json!({"command":"/z"});
+        for (before, after) in [
+            (
+                "",
+                "{\n  \"m\": {\n    \"zack\": {\n      \"command\": \"/z\"\n    }\n  }\n}\n",
+            ),
+            (
+                "{}",
+                "{\n  \"m\": {\n    \"zack\": {\n      \"command\": \"/z\"\n    }\n  }\n}",
+            ),
+            (
+                r#"{"b":1,"a":2}"#,
+                r#"{"b":1,"a":2,"m":{"zack":{"command":"/z"}}}"#,
+            ),
+            (
+                r#"{"m":{"x":{}}}"#,
+                r#"{"m":{"x":{},"zack":{"command":"/z"}}}"#,
+            ),
+            (
+                "{\n\t\"m\": {\n\t\t\"x\": 1 // keep\n\t}\n}",
+                "{\n\t\"m\": {\n\t\t\"x\": 1, // keep\n\t\t\"zack\": {\n\t\t  \"command\": \"/z\"\n\t\t}\n\t}\n}",
+            ),
+            (
+                "{\n  \"m\": {\n    \"x\": 1, /* c */\n  },\n}\n",
+                "{\n  \"m\": {\n    \"x\": 1, /* c */\n    \"zack\": {\n      \"command\": \"/z\"\n    }\n  },\n}\n",
+            ),
+            (
+                "{\"m\": {\"zack\": 7, \"y\": 1}}",
+                "{\"m\": {\"zack\": {\"command\":\"/z\"}, \"y\": 1}}",
+            ),
+        ] {
+            let edited = set(before, &["m", "zack"], &value).unwrap();
+            assert_eq!(edited, after);
+            assert_eq!(parse(&edited).unwrap().to_value()["m"]["zack"], value);
+            assert_eq!(set(&edited, &["m", "zack"], &value).unwrap(), edited);
+        }
+    }
+    #[test]
+    fn refuses_ambiguous_or_broken_input() {
+        for text in [
+            "{\"m\":[]}",
+            "{\"m\":{},\"m\":{}}",
+            "{\"m\":",
+            "[]",
+            "{} x",
+            "{,}",
+            "{\"a\" 1}",
+        ] {
+            assert!(set(text, &["m", "zack"], &json!(1)).is_err(), "{text}");
+        }
+        assert!(check_unique(r#"{"a":[{"b":1,"b":2}]}"#).is_err());
+        assert!(check_unique(r#"{"a":[{"b":1},{"b":2}]}"#).is_ok());
+    }
+}

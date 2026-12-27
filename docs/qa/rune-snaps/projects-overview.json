@@ -1,0 +1,6571 @@
+{
+  "t": 0.0,
+  "anim_t": 0.0,
+  "viewport": [
+    1440.0,
+    900.0
+  ],
+  "scale": 2.0,
+  "dark_system": true,
+  "reduced_motion": false,
+  "time_scale": 1.0,
+  "animating": false,
+  "elements": [
+    {
+      "path": "#0",
+      "role": "group",
+      "rect": [
+        0.0,
+        0.0,
+        1440.0,
+        900.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#0b0c0fff",
+      "baseline": 34.0
+    },
+    {
+      "path": "#0/sidebar",
+      "role": "group",
+      "rect": [
+        0.0,
+        0.0,
+        220.0,
+        900.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "sidebar",
+      "baseline": 34.0
+    },
+    {
+      "path": "#0/sidebar/#0",
+      "role": "group",
+      "rect": [
+        8.0,
+        0.0,
+        204.0,
+        52.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 34.0
+    },
+    {
+      "path": "#0/sidebar/#0/#0",
+      "role": "image",
+      "rect": [
+        16.0,
+        18.0,
+        72.62,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "label": "Zack"
+    },
+    {
+      "path": "#0/sidebar/#0/#1",
+      "role": "group",
+      "rect": [
+        90.62,
+        26.0,
+        61.38,
+        0.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/#0/#2",
+      "role": "button",
+      "rect": [
+        154.0,
+        12.0,
+        28.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "label": "New issue, C",
+      "help": "New issue, C",
+      "baseline": 34.0
+    },
+    {
+      "path": "#0/sidebar/#0/#2/#0",
+      "role": "icon",
+      "rect": [
+        160.0,
+        18.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/#0/#3",
+      "role": "button",
+      "rect": [
+        184.0,
+        12.0,
+        28.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "label": "Collapse sidebar, [",
+      "help": "Collapse sidebar, [",
+      "baseline": 34.0
+    },
+    {
+      "path": "#0/sidebar/#0/#3/#0",
+      "role": "icon",
+      "rect": [
+        190.0,
+        18.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/search",
+      "role": "button",
+      "rect": [
+        8.0,
+        52.0,
+        204.0,
+        32.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 16.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#ffffff08",
+      "key": "search",
+      "label": "Search or run a command",
+      "borderColor": "#ffffff24",
+      "baseline": 75.0
+    },
+    {
+      "path": "#0/sidebar/search/#0",
+      "role": "icon",
+      "rect": [
+        20.0,
+        61.0,
+        14.0,
+        14.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/search/#1",
+      "role": "text",
+      "rect": [
+        42.0,
+        58.0,
+        115.49,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Search or run",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        82.37,
+        20.0
+      ],
+      "baseline": 72.5,
+      "inkBounds": [
+        42.0,
+        58.0,
+        82.36,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/search/#2",
+      "role": "group",
+      "rect": [
+        165.49,
+        59.0,
+        39.51,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 4.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "borderColor": "#ffffff24",
+      "baseline": 72.0
+    },
+    {
+      "path": "#0/sidebar/search/#2/#0",
+      "role": "text",
+      "rect": [
+        170.49,
+        60.0,
+        29.51,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Ctrl K",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 11.0,
+        "weight": 500.0,
+        "lineHeight": 16.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        29.51,
+        16.0
+      ],
+      "baseline": 72.0,
+      "inkBounds": [
+        170.49,
+        60.0,
+        29.5,
+        16.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/nav-Inbox",
+      "role": "button",
+      "rect": [
+        8.0,
+        94.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-Inbox",
+      "label": "Inbox",
+      "help": "Inbox, G I",
+      "baseline": 117.0
+    },
+    {
+      "path": "#0/sidebar/nav-Inbox/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        101.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Inbox/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        99.0,
+        136.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Inbox",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        33.82,
+        20.0
+      ],
+      "baseline": 113.5,
+      "inkBounds": [
+        41.0,
+        99.0,
+        33.81,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-Inbox/inbox-count",
+      "role": "status",
+      "rect": [
+        186.0,
+        100.0,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 9.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#cf4a17ff",
+      "key": "inbox-count",
+      "label": "4 waiting for you",
+      "baseline": 113.0
+    },
+    {
+      "path": "#0/sidebar/nav-Inbox/inbox-count/#0",
+      "role": "text",
+      "rect": [
+        191.45,
+        101.0,
+        7.12,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "4",
+      "color": "#ffffffff",
+      "textStyle": {
+        "size": 11.0,
+        "weight": 600.0,
+        "lineHeight": 16.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        7.12,
+        16.0
+      ],
+      "baseline": 113.0,
+      "inkBounds": [
+        191.45,
+        101.0,
+        7.12,
+        16.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/nav-My Issues",
+      "role": "button",
+      "rect": [
+        8.0,
+        125.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-My Issues",
+      "label": "My Issues",
+      "help": "My Issues, G M",
+      "baseline": 148.0
+    },
+    {
+      "path": "#0/sidebar/nav-My Issues/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        132.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-My Issues/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        130.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "My Issues",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        62.18,
+        20.0
+      ],
+      "baseline": 144.5,
+      "inkBounds": [
+        41.0,
+        130.0,
+        62.18,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-All Issues",
+      "role": "button",
+      "rect": [
+        8.0,
+        156.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-All Issues",
+      "label": "All Issues",
+      "help": "All Issues, G A",
+      "baseline": 179.0
+    },
+    {
+      "path": "#0/sidebar/nav-All Issues/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        163.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-All Issues/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        161.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "All Issues",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        58.44,
+        20.0
+      ],
+      "baseline": 175.5,
+      "inkBounds": [
+        41.0,
+        161.0,
+        58.44,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/#5",
+      "role": "group",
+      "rect": [
+        8.0,
+        187.0,
+        204.0,
+        12.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/nav-Projects",
+      "role": "button",
+      "rect": [
+        8.0,
+        199.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#ffffff12",
+      "key": "nav-Projects",
+      "label": "Projects",
+      "help": "Projects, G P",
+      "baseline": 222.0
+    },
+    {
+      "path": "#0/sidebar/nav-Projects/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        206.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#f2f3f5ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Projects/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        204.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Projects",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        50.06,
+        20.0
+      ],
+      "baseline": 218.5,
+      "inkBounds": [
+        41.0,
+        204.0,
+        50.06,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-project-checkout",
+      "role": "button",
+      "rect": [
+        8.0,
+        230.0,
+        204.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-project-checkout",
+      "label": "Checkout, At risk",
+      "baseline": 248.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-checkout/#0",
+      "role": "group",
+      "rect": [
+        20.0,
+        236.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 248.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-checkout/#0/#0",
+      "role": "group",
+      "rect": [
+        24.0,
+        240.0,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#4f8fa8ff"
+    },
+    {
+      "path": "#0/sidebar/nav-project-checkout/#1",
+      "role": "text",
+      "rect": [
+        45.0,
+        234.0,
+        114.68,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Checkout",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        58.13,
+        20.0
+      ],
+      "baseline": 248.5,
+      "inkBounds": [
+        45.0,
+        234.0,
+        58.13,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-project-checkout/#2",
+      "role": "text",
+      "rect": [
+        168.68,
+        235.0,
+        35.32,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "At risk",
+      "color": "#a8977aff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        35.32,
+        18.0
+      ],
+      "baseline": 248.0,
+      "inkBounds": [
+        168.68,
+        235.0,
+        35.32,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/nav-project-importer",
+      "role": "button",
+      "rect": [
+        8.0,
+        259.0,
+        204.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-project-importer",
+      "label": "Importer, On track",
+      "baseline": 277.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-importer/#0",
+      "role": "group",
+      "rect": [
+        20.0,
+        265.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 277.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-importer/#0/#0",
+      "role": "group",
+      "rect": [
+        24.0,
+        269.0,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#7d9150ff"
+    },
+    {
+      "path": "#0/sidebar/nav-project-importer/#1",
+      "role": "text",
+      "rect": [
+        45.0,
+        263.0,
+        159.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Importer",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        51.7,
+        20.0
+      ],
+      "baseline": 277.5,
+      "inkBounds": [
+        45.0,
+        263.0,
+        51.69,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-project-mobile",
+      "role": "button",
+      "rect": [
+        8.0,
+        288.0,
+        204.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-project-mobile",
+      "label": "Mobile app, On track",
+      "baseline": 306.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-mobile/#0",
+      "role": "group",
+      "rect": [
+        20.0,
+        294.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 306.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-mobile/#0/#0",
+      "role": "group",
+      "rect": [
+        24.0,
+        298.0,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#9a76a8ff"
+    },
+    {
+      "path": "#0/sidebar/nav-project-mobile/#1",
+      "role": "text",
+      "rect": [
+        45.0,
+        292.0,
+        159.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Mobile app",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        67.45,
+        20.0
+      ],
+      "baseline": 306.5,
+      "inkBounds": [
+        45.0,
+        292.0,
+        67.45,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-project-infra",
+      "role": "button",
+      "rect": [
+        8.0,
+        317.0,
+        204.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-project-infra",
+      "label": "Infra, Off track",
+      "baseline": 335.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-infra/#0",
+      "role": "group",
+      "rect": [
+        20.0,
+        323.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 335.0
+    },
+    {
+      "path": "#0/sidebar/nav-project-infra/#0/#0",
+      "role": "group",
+      "rect": [
+        24.0,
+        327.0,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#7c8798ff"
+    },
+    {
+      "path": "#0/sidebar/nav-project-infra/#1",
+      "role": "text",
+      "rect": [
+        45.0,
+        321.0,
+        101.04,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Infra",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        27.78,
+        20.0
+      ],
+      "baseline": 335.5,
+      "inkBounds": [
+        45.0,
+        321.0,
+        27.78,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-project-infra/#2",
+      "role": "text",
+      "rect": [
+        155.04,
+        322.0,
+        48.96,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Off track",
+      "color": "#f0683aff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        48.96,
+        18.0
+      ],
+      "baseline": 335.0,
+      "inkBounds": [
+        155.04,
+        322.0,
+        48.96,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/#11",
+      "role": "group",
+      "rect": [
+        8.0,
+        346.0,
+        204.0,
+        12.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/nav-Views",
+      "role": "button",
+      "rect": [
+        8.0,
+        358.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-Views",
+      "label": "Views",
+      "help": "Views, G V",
+      "baseline": 381.0
+    },
+    {
+      "path": "#0/sidebar/nav-Views/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        365.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Views/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        363.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Views",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        37.3,
+        20.0
+      ],
+      "baseline": 377.5,
+      "inkBounds": [
+        41.0,
+        363.0,
+        37.29,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-Wiki & Memory",
+      "role": "button",
+      "rect": [
+        8.0,
+        389.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-Wiki & Memory",
+      "label": "Wiki & Memory",
+      "help": "Wiki & Memory, G W",
+      "baseline": 412.0
+    },
+    {
+      "path": "#0/sidebar/nav-Wiki & Memory/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        396.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Wiki & Memory/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        394.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Wiki & Memory",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        92.85,
+        20.0
+      ],
+      "baseline": 408.5,
+      "inkBounds": [
+        41.0,
+        394.0,
+        92.85,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/#14",
+      "role": "group",
+      "rect": [
+        8.0,
+        420.0,
+        204.0,
+        362.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/nav-Agents & Vault",
+      "role": "button",
+      "rect": [
+        8.0,
+        782.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-Agents & Vault",
+      "label": "Agents & Vault",
+      "help": "Agents & Vault, G K",
+      "baseline": 805.0
+    },
+    {
+      "path": "#0/sidebar/nav-Agents & Vault/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        789.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Agents & Vault/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        787.0,
+        163.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Agents & Vault",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        89.86,
+        20.0
+      ],
+      "baseline": 801.5,
+      "inkBounds": [
+        41.0,
+        787.0,
+        89.85,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-Theme",
+      "role": "button",
+      "rect": [
+        8.0,
+        813.0,
+        204.0,
+        30.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "nav-Theme",
+      "label": "Theme",
+      "help": "Theme, Shift V",
+      "baseline": 836.0
+    },
+    {
+      "path": "#0/sidebar/nav-Theme/#0",
+      "role": "icon",
+      "rect": [
+        16.0,
+        820.0,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#9a9fa9ff"
+    },
+    {
+      "path": "#0/sidebar/nav-Theme/#1",
+      "role": "text",
+      "rect": [
+        41.0,
+        818.0,
+        109.25,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Theme",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        42.73,
+        20.0
+      ],
+      "baseline": 832.5,
+      "inkBounds": [
+        41.0,
+        818.0,
+        42.73,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/sidebar/nav-Theme/#2",
+      "role": "group",
+      "rect": [
+        159.25,
+        819.0,
+        44.75,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 4.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "borderColor": "#ffffff24",
+      "baseline": 832.0
+    },
+    {
+      "path": "#0/sidebar/nav-Theme/#2/#0",
+      "role": "text",
+      "rect": [
+        164.25,
+        820.0,
+        34.75,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Shift V",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 11.0,
+        "weight": 500.0,
+        "lineHeight": 16.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        34.75,
+        16.0
+      ],
+      "baseline": 832.0,
+      "inkBounds": [
+        164.25,
+        820.0,
+        34.75,
+        16.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/presence",
+      "role": "button",
+      "rect": [
+        8.0,
+        850.0,
+        204.0,
+        42.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 8.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "presence",
+      "label": "2 working, 3 waiting for you. Open team.",
+      "borderColor": "#ffffff14",
+      "expanded": false,
+      "baseline": 883.0
+    },
+    {
+      "path": "#0/sidebar/presence/#0",
+      "role": "group",
+      "rect": [
+        16.0,
+        859.0,
+        69.0,
+        24.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 883.0
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#0",
+      "role": "group",
+      "rect": [
+        16.0,
+        859.0,
+        21.0,
+        24.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#0/#0",
+      "role": "image",
+      "rect": [
+        16.0,
+        862.0,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 5.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "codex-hetzner (agent)",
+      "borderColor": "#ffffff24",
+      "baseline": 874.0
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#0/#0/#0",
+      "role": "text",
+      "rect": [
+        19.82,
+        865.5,
+        10.36,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "cx",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": -0.19,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        10.36,
+        11.0
+      ],
+      "baseline": 874.0,
+      "inkBounds": [
+        19.82,
+        865.5,
+        10.36,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#0/#1",
+      "role": "group",
+      "rect": [
+        28.0,
+        874.0,
+        9.0,
+        9.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 4.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#0b0c0fff"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#0/#1/#0",
+      "role": "group",
+      "rect": [
+        29.5,
+        875.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#e05a2bff"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#1",
+      "role": "group",
+      "rect": [
+        40.0,
+        859.0,
+        21.0,
+        24.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#1/#0",
+      "role": "image",
+      "rect": [
+        40.0,
+        862.0,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 5.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "codex-mini (agent)",
+      "borderColor": "#ffffff24",
+      "baseline": 874.0
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#1/#0/#0",
+      "role": "text",
+      "rect": [
+        43.67,
+        865.5,
+        10.66,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "mi",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": -0.19,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        10.66,
+        11.0
+      ],
+      "baseline": 874.0,
+      "inkBounds": [
+        43.67,
+        865.5,
+        10.66,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#1/#1",
+      "role": "group",
+      "rect": [
+        52.0,
+        874.0,
+        9.0,
+        9.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 4.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#0b0c0fff"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#1/#1/#0",
+      "role": "group",
+      "rect": [
+        53.5,
+        875.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#e05a2bff"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#2",
+      "role": "group",
+      "rect": [
+        64.0,
+        859.0,
+        21.0,
+        24.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#2/#0",
+      "role": "image",
+      "rect": [
+        64.0,
+        862.0,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 5.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "hermes-fra (agent)",
+      "borderColor": "#ffffff24",
+      "baseline": 874.0
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#2/#0/#0",
+      "role": "text",
+      "rect": [
+        67.48,
+        865.5,
+        11.05,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "he",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": -0.19,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        11.05,
+        11.0
+      ],
+      "baseline": 874.0,
+      "inkBounds": [
+        67.48,
+        865.5,
+        11.05,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#2/#1",
+      "role": "group",
+      "rect": [
+        76.0,
+        874.0,
+        9.0,
+        9.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 4.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#0b0c0fff"
+    },
+    {
+      "path": "#0/sidebar/presence/#0/#2/#1/#0",
+      "role": "group",
+      "rect": [
+        77.5,
+        875.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#e05a2bff"
+    },
+    {
+      "path": "#0/sidebar/presence/#1",
+      "role": "text",
+      "rect": [
+        91.0,
+        862.0,
+        113.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "3 waiting · 2 active",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        105.19,
+        18.0
+      ],
+      "baseline": 875.0,
+      "inkBounds": [
+        91.0,
+        862.0,
+        105.19,
+        18.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1",
+      "role": "group",
+      "rect": [
+        220.0,
+        8.0,
+        1212.0,
+        884.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel",
+      "role": "group",
+      "rect": [
+        220.0,
+        8.0,
+        1212.0,
+        884.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 10.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#0f1115ff",
+      "key": "panel",
+      "borderColor": "#ffffff14",
+      "baseline": 34.5,
+      "clips": true
+    },
+    {
+      "path": "#0/#1/panel/#0",
+      "role": "group",
+      "rect": [
+        220.0,
+        8.0,
+        1212.0,
+        884.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel/#0/#0",
+      "role": "group",
+      "rect": [
+        220.0,
+        8.0,
+        1212.0,
+        44.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "borderColor": "#ffffff14",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#0",
+      "role": "heading",
+      "rect": [
+        236.0,
+        20.0,
+        50.82,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Projects",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 600.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        50.82,
+        20.0
+      ],
+      "baseline": 34.5,
+      "inkBounds": [
+        236.0,
+        20.0,
+        50.82,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#1",
+      "role": "group",
+      "rect": [
+        300.82,
+        22.0,
+        1.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#ffffff24"
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2",
+      "role": "group",
+      "rect": [
+        311.82,
+        13.0,
+        216.15,
+        34.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 34.5,
+      "clips": true
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#0",
+      "role": "tab",
+      "rect": [
+        311.82,
+        17.0,
+        76.37,
+        26.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#ffffff12",
+      "label": "Overview",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#0/#0",
+      "role": "text",
+      "rect": [
+        320.82,
+        20.0,
+        58.37,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Overview",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        58.37,
+        20.0
+      ],
+      "baseline": 34.5,
+      "inkBounds": [
+        320.82,
+        20.0,
+        58.36,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#1",
+      "role": "tab",
+      "rect": [
+        390.19,
+        17.0,
+        76.05,
+        26.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "label": "Roadmap",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#1/#0",
+      "role": "text",
+      "rect": [
+        399.19,
+        20.0,
+        58.05,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Roadmap",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        58.05,
+        20.0
+      ],
+      "baseline": 34.5,
+      "inkBounds": [
+        399.19,
+        20.0,
+        58.05,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#2",
+      "role": "tab",
+      "rect": [
+        468.24,
+        17.0,
+        59.73,
+        26.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "label": "Cycles",
+      "baseline": 34.5
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#2/#2/#0",
+      "role": "text",
+      "rect": [
+        477.24,
+        20.0,
+        41.73,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Cycles",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        41.73,
+        20.0
+      ],
+      "baseline": 34.5,
+      "inkBounds": [
+        477.24,
+        20.0,
+        41.73,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#3",
+      "role": "group",
+      "rect": [
+        535.97,
+        30.0,
+        763.91,
+        0.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#4",
+      "role": "button",
+      "rect": [
+        1307.88,
+        16.0,
+        114.13,
+        28.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 6.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#ffffff0a",
+      "label": "New project",
+      "borderColor": "#ffffff24",
+      "baseline": 37.0
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#4/#0",
+      "role": "icon",
+      "rect": [
+        1317.88,
+        23.0,
+        14.0,
+        14.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "color": "#b4b8c0ff"
+    },
+    {
+      "path": "#0/#1/panel/#0/#0/#4/#1",
+      "role": "text",
+      "rect": [
+        1337.88,
+        20.0,
+        74.13,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "New project",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        74.13,
+        20.0
+      ],
+      "baseline": 34.5,
+      "inkBounds": [
+        1337.88,
+        20.0,
+        74.12,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects",
+      "role": "group",
+      "rect": [
+        220.0,
+        52.0,
+        1212.0,
+        840.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "projects",
+      "baseline": 81.5,
+      "clips": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0",
+      "role": "group",
+      "rect": [
+        220.0,
+        52.0,
+        1212.0,
+        283.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0",
+      "role": "group",
+      "rect": [
+        228.0,
+        64.0,
+        1196.0,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "borderColor": "#ffffff14",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        64.0,
+        291.6,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#0/#0",
+      "role": "text",
+      "rect": [
+        236.0,
+        68.5,
+        39.38,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Project",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        39.38,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        236.0,
+        68.5,
+        39.37,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#1",
+      "role": "group",
+      "rect": [
+        527.6,
+        64.0,
+        170.44,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#1/#0",
+      "role": "text",
+      "rect": [
+        527.6,
+        68.5,
+        36.45,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Health",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        36.45,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        527.6,
+        68.5,
+        36.45,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#2",
+      "role": "group",
+      "rect": [
+        698.04,
+        64.0,
+        161.12,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#2/#0",
+      "role": "text",
+      "rect": [
+        698.04,
+        68.5,
+        49.96,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Progress",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        49.96,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        698.04,
+        68.5,
+        49.96,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#3",
+      "role": "group",
+      "rect": [
+        859.16,
+        64.0,
+        356.84,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#3/#0",
+      "role": "text",
+      "rect": [
+        859.16,
+        68.5,
+        83.62,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Next milestone",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        83.62,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        859.16,
+        68.5,
+        83.62,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#4",
+      "role": "group",
+      "rect": [
+        1216.0,
+        64.0,
+        130.0,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#4/#0",
+      "role": "text",
+      "rect": [
+        1216.0,
+        68.5,
+        27.71,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Lead",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        27.71,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        1216.0,
+        68.5,
+        27.7,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#5",
+      "role": "group",
+      "rect": [
+        1346.0,
+        64.0,
+        70.0,
+        27.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 81.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/#0/#5/#0",
+      "role": "text",
+      "rect": [
+        1380.21,
+        68.5,
+        35.79,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Target",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 12.0,
+        "weight": 400.0,
+        "lineHeight": 18.0,
+        "tracking": -0.07,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        35.79,
+        18.0
+      ],
+      "baseline": 81.5,
+      "inkBounds": [
+        1380.21,
+        68.5,
+        35.79,
+        18.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout",
+      "role": "button",
+      "rect": [
+        228.0,
+        91.0,
+        1196.0,
+        45.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "project-checkout",
+      "label": "Checkout",
+      "borderColor": "#ffffff14",
+      "baseline": 117.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        103.5,
+        291.6,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 117.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#0/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        109.5,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#4f8fa8ff"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#0/#1",
+      "role": "text",
+      "rect": [
+        252.0,
+        103.5,
+        58.93,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Checkout",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        58.93,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        252.0,
+        103.5,
+        58.93,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#1",
+      "role": "group",
+      "rect": [
+        527.6,
+        103.5,
+        170.44,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 116.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#1/#0",
+      "role": "image",
+      "rect": [
+        527.6,
+        110.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#a8977aff",
+      "label": "At risk"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#1/#1",
+      "role": "text",
+      "rect": [
+        541.6,
+        103.5,
+        38.23,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "At risk",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        38.23,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        541.6,
+        103.5,
+        38.23,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#2",
+      "role": "group",
+      "rect": [
+        698.04,
+        103.5,
+        161.12,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 121.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#2/#0",
+      "role": "image",
+      "rect": [
+        698.04,
+        105.5,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#2/#1",
+      "role": "text",
+      "rect": [
+        722.04,
+        103.5,
+        44.32,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "2 of 10",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        44.32,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        722.04,
+        103.5,
+        44.32,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#3",
+      "role": "group",
+      "rect": [
+        859.16,
+        103.5,
+        356.84,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 118.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#3/#0",
+      "role": "text",
+      "rect": [
+        859.16,
+        103.5,
+        113.56,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Webhooks verified",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        113.56,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        859.16,
+        103.5,
+        113.56,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#3/#1",
+      "role": "text",
+      "rect": [
+        980.72,
+        103.5,
+        44.26,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Dec 30",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        44.26,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        980.72,
+        103.5,
+        44.26,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#4",
+      "role": "group",
+      "rect": [
+        1216.0,
+        103.5,
+        130.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 116.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#4/#0",
+      "role": "image",
+      "rect": [
+        1216.0,
+        104.5,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 9.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "Jonas",
+      "borderColor": "#ffffff24",
+      "baseline": 116.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#4/#0/#0",
+      "role": "text",
+      "rect": [
+        1222.25,
+        108.0,
+        5.51,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "J",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        5.51,
+        11.0
+      ],
+      "baseline": 116.5,
+      "inkBounds": [
+        1222.25,
+        108.0,
+        5.51,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#4/#1",
+      "role": "text",
+      "rect": [
+        1242.0,
+        103.5,
+        36.66,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Jonas",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        36.66,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        1242.0,
+        103.5,
+        36.66,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#5",
+      "role": "group",
+      "rect": [
+        1346.0,
+        103.5,
+        70.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 118.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-checkout/#5/#0",
+      "role": "text",
+      "rect": [
+        1373.73,
+        103.5,
+        42.27,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Jan 30",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        42.27,
+        20.0
+      ],
+      "baseline": 118.0,
+      "inkBounds": [
+        1373.73,
+        103.5,
+        42.27,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer",
+      "role": "button",
+      "rect": [
+        228.0,
+        136.0,
+        1196.0,
+        45.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "project-importer",
+      "label": "Importer",
+      "borderColor": "#ffffff14",
+      "baseline": 162.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        148.5,
+        291.6,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 162.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#0/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        154.5,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#7d9150ff"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#0/#1",
+      "role": "text",
+      "rect": [
+        252.0,
+        148.5,
+        52.55,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Importer",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        52.55,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        252.0,
+        148.5,
+        52.55,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#1",
+      "role": "group",
+      "rect": [
+        527.6,
+        148.5,
+        170.44,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 161.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#1/#0",
+      "role": "image",
+      "rect": [
+        527.6,
+        155.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#23a566ff",
+      "label": "On track"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#1/#1",
+      "role": "text",
+      "rect": [
+        541.6,
+        148.5,
+        51.65,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "On track",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        51.65,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        541.6,
+        148.5,
+        51.65,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#2",
+      "role": "group",
+      "rect": [
+        698.04,
+        148.5,
+        161.12,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 166.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#2/#0",
+      "role": "image",
+      "rect": [
+        698.04,
+        150.5,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#2/#1",
+      "role": "text",
+      "rect": [
+        722.04,
+        148.5,
+        35.97,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "2 of 6",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        35.97,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        722.04,
+        148.5,
+        35.97,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#3",
+      "role": "group",
+      "rect": [
+        859.16,
+        148.5,
+        356.84,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 163.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#3/#0",
+      "role": "text",
+      "rect": [
+        859.16,
+        148.5,
+        93.93,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Undo an import",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        93.93,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        859.16,
+        148.5,
+        93.92,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#3/#1",
+      "role": "text",
+      "rect": [
+        961.09,
+        148.5,
+        33.92,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Jan 9",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        33.92,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        961.09,
+        148.5,
+        33.92,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#4",
+      "role": "group",
+      "rect": [
+        1216.0,
+        148.5,
+        130.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 161.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#4/#0",
+      "role": "image",
+      "rect": [
+        1216.0,
+        149.5,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 9.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "Aylin",
+      "borderColor": "#ffffff24",
+      "baseline": 161.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#4/#0/#0",
+      "role": "text",
+      "rect": [
+        1221.55,
+        153.0,
+        6.91,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "A",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        6.91,
+        11.0
+      ],
+      "baseline": 161.5,
+      "inkBounds": [
+        1221.55,
+        153.0,
+        6.91,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#4/#1",
+      "role": "text",
+      "rect": [
+        1242.0,
+        148.5,
+        29.04,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Aylin",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        29.04,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        1242.0,
+        148.5,
+        29.03,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#5",
+      "role": "group",
+      "rect": [
+        1346.0,
+        148.5,
+        70.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 163.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-importer/#5/#0",
+      "role": "text",
+      "rect": [
+        1382.08,
+        148.5,
+        33.92,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Jan 9",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        33.92,
+        20.0
+      ],
+      "baseline": 163.0,
+      "inkBounds": [
+        1382.08,
+        148.5,
+        33.92,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile",
+      "role": "button",
+      "rect": [
+        228.0,
+        181.0,
+        1196.0,
+        45.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "project-mobile",
+      "label": "Mobile app",
+      "borderColor": "#ffffff14",
+      "baseline": 207.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        193.5,
+        291.6,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 207.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#0/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        199.5,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#9a76a8ff"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#0/#1",
+      "role": "text",
+      "rect": [
+        252.0,
+        193.5,
+        68.06,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Mobile app",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        68.06,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        252.0,
+        193.5,
+        68.06,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#1",
+      "role": "group",
+      "rect": [
+        527.6,
+        193.5,
+        170.44,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 206.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#1/#0",
+      "role": "image",
+      "rect": [
+        527.6,
+        200.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#23a566ff",
+      "label": "On track"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#1/#1",
+      "role": "text",
+      "rect": [
+        541.6,
+        193.5,
+        51.65,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "On track",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        51.65,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        541.6,
+        193.5,
+        51.65,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#2",
+      "role": "group",
+      "rect": [
+        698.04,
+        193.5,
+        161.12,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 211.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#2/#0",
+      "role": "image",
+      "rect": [
+        698.04,
+        195.5,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#2/#1",
+      "role": "text",
+      "rect": [
+        722.04,
+        193.5,
+        35.97,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "0 of 3",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        35.97,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        722.04,
+        193.5,
+        35.97,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#3",
+      "role": "group",
+      "rect": [
+        859.16,
+        193.5,
+        356.84,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 208.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#3/#0",
+      "role": "text",
+      "rect": [
+        859.16,
+        193.5,
+        72.91,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Offline edits",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        72.91,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        859.16,
+        193.5,
+        72.9,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#3/#1",
+      "role": "text",
+      "rect": [
+        940.06,
+        193.5,
+        42.27,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Jan 23",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        42.27,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        940.06,
+        193.5,
+        42.27,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#4",
+      "role": "group",
+      "rect": [
+        1216.0,
+        193.5,
+        130.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 206.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#4/#0",
+      "role": "image",
+      "rect": [
+        1216.0,
+        194.5,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 9.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "Mara",
+      "borderColor": "#ffffff24",
+      "baseline": 206.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#4/#0/#0",
+      "role": "text",
+      "rect": [
+        1220.62,
+        198.0,
+        8.77,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "M",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        8.77,
+        11.0
+      ],
+      "baseline": 206.5,
+      "inkBounds": [
+        1220.62,
+        198.0,
+        8.76,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#4/#1",
+      "role": "text",
+      "rect": [
+        1242.0,
+        193.5,
+        30.92,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Mara",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        30.92,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        1242.0,
+        193.5,
+        30.92,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#5",
+      "role": "group",
+      "rect": [
+        1346.0,
+        193.5,
+        70.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 208.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-mobile/#5/#0",
+      "role": "text",
+      "rect": [
+        1372.19,
+        193.5,
+        43.81,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Mar 13",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        43.81,
+        20.0
+      ],
+      "baseline": 208.0,
+      "inkBounds": [
+        1372.19,
+        193.5,
+        43.81,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra",
+      "role": "button",
+      "rect": [
+        228.0,
+        226.0,
+        1196.0,
+        45.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "key": "project-infra",
+      "label": "Infra",
+      "borderColor": "#ffffff14",
+      "baseline": 252.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        238.5,
+        291.6,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 252.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#0/#0",
+      "role": "group",
+      "rect": [
+        236.0,
+        244.5,
+        8.0,
+        8.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 2.5,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#7c8798ff"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#0/#1",
+      "role": "text",
+      "rect": [
+        252.0,
+        238.5,
+        28.25,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Infra",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 500.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        28.25,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        252.0,
+        238.5,
+        28.25,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#1",
+      "role": "group",
+      "rect": [
+        527.6,
+        238.5,
+        170.44,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 251.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#1/#0",
+      "role": "image",
+      "rect": [
+        527.6,
+        245.5,
+        6.0,
+        6.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 3.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#e05a2bff",
+      "label": "Off track"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#1/#1",
+      "role": "text",
+      "rect": [
+        541.6,
+        238.5,
+        53.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Off track",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        53.0,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        541.6,
+        238.5,
+        53.0,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#2",
+      "role": "group",
+      "rect": [
+        698.04,
+        238.5,
+        161.12,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 256.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#2/#0",
+      "role": "image",
+      "rect": [
+        698.04,
+        240.5,
+        16.0,
+        16.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000"
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#2/#1",
+      "role": "text",
+      "rect": [
+        722.04,
+        238.5,
+        35.97,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "0 of 4",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        35.97,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        722.04,
+        238.5,
+        35.97,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#3",
+      "role": "group",
+      "rect": [
+        859.16,
+        238.5,
+        356.84,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 253.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#3/#0",
+      "role": "text",
+      "rect": [
+        859.16,
+        238.5,
+        54.97,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Previews",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        54.97,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        859.16,
+        238.5,
+        54.97,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#3/#1",
+      "role": "text",
+      "rect": [
+        922.13,
+        238.5,
+        44.26,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Dec 19",
+      "color": "#9a9fa9ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        44.26,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        922.13,
+        238.5,
+        44.26,
+        20.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#4",
+      "role": "group",
+      "rect": [
+        1216.0,
+        238.5,
+        130.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 251.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#4/#0",
+      "role": "image",
+      "rect": [
+        1216.0,
+        239.5,
+        18.0,
+        18.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 9.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#1e2229ff",
+      "label": "Leo",
+      "borderColor": "#ffffff24",
+      "baseline": 251.5
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#4/#0/#0",
+      "role": "text",
+      "rect": [
+        1222.31,
+        243.0,
+        5.38,
+        11.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "L",
+      "color": "#b4b8c0ff",
+      "textStyle": {
+        "size": 9.5,
+        "weight": 600.0,
+        "lineHeight": 11.0,
+        "tracking": 0.0,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        5.38,
+        11.0
+      ],
+      "baseline": 251.5,
+      "inkBounds": [
+        1222.31,
+        243.0,
+        5.37,
+        11.0
+      ]
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#4/#1",
+      "role": "text",
+      "rect": [
+        1242.0,
+        238.5,
+        22.48,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Leo",
+      "color": "#f2f3f5ff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        22.48,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        1242.0,
+        238.5,
+        22.48,
+        20.0
+      ],
+      "truncate": true
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#5",
+      "role": "group",
+      "rect": [
+        1346.0,
+        238.5,
+        70.0,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "baseline": 253.0
+    },
+    {
+      "path": "#0/#1/panel/#0/projects/#0/project-infra/#5/#0",
+      "role": "text",
+      "rect": [
+        1371.74,
+        238.5,
+        44.26,
+        20.0
+      ],
+      "opacity": 1.0,
+      "layerOpacity": 1.0,
+      "scale": 1.0,
+      "blur": 0.0,
+      "backdropBlur": 0.0,
+      "radius": 0.0,
+      "focusable": false,
+      "focused": false,
+      "focusVisible": false,
+      "inert": false,
+      "loopPhase": null,
+      "fill": "#00000000",
+      "text": "Dec 19",
+      "color": "#f0683aff",
+      "textStyle": {
+        "size": 13.0,
+        "weight": 400.0,
+        "lineHeight": 20.0,
+        "tracking": -0.08,
+        "italic": false,
+        "family": "Inter"
+      },
+      "textSize": [
+        44.26,
+        20.0
+      ],
+      "baseline": 253.0,
+      "inkBounds": [
+        1371.74,
+        238.5,
+        44.26,
+        20.0
+      ]
+    }
+  ],
+  "warnings": [],
+  "title": "Zack",
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      1440.0,
+      900.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          220.0,
+          900.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              16.0,
+              18.0,
+              72.6,
+              16.0
+            ],
+            "name": "Zack",
+            "role": "image"
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              154.0,
+              12.0,
+              28.0,
+              28.0
+            ],
+            "name": "New issue, C",
+            "role": "button"
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              184.0,
+              12.0,
+              28.0,
+              28.0
+            ],
+            "name": "Collapse sidebar, [",
+            "role": "button"
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              52.0,
+              204.0,
+              32.0
+            ],
+            "key": "search",
+            "name": "Search or run a command",
+            "role": "button"
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              94.0,
+              204.0,
+              30.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  186.0,
+                  100.0,
+                  18.0,
+                  18.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      191.4,
+                      101.0,
+                      7.1,
+                      16.0
+                    ],
+                    "name": "4",
+                    "role": "label"
+                  }
+                ],
+                "key": "inbox-count",
+                "name": "4 waiting for you",
+                "role": "status",
+                "states": [
+                  "live-polite"
+                ]
+              }
+            ],
+            "key": "nav-Inbox",
+            "name": "Inbox",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              125.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-My Issues",
+            "name": "My Issues",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              156.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-All Issues",
+            "name": "All Issues",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              199.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-Projects",
+            "name": "Projects",
+            "role": "button",
+            "states": [
+              "checked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              230.0,
+              204.0,
+              28.0
+            ],
+            "key": "nav-project-checkout",
+            "name": "Checkout, At risk",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              259.0,
+              204.0,
+              28.0
+            ],
+            "key": "nav-project-importer",
+            "name": "Importer, On track",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              288.0,
+              204.0,
+              28.0
+            ],
+            "key": "nav-project-mobile",
+            "name": "Mobile app, On track",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              317.0,
+              204.0,
+              28.0
+            ],
+            "key": "nav-project-infra",
+            "name": "Infra, Off track",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              358.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-Views",
+            "name": "Views",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              389.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-Wiki & Memory",
+            "name": "Wiki & Memory",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              782.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-Agents & Vault",
+            "name": "Agents & Vault",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              8.0,
+              813.0,
+              204.0,
+              30.0
+            ],
+            "key": "nav-Theme",
+            "name": "Theme",
+            "role": "button",
+            "states": [
+              "unchecked"
+            ]
+          },
+          {
+            "actions": [
+              "click",
+              "expand"
+            ],
+            "bounds": [
+              8.0,
+              850.0,
+              204.0,
+              42.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  16.0,
+                  862.0,
+                  18.0,
+                  18.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      19.8,
+                      865.5,
+                      10.4,
+                      11.0
+                    ],
+                    "name": "cx",
+                    "role": "label"
+                  }
+                ],
+                "name": "codex-hetzner (agent)",
+                "role": "image"
+              },
+              {
+                "bounds": [
+                  40.0,
+                  862.0,
+                  18.0,
+                  18.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      43.7,
+                      865.5,
+                      10.7,
+                      11.0
+                    ],
+                    "name": "mi",
+                    "role": "label"
+                  }
+                ],
+                "name": "codex-mini (agent)",
+                "role": "image"
+              },
+              {
+                "bounds": [
+                  64.0,
+                  862.0,
+                  18.0,
+                  18.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      67.5,
+                      865.5,
+                      11.1,
+                      11.0
+                    ],
+                    "name": "he",
+                    "role": "label"
+                  }
+                ],
+                "name": "hermes-fra (agent)",
+                "role": "image"
+              }
+            ],
+            "key": "presence",
+            "name": "2 working, 3 waiting for you. Open team.",
+            "role": "button",
+            "states": [
+              "collapsed"
+            ]
+          }
+        ],
+        "key": "sidebar",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          220.0,
+          8.0,
+          1212.0,
+          884.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              236.0,
+              20.0,
+              50.8,
+              20.0
+            ],
+            "name": "Projects",
+            "role": "heading"
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              311.8,
+              17.0,
+              76.4,
+              26.0
+            ],
+            "name": "Overview",
+            "role": "tab",
+            "states": [
+              "selected"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              390.2,
+              17.0,
+              76.1,
+              26.0
+            ],
+            "name": "Roadmap",
+            "role": "tab",
+            "states": [
+              "unselected"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              468.3,
+              17.0,
+              59.7,
+              26.0
+            ],
+            "name": "Cycles",
+            "role": "tab",
+            "states": [
+              "unselected"
+            ]
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": [
+              1307.9,
+              16.0,
+              114.1,
+              28.0
+            ],
+            "name": "New project",
+            "role": "button"
+          },
+          {
+            "actions": [
+              "scroll-up",
+              "scroll-down",
+              "set-scroll-offset"
+            ],
+            "bounds": [
+              220.0,
+              52.0,
+              1212.0,
+              840.0
+            ],
+            "children": [
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  236.0,
+                  68.5,
+                  39.4,
+                  18.0
+                ],
+                "name": "Project",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  527.6,
+                  68.5,
+                  36.5,
+                  18.0
+                ],
+                "name": "Health",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  698.0,
+                  68.5,
+                  50.0,
+                  18.0
+                ],
+                "name": "Progress",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  859.2,
+                  68.5,
+                  83.6,
+                  18.0
+                ],
+                "name": "Next milestone",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  1216.0,
+                  68.5,
+                  27.7,
+                  18.0
+                ],
+                "name": "Lead",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  1380.2,
+                  68.5,
+                  35.8,
+                  18.0
+                ],
+                "name": "Target",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "click",
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  228.0,
+                  91.0,
+                  1196.0,
+                  45.0
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      527.6,
+                      110.5,
+                      6.0,
+                      6.0
+                    ],
+                    "name": "At risk",
+                    "role": "image"
+                  },
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      1216.0,
+                      104.5,
+                      18.0,
+                      18.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          1222.3,
+                          108.0,
+                          5.5,
+                          11.0
+                        ],
+                        "name": "J",
+                        "role": "label"
+                      }
+                    ],
+                    "name": "Jonas",
+                    "role": "image"
+                  }
+                ],
+                "key": "project-checkout",
+                "name": "Checkout",
+                "role": "button"
+              },
+              {
+                "actions": [
+                  "click",
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  228.0,
+                  136.0,
+                  1196.0,
+                  45.0
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      527.6,
+                      155.5,
+                      6.0,
+                      6.0
+                    ],
+                    "name": "On track",
+                    "role": "image"
+                  },
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      1216.0,
+                      149.5,
+                      18.0,
+                      18.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          1221.6,
+                          153.0,
+                          6.9,
+                          11.0
+                        ],
+                        "name": "A",
+                        "role": "label"
+                      }
+                    ],
+                    "name": "Aylin",
+                    "role": "image"
+                  }
+                ],
+                "key": "project-importer",
+                "name": "Importer",
+                "role": "button"
+              },
+              {
+                "actions": [
+                  "click",
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  228.0,
+                  181.0,
+                  1196.0,
+                  45.0
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      527.6,
+                      200.5,
+                      6.0,
+                      6.0
+                    ],
+                    "name": "On track",
+                    "role": "image"
+                  },
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      1216.0,
+                      194.5,
+                      18.0,
+                      18.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          1220.6,
+                          198.0,
+                          8.8,
+                          11.0
+                        ],
+                        "name": "M",
+                        "role": "label"
+                      }
+                    ],
+                    "name": "Mara",
+                    "role": "image"
+                  }
+                ],
+                "key": "project-mobile",
+                "name": "Mobile app",
+                "role": "button"
+              },
+              {
+                "actions": [
+                  "click",
+                  "scroll-into-view"
+                ],
+                "bounds": [
+                  228.0,
+                  226.0,
+                  1196.0,
+                  45.0
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      527.6,
+                      245.5,
+                      6.0,
+                      6.0
+                    ],
+                    "name": "Off track",
+                    "role": "image"
+                  },
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      1216.0,
+                      239.5,
+                      18.0,
+                      18.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          1222.3,
+                          243.0,
+                          5.4,
+                          11.0
+                        ],
+                        "name": "L",
+                        "role": "label"
+                      }
+                    ],
+                    "name": "Leo",
+                    "role": "image"
+                  }
+                ],
+                "key": "project-infra",
+                "name": "Infra",
+                "role": "button"
+              }
+            ],
+            "key": "projects",
+            "role": "scroll-view",
+            "scroll": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "states": [
+              "clips"
+            ]
+          }
+        ],
+        "key": "panel",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "role": "status",
+        "states": [
+          "live-polite"
+        ]
+      }
+    ],
+    "name": "Zack",
+    "role": "window"
+  }
+}

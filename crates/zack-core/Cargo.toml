@@ -1,0 +1,22 @@
+[package]
+name = "zack-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+zack-proto.workspace = true
+zack-memory.workspace = true
+zack-vault.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+hex.workspace = true
+zeroize.workspace = true

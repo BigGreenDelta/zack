@@ -1,0 +1,20 @@
+[package]
+name = "zack-proto"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+# Wire identifiers only. Server-side generation uses the workspace RNG features.
+uuid = { version = "1", default-features = false, features = ["serde"] }
+chrono.workspace = true
+zeroize.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+
+
+[dev-dependencies]
+tear-pbt.workspace = true
