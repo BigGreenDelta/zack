@@ -37,6 +37,7 @@ export function reportNumbers(report: Report) {
       report.tooLarge.length,
     ],
     ["Hidden or linked entries, not read", report.skipped.length],
+    ["Notes and files left out with --skip", report.leftOut.length],
     ["Notes that are not text, carried as files", report.notText.length],
     ["Callouts converted", report.callouts],
     ["Notes with %% comments %% (Zack shows them)", report.comments.length],
@@ -86,6 +87,7 @@ export function reportNames(report: Report) {
       report.tooLarge.map((f) => `${f.path}: ${f.size} bytes`),
     ),
     ...section("Not read", report.skipped),
+    ...section("Left out with --skip", report.leftOut),
     ...section("Not text", report.notText),
     ...section("Comments that become visible", report.comments),
     ...section(

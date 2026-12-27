@@ -81,6 +81,15 @@ it("undoes every step for text made of awkward pieces", () => {
     const { page, kept } = convertNote(note, "T", "T.md", "t", links);
     if (kept.full !== undefined) whole++;
     expect(kept.full ?? restorePage(page, kept, links)).toBe(note);
+    // The same with the section at the end, also after an edit around it.
+    const last = "## Details\n\n- Source: [One](/wiki/one)";
+    const final = convertNote(note, "T", "T.md", "t", links, last);
+    const back = (text: string) =>
+      final.kept.full ?? restorePage(text, final.kept, links);
+    expect(final.page.endsWith(last)).toBe(true);
+    expect(back(final.page)).toBe(note);
+    expect(back(`${final.page}\n`)).not.toContain("Details");
+    expect(final.kept.full === undefined).toBe(kept.full === undefined);
   }
   // The steps themselves do it; keeping the text whole is the exception.
   expect(whole).toBeLessThan(200);
@@ -94,7 +103,7 @@ it("leaves a callout head in the middle of a quote as text", () => {
   };
   const note =
     "> Water early.\n> [!gap] Not measured\n\n> [!gap] Not measured\n\n> a\n> > [!gap] Inside\n";
-  const { page, kept } = convertNote(note, "T", "T.md", "t", links, true);
+  const { page, kept } = convertNote(note, "T", "T.md", "t", links, "");
   expect(page).toBe(
     "> Water early.\n> [!gap] Not measured\n\n> [!NOTE]\n> **Not measured**\n\n> a\n> > [!NOTE]\n> > **Inside**\n",
   );
