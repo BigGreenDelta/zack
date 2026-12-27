@@ -17,7 +17,8 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "docs/brand"
 OUT = ROOT / "crates/zack-app/assets/icon"
-ID = "io.github.duozokker.zack"
+# The name a Linux desktop looks the icon up by, the one `zack-app --install-linux` registers.
+LINUX = "zack-app"
 
 # macOS draws icons on a 1024 grid where the plate is 824 wide. The brand file is all plate.
 GRID, PLATE = 1024, 824
@@ -97,8 +98,8 @@ def files():
     yield "zack.ico", ico(full)
     yield "notification-icon.png", png(scaled(full, 256))
     for size in HICOLOR:
-        yield f"hicolor/{size}x{size}/apps/{ID}.png", png(scaled(full, size))
-    yield f"hicolor/scalable/apps/{ID}.svg", (BRAND / "app-icon.svg").read_bytes()
+        yield f"hicolor/{size}x{size}/apps/{LINUX}.png", png(scaled(full, size))
+    yield f"hicolor/scalable/apps/{LINUX}.svg", (BRAND / "app-icon.svg").read_bytes()
     for k, name in ((1, "dmg.png"), (2, "dmg@2x.png")):
         yield name, png(background(k))
 

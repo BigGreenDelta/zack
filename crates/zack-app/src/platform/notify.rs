@@ -81,7 +81,7 @@ impl Notes {
 pub(super) fn register() {
     let mut id = Identity::new(super::APP_ID, super::NAME).activation(super::SCHEME);
     if cfg!(target_os = "linux") {
-        id = id.icon_name(super::APP_ID);
+        id = id.icon_name("zack-app");
     }
     if let Err(e) = rune_notify::register(&id) {
         tracing::warn!("notifications not registered: {e}");

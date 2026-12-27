@@ -124,7 +124,8 @@ fn the_band_drags_the_window_and_never_swallows_a_click() {
         assert!(drag(&mut rt, x, y), "{x} {y} does not move the window");
     }
     assert!(!drag(&mut rt, 100.0, 300.0), "the sidebar moves the window");
-    // Every button in the band takes a press on its very corner.
+    // Every button in the band takes a press at its very edge.
+    let mut rt = open("macos", SIZES[0], "issues-dark", |_, _| {});
     let all = rt.elements();
     let band: Vec<_> = all
         .iter()
@@ -132,10 +133,11 @@ fn the_band_drags_the_window_and_never_swallows_a_click() {
         .collect();
     assert!(band.len() > 4, "{}", band.len());
     for e in band {
-        let [x, y, _, _] = e.rect;
-        rt.pointer_move(x + 2.0, y + 2.0);
-        rt.pointer_down(x + 2.0, y + 2.0);
-        rt.pointer_move(x + 14.0, y + 2.0);
+        let [x, y, _, h] = e.rect;
+        let y = y + h / 2.0;
+        rt.pointer_move(x + 1.0, y);
+        rt.pointer_down(x + 1.0, y);
+        rt.pointer_move(x + 13.0, y);
         assert!(
             rt.take_titlebar_action().is_none(),
             "{} moves the window",
