@@ -32,6 +32,7 @@ import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { requestBlocker } from "../tasks/blocker-request";
 import { useTaskKeyLookup } from "../tasks/key-index";
+import { exactTaskHit, taskSearchText } from "../tasks/key-search";
 import { statusKey, tierKey } from "../tasks/labels";
 import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
 import { finishTask } from "../tasks/panel/finish";
@@ -205,7 +206,7 @@ export function Palette({ close }: { close: () => void }) {
 
   const searchQuery = useQuery({
     ...opQuery("search", {
-      query: deferred,
+      query: taskSearchText(deferred),
       limit: 6,
       ...(includeArchived ? { includeArchived: true } : {}),
     }),
@@ -683,6 +684,7 @@ export function Palette({ close }: { close: () => void }) {
           ),
         });
         for (const openTaskItem of (enriched?.openTasks ?? []).slice(0, 3)) {
+          if (exactTaskHit(openTaskItem, trimmed)) continue;
           shownPersonTaskNums.add(openTaskItem.num);
           entries.push({
             id: `person-task:${actor.handle}:${openTaskItem.num}`,
@@ -1154,12 +1156,11 @@ export function Palette({ close }: { close: () => void }) {
 
     // 10. Server search hits (only when query is non-empty)
     if (trimmed && results) {
-      const exactTaskNum = /^(?:z-)?(\d{1,10})$/i.exec(trimmed)?.[1];
       const exactIdeaNum = /^(?:i-)?(\d{1,10})$/i.exec(trimmed)?.[1];
 
       for (const hit of results.tasks) {
         if (shownPersonTaskNums.has(hit.num)) continue;
-        const isIdMatch = exactTaskNum && Number(exactTaskNum) === hit.num;
+        const isIdMatch = exactTaskHit(hit, trimmed);
         entries.push({
           id: `task:${hit.num}`,
           groupId: "tasks",

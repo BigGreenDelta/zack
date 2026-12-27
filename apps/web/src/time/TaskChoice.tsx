@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
 import { useTaskKeyLookup } from "../tasks/key-index";
+import { taskSearchText } from "../tasks/key-search";
 import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
@@ -40,7 +41,7 @@ export function TaskChoice({
   const id = useId();
   const byProject = deferred.startsWith("#");
   const rows = useQuery({
-    ...opQuery("search", { query: deferred, limit: 6 }),
+    ...opQuery("search", { query: taskSearchText(deferred), limit: 6 }),
     enabled: !!deferred && !byProject,
   }).data;
   const choices: Choice[] = byProject

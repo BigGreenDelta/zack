@@ -13,6 +13,7 @@ import { Button } from "../../ui/Button";
 import { cx } from "../../ui/cx";
 import { IconClose, IconLink, IconPlus } from "../../ui/icons";
 import { toast } from "../../ui/Toast";
+import { taskSearchText } from "../key-search";
 import { type TaskDetail, taskId } from "../model";
 import { taskQuery } from "../queries";
 
@@ -191,7 +192,7 @@ function LinkSearch({
   const [kind, setKind] = useState<Kind>("relates");
   const deferred = useDeferredValue(query.trim());
   const { data } = useQuery({
-    ...opQuery("search", { query: deferred, limit: 8 }),
+    ...opQuery("search", { query: taskSearchText(deferred), limit: 8 }),
     enabled: deferred.length > 0,
   });
   const results = (data?.tasks ?? []).filter((t) => !exclude.includes(t.num));
