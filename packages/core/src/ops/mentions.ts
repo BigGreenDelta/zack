@@ -11,7 +11,8 @@ import { actorRef, recordId } from "./fields.ts";
 import { mentionPlaces, type Place, restriction } from "./mention-places.ts";
 
 type Reversal = { key: string; patches: Record<string, Patch> };
-const key = (p: Place) => p.draft ?? p.kind + p.id;
+const group = (p: Place) => p.blockerKey ?? p.kind + p.id;
+const key = (p: Place) => p.draft ?? group(p);
 const app = (ctx: RunContext) => {
   if (!inPerson(ctx) || (ctx.via !== "ui" && !ctx.app))
     forbidden("Sign in to Zack to replace mentions.");
@@ -107,7 +108,7 @@ async function clean(
   // their common base aligned without counting it as a third text.
   const groups = new Map<string, Place[]>();
   for (const place of places) {
-    const id = place.kind + place.id;
+    const id = group(place);
     const rows = groups.get(id) ?? [];
     rows.push(place);
     groups.set(id, rows);
@@ -132,9 +133,9 @@ async function clean(
       else if (place.fits && !place.fits(values)) reason = "tooLong";
     }
     const pending = reason || !apply;
-    report.places += changes.filter(
-      (c) => c.uncertain.length || (pending && c.hits.length),
-    ).length;
+    for (const { place, hits, uncertain } of changes)
+      if (uncertain.length || (pending && hits.length))
+        report.places += place.blockerKey && place.comment ? 2 : 1;
     report.mentions += uncertain.length + (pending ? hits.length : 0);
     report[reason === "denied" || reason === "others" ? reason : "uncertain"] +=
       uncertain.length;

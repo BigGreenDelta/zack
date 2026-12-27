@@ -328,14 +328,18 @@ it("renames answer comments and blockers without losing a person's instructions"
   const read = () =>
     test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
   const comments = () =>
-    test.db.query.comment.findMany({ where: eq(s.comment.taskId, task.id) });
+    test.db.query.comment.findMany({
+      where: eq(s.comment.taskId, task.id),
+      orderBy: s.comment.id,
+    });
   const before = await comments();
   expect(await callOp(ctx, "actor.mentions_preview", {})).toContainEqual(
     expect.objectContaining({ id: replace.id, mentions: 3, places: 3 }),
   );
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
   expect(changed.data).toMatchObject([{ handles: [], replaced: 3 }]);
-  const current = (await read())!;
+  const current = await read();
+  if (!current) throw new Error("Missing task");
   expect(current).toMatchObject({
     answer: "Ask @robin",
     options: ["Ask @robin", "Wait"],
@@ -403,6 +407,77 @@ it("keeps unanswered options distinct and traceable to their author", async () =
   });
   expect(answered.options).toEqual(options);
   expect((await runInstructions(ctx, answered)).answer).toBe(options[0]);
+});
+
+it("leaves a colleague's blocker and card together while renaming the task", async () => {
+  const ctx = as(member);
+  const replace = await rename(ctx, "lark", "dove");
+  const task = await callOp(ctx, "task.create", {
+    title: "Ask @lark",
+    assignee: member.handle,
+  });
+  const text = "Waiting for @lark";
+  await callOp(as(), "task.block", { id: task.num, text });
+  expect(await callOp(ctx, "actor.mentions", { replace })).toMatchObject([
+    { handles: ["lark"], replaced: 1, mentions: 2, places: 2, others: 2 },
+  ]);
+  expect(await callOp(ctx, "task.get", { id: task.num })).toMatchObject({
+    title: "Ask @dove-lee",
+    blocker: text,
+  });
+  expect(await callOp(ctx, "inbox.list", {})).toContainEqual(
+    expect.objectContaining({
+      task: task.num,
+      commentKind: "blocker",
+      comment: text,
+    }),
+  );
+});
+
+it("keeps the blocker card usable while someone types in the task", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "ibis", "stilt");
+  const task = await callOp(ctx, "task.create", { title: "Waiting" });
+  const id = task.num;
+  const text = "Waiting for @ibis";
+  await callOp(as(member), "task.block", { id, text });
+  const busy: OpContext = {
+    ...ctx,
+    typingAt: (kind, key) => kind === "task" && key === task.id,
+  };
+  expect(await callOp(busy, "actor.mentions", { replace })).toMatchObject([
+    { handles: ["ibis"], replaced: 0, typing: 2, mentions: 2, places: 2 },
+  ]);
+  const [comment] = await test.db
+    .select()
+    .from(s.comment)
+    .where(eq(s.comment.taskId, task.id));
+  expect(comment.body).toBe(text);
+  expect((await callOp(ctx, "task.get", { id })).blocker).toBe(text);
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 2 }]);
+  const undo = { id: changed.events?.[0] ?? "" };
+  await expect(callOp(busy, "history.revert", undo)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await callOp(ctx, "history.revert", undo);
+  expect(
+    await callOp(ctx, "task.unblock", { id, comment: comment.id }),
+  ).toMatchObject({ blocker: null });
+});
+
+it("does not undo a rename onto a new blocker with the same words", async () => {
+  const ctx = as();
+  const replace = await rename(ctx, "oriole", "blackbird");
+  const { num: id } = await callOp(ctx, "task.create", { title: "Waiting" });
+  await callOp(ctx, "task.block", { id, text: "Ask @oriole" });
+  const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  const text = `Ask @${replace.handle}`;
+  await callOp(as(), "task.block", { id, text });
+  await expect(
+    callOp(ctx, "history.revert", { id: changed.events?.[0] ?? "" }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect((await callOp(ctx, "task.get", { id })).blocker).toBe(text);
 });
 
 it("renames ordinary comments by author and preserves metadata in the trash", async () => {

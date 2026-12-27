@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull, or, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, type SQLWrapper, sql } from "drizzle-orm";
 import { asServer } from "../acl/identity.ts";
 import { levelsOf } from "../acl/levels.ts";
 import { mayEdit } from "../acl/recipients.ts";
@@ -28,6 +28,7 @@ export type Place = {
   id: string;
   fields: s.Snapshot;
   draft?: string;
+  blockerKey?: string;
   allowed: boolean;
   comment?: { parent: string; otherAuthor: boolean };
   fits?: (values: s.Snapshot) => boolean;
@@ -55,17 +56,36 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
   return asServer(db, async () => {
     const places: Place[] = [];
     const t = s.task;
+    const blockers = new Map<string, Place>();
+    // task.unblock checks the latest blocker comment, even if an older
+    // one has the same words. Include its ID in the undo key.
+    const latest = db
+      .select({ id: s.comment.id })
+      .from(s.comment)
+      .where(and(eq(s.comment.taskId, t.id), eq(s.comment.kind, "blocker")))
+      .orderBy(desc(s.comment.createdAt))
+      .limit(1);
     // Dispatch and answer cursors match choices and answers against history.
     const taskFields = {
       title: t.title,
       body: t.body,
       blocker: t.blocker,
     };
-    for (const { id, fields } of await db
-      .select({ id: t.id, fields: taskFields })
+    for (const {
+      id,
+      commentId,
+      fields: { blocker, ...fields },
+    } of await db
+      .select({
+        id: t.id,
+        fields: taskFields,
+        commentId: sql<
+          string | null
+        >`case when ${t.blocker} is not null then ${latest} end`,
+      })
       .from(t)
-      .where(contains(...Object.values(taskFields))))
-      places.push({
+      .where(contains(...Object.values(taskFields)))) {
+      const task: Place = {
         kind: "task",
         id,
         allowed: true,
@@ -75,7 +95,18 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
             .update(t)
             .set({ ...values, updatedAt: at })
             .where(eq(t.id, id)),
-      });
+      };
+      places.push(task);
+      if (blocker) {
+        const place = {
+          ...task,
+          fields: { blocker },
+          blockerKey: `blocker:${id}`,
+        };
+        if (commentId) blockers.set(commentId, place);
+        places.push(place);
+      }
+    }
     for (const idea of [false, true]) {
       const c = idea ? s.ideaComment : s.comment;
       const rows = await db
@@ -89,8 +120,8 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
           and(eq(s.actor.id, c.authorId), eq(s.actor.kind, "agent")),
         )
         .where(contains(c.body));
-      for (const { row, ownerId } of rows)
-        places.push({
+      for (const { row, ownerId } of rows) {
+        const comment: Place = {
           kind: idea ? "ideaComment" : "comment",
           id: row.id,
           allowed: !idea || areas.ideas,
@@ -104,7 +135,21 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
           fields: { body: row.body },
           // Rename in place without marking the author's comment edited.
           save: (values) => db.update(c).set(values).where(eq(c.id, row.id)),
-        });
+        };
+        const current = !idea && blockers.get(row.id);
+        if (current && current.fields.blocker === row.body) {
+          current.blockerKey += `:${row.id}`;
+          current.comment = comment.comment;
+          current.fields.body = row.body;
+          const saveTask = current.save;
+          current.save = async ({ blocker, body }) => {
+            await saveTask({ blocker });
+            await comment.save({ body });
+          };
+        } else {
+          places.push(comment);
+        }
+      }
     }
     const d = s.doc;
     for (const row of await db
