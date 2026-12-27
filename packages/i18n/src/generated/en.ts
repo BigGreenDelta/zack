@@ -858,6 +858,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.noWords": "I finished, but without an answer in words.",
   "listener.notStarted": "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.",
   "listener.nothingRuns": "Nothing is running.",
+  "listener.ownFolder": "Agent's own folder",
   "listener.programFailed": "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.",
   "listener.readFailed": "I could not read the conversation. Please try again.",
   "listener.stopped": "Stopped. Parts may be done already.",

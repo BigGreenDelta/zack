@@ -10330,6 +10330,8 @@ pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn listener_not_started() -> &'static str { listener_not_started_in(lang()) }
 pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is running.", Lang::De => "Es läuft gerade nichts." } }
 pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
+pub fn listener_own_folder_in(l: Lang) -> &'static str { match l { Lang::En => "Agent's own folder", Lang::De => "Eigener Ordner des Agenten" } }
+pub fn listener_own_folder() -> &'static str { listener_own_folder_in(lang()) }
 pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
 pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
 pub fn listener_read_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not read the conversation. Please try again.", Lang::De => "Ich konnte das Gespräch nicht lesen. Bitte versuche es noch einmal." } }

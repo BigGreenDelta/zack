@@ -7,6 +7,7 @@ import {
   replyData,
 } from "@zack/core/line-ask";
 import type { LinePick } from "@zack/core/line-model";
+import { t } from "@zack/i18n";
 import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
 import {
   claudeIds,
@@ -99,7 +100,11 @@ export function lineSessions(options: Options) {
     const list: Place[] = [];
     if (!projects || (await realpath(projects).catch(() => null)) !== projects)
       return list;
-    for (const entry of await readdir(projects, { withFileTypes: true })) {
+    // The way home is still available if the root can no longer be read.
+    const entries = await readdir(projects, { withFileTypes: true }).catch(
+      () => [],
+    );
+    for (const entry of entries) {
       if (
         !entry.isDirectory() ||
         !replyData.folder.safeParse({ name: entry.name }).success
@@ -195,7 +200,19 @@ export function lineSessions(options: Options) {
   }
 
   function assign(thread: string, session: Session) {
-    store.keepTotal(store.session(thread));
+    const previous = store.session(thread);
+    store.keepTotal(previous);
+    if (session.place) {
+      session.homeId = previous.place
+        ? previous.homeId
+        : previous.started
+          ? previous.id
+          : undefined;
+    } else if (session.started) {
+      // An explicit open can move a conversation while its topic is away.
+      for (const [, other] of active())
+        if (other.homeId === session.id) delete other.homeId;
+    }
     cancelQuestions(data, thread || undefined);
     if (thread) data.sessions[prefix + thread] = session;
     else data.session = session;
@@ -235,18 +252,34 @@ export function lineSessions(options: Options) {
     if (request.what === "folder" || request.what === "folders") {
       if (!projects) return gone;
       const all = await folders();
-      if (request.what === "folders")
-        return success(
-          pageOf(
-            all.map(({ path: dir }) => ({
-              name: basename(dir),
-              ...(dir === path && { current: true }),
-            })),
-            request.page,
-            20,
-          ),
-        );
+      const label = t(data.language, "listener.ownFolder");
+      let homeName = label;
+      for (let n = 2; all.some((item) => basename(item.path) === homeName); n++)
+        homeName = `${label} (${n})`;
+      if (request.what === "folders") {
+        const items = all.map(({ path: dir }) => ({
+          name: basename(dir),
+          ...(dir === path && { current: true }),
+        }));
+        if (session.place) items.unshift({ name: homeName });
+        return success(pageOf(items, request.page, 20));
+      }
       if (occupied(thread)) return busy;
+      if (session.place && request.name === homeName) {
+        const id = session.homeId;
+        const record = id && owns(id);
+        const back =
+          id &&
+          record &&
+          record.folder === base &&
+          (!record.terminal || terminal) &&
+          owner(id) === undefined
+            ? id
+            : undefined;
+        return (
+          (await change(thread, undefined, back)) ?? success({ name: homeName })
+        );
+      }
       const selected = all.find((item) => basename(item.path) === request.name);
       if (!selected) return gone;
       const choices = await list(selected.path, true);

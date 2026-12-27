@@ -548,3 +548,67 @@ it("does not give up a packed Codex rollout", async () => {
     sentence: "listener.readFailed",
   });
 });
+
+it("returns each topic and the main chat to their own conversation after a restart", async () => {
+  const name = "Agent's own folder";
+  const main = await conversation();
+  const topic = await conversation();
+  for (const [thread, { id }] of [
+    [undefined, main],
+    ["7", topic],
+  ] as const) {
+    const session = store.session(thread);
+    Object.assign(session, { id, started: true });
+    menu.remember(session, id);
+    await data("folder", { thread, name: "sample" });
+    await store.freshSession(thread);
+  }
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  for (const [thread, { id }] of [
+    [undefined, main],
+    ["7", topic],
+  ] as const) {
+    expect(await data("folders", { thread, page: 0 })).toMatchObject({
+      items: [{ name }, { name: "sample", current: true }],
+    });
+    expect(await data("folder", { thread, name })).toEqual({ name });
+    expect(await data("status", { thread })).toMatchObject({
+      session: id,
+      folder: "agent",
+    });
+    expect(await data("folders", { thread, page: 0 })).toMatchObject({
+      items: [{ name: "sample" }],
+    });
+    expect(await ask("folder", { thread, name })).toMatchObject({
+      reason: "gone",
+    });
+  }
+});
+
+it("returns home without taking a conversation explicitly moved to another topic", async () => {
+  const { id } = await conversation();
+  await data("open", { session: id });
+  await data("folder", { name: "sample" });
+  await data("open", { thread: "3", session: id });
+  await data("folder", { name: "Agent's own folder" });
+  expect(store.session("3").id).toBe(id);
+  expect(store.session().started).toBe(false);
+  expect(store.session().place).toBeUndefined();
+});
+
+it("keeps the localized home row distinct from real folders and inside the page limit", async () => {
+  store.data.language = "de";
+  const label = "Eigener Ordner des Agenten";
+  await mkdir(join(projects, label));
+  for (let n = 0; n < 18; n++) await mkdir(join(projects, `test${n}`));
+  await data("folder", { name: "sample" });
+  const page = await data("folders", { page: 0 });
+  expect(page).toMatchObject({ pages: 2, page: 0 });
+  expect("items" in page && page.items).toHaveLength(20);
+  expect("items" in page && page.items[0]).toEqual({ name: `${label} (2)` });
+  await data("folder", { name: label });
+  expect(store.session().place?.path).toBe(join(projects, label));
+  await data("folder", { name: `${label} (2)` });
+  expect(store.session().place).toBeUndefined();
+});

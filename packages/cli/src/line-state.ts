@@ -92,6 +92,8 @@ export type Session = {
   id: string;
   started: boolean;
   place?: Place;
+  /** This thread's conversation in the agent's folder while away. */
+  homeId?: string;
   draft?: string;
   /** Last token totals reported for this Codex conversation. */
   total?: Pick<LineUsed, "in" | "cached" | "out">;
@@ -332,7 +334,7 @@ export class LineStore {
       cancelQuestions(data, thread);
       if (!thread) {
         this.keepTotal(data.session);
-        data.session = newSession(keepPlace ? data.session.place : undefined);
+        data.session = keepPlace ? resetSession(data.session) : newSession();
       }
       for (const key of Object.keys(data.sessions))
         if (key.endsWith(`:${thread ?? ""}`)) {
@@ -341,11 +343,16 @@ export class LineStore {
             key.slice(0, key.lastIndexOf(":")),
           );
           const { place } = data.sessions[key];
-          if (place && keepPlace) data.sessions[key] = newSession(place);
+          if (place && keepPlace)
+            data.sessions[key] = resetSession(data.sessions[key]);
           else delete data.sessions[key];
         }
     });
   }
+}
+
+function resetSession(session: Session) {
+  return { ...newSession(session.place), homeId: session.homeId };
 }
 
 export function cancelQuestions(data: LineData, thread?: string) {
