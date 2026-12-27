@@ -1064,6 +1064,14 @@ pub fn toast(s: &State) -> Option<El> {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Comment(id) => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Edit",
+            "",
+            Act::EditComment(id.clone()),
+        )),
         ToastAct::Retry(k) => e.child(button(
             t,
             Kind::Quiet,

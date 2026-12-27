@@ -35,10 +35,11 @@ pub enum News {
 }
 enum Cmd {
     Vault(bool),
-    Write(Pending),
+    Write(Pending, Option<String>),
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
-    Retry(String),
+    Retry(String, String),
+    Keep(String, bool),
     Undo(Vec<String>),
 }
 
@@ -64,20 +65,37 @@ impl Handle {
         }
     }
     pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
+        self.send_replacing(op, base_rev, input, None)
+    }
+    pub fn send_replacing(
+        &mut self,
+        op: &str,
+        base_rev: String,
+        input: Value,
+        replaces: Option<String>,
+    ) -> String {
         let key = uuid::Uuid::new_v4().to_string();
-        self.submit(Cmd::Write(Pending {
-            key: key.clone(),
-            op: op.into(),
-            input,
-            base_rev,
-        }));
+        self.submit(Cmd::Write(
+            Pending {
+                key: key.clone(),
+                op: op.into(),
+                input,
+                base_rev,
+            },
+            replaces,
+        ));
         key
     }
     pub fn save_key(&mut self, name: KeyName, value: Secret) {
         self.submit(Cmd::Key(name, value));
     }
-    pub fn retry(&mut self, key: String) {
-        self.submit(Cmd::Retry(key));
+    pub fn retry(&mut self, key: String) -> String {
+        let new_key = uuid::Uuid::new_v4().to_string();
+        self.submit(Cmd::Retry(key, new_key.clone()));
+        new_key
+    }
+    pub fn keep(&mut self, key: String, kept: bool) {
+        self.submit(Cmd::Keep(key, kept));
     }
     pub fn vault(&mut self, open: bool) {
         self.submit(Cmd::Vault(open));
@@ -583,6 +601,40 @@ impl Worker {
         (self.locked, self.unanswered) = (false, false);
         if !std::mem::replace(&mut self.shown, true) {
             self.publish();
+            self.restore_conflicts();
+        }
+    }
+
+    fn restore_conflicts(&self) {
+        if !self.shown || !self.owned() {
+            return;
+        }
+        let Ok(rows) = self.store.conflicts() else {
+            return self.tell(News::Say(
+                "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
+            ));
+        };
+        for (key, local, error) in rows {
+            let input = &local["input"];
+            let op = local["op"].as_str().unwrap_or_default();
+            let stale = error["code"] == "stale_revision";
+            if op == "issue.comment"
+                || (stale
+                    && op == "issue.update"
+                    && (input["patch"].get("title").is_some()
+                        || input["patch"].get("body").is_some()))
+            {
+                self.tell(News::Rejected {
+                    write: Pending {
+                        key,
+                        op: op.into(),
+                        input: input.clone(),
+                        base_rev: input["expected"].as_str().unwrap_or("0").into(),
+                    },
+                    stale,
+                    text: "Not saved. Edit and resend.".into(),
+                });
+            }
         }
     }
     /// Clear the screen and keep the queue where it is. Whatever comes next has to be confirmed anew,
@@ -640,6 +692,7 @@ impl Worker {
         let known = self.login.reload().map(|l| l.installation());
         self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
         self.publish();
+        self.restore_conflicts();
         let (hint, mut hints) = chan::channel::<()>(1);
         // Subscribe before the first pull, so nothing falls in between.
         tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
@@ -796,7 +849,7 @@ impl Worker {
                     }
                 };
             }
-            Cmd::Write(mut p) => {
+            Cmd::Write(mut p, replaces) => {
                 if matches!(p.op.as_str(), "page.save" | "project.save") {
                     let Ok(rows) = self.store.rows() else {
                         return self.tell(News::Say(
@@ -813,9 +866,11 @@ impl Worker {
                     p.input["expected"] = json!(to);
                     p.base_rev = to.clone();
                 }
-                if self.store.push(&p).is_err() {
+                if self.store.push_replacing(&p, replaces.as_deref()).is_err() {
                     let text = "Not saved. Check disk space and try again.".to_string();
-                    if p.op == "issue.create" || p.input.get("evidence").is_some() {
+                    if matches!(p.op.as_str(), "issue.create" | "issue.comment")
+                        || p.input.get("evidence").is_some()
+                    {
                         return self.tell(News::Rejected {
                             write: p,
                             text,
@@ -833,11 +888,13 @@ impl Worker {
                 let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
                     Ok(true) => "Undo queued",
                     Ok(false) => "Unsent changes cancelled",
+                    Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
                     Err(_) => "Undo failed. Check disk space and try again.",
                 };
                 return self.tell(News::Say(msg.into()));
             }
-            Cmd::Retry(key) => self.store.retry(&key),
+            Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
+            Cmd::Keep(key, kept) => self.store.keep(&key, kept),
         };
         match write {
             Err(_) => self.tell(News::Say(

@@ -391,6 +391,16 @@ impl Store {
     pub fn push(&mut self, p: &Pending) -> Result<()> {
         Self::insert(&self.db, p)
     }
+    /// Only retire a refused comment once its edited replacement is on disk.
+    pub fn push_replacing(&mut self, p: &Pending, replaces: Option<&str>) -> Result<()> {
+        let Some(key) = replaces else {
+            return self.push(p);
+        };
+        let tx = self.db.transaction()?;
+        Self::insert(&tx, p)?;
+        tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
+        tx.commit()
+    }
     fn insert(db: &Connection, p: &Pending) -> Result<()> {
         db.execute(
             "INSERT INTO pending(key,op,input,base_rev,order_no)
@@ -513,16 +523,26 @@ impl Store {
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
-        let mut q = self
-            .db
-            .prepare_cached("SELECT key,local,remote FROM conflicts ORDER BY key")?;
+        let mut q = self.db.prepare_cached(
+            "SELECT key,local,remote FROM conflicts
+                WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
+        )?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
         rows.collect()
     }
 
+    pub fn keep(&self, key: &str, kept: bool) -> Result<bool> {
+        self.db
+            .execute(
+                "UPDATE conflicts SET local=json_set(local,'$.kept',?2) WHERE key=?1",
+                params![key, kept],
+            )
+            .map(|n| n != 0)
+    }
+
     /// Requeue and remove the conflict in one transaction. If the disk fills up,
     /// the original edit is still available.
-    pub fn retry(&mut self, key: &str) -> Result<bool> {
+    pub fn retry(&mut self, key: &str, new_key: &str) -> Result<bool> {
         let tx = self.db.transaction()?;
         let found = tx
             .query_row(
@@ -546,7 +566,7 @@ impl Store {
         Self::insert(
             &tx,
             &Pending {
-                key: uuid::Uuid::new_v4().to_string(),
+                key: new_key.into(),
                 op: local["op"]
                     .as_str()
                     .ok_or(rusqlite::Error::InvalidQuery)?
@@ -734,10 +754,11 @@ mod tests {
             "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
-        assert!(s.retry("k2").is_err());
+        assert!(s.retry("k2", "replacement").is_err());
+        assert!(s.push_replacing(&write("4"), Some("k2")).is_err());
         assert_eq!(s.conflicts().unwrap(), c);
         s.db.execute_batch("DROP TRIGGER full").unwrap();
-        assert!(s.retry("k2").unwrap());
+        assert!(s.retry("k2", "replacement").unwrap());
         assert_eq!(s.pending().unwrap()[1].op, "issue.update");
         assert!(s.conflicts().unwrap().is_empty());
         drop(s);

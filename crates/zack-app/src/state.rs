@@ -1,12 +1,12 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
 use crate::model::*;
-use crate::store::Legacy;
+use crate::store::{Legacy, Pending};
 use crate::theme::{Accent, Bead, Theme, Tokens};
 use crate::{demo, icons, sync};
 use rune::{Icon, SecretInput, TextEdit, Tx};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::{KeyName, Secret};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +79,7 @@ pub enum Overlay {
     },
     Menu(Menu),
     Theme,
-    Conflict(Box<crate::store::Pending>),
+    Conflict(Box<Pending>),
     Evidence,
     NewIssue,
     NewProject,
@@ -126,6 +126,7 @@ pub enum Act {
     Approve(String),
     Discard(String),
     UndoActivity(String, usize),
+    EditComment(String),
     Comment,
     Fold(St),
     FoldQuiet,
@@ -196,6 +197,7 @@ pub enum ToastAct {
     None,
     Undo,
     Vault,
+    Comment(String),
     Retry(String),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +321,10 @@ pub struct State {
     awaiting_proof: Vec<(String, String, Value)>,
     pub draft: Draft,
     refused_drafts: Vec<Draft>,
+    conflicts: VecDeque<Pending>,
+    kept: Option<Box<Pending>>,
+    refused_comments: VecDeque<Pending>,
+    editing_comment: Option<String>,
     pub key_name: TextEdit,
     pub key_value: SecretInput,
     /// Server typed into the connect sheet.
@@ -331,7 +337,7 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
-    undo: Vec<(Db, Option<String>, Vec<String>)>,
+    undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
     seq: u32,
@@ -422,6 +428,10 @@ impl State {
             awaiting_proof: vec![],
             draft: draft(),
             refused_drafts: vec![],
+            conflicts: VecDeque::new(),
+            kept: None,
+            refused_comments: VecDeque::new(),
+            editing_comment: None,
             key_name: TextEdit::default(),
             key_value: SecretInput::default(),
             server: TextEdit::default(),
@@ -546,7 +556,7 @@ impl State {
             .unwrap_or(if a.kind == AskKind::Handoff { 480 } else { 60 })
     }
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.kept.is_some() || !self.undo.is_empty()
     }
 
     // ── Writing ────────────────────────────────────────────────────────────
@@ -559,6 +569,7 @@ impl State {
         self.pending.push((secs, t));
     }
     pub fn say(&mut self, text: impl Into<String>, act: ToastAct) {
+        self.kept = None;
         self.ids += 1;
         let id = self.ids;
         self.toast = Some(Toast {
@@ -572,7 +583,9 @@ impl State {
     }
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
-        self.undo.push((self.db.clone(), self.item.clone(), vec![]));
+        self.kept = None;
+        self.undo
+            .push((Some(self.db.clone()), self.item.clone(), vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -587,7 +600,12 @@ impl State {
     /// Security effects are no undo steps. They are written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn secure(&mut self, f: impl Fn(&mut Db)) {
-        for db in self.undo.iter_mut().map(|u| &mut u.0).chain([&mut self.db]) {
+        for db in self
+            .undo
+            .iter_mut()
+            .filter_map(|u| u.0.as_mut())
+            .chain([&mut self.db])
+        {
             f(db);
             db.derive();
         }
@@ -621,7 +639,11 @@ impl State {
             self.toast = None;
             return;
         }
-        let key = live.send(op, base, input);
+        let key = if op == "issue.comment" {
+            live.send_replacing(op, base, input, self.editing_comment.clone())
+        } else {
+            live.send(op, base, input)
+        };
         if !self.guard
             && let Some(step) = self.undo.last_mut()
         {
@@ -997,7 +1019,68 @@ impl State {
         self.key_name.clear();
     }
 
+    pub(crate) fn can_restore_conflict(&self) -> bool {
+        self.kept.is_some()
+    }
+    fn offer_conflict(&mut self) {
+        if self.ov.is_none()
+            && let Some(p) = self.conflicts.pop_front()
+        {
+            self.ov = Some(Overlay::Conflict(Box::new(p)));
+        }
+    }
+
+    fn offer_comment(&mut self) {
+        if self.refused_comments.is_empty() {
+            return;
+        }
+        let open = self.open.as_deref().and_then(|id| self.remote(id));
+        if self.comment.text.is_empty()
+            && let Some(r) = open
+            && let Some(p) = self
+                .refused_comments
+                .iter()
+                .find(|p| p.input["issue"] == r.id)
+        {
+            self.comment = TextEdit::new(p.input["body"].as_str().unwrap_or_default());
+            self.editing_comment = Some(p.key.clone());
+        }
+        let count = self.refused_comments.len();
+        let p = &self.refused_comments[0];
+        let Some(i) = self
+            .db
+            .issues
+            .iter()
+            .find(|i| i.remote.as_ref().is_some_and(|r| p.input["issue"] == r.id))
+        else {
+            return;
+        };
+        let msg = if count == 1 {
+            "Comment not saved. Edit and resend.".into()
+        } else {
+            format!("{count} comments not saved. Edit and resend.")
+        };
+        self.say(msg, ToastAct::Comment(i.id.clone()));
+    }
+
     pub fn undo(&mut self, sure: bool) {
+        if self.kept.is_some()
+            && self
+                .ov
+                .as_ref()
+                .is_none_or(|o| matches!(o, Overlay::Conflict(_)))
+            && let Some(p) = self.kept.take()
+        {
+            if let Some(Overlay::Conflict(current)) = self.ov.take() {
+                self.conflicts.push_front(*current);
+            }
+            if let Some(live) = &mut self.live {
+                live.keep(p.key.clone(), false);
+            }
+            self.ov = Some(Overlay::Conflict(p));
+            self.toast = None;
+            return;
+        }
         if self.guard && !sure {
             self.guard = false;
             return self.say(
@@ -1015,7 +1098,9 @@ impl State {
             live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        self.db = db;
+        if let Some(db) = db {
+            self.db = db;
+        }
         self.item = item;
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
@@ -1052,6 +1137,13 @@ impl State {
     }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, db: Db) {
+        // Sync already replaced any local-only changes. Z must never restore a
+        // snapshot that predates a live update, or undo the preceding write.
+        if self.live.is_some() {
+            for step in &mut self.undo {
+                step.0 = None;
+            }
+        }
         let typing = self
             .inspector_base
             .as_ref()
@@ -1137,6 +1229,7 @@ impl State {
             self.field(),
         );
         let edit = matches!(act, Act::Edit(_));
+        let comment = matches!(act, Act::EditComment(_));
         let confirm = matches!(act, Act::Sure(Some(_))) && !self.pointer;
         let jump = match &act {
             Act::Jump(k) => Some(*k),
@@ -1146,6 +1239,8 @@ impl State {
         let field = self.field();
         if confirm {
             tx.focus_when_shown("keep", true);
+        } else if comment {
+            tx.focus_when_shown("comment", false);
         } else if edit {
             tx.focus_when_shown("block-edit", false);
         } else if field.is_some() && field != before.3 {
@@ -1225,8 +1320,15 @@ impl State {
                         && (write.input["patch"].get("title").is_some()
                             || write.input["patch"].get("body").is_some())
                     {
-                        self.ov = Some(Overlay::Conflict(Box::new(write)));
-                        self.toast = None;
+                        self.conflicts.push_back(write);
+                        if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
+                            && self.kept.is_none()
+                        {
+                            self.toast = None;
+                        }
+                    } else if write.op == "issue.comment" {
+                        self.refused_comments.push_back(write);
+                        self.offer_comment();
                     } else if write.input.get("evidence").is_some() && self.ov.is_none() {
                         self.source_ref = TextEdit::new(
                             write.input["evidence"]["source_ref"]
@@ -1281,6 +1383,7 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
+        self.offer_conflict();
         self.arm(tx);
         changed
     }
@@ -1295,6 +1398,7 @@ impl State {
             Timer::Toast(id) => {
                 let mine = self.toast.as_ref().is_some_and(|x| x.id == id);
                 if mine {
+                    self.kept = None;
                     self.toast = None;
                 }
                 mine
@@ -1326,7 +1430,12 @@ impl State {
                 true
             }
             Timer::Lease => {
-                for db in self.undo.iter_mut().map(|u| &mut u.0).chain([&mut self.db]) {
+                for db in self
+                    .undo
+                    .iter_mut()
+                    .filter_map(|u| u.0.as_mut())
+                    .chain([&mut self.db])
+                {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 }
@@ -1589,11 +1698,19 @@ impl State {
                     return;
                 }
                 self.commit_inspector();
+                if self.open.as_ref() != Some(&id) {
+                    if let Some(key) = self.editing_comment.take()
+                        && let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key)
+                    {
+                        p.input["body"] = json!(self.comment.text);
+                    }
+                    self.comment.clear();
+                }
                 self.cur = id.clone();
                 self.open = Some(id);
                 self.ov = None;
                 self.team = false;
-                self.comment.clear();
+                self.offer_comment();
                 self.load_inspector();
             }
             Act::Close => {
@@ -1767,19 +1884,30 @@ impl State {
                 if self.live.is_some() && event.is_none() {
                     return self.say("This change has no undo event.", ToastAct::None);
                 }
-                self.change("Agent change undone", |db| {
-                    let Some(i) = db.issue_mut(&id) else { return };
-                    let Some(a) = i.act.get_mut(n) else { return };
-                    a.undone = true;
-                    match a.undo.clone() {
-                        Some(Change::Status(s)) => i.stored = s,
-                        Some(Change::Priority(p)) => i.prio = p,
-                        None => {}
-                    }
-                });
+                self.change(
+                    if self.live.is_some() {
+                        "Undo requested"
+                    } else {
+                        "Agent change undone"
+                    },
+                    |db| {
+                        let Some(i) = db.issue_mut(&id) else { return };
+                        let Some(a) = i.act.get_mut(n) else { return };
+                        a.undone = true;
+                        match a.undo.clone() {
+                            Some(Change::Status(s)) => i.stored = s,
+                            Some(Change::Priority(p)) => i.prio = p,
+                            None => {}
+                        }
+                    },
+                );
                 if let Some(e) = event {
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
+            }
+            Act::EditComment(id) => {
+                self.apply(Act::Open(id));
+                self.toast = None;
             }
             Act::Comment => {
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
@@ -1803,6 +1931,11 @@ impl State {
                         None,
                         json!({"id": uuid::Uuid::new_v4(), "issue": r.id, "body": text}),
                     );
+                    if let Some(key) = self.editing_comment.take() {
+                        self.refused_comments.retain(|p| p.key != key);
+                        self.toast = None;
+                    }
+                    self.offer_comment();
                 }
             }
             Act::Fold(s) => {
@@ -2150,6 +2283,14 @@ impl State {
                 self.close_key_sheet();
                 self.question.clear();
                 self.ov = match self.ov.take() {
+                    Some(Overlay::Conflict(p)) => {
+                        if let Some(live) = &mut self.live {
+                            live.keep(p.key.clone(), true);
+                        }
+                        self.say("Kept current version", ToastAct::Undo);
+                        self.kept = Some(p);
+                        None
+                    }
                     Some(Overlay::Evidence) => {
                         let create = self
                             .awaiting_proof
@@ -2285,7 +2426,9 @@ impl State {
                     self.ov = None;
                 }
                 if let Some(live) = &mut self.live {
-                    live.retry(key);
+                    let sent = live.retry(key);
+                    self.change("", |_| {});
+                    self.undo.last_mut().unwrap().2.push(sent);
                 }
                 self.toast = None;
             }
@@ -2300,6 +2443,7 @@ impl State {
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);
         }
+        self.offer_conflict();
     }
 
     fn set_status(&mut self, ids: Vec<String>, st: St) {

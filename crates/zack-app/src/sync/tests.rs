@@ -857,7 +857,9 @@ fn assert_closed(ui: &mut Window, why: &str) {
 /// The worker looks at the profile file and asks the server now, not at the next poll. There is
 /// nothing to retry, so this never sends a write of its own.
 fn round_now(ui: &mut Window) {
-    ui.update(|s, _| s.live.as_mut().unwrap().retry("nothing".into()));
+    ui.update(|s, _| {
+        s.live.as_mut().unwrap().retry("nothing".into());
+    });
 }
 /// Requests that arrived with this token.
 fn asked(f: &Mutex<Fake>, token: &str) -> Vec<String> {
