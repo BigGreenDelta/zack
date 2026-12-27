@@ -5,7 +5,7 @@ import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { OpInput, OpOutput } from "@zack/core";
-import { t } from "@zack/i18n";
+import { isLanguage, t } from "@zack/i18n";
 import {
   getConfig,
   getCredentials,
@@ -297,7 +297,9 @@ export async function reportHook(
   const brief = await readJson(join(hookCache(), "brief.json")).catch(
     () => null,
   );
-  const language = brief?.recipientLanguage === "de" ? "de" : "en";
+  const language = isLanguage(brief?.recipientLanguage)
+    ? brief.recipientLanguage
+    : "en";
   const label =
     event === "PermissionRequest" ||
     input.notification_type === "ToolPermission"

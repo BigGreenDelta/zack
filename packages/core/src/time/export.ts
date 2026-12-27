@@ -48,7 +48,7 @@ const shortDate = (date: string, language: Language) =>
     .slice(0, 10)
     .split("-")
     .reverse()
-    .join(language === "de" ? "." : "/");
+    .join(language === "en" ? "/" : ".");
 
 function csvCell(cell: Cell) {
   let text = typeof cell === "object" ? String(cell.value) : String(cell);
@@ -373,7 +373,7 @@ export const timeExport = defineOp({
         },
       };
     } else {
-      const sortLocale = language === "de" ? "de" : "en";
+      const sortLocale = language;
       const sorted = data.sort(
         (a, b) =>
           (a.row.project?.name ?? "").localeCompare(

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Language, OpInput } from "@zack/core";
-import { formatDayMonth } from "@zack/i18n";
+import { formatDayMonth, languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useState } from "react";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
@@ -279,7 +279,7 @@ function InviteForm({
           {t("webAccess.inviteLanguageLabel")}
         </span>
         <div className="segmented w-fit">
-          {(["en", "de"] as const).map((option) => (
+          {languages.map((option) => (
             <button
               key={option}
               type="button"
@@ -289,7 +289,9 @@ function InviteForm({
             >
               {option === "de"
                 ? t("webAccess.langGerman")
-                : t("webAccess.langEnglish")}
+                : option === "ru"
+                  ? languageNames.ru
+                  : t("webAccess.langEnglish")}
             </button>
           ))}
         </div>

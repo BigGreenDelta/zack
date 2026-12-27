@@ -72,10 +72,10 @@ export async function languageOfActor(
 export function languageHint(headers?: {
   get(name: string): string | null;
 }): string | null {
-  const chosen = /(?:^|;\s*)zack_lang=(en|de)(?:;|$)/.exec(
+  const chosen = /(?:^|;\s*)zack_lang=(en|de|ru)(?:;|$)/.exec(
     headers?.get("cookie") ?? "",
   )?.[1];
-  const forced = /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.exec(
+  const forced = /(?:^|;\s*)zack_lang_force=(en|de|ru)(?:;|$)/.exec(
     headers?.get("cookie") ?? "",
   )?.[1];
   return forced ?? chosen ?? headers?.get("accept-language") ?? null;

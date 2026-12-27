@@ -99,7 +99,7 @@ export function documentLanguage(): Language {
 }
 
 export function hasLanguageOverride() {
-  return /(?:^|;\s*)zack_lang_force=(en|de)(?:;|$)/.test(document.cookie);
+  return /(?:^|;\s*)zack_lang_force=(en|de|ru)(?:;|$)/.test(document.cookie);
 }
 
 /** Remove the screenshot override before applying a person's choice. */

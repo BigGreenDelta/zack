@@ -1,3 +1,5 @@
+import { russianPhraseWords } from "./phrase-ru.ts";
+
 /**
  * Reads a plain time phrase ("2h gestern Angebot", "9 bis 11 Daily",
  * "seit 9:30 Review", "2h yesterday proposal") into its time parts and the
@@ -164,6 +166,7 @@ export const phraseWords = {
     ],
     fillers: ["for", "on", "at", "with", "in"],
   },
+  ru: russianPhraseWords,
 } satisfies Record<string, PhraseWords>;
 
 export type PhraseLanguage = keyof typeof phraseWords;
@@ -303,7 +306,7 @@ function read(input: string, today: string, language: PhraseLanguage) {
       if (word) {
         const index =
           w.weekdays.indexOf(word) + 1 || w.shortDays.indexOf(word) + 1;
-        let back = (isoWeekday(today) - index + 7) % 7;
+        let back = (isoWeekday(today) - index + 14) % 7;
         if (back === 0 && named?.[1]) back = 7;
         result.day = plus(today, -back);
         result.dayNamed = true;

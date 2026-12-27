@@ -6,13 +6,14 @@ import {
 } from "@zack/i18n";
 
 function phrase<K extends PlainKey>(key: K) {
-  return { en: t("en", key), de: t("de", key) };
+  return { en: t("en", key), de: t("de", key), ru: t("ru", key) };
 }
 
 function parameterized<K extends Exclude<MessageKey, PlainKey>>(key: K) {
   return {
     en: (params: MessageParams<K>) => t("en", key, params),
     de: (params: MessageParams<K>) => t("de", key, params),
+    ru: (params: MessageParams<K>) => t("ru", key, params),
   };
 }
 

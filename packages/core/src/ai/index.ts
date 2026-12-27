@@ -1,3 +1,4 @@
+import type { Language } from "@zack/i18n";
 import { z } from "zod";
 import { personalDelegate } from "../chores/personal.ts";
 import type { Db } from "../db/index.ts";
@@ -183,7 +184,7 @@ export type ExtractionResult = z.output<typeof extractionResultSchema>;
 export type ExtractionInput = {
   source: typeof s.source.$inferSelect;
   uploader: string;
-  recipientLanguage?: "en" | "de";
+  recipientLanguage?: Language;
   meetingDate?: string;
   instruction?: string;
   project?: string;

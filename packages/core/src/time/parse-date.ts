@@ -39,7 +39,7 @@ export const timeParse = defineOp({
       .optional()
       .describe("IANA time zone. Defaults to the workspace timezone."),
     locale: z
-      .enum(["de", "en"])
+      .enum(["de", "en", "ru"])
       .optional()
       .describe("Output label language (default de). Input accepts both."),
   }),

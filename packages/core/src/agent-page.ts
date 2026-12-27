@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { russianSeed } from "./agent-page-ru.ts";
 import { systemAudit } from "./ai/notice.ts";
 import type { Db } from "./db/index.ts";
 import * as s from "./db/schema.ts";
@@ -43,6 +44,7 @@ const seeds = {
     bodyMd: `The summary above is what every agent reads (up to 1,800 characters). Link pages there that agents should read when relevant; background and examples belong here.
 `,
   },
+  ru: russianSeed,
 } as const;
 
 /**

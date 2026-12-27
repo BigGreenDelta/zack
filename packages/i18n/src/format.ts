@@ -9,6 +9,7 @@ import type { Language } from "./languages.ts";
 export const locales: Record<Language, string> = {
   en: "en-GB",
   de: "de-DE",
+  ru: "ru-RU",
 };
 
 const cache = new Map<string, Intl.DateTimeFormat | Intl.NumberFormat>();

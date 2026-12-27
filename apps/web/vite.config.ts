@@ -67,7 +67,7 @@ export default defineConfig({
         for (const chunk of Object.values(bundle)) {
           const language =
             chunk.type === "chunk" &&
-            /i18n\/src\/generated\/(en|de)\.ts$/.exec(
+            /i18n\/src\/generated\/(en|de|ru)\.ts$/.exec(
               chunk.facadeModuleId ?? "",
             );
           if (language) languageChunks[language[1]] = `/${chunk.fileName}`;
