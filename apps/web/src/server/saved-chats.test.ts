@@ -103,8 +103,11 @@ it("answers with the lasting address and names the pages it went into", async ()
   expect(got).toMatchObject({
     url: saved.url,
     saved: { state: "waiting", urgent: false },
-    pages: [{ slug: "kiln", title: "Kiln" }],
+    pages: [{ slug: "kiln", title: "Kiln", draft: false }],
   });
+  await database.db.update(s.doc).set({ draft: true });
+  const { pages } = await callOp(ctx(ada), "source.get", { id: saved.id });
+  expect(pages).toEqual([{ slug: "kiln", title: "Kiln", draft: true }]);
 });
 
 it("finds saved chats by their words and by id, and only those", async () => {

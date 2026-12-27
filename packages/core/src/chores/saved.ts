@@ -68,10 +68,14 @@ export async function savedChats(
 export async function pagesFrom(
   ctx: Pick<OpContext, "db" | "actor">,
   id: string,
-): Promise<{ slug: string; title: string }[]> {
+): Promise<{ slug: string; title: string; draft: boolean }[]> {
   if (!(await isAreaOn(ctx.db, "wiki"))) return [];
   return ctx.db
-    .selectDistinct({ slug: s.doc.slug, title: s.doc.title })
+    .selectDistinct({
+      slug: s.doc.slug,
+      title: s.doc.title,
+      draft: s.doc.draft,
+    })
     .from(s.docEntry)
     .innerJoin(s.doc, eq(s.doc.id, s.docEntry.docId))
     .where(

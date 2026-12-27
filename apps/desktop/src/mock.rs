@@ -537,6 +537,7 @@ impl Api for Mock {
             Page::Moment(text) => Loaded::DateWords(daily::moment(text)),
             Page::TitleDate(text) => Loaded::TitleDate(title_date(text)),
             Page::Pulse => Loaded::Pulse(self.pulse()),
+            Page::SearchSaved(query) => Loaded::SearchSaved(crate::wiki::mock::saved_hits(&query.to_lowercase())),
             Page::Search(query, language) => {
                 let needle = query.to_lowercase();
                 let hit = |text: &str| text.to_lowercase().contains(&needle);
@@ -569,7 +570,7 @@ impl Api for Mock {
                             .map(|(slug, title, _)| DocSummary { slug: slug.clone(), title: title.clone() })
                             .collect(),
                         ideas: self.ideas.search(query),
-                        saved: crate::wiki::mock::saved_hits(&needle),
+                        saved: Vec::new(),
                         assets,
                         wins,
                         actors: self

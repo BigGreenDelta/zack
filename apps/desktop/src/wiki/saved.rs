@@ -65,6 +65,8 @@ impl Row {
 pub struct PageRef {
     pub slug: String,
     pub title: String,
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// `source.get` without its text.
@@ -316,6 +318,7 @@ mod tests {
         let saved = &state.wiki.views.saved;
         let chat = saved.chat.as_ref().unwrap().as_ref().unwrap();
         assert_eq!((chat.title.as_str(), chat.pages.len()), (rows[2].title.as_str(), 1));
+        assert!(chat.pages[0].draft);
         assert!(saved.text.as_ref().unwrap().1.concat().contains("## User, "));
 
         // A refresh reads the state again, not the text.

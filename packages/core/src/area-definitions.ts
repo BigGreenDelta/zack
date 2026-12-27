@@ -175,6 +175,7 @@ export const operationNamespaces = {
     "language",
     "line",
     "me",
+    "palette",
     "person",
     "prime",
     "project",

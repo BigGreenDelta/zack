@@ -30,6 +30,8 @@ export type OpContext = {
   now: Date;
   /** Ours: the server files a saved text; its new pages follow the person's choice. */
   filing?: true;
+  /** Ours: the half of a search that `palette.search` asks for. */
+  searchPart?: "records" | "saved";
   clock?: () => Date;
   /** Set for reads: waits without holding the read's transaction open. */
   pause?: <T>(wait: () => Promise<T>) => Promise<T>;
