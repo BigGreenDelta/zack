@@ -96,6 +96,11 @@ export function browserWords(
       let refused: string | undefined;
       let reported = false;
       let changed = false;
+      let taken: string | undefined;
+      const clearTaken = () => {
+        if (taken) localStorage.removeItem(taken);
+        taken = undefined;
+      };
       let timer: ReturnType<typeof setTimeout> | undefined;
       let release: () => void;
       const done = new Promise<void>((resolve) => {
@@ -108,7 +113,7 @@ export function browserWords(
         clearTimeout(timer);
         timer = undefined;
         return attempt(() => {
-          if (!active() || (closed && !localStorage.getItem(key)))
+          if (!active() || (closed && !taken && !localStorage.getItem(key)))
             return reported;
           const words = snapshot ?? current();
           if (
@@ -119,12 +124,14 @@ export function browserWords(
             credential.test(words.mine)
           ) {
             localStorage.removeItem(key);
+            clearTaken();
             return reported;
           }
           localStorage.setItem(
             key,
             JSON.stringify({ ...words, at: Date.now() }),
           );
+          clearTaken();
           return true;
         });
       };
@@ -152,7 +159,11 @@ export function browserWords(
                 if (!entry || current()) return;
                 changed = true;
                 apply(entry);
-                if (!current() || flush()) localStorage.removeItem(other);
+                // At quota there may only be room for the original. Hold
+                // its lock until we can replace it or the editor closes.
+                taken = other;
+                flush();
+                if (taken) return done;
               })
               .catch(() => {});
           }

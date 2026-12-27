@@ -220,3 +220,27 @@ it("resumes after removing refused text but never after access is denied", () =>
   tab.close();
   expect(entries()).toHaveLength(0);
 });
+
+it("keeps the original locked at quota and clears it on confirmation", async () => {
+  const store = open();
+  store("task-comment:2", () => words).close();
+  await Promise.resolve();
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+    throw new Error("Full");
+  });
+  let reply: typeof words | undefined;
+  const tab = store("task-comment:2", () => reply);
+  tab.restore((entry) => {
+    reply = entry;
+  });
+  expect(reply).toMatchObject(words);
+  expect(entries()).toHaveLength(1);
+  await Promise.resolve();
+  const apply = vi.fn();
+  store("task-comment:2", () => undefined).restore(apply);
+  expect(apply).not.toHaveBeenCalled();
+  reply = undefined;
+  tab.flush();
+  tab.close();
+  expect(entries()).toHaveLength(0);
+});
