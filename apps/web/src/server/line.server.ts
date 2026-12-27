@@ -51,7 +51,14 @@ import {
   pressInput,
 } from "../../../../packages/core/src/line-cards";
 import {
+  type AgentFeed,
+  agentEvent,
+  agentEventInput,
+  botEvent,
+  botEventInput,
   eventsEnabled,
+  type Forward,
+  forBot,
   instanceId,
 } from "../../../../packages/core/src/line-events";
 import { LineFileError } from "../../../../packages/core/src/line-files";
@@ -109,7 +116,11 @@ function failure(error: unknown, request: Request) {
   );
 }
 
-async function body<T extends z.ZodType>(request: Request, shape: T) {
+async function body<T extends z.ZodType>(
+  request: Request,
+  shape: T,
+  limit = maxBody,
+) {
   if (
     !/^application\/json(?:\s*;|$)/i.test(
       request.headers.get("content-type") ?? "",
@@ -117,7 +128,7 @@ async function body<T extends z.ZodType>(request: Request, shape: T) {
   )
     // i18n-ignore: stable agent or HTTP protocol text
     throw new OpError("validation", "Send an application/json body.");
-  const text = (await boundedBody(request, maxBody)).toString("utf8");
+  const text = (await boundedBody(request, limit)).toString("utf8");
   let value: unknown;
   try {
     // PostgreSQL stores no NUL character; without this it would be a 5xx.
@@ -193,6 +204,8 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
   switch (route) {
     case "GET stream":
       return botStream(ctx, request, credential);
+    case "POST event":
+      return ok(await botEvent(ctx, await read(request, botEventInput)));
     case "POST bot": {
       const { username } = await read(
         request,
@@ -322,6 +335,12 @@ async function listenerRoute(
   switch (route) {
     case "GET agent/stream":
       return agentStream(ctx, request, listener, current);
+    case "POST agent/event": {
+      const feed = lineOpen.agents.get(listener.agent.id)?.feed;
+      const input = await body(request, agentEventInput, 16 * 1024);
+      await verify();
+      return ok(await agentEvent(ctx, listener, input, feed));
+    }
     case "POST agent/taken": {
       const { id } = await body(request, byId);
       await verify();
@@ -343,9 +362,10 @@ async function listenerRoute(
 type Stream = {
   event: (name: string, data: unknown, id?: string) => void;
   /** Runs one step after the other; a failed one ends the stream. */
-  next: (step: () => Promise<void>) => void;
+  next: (step: () => Promise<void>) => Promise<void>;
   close: () => void;
   readonly closed: boolean;
+  readonly behind: boolean;
 };
 
 /**
@@ -363,7 +383,8 @@ function sse(
     start(controller) {
       let closed = false;
       let undo = () => {};
-      let line: Promise<unknown> = Promise.resolve();
+      let line: Promise<void> = Promise.resolve();
+      let pending = 0;
       const send = (text: string) => {
         if (closed) return;
         // A reader that stopped reading is dropped, not buffered forever.
@@ -377,9 +398,17 @@ function sse(
             `event: ${name}\n${id ? `id: ${id}\n` : ""}data: ${JSON.stringify(data)}\n\n`,
           ),
         next(step) {
+          pending++;
           line = line
             .then(() => (closed ? undefined : step()))
-            .catch(() => stream.close());
+            .catch(() => stream.close())
+            .finally(() => {
+              pending--;
+            });
+          return line;
+        },
+        get behind() {
+          return pending > 1 || (controller.desiredSize ?? 0) <= 0;
         },
         close() {
           if (closed) return;
@@ -505,8 +534,22 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         stream.next(() => look(id));
     };
     const unsubscribe = ctx.bus?.subscribe(heard);
+    const forward: Forward = async (feed, steps) => {
+      if (steps && stream.behind) return false;
+      const state = feed.state;
+      let sent = false;
+      await stream.next(async () => {
+        if (state !== feed.state) return;
+        if (!(await stillValid())) return stream.close();
+        const event = await forBot(now(), feed, steps);
+        if (!event || (steps && stream.behind)) return;
+        stream.event(event.name, event.data);
+        sent = !stream.closed;
+      });
+      return sent;
+    };
     // One bot per workspace: a new connection takes the place of a lost one.
-    const mine = {
+    const mine: NonNullable<typeof lineOpen.bot> = {
       instance: "",
       events: wantsEvents(request),
       files: files && enabled,
@@ -525,6 +568,11 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.events && { events: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
+      if (mine.events) {
+        mine.forward = forward;
+        for (const { feed } of lineOpen.agents.values())
+          if (feed?.state) void forward(feed);
+      }
       for (const member of [...known.keys()]) await send(member);
     });
     return () => {
@@ -566,6 +614,19 @@ async function agentStream(
     let place = start.place;
     let shown: Pick<Actor, "handle" | "name"> = agent;
     let linkId: string | null | undefined;
+    const feed: AgentFeed | undefined = events
+      ? {
+          agentId: agent.id,
+          memberId: person.id,
+          recent: [],
+          seq: 0,
+          valid: () => stillValid().catch(() => false),
+          stop(event) {
+            stream.event("event", event);
+            return !stream.closed;
+          },
+        }
+      : undefined;
     const ready = () =>
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
@@ -592,6 +653,7 @@ async function agentStream(
       if (linkId === next) return false;
       const initial = linkId === undefined;
       linkId = next;
+      if (feed?.state && feed.state.linkId !== next) feed.state = undefined;
       if (initial || files) ready();
       return true;
     };
@@ -650,6 +712,7 @@ async function agentStream(
     const mine = {
       instance,
       events,
+      feed,
       files: files && enabled,
       close(replaced?: boolean) {
         if (replaced) stream.event("replaced", {});

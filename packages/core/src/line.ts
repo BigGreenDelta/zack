@@ -11,6 +11,7 @@ import * as ours from "./db/schema-ours.ts";
 import { OpError } from "./errors.ts";
 import { Audit, EventBus } from "./events.ts";
 import { languageOfActor } from "./language.ts";
+import type { AgentFeed, Forward } from "./line-events.ts";
 import {
   type LineFileDescriptor,
   LineFileError,
@@ -182,8 +183,8 @@ type Open = {
 };
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
-  bot?: Open;
-  agents: Map<string, Open>;
+  bot?: Open & { forward?: Forward };
+  agents: Map<string, Open & { feed?: AgentFeed }>;
   /** Agents that were connected since the start of this server. */
   returned: Set<string>;
   /** Last disconnect by agent id or "bot". Zero for a text-only peer. */
