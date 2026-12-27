@@ -2986,6 +2986,7 @@ it.each(["switch", "server", "bot", "app"])(
     door.sets = true;
     door.approvals = missing !== "server";
     door.oldBot = missing === "bot";
+    door.pushesApprovals = missing === "switch";
     const line = launchThreads(
       "--own-setup",
       ...(missing === "switch" ? [] : ["--approvals"]),

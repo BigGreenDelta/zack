@@ -1987,7 +1987,9 @@ export async function runLine(options: LineOptions) {
         : undefined;
     promptsEnabled = row.events === 1 && row.prompts === 1;
     live = row.events === 1 && row.live === 1;
-    approvals.connected(row.events === 1 && row.approvals === 1);
+    approvals.connected(
+      !!options.approvals && row.events === 1 && row.approvals === 1,
+    );
     sets = !!workspace && row.events === 1 && row.sets === 1;
     projectsEnabled = row.projects === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;

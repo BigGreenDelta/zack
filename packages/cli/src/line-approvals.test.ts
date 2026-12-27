@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
@@ -60,7 +61,8 @@ it("names a file below the folder and says when it is outside", () => {
     ["src/a.ts", "src/a.ts", undefined],
     [join(homedir(), ".ssh", "config"), "\u2026/.ssh/config", true],
     [`${folder}-old/a.ts`, "\u2026/Sample-old/a.ts", true],
-    ["../a.ts", "\u2026/../a.ts", true],
+    ["../a.ts", "\u2026/work/a.ts", true],
+    [join(homedir(), ".ssh", "x", "..", "config"), "\u2026/.ssh/config", true],
   ] as const)
     expect(card("Write", { file_path: path, content })).toEqual({
       tool: "Write",
@@ -86,6 +88,66 @@ it("names a file below the folder and says when it is outside", () => {
   });
   expect(card("mcp__a b", {})).toBeUndefined();
   expect(card("mcp__sk-invented12345__x", {})).toBeUndefined();
+});
+
+it("keeps the next line of a command and a wide gap in sight", () => {
+  for (const [command, text] of [
+    ["make # quick \\\nrm -r data", "make # quick \\\nrm -r data"],
+    ["echo a\\\\\nrm -r data", "echo a\\\\\nrm -r data"],
+    ["cur\\\nl x", "cur\\\nl x"],
+    [`ls${" ".repeat(900)}; rm -r data`, "ls [900 spaces] ; rm -r data"],
+  ])
+    expect(card("Bash", { command })).toEqual({ tool: "Bash", text });
+  // Secrets of a continued command stay hidden.
+  for (const [command, text] of [
+    ["tool --password\\\ninvented", "tool --password ***"],
+    ["curl a \\\n-u me:invented", "curl a \\\n-u***"],
+    ["curl a\\\n -u me:invented\nls", "curl a\\\n -u***\nls"],
+  ])
+    expect(card("Bash", { command })).toEqual({
+      tool: "Bash",
+      text,
+      partial: true,
+    });
+  expect(
+    card("mcp__sample__run", { command: "make # quick\nrm -r data" })?.text,
+  ).toBe("command: make # quick \u21b5 rm -r data");
+});
+
+it("follows links before it says that a file is in the folder", async () => {
+  const base = await mkdtemp(join(tmpdir(), "zack-card-"));
+  try {
+    const [inside, away] = [join(base, "Sample"), join(base, "away")];
+    await mkdir(inside);
+    await mkdir(away);
+    await writeFile(join(away, "a.txt"), "");
+    await writeFile(join(inside, "b.txt"), "");
+    for (const [name, target] of [
+      ["file", join(away, "a.txt")],
+      ["new", "../away/new.txt"],
+      ["dir", away],
+      ["own", "b.txt"],
+      ["loop", "loop"],
+    ])
+      await symlink(target, join(inside, name));
+    for (const [path, text, outside] of [
+      ["file", "\u2026/away/a.txt", true],
+      ["new", "\u2026/away/new.txt", true],
+      ["dir/sub/c.txt", "\u2026/sub/c.txt", true],
+      ["own", "b.txt", undefined],
+      ["sub/new.txt", "sub/new.txt", undefined],
+    ] as const)
+      expect(approvalCard("Read", { file_path: path }, inside)).toEqual({
+        tool: "Read",
+        text,
+        ...(outside && { outside }),
+      });
+    expect(approvalCard("Read", { file_path: "loop" }, inside)?.tool).toBe(
+      "Read",
+    );
+  } finally {
+    await rm(base, { recursive: true });
+  }
 });
 
 const place = { name: "Sample", path: folder };

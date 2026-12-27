@@ -34,6 +34,8 @@ export async function startDoor() {
     live: false,
     approvals: false,
     requestedApprovals: false,
+    /** A server that says so without being asked. */
+    pushesApprovals: false,
     /** The bot that is connected cannot show waiting calls. */
     oldBot: false,
     prompts: false,
@@ -117,8 +119,10 @@ export async function startDoor() {
             door.requestedEvents && {
               events: 1,
               ...(door.live && { live: 1 }),
-              ...(door.approvals &&
-                door.requestedApprovals && { approvals: 1 }),
+              ...((door.pushesApprovals ||
+                (door.approvals && door.requestedApprovals)) && {
+                approvals: 1,
+              }),
               ...(door.prompts && { prompts: 1 }),
               ...(door.work && door.requestedWork && { work: 1 }),
               ...(door.work &&

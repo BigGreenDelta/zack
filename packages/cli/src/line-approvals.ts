@@ -1,5 +1,14 @@
+import { readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { approvalText, type LineApproval } from "@zack/core/line-approval";
 import { hideSecrets } from "./line-steps.ts";
 
@@ -19,6 +28,22 @@ const files = new Set([
   "LS",
 ]);
 
+/** Where a path really leads, also if its end is not there yet. */
+function followed(path: string, hops = 0): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const above = dirname(path);
+    if (above === path || hops > 40) return path;
+    const here = join(followed(above, hops), basename(path));
+    try {
+      return followed(resolve(dirname(here), readlinkSync(here)), hops + 1);
+    } catch {
+      return here;
+    }
+  }
+}
+
 /** What the person sees of a call. None if its name cannot be shown. */
 export function approvalCard(
   tool: string,
@@ -32,11 +57,12 @@ export function approvalCard(
     return typeof value === "string" ? value : "";
   };
   const place = (path: string) => {
-    const rel = relative(folder, resolve(folder, path));
+    const real = followed(resolve(folder, path));
+    const rel = relative(followed(folder), real);
     seen.outside =
       rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
     return seen.outside
-      ? `\u2026/${path.split(/[\\/]/).filter(Boolean).slice(-2).join("/")}`
+      ? `\u2026/${real.split(/[\\/]/).filter(Boolean).slice(-2).join("/")}`
       : rel || ".";
   };
   let text: string;
@@ -60,7 +86,7 @@ export function approvalCard(
         const line =
           `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`
             .slice(0, 4000)
-            .replace(/\s*[\r\n]\s*/g, " ");
+            .replace(/\s*[\r\n]\s*/g, " \u21b5 ");
         // A long value must not push the others out of sight.
         const short = hideSecrets(line).slice(0, 300);
         if (short !== line) seen.cut = true;
@@ -70,15 +96,21 @@ export function approvalCard(
   // Far more than a card holds.
   if (text.length > 8000) seen.cut = true;
   text = text.slice(0, 8000);
-  // A secret can stand on the next line of a continued command.
-  const plain = shorten(text.replace(/[ \t]*\\\r?\n[ \t]*/g, " "), folder)
+  const plain = shorten(text, folder)
     .replace(/\r\n?/g, "\n")
     .replace(/[^\S\n]|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (c) =>
       c === "\n" ? c : " ",
     )
     .replace(/\n\s*\n/g, "\n")
+    .replace(/ {40,}/g, (gap) => ` [${gap.length} spaces] `)
     .trim();
-  const shown = hideSecrets(plain);
+  // A secret can stand on the next line of a continued command. The line end
+  // stays in sight: after a comment or "\\" the next line is its own command.
+  const shown = hideSecrets(
+    plain.replace(/(?<! )\\\n/g, " \u0001 ").replaceAll("\\\n", "\u0002 "),
+  )
+    .replaceAll(" \u0001 ", "\\\n")
+    .replaceAll("\u0002 ", "\\\n");
   const short = shown.slice(0, approvalText).replace(/\p{Cs}/gu, "");
   return {
     tool,
