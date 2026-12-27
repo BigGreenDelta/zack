@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { agentIdFor, handleTaken } from "../src/agent-handles.ts";
 import { writeTransaction } from "../src/db/index.ts";
-import { actor } from "../src/db/schema.ts";
+import { actor, inboxItem } from "../src/db/schema.ts";
 import { callOp } from "../src/index.ts";
 import { systemWrite } from "../src/meetings/arrive.ts";
 import { aiIdentity } from "../src/ops/ai-actor.ts";
@@ -105,6 +105,55 @@ it("recognises an old writer's first job even after migration", async () => {
       handle: "zack-ai",
     });
     expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
+  } finally {
+    await close();
+  }
+});
+
+it("shows current wiki change handles and keeps the stored handle for a missing agent", async () => {
+  const { db, close } = await realRules();
+  try {
+    const [person] = await db
+      .insert(actor)
+      .values({
+        kind: "human",
+        role: "owner",
+        name: "Anna",
+        handle: "anna",
+      })
+      .returning();
+    const ctx = {
+      db,
+      actor: person,
+      via: "ui" as const,
+      now: new Date(),
+      readerLanguage: "en" as const,
+    };
+    const ai = await systemWrite(
+      ctx,
+      "meeting.process",
+      async (run) => run.actor,
+    );
+    const agent = await callOp(ctx, "agent.create", { handle: "bob" });
+    for (const [agentId, handle, current] of [
+      [ai.id, "zack-ki", ai.handle],
+      [agent.id, "old", agent.handle],
+      [crypto.randomUUID(), "gone", "gone"],
+    ]) {
+      const [record] = await db
+        .insert(inboxItem)
+        .values({
+          actorId: person.id,
+          kind: "doc_change",
+          title: "Old title",
+          meta: { agentId, agent: handle, docTitle: "Notes" },
+        })
+        .returning();
+      const rows = await callOp(ctx, "inbox.list", { includeAllKinds: true });
+      const row = rows.find((r) => r.id === record.id);
+      expect(row?.title).toContain(`@${current} edited`);
+      expect(row?.meta?.agent).toBe(current);
+    }
   } finally {
     await close();
   }

@@ -498,7 +498,10 @@ async function inboxReader(
         timeWeekId: s.inboxItem.timeWeekId,
         timeEntryId: s.inboxItem.timeEntryId,
         projectId: s.inboxItem.projectId,
-        meta: s.inboxItem.meta,
+        meta: sql<typeof s.inboxItem.$inferSelect.meta>`case when ${s.inboxItem.kind} = 'doc_change'
+          then coalesce((select jsonb_set(${s.inboxItem.meta}, '{agent}', to_jsonb(a.handle))
+            from actor a where a.id::text = ${s.inboxItem.meta}->>'agentId' and a.kind = 'agent'),
+            ${s.inboxItem.meta}) else ${s.inboxItem.meta} end`,
         week: s.timeWeek.week,
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
