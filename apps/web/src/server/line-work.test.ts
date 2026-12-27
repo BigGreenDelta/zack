@@ -9,10 +9,12 @@ import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  lineFile,
   lineWork,
   telegramLink,
 } from "../../../../packages/core/src/db/schema-ours";
 import { lineOpen, unlink } from "../../../../packages/core/src/line";
+import { deleteActorLineFiles } from "../../../../packages/core/src/line-files";
 import { chat, doorOf, quiet } from "./line-test";
 
 const state = vi.hoisted(() => ({ runtime: undefined as unknown }));
@@ -27,7 +29,7 @@ let token: string;
 let agentId: string;
 const home = chat("101");
 const peer = chat("202");
-const { post, listen } = doorOf(() => ({ db: database.db, bus }));
+const { post, listen, request } = doorOf(() => ({ db: database.db, bus }));
 const bot = (path: string, body: unknown) => post(credential, path, body);
 const ctx = (actor: Actor) => ({
   actor,
@@ -1009,6 +1011,409 @@ it("expires progress on silence and omits agents without groups", async () => {
   }
 });
 
+const fileFlags = "events=1&work=1&files=1&workFiles=1";
+const fileGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await agentStream(token, `&${fileFlags}`);
+  const stream = await botStream(`?${fileFlags}`);
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const end of [agent, stream])
+    expect(end.of("ready")[0].workFiles).toBe(1);
+  const link = await setupGroup();
+  const run = crypto.randomUUID();
+  const { text, ...source } = turn(link);
+  const meta = {
+    run,
+    part: "42",
+    name: "privateMarker.txt",
+    mime: "text/plain",
+    kind: "document",
+  };
+  return { agent, stream, link, run, meta, input: { ...source, ...meta } };
+};
+function upload(
+  who: string,
+  meta: object,
+  bytes: BodyInit = "privateMarker bytes",
+  length?: number,
+) {
+  return request(
+    who,
+    who === credential ? "files/put" : "agent/files/put",
+    "",
+    {
+      headers: {
+        authorization: `Bearer ${who}`,
+        "content-type": "application/octet-stream",
+        "x-line-meta": Buffer.from(JSON.stringify(meta)).toString("base64url"),
+        ...(length && { "content-length": String(length) }),
+      },
+      body: bytes,
+      duplex: "half",
+    } as RequestInit,
+  ).then((r) => r.json());
+}
+const attachment = (id: string, part = "42") => ({
+  id,
+  part,
+  caption: "privateMarker caption",
+  forwarded: false,
+});
+const fileParts = (run: string, files: string[]) => ({
+  run,
+  parts: [{ text: "File attachment.", files }],
+});
+
+it("binds both directions to the live asker, topic, agent and committed run", async () => {
+  const { agent, stream, input, run, link, meta } = await fileGroup();
+  const staged = await upload(credential, input);
+  expect(staged.ok).toBe(true);
+  expect(await upload(credential, input)).toEqual(staged);
+  expect((await upload(credential, input, "changed")).error.reason).toBe(
+    "unknown",
+  );
+  const id = staged.data.id;
+  const send = { ...turn(link), run, items: [attachment(id)] };
+  const second = await setupGroup("-22");
+  for (const fields of [
+    { chat: home },
+    { thread: "6" },
+    { link: second },
+    { ref: "43" },
+    { run: crypto.randomUUID() },
+    { items: [attachment(id, "44")] },
+  ])
+    await refuse("work/send", { ...send, ...fields }, "unknown");
+  expect(await runs()).toEqual([]);
+  expect((await bot("work/send", send)).data.run).toBe(run);
+  expect((await bot("work/send", send)).data.run).toBe(run);
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0]).toMatchObject({
+    run,
+    workFiles: 1,
+    files: [{ ...attachment(id), name: meta.name }],
+  });
+  const get = (who = token, job = run) =>
+    request(who, "agent/files/get", { run: job, id });
+  expect(await (await get()).text()).toBe("privateMarker bytes");
+  const other = (await bot("work/send", turn(second))).data.run;
+  expect((await get(token, other)).ok).toBe(false);
+  await callOp(ctx(owner), "agent.create", { handle: "second" });
+  const foreign = (
+    await callOp(ctx(owner), "token.create", { name: "Test", actor: "second" })
+  ).token;
+  expect((await get(foreign)).ok).toBe(false);
+  expect((await upload(foreign, meta)).ok).toBe(false);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, [id]))).error.reason,
+  ).toBe("unknown");
+  const ids = [];
+  for (const part of ["1", "2"]) {
+    const out = await upload(token, { ...meta, part }, part);
+    expect(out.ok).toBe(true);
+    ids.push(out.data.id);
+  }
+  const read = (id: string, chat = peer, job = run) =>
+    request(credential, "files/get", { chat, id, run: job });
+  expect((await read(ids[0])).ok).toBe(false);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(other, ids))).error
+      .reason,
+  ).toBe("unknown");
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, ids))).data,
+  ).toEqual({ accepted: true });
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(
+    stream.of("workAnswer")[0].parts[0].files.map((f: { id: string }) => f.id),
+  ).toEqual(ids);
+  expect((await read(id)).ok).toBe(false);
+  expect((await read(ids[0], home)).ok).toBe(false);
+  expect((await read(ids[0], peer, other)).ok).toBe(false);
+  expect(await (await read(ids[1])).text()).toBe("2");
+  expect((await get()).ok).toBe(false);
+  for (const side of [agent, stream]) expect(side.of("message")).toEqual([]);
+  const old = await botStream();
+  await old.until(() => old.of("workAnswer").length === 1);
+  expect(old.state.raw).not.toContain("privateMarker");
+  await database.db.delete(lineWork).where(eq(lineWork.id, run));
+  expect((await read(ids[0])).ok).toBe(false);
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
+it("rejects oversize, missing, expired and extra parts and never replays files to an old listener", async () => {
+  const { input, link, run } = await fileGroup();
+  const mb = 1024 * 1024;
+  expect((await upload(credential, input, "x", 20 * mb + 1)).error.reason).toBe(
+    "file_size",
+  );
+  const items = [];
+  for (let n = 1; n <= 10; n++) {
+    const part = String(n);
+    const staged = await upload(credential, { ...input, part });
+    items.push(attachment(staged.data.id, part));
+  }
+  expect(
+    (await upload(credential, { ...input, part: "11" })).error.reason,
+  ).toBe("file_size");
+  const send = { ...turn(link), run, items };
+  await refuse("work/send", { ...send, items: [...items, items[0]] }, "input");
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(0).toISOString() });
+  await refuse("work/send", send, "file_expired");
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(Date.now() + 60000).toISOString() });
+  expect((await bot("work/send", send)).status).toBe(200);
+  await database.db
+    .update(lineFile)
+    .set({ expiresAt: new Date(0).toISOString() });
+  const old = await liveAgent();
+  await old.until(() => old.of("workLinks").length > 0);
+  await quiet();
+  expect(old.of("work")).toEqual([]);
+  expect(
+    (await upload(credential, { ...input, run: crypto.randomUUID() })).error
+      .reason,
+  ).toBe("files_unavailable");
+  const again = await agentStream(token, `&${fileFlags}`);
+  await again.until(() => again.of("work").length > 0);
+  expect(again.of("work")[0].fileError).toBe("file_expired");
+  expect(again.state.raw).not.toContain("privateMarker");
+  await bot("work/done", { run });
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
+it("rechecks an upload after the group disappears and drops an unlinked member's staged bytes", async () => {
+  const { input, link, meta } = await fileGroup();
+  expect((await upload(credential, input)).ok).toBe(true);
+  await bot("unlink", { chat: peer });
+  expect(await database.db.$count(lineFile)).toBe(0);
+  await connect(member, peer);
+  const run = (await bot("work/send", turn(link))).data.run;
+  expect(
+    (await upload(token, { ...meta, run }, "x", 50 * 1024 * 1024 + 1)).error
+      .reason,
+  ).toBe("file_size");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const bytes = new ReadableStream(
+    {
+      async pull(c) {
+        started.resolve();
+        await finish.promise;
+        c.enqueue(new Uint8Array([1]));
+        c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const pending = upload(token, { ...meta, run }, bytes);
+  await started.promise;
+  await bot("work/unlink", { link });
+  finish.resolve();
+  expect((await pending).error.reason).toBe("unknown");
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
+const questionFlags = "events=1&work=1&workEvents=1&workQuestions=1";
+const card = {
+  prompt: "Which day?",
+  options: [{ label: "Today" }, { label: "Tomorrow" }],
+};
+const askGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await agentStream(token, `&${questionFlags}`);
+  const stream = await botStream(`?${questionFlags}`);
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const side of [agent, stream]) {
+    expect(side.of("ready")[0].workQuestions).toBe(1);
+    expect(side.of("ready")[0].workFiles).toBeUndefined();
+  }
+  const link = await setupGroup();
+  const { run } = (await bot("work/send", turn(link))).data;
+  const pick = { ...turn(link), replyTo: run, text: "Tomorrow" };
+  const ask = (question: object, job = run) =>
+    post(token, "agent/work/answer", {
+      run: job,
+      parts: [{ text: "Which day?", question }],
+    });
+  return { agent, stream, link, run, pick, ask };
+};
+
+it("accepts exactly one pick by the original asker and topic after delivery and reconnect", async () => {
+  const { agent, stream, link, run, pick, ask } = await askGroup();
+  await refuse("work/send", pick, "not_yours");
+  await refuse(
+    "work/send",
+    { ...pick, run, items: [attachment(run)] },
+    "input",
+  );
+  for (const bad of [
+    { ...card, prompt: " " },
+    { ...card, extra: "privateMarker" },
+    { ...card, options: [{ label: "one" }, { label: "one" }] },
+  ]) {
+    const result = await ask(bad);
+    expect(result.error.reason).toBe("input");
+    expect(JSON.stringify(result.error)).not.toContain("privateMarker");
+  }
+  const question = { ...card, header: "Bearer abcdefghijkl" };
+  expect((await ask(question)).data.accepted).toBe(true);
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")[0].parts[0].question).toEqual({
+    ...card,
+    header: "[redacted]",
+  });
+  expect(stream.state.raw).not.toContain("abcdefghijkl");
+  await bot("work/done", { run });
+  expect((await runs())[0]).toMatchObject({
+    input: null,
+    answer: null,
+    questionOpen: true,
+  });
+  await agent.close();
+  const again = await botStream(`?${questionFlags}`);
+  await again.until(() => again.of("groups").length > 0);
+  const other = await database.db
+    .insert(telegramLink)
+    .values({
+      kind: "group",
+      agentId,
+      actorId: owner.id,
+      chatId: "-22",
+      name: "Group",
+      linkedAt: new Date().toISOString(),
+      placeAt: new Date().toISOString(),
+      placeId: owner.id,
+    })
+    .returning({ link: telegramLink.id });
+  for (const change of [
+    { chat: home },
+    { link: other[0].link },
+    { thread: "6" },
+    { replyTo: crypto.randomUUID() },
+  ])
+    await refuse("work/send", { ...pick, ...change }, "not_yours");
+  const [one, two] = await Promise.all([
+    bot("work/send", pick),
+    bot("work/send", { ...pick, text: "Today" }),
+  ]);
+  expect(one.data).toEqual({ run: expect.any(String), online: false });
+  expect(two.data).toEqual(one.data);
+  expect(one.data.run).not.toBe(run);
+  await refuse("work/send", { ...pick, ref: "43" }, "not_yours");
+  const old = await liveAgent();
+  await old.until(() => old.of("workLinks").length > 0);
+  await quiet();
+  expect(old.of("work")).toEqual([]);
+  const next = await agentStream(token, `&${questionFlags}`);
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("work")[0]).toMatchObject({
+    run: one.data.run,
+    link,
+    replyTo: run,
+    workQuestions: 1,
+  });
+  const stored = await runs();
+  expect(stored.map((r) => r.key).sort()).toEqual(["m.42", "pick.42"]);
+  expect(stored.some((r) => r.questionOpen)).toBe(false);
+  await bot("work/done", { run: one.data.run });
+  expect((await bot("work/send", pick)).data.run).toBe(one.data.run);
+});
+
+it("rejects stale questions after a new card, a reset, Stop, unlink, or deletion", async () => {
+  const { link, run, pick, ask, agent } = await askGroup();
+  expect((await ask(card)).data.accepted).toBe(true);
+  const open = async (ref: string) => {
+    const next = (await bot("work/send", turn(link, ref))).data.run;
+    expect((await ask(card, next)).data.accepted).toBe(true);
+    await bot("work/done", { run: next });
+    return { ...pick, replyTo: next, ref };
+  };
+  const second = await open("43");
+  await refuse("work/send", pick, "not_yours");
+  expect(
+    (await bot("work/new", { link, thread: "5", chat: peer })).data.sent,
+  ).toBe(true);
+  await refuse("work/send", second, "not_yours");
+  const third = await open("44");
+  const active = (await bot("work/send", turn(link, "45"))).data.run;
+  expect((await stopRun(active)).data.sent).toBe(true);
+  await refuse("work/send", third, "not_yours");
+  const fourth = await open("46");
+  await database.db.delete(lineWork).where(eq(lineWork.id, fourth.replyTo));
+  await refuse("work/send", fourth, "not_yours");
+  const expired = (await bot("work/send", turn(link, "48"))).data.run;
+  expect((await ask(card, expired)).status).toBe(200);
+  await database.db
+    .update(lineWork)
+    .set({ expiresAt: new Date(0).toISOString() })
+    .where(eq(lineWork.id, expired));
+  await bot("work/done", { run: expired });
+  await refuse(
+    "work/send",
+    { ...pick, replyTo: expired, ref: "48" },
+    "not_yours",
+  );
+  const fifth = await open("47");
+  await bot("unlink", { chat: peer });
+  await refuse("work/send", fifth, "not_linked");
+  await connect(member, peer);
+  await refuse("work/send", fifth, "not_yours");
+  expect((await runs()).find((r) => r.id === run)).toBeUndefined();
+  expect(agent.of("work").some((r) => r.replyTo)).toBe(false);
+});
+
+it("shows numbered text only to an older bot and offers no new cards without both ends", async () => {
+  const { ask, run, link } = await askGroup();
+  expect((await ask(card)).status).toBe(200);
+  const old = await botStream();
+  await old.until(() => old.of("workAnswer").length === 1);
+  expect(old.of("workAnswer")[0].parts).toEqual([{ text: "Which day?" }]);
+  await bot("work/done", { run });
+  await refuse("work/send", { ...turn(link), replyTo: run }, "input");
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await ask(card, next)).error.reason).toBe("input");
+  expect((await answer(next)).status).toBe(200);
+});
+
+it("allows group-only files and keeps the original run after a bot restages the album", async () => {
+  const { agent, input, run, link } = await fileGroup();
+  const stream = await botStream("?events=1&work=1&workFiles=1");
+  await stream.until(() => stream.of("groups").length > 0);
+  expect(stream.of("ready")[0].files).toBeUndefined();
+  expect(stream.of("ready")[0].workFiles).toBe(1);
+  const album = async (id: string, bytes: string) => {
+    const staged = await upload(credential, { ...input, run: id }, bytes);
+    expect(staged.ok).toBe(true);
+    const body = {
+      ...turn(link),
+      run: id,
+      items: [attachment(staged.data.id)],
+    };
+    expect((await bot("work/send", body)).data).toEqual({ run, online: true });
+    return staged.data.id;
+  };
+  const first = await album(run, "first");
+  const other = await album(crypto.randomUUID(), "second");
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0].files[0].id).toBe(first);
+  expect(await runs()).toHaveLength(1);
+  expect((await request(token, "agent/files/get", { run, id: other })).ok).toBe(
+    false,
+  );
+  expect(
+    await (await request(token, "agent/files/get", { run, id: first })).text(),
+  ).toBe("first");
+  expect(await database.db.$count(lineFile)).toBe(2);
+  await deleteActorLineFiles(database.db, member.id);
+  expect(await database.db.$count(lineFile)).toBe(0);
+});
+
 it("shows no run of another agent, no answered run, and ends a silent one", async () => {
   const { agent, stream, link, run } = await liveGroup();
   await callOp(ctx(member), "agent.create", { handle: "other" });
@@ -1064,4 +1469,70 @@ it("leaves out words of a person who is switched off before delivery", async () 
   expect(next.of("work")[0].context).toEqual([
     { from: owner.name, text: "still here" },
   ]);
+});
+
+it("takes the new bytes of a part when a turn ran again before its answer", async () => {
+  const { link, meta } = await fileGroup();
+  const run = (await bot("work/send", turn(link))).data.run;
+  const out = { ...meta, run, part: "1" };
+  const first = await upload(token, out, "first");
+  expect(await upload(token, out, "first")).toEqual(first);
+  const second = await upload(token, out, "second");
+  expect(second.ok).toBe(true);
+  expect(
+    (await post(token, "agent/work/answer", fileParts(run, [second.data.id])))
+      .data.accepted,
+  ).toBe(true);
+  expect((await upload(token, out, "third")).error.reason).toBe("unknown");
+  const read = await request(credential, "files/get", {
+    chat: peer,
+    id: second.data.id,
+    run,
+  });
+  expect(await read.text()).toBe("second");
+  expect(await database.db.$count(lineFile)).toBe(1);
+});
+
+it("refuses a run ID, a late part and a switched off server for group files", async () => {
+  const { input, link, run, meta, agent } = await fileGroup();
+  const staged = await upload(credential, input);
+  const refused = async (who: string, fields: object) => {
+    const result = await upload(who, fields);
+    return result.error?.reason;
+  };
+  for (const change of [
+    { chat: home },
+    { thread: "6" },
+    { ref: "43" },
+    { link: await setupGroup("-22") },
+  ])
+    expect(await refused(credential, { ...input, part: "43", ...change })).toBe(
+      "unknown",
+    );
+  const caption = "Bearer abcdefghijkl";
+  const items = [{ ...attachment(staged.data.id), caption }];
+  await bot("work/send", { ...turn(link), run, items });
+  await agent.until(() => agent.of("work").length > 0);
+  expect(agent.of("work")[0].files[0].caption).toBe("[redacted]");
+  expect(await refused(credential, { ...input, part: "43" })).toBe("unknown");
+  const get = () =>
+    request(token, "agent/files/get", { run, id: staged.data.id });
+  vi.stubEnv("ZACK_LINE_FILES", "off");
+  expect(await refused(token, { ...meta, part: "1" })).toBe("files_off");
+  expect((await get()).ok).toBe(false);
+  vi.stubEnv("ZACK_LINE_FILES", undefined);
+  expect((await get()).ok).toBe(true);
+  expect((await upload(token, { ...meta, part: "1" })).ok).toBe(true);
+  expect((await answer(run)).status).toBe(200);
+  expect(await refused(token, { ...meta, part: "2" })).toBe("unknown");
+  expect(await database.db.$count(lineFile)).toBe(2);
+});
+
+it("refuses a card number that another question already used", async () => {
+  const { link, pick, ask } = await askGroup();
+  expect((await ask(card)).data.accepted).toBe(true);
+  expect((await bot("work/send", pick)).status).toBe(200);
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await ask(card, next)).data.accepted).toBe(true);
+  await refuse("work/send", { ...pick, replyTo: next }, "not_yours");
 });

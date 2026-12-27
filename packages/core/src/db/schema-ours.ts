@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LineQuestion } from "../line-question.ts";
 import {
   actor,
   agentConnection,
@@ -340,11 +341,23 @@ export const lineWork = pgTable(
     thread: text("thread"),
     ref: text("ref"),
     key: text("key").notNull(),
+    // A receipt keeps no words. Only the original link can answer it.
+    questionOpen: boolean("question_open").notNull().default(false),
+    replyTo: uuid("reply_to"),
     input: jsonb("input").$type<{
       text: string;
       context?: { link: string; text: string }[];
+      files?: string[];
     }>(),
-    answer: jsonb("answer").$type<{ text: string; format?: "md" }[]>(),
+    answer:
+      jsonb("answer").$type<
+        {
+          text: string;
+          format?: "md";
+          files?: string[];
+          question?: LineQuestion;
+        }[]
+      >(),
     doneAt: time("done_at"),
   },
   (t) => [
@@ -387,6 +400,13 @@ export const lineFile = pgTable(
     direction: text("direction", { enum: ["in", "out"] }).notNull(),
     ref: text("ref").notNull(),
     part: text("part").notNull(),
+    // An incoming group upload precedes work/send. Unlink drops it even then.
+    sourceId: uuid("source_id").references(() => telegramLink.id, {
+      onDelete: "cascade",
+    }),
+    workId: uuid("work_id").references(() => lineWork.id, {
+      onDelete: "cascade",
+    }),
     messageId: uuid("message_id").references(() => relayMessage.id, {
       onDelete: "cascade",
     }),
@@ -401,6 +421,7 @@ export const lineFile = pgTable(
   },
   (t) => [
     uniqueIndex("ours_line_file_part").on(t.linkId, t.direction, t.ref, t.part),
+    index("ours_line_file_work").on(t.workId),
     index("ours_line_file_message").on(t.messageId),
     index("ours_line_file_expiry").on(t.expiresAt),
     check("ours_line_file_kind", sql`${t.kind} in ('photo', 'document')`),

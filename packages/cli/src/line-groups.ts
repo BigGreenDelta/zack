@@ -1,9 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { scrubSecrets } from "@zack/core/credential";
+import { type LineQuestion, questionText } from "@zack/core/line-question";
 import { groupStep } from "@zack/core/line-work-step";
 import { type Language, t } from "@zack/i18n";
 import { lineEvents } from "./line-events.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
+import { type GroupCall, groupFiles } from "./line-group-files.ts";
 import { type GroupResult, groupRunner } from "./line-group-runner.ts";
 import { sessionId } from "./line-history.ts";
 import { splitMarkdown } from "./line-markdown.ts";
@@ -50,13 +52,35 @@ function prompt(from: string, text: string, context: unknown) {
   return `Earlier messages (quoted):\n${JSON.stringify(lines)}\nCurrent message:\n${current}`;
 }
 
-function work(frame: string, events: boolean) {
+function work(
+  frame: string,
+  events: boolean,
+  files: boolean,
+  questions: boolean,
+) {
   try {
     const row = JSON.parse(frame);
     if (
       row &&
-      Object.keys(row).length ===
-        (events && row.context !== undefined ? 7 : 6) &&
+      Object.keys(row).every(
+        (key) =>
+          ["run", "link", "thread", "at", "from", "text"].includes(key) ||
+          (events && key === "context") ||
+          (questions && (key === "replyTo" || key === "workQuestions")) ||
+          (files &&
+            ["workFiles", "files", "expiresAt", "fileError"].includes(key)),
+      ) &&
+      (row.workQuestions === undefined || row.workQuestions === 1) &&
+      (row.replyTo === undefined ||
+        (typeof row.replyTo === "string" &&
+          sessionId.test(row.replyTo) &&
+          !row.files &&
+          !row.fileError)) &&
+      (row.workFiles === undefined || row.workFiles === 1) &&
+      (row.files === undefined
+        ? row.expiresAt === undefined
+        : Array.isArray(row.files) && typeof row.expiresAt === "string") &&
+      (row.fileError === undefined || row.fileError === "file_expired") &&
       typeof row.run === "string" &&
       sessionId.test(row.run) &&
       typeof row.link === "string" &&
@@ -78,6 +102,12 @@ function work(frame: string, events: boolean) {
           link: row.link as string,
           thread: row.thread as string | null,
           prompt: request,
+          questions: row.workQuestions === 1,
+          replyTo: row.replyTo,
+          attachments: row.files,
+          expiresAt: row.expiresAt,
+          fileError: row.fileError,
+          send: row.workFiles === 1,
         };
     }
   } catch {
@@ -85,7 +115,12 @@ function work(frame: string, events: boolean) {
   }
 }
 
-type Part = { text: string; format?: "md" };
+type Part = {
+  text: string;
+  format?: "md";
+  files?: string[];
+  question?: LineQuestion;
+};
 export function groupParts(
   result: GroupResult,
   language: Language,
@@ -105,24 +140,40 @@ export function groupParts(
   const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
   // The server checks each part separately. A cut could hide a credential.
   const pieces = splitMarkdown(scrubSecrets(text));
-  if (!pieces.length && !result.stopped)
+  if (
+    !pieces.length &&
+    !result.stopped &&
+    !result.files &&
+    !result.notice &&
+    !result.question
+  )
     return [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
     ? [{ text: t(language, "listener.conversationGone") }]
     : [];
   for (const piece of pieces.slice(0, 13))
     parts.push({ text: piece, format: "md" });
-  const max = result.stopped ? 11 : 12;
+  const tail: Part[] = [];
+  if (result.files)
+    tail.push({ text: t(language, "line.fileNotice"), files: result.files });
+  if (result.notice) tail.push({ text: result.notice });
+  if (result.question)
+    tail.push({
+      text: questionText(result.question),
+      question: result.question,
+    });
+  if (result.stopped) tail.push({ text: t(language, "listener.stopped") });
+  const max = 12 - tail.length;
   if (parts.length > max)
     parts.splice(max - 1, parts.length, {
       text: t(language, "listener.groupCut"),
     });
-  if (result.stopped) parts.push({ text: t(language, "listener.stopped") });
-  return parts;
+  return [...parts, ...tail];
 }
 
 export async function lineGroups(
   options: Parameters<typeof groupRunner>[0] & {
+    call: GroupCall;
     make: (config: string) => GroupProgram;
     post: (
       path: string,
@@ -148,8 +199,13 @@ export async function lineGroups(
   if (!runner) return;
   const { signal, store, minutes, post, log, backoff } = options;
   let enabled = false;
+  let files = false;
+  let questions = false;
 
-  async function reply(run: string, result: GroupResult) {
+  async function reply(
+    run: string,
+    result: GroupResult,
+  ): Promise<undefined | "plain"> {
     const body = {
       run,
       parts: groupParts(result, store.data.language, minutes),
@@ -159,11 +215,33 @@ export async function lineGroups(
       if (enabled) {
         try {
           const answer = await lineJson(await post("work/answer", body));
-          if (answer?.ok === true && answer.data?.accepted === true) return;
+          if (answer?.ok === true && answer.data?.accepted === true)
+            return body.parts.some((p) => p.question) ? undefined : "plain";
         } catch (error) {
           if (error instanceof Refused && error.reason !== "slow_down") {
+            if (
+              error.reason === "input" &&
+              body.parts.some((p) => p.question)
+            ) {
+              body.parts = body.parts.map(({ question: _, ...part }) => part);
+              continue;
+            }
+            if (
+              body.parts.some((p) => p.files) &&
+              [
+                "files_off",
+                "files_unavailable",
+                "file_expired",
+                "file_size",
+                "input",
+                "unknown",
+              ].includes(error.reason)
+            ) {
+              body.parts = body.parts.map(({ files: _, ...part }) => part);
+              continue;
+            }
             if (error.reason !== "unknown") log("group answer refused");
-            return;
+            return "plain";
           }
         }
       }
@@ -173,7 +251,14 @@ export async function lineGroups(
     }
   }
   return {
-    ready(allowed: boolean, progress = false) {
+    ready(
+      allowed: boolean,
+      progress = false,
+      transfers = false,
+      cards = false,
+    ) {
+      questions = allowed && cards;
+      files = allowed && transfers;
       enabled = allowed;
       if (enabled && progress) {
         events ??= lineEvents({
@@ -216,7 +301,7 @@ export async function lineGroups(
         typeof row?.run === "string" &&
         sessionId.test(row.run)
       )
-        runner.stop(row.run);
+        await runner.stop(row.run);
       if (
         name === "workNew" &&
         typeof row?.link === "string" &&
@@ -229,10 +314,23 @@ export async function lineGroups(
     },
     take(frame: string) {
       if (!enabled) return;
-      const row = work(frame, !!events);
+      const row = work(frame, !!events, files, questions);
       if (!row) return log("ignored invalid group work");
       runner.enqueue({
         ...row,
+        transfer:
+          row.send || row.attachments || row.fileError
+            ? groupFiles(
+                row.run,
+                options.call,
+                backoff,
+                store.data.language,
+                row.send,
+                row.attachments,
+                row.expiresAt,
+                row.fileError,
+              )
+            : undefined,
         instruction,
         reply: (result) => reply(row.run, result),
       });

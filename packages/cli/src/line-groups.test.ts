@@ -1,8 +1,16 @@
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
+import { openLineFiles } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import { groupParts } from "./line-groups.ts";
 import { runLine } from "./line-listener.ts";
@@ -58,6 +66,7 @@ async function start(
     projects?: string;
     minutes?: number;
     privateRun?: () => Promise<string>;
+    convert?: string;
   } = {},
 ) {
   const ctrl = new AbortController();
@@ -68,6 +77,7 @@ async function start(
     folder,
     store,
     projects: options.projects,
+    convert: options.convert,
     agent: {
       name: options.agent ?? "Claude Code",
       ownSetup: true,
@@ -495,6 +505,288 @@ it("frames 50 quoted lines as data and accepts cleanup only from complete snapsh
   expect(store.data.groupFolders).toEqual({});
 });
 
+function withFiles(names: string[] = []) {
+  const files = names.map((name, i) => {
+    const id = crypto.randomUUID();
+    const bytes = Buffer.from("privateMarker content");
+    door.inputs.set(id, bytes);
+    return {
+      id,
+      part: String(i + 1),
+      size: bytes.length,
+      name,
+      mime: "text/plain",
+      caption: "privateMarker caption",
+      forwarded: false,
+      kind: "document",
+    };
+  });
+  return {
+    ...job(),
+    workFiles: 1,
+    ...(files.length && {
+      files,
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }),
+  };
+}
+const manifest = (prompt: string) =>
+  prompt.match(/turn-[a-f0-9-]+\/send\.json/)?.[0] ?? "";
+
+it("keeps planted names as data in this topic and returns two snapshots once", async () => {
+  door.workFiles = true;
+  door.workEvents = true;
+  door.broken.push({ path: "files/put", how: "after" });
+  const names = [
+    "../CLAUDE.md",
+    ".claude/settings.json",
+    "send.json",
+    "questions.json",
+    "privateMarker.pdf",
+  ];
+  reply = async ({ cwd, prompt, onStep }) => {
+    expect(prompt).toContain("privateMarker caption");
+    onStep?.({ name: "", said: true, text: "privateMarker.pdf" });
+    onStep?.({ name: "Read", text: "privateMarker caption" });
+    await writeFile(join(cwd, "one.txt"), "first bytes");
+    await writeFile(join(cwd, "two.txt"), "second bytes");
+    await writeFile(
+      join(cwd, manifest(prompt)),
+      JSON.stringify([{ path: "two.txt" }, { path: "one.txt" }]),
+    );
+    return "answer";
+  };
+  await start({ convert: "node -e \"console.log('converted')\"" });
+  expect(door.requestedWorkFiles).toBe(true);
+  const run = send(withFiles(names));
+  await until(() => door.replies.has(run));
+  const topic = join(`${folder}-groups`, link, "5");
+  const kept = join(topic, ".telegram-inbox", "group");
+  expect((await readdir(topic)).sort()).toEqual([
+    ".telegram-inbox",
+    "one.txt",
+    "two.txt",
+  ]);
+  expect(await readdir(kept)).toHaveLength(names.length);
+  for (const name of await readdir(kept))
+    expect(await readFile(join(kept, name), "utf8")).toBe(
+      "privateMarker content",
+    );
+  const sent = [...door.workUploads.values()];
+  expect(sent.map((s) => s.bytes.toString())).toEqual([
+    "second bytes",
+    "first bytes",
+  ]);
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: expect.any(String), files: sent.map((s) => s.id) },
+  ]);
+  expect(door.calls.filter((c) => c.path === "files/put")).toHaveLength(3);
+  expect(
+    JSON.stringify([log, store.data, door.calls, door.answers]),
+  ).not.toContain("privateMarker");
+  expect((await readdir(home)).filter((s) => /^(file|turn)-/.test(s))).toEqual(
+    [],
+  );
+  door.control("workLinks", { links: [] });
+  await until(() => !store.data.groupFolders[link]);
+  await expect(readdir(topic)).rejects.toThrow();
+});
+
+it("rejects unsafe paths, a planted inbox link and invalid or expired albums without leaking names", async () => {
+  door.workFiles = true;
+  const outside = join(home, "privateMarker");
+  await start();
+  await writeFile(outside, "outside");
+  reply = async ({ cwd, prompt }) => {
+    const bad = "privateMarker";
+    if (runs.length === 1) {
+      await symlink(outside, join(cwd, bad));
+      await symlink(home, join(cwd, ".telegram-inbox"));
+    }
+    const paths =
+      runs.length === 1
+        ? [{ path: bad }, { path: "../privateMarker" }, { path: outside }]
+        : Array(11).fill({ path: bad });
+    await writeFile(join(cwd, manifest(prompt)), JSON.stringify(paths));
+    return "safe text";
+  };
+  for (const row of [
+    withFiles(),
+    withFiles(),
+    withFiles(["privateMarker"]),
+    withFiles(Array(11).fill("privateMarker")),
+    { ...withFiles(["privateMarker"]), expiresAt: new Date(0).toISOString() },
+  ]) {
+    const run = send(row);
+    await until(() => door.replies.has(run));
+  }
+  expect(runs).toHaveLength(2);
+  expect(door.workUploads.size).toBe(0);
+  expect(JSON.stringify([log, [...door.replies.values()]])).not.toMatch(
+    /privateMarker|outside/,
+  );
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(1);
+});
+
+it("keeps text working without the file capability on either end", async () => {
+  await start();
+  door.offer(withFiles(["privateMarker"]));
+  const first = send();
+  await until(() => door.replies.has(first));
+  door.workFiles = true;
+  door.rename("again");
+  const next = send();
+  await until(() => door.replies.has(next));
+  expect(runs).toHaveLength(2);
+  for (const turn of runs) expect(turn.prompt).not.toContain("send.json");
+  expect(door.calls.some((c) => c.path.startsWith("files/"))).toBe(false);
+});
+
+const questions = ["Which day?", "Which room?"].map((prompt, i) => ({
+  prompt,
+  options: (i ? ["Here", "There"] : ["Today", "Tomorrow"]).map((label) => ({
+    label,
+  })),
+}));
+const askPath = (prompt: string) =>
+  prompt.match(/turn-[a-f0-9-]+\/questions\.json/)?.[0] ?? "";
+const askJob = (text: string, replyTo?: string) => ({
+  ...job(),
+  text,
+  workQuestions: 1,
+  ...(replyTo && { replyTo }),
+});
+it("advances cards across restarts without a running child and resumes with both answers once", async () => {
+  door.workQuestions = true;
+  door.workEvents = true;
+  door.broken.push({ path: "work/answer", how: "after" });
+  reply = async ({ cwd, prompt }) => {
+    if (runs.length === 1) {
+      await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+      return "First answer";
+    }
+    return "Complete";
+  };
+  await start();
+  const first = send(askJob("start"));
+  await until(
+    () => door.calls.filter((c) => c.path === "work/answer").length === 2,
+  );
+  expect(door.replies.get(first)).toEqual([
+    { text: "First answer", format: "md" },
+    { text: "Which day?\n1. Today\n2. Tomorrow", question: questions[0] },
+  ]);
+  const key = `${link}:5`;
+  const id = store.data.groups[key].id;
+  await stop();
+  await start();
+  const second = send(askJob("Tomorrow", first));
+  await until(() => door.replies.has(second));
+  expect(door.replies.get(second)).toEqual([
+    { text: "Which room?\n1. Here\n2. There", question: questions[1] },
+  ]);
+  expect(runs).toHaveLength(1);
+  expect(store.data.children).toEqual({});
+  await stop();
+  await start();
+  const last = send(askJob("There", second));
+  await until(() => door.replies.has(last));
+  await until(() => !store.data.groups[key].questions);
+  expect(runs).toHaveLength(2);
+  expect(runs[1].session.id).toBe(id);
+  expect(runs[1].prompt).toMatch(
+    /Which day\?[\s\S]*Third: Tomorrow[\s\S]*Which room\?[\s\S]*Third: There/,
+  );
+  expect(door.replies.get(last)).toEqual([{ text: "Complete", format: "md" }]);
+  expect(door.answers).toHaveLength(0);
+  expect(JSON.stringify([store.data, log])).not.toMatch(
+    /Which room|Tomorrow|There/,
+  );
+});
+
+it("keeps invalid question manifests out of logs and ignores prose, old capabilities and links", async () => {
+  door.workQuestions = true;
+  reply = async ({ cwd, prompt }) => {
+    const path = askPath(prompt);
+    if (path && runs.length === 1)
+      await writeFile(join(cwd, path), "privateMarker");
+    if (path && runs.length === 2)
+      await symlink(join(home, "state.json"), join(cwd, path));
+    return "ordinary text";
+  };
+  await start();
+  for (const row of [askJob("bad"), askJob("link"), job()]) {
+    const run = send(row);
+    await until(() => door.replies.has(run));
+    expect(door.replies.get(run)).toEqual([
+      { text: "ordinary text", format: "md" },
+    ]);
+  }
+  expect(askPath(runs[2].prompt)).toBe("");
+  expect(
+    log.filter((line) => line.includes("invalid group questions")),
+  ).toHaveLength(2);
+  expect(JSON.stringify(log)).not.toContain("privateMarker");
+});
+
+it("sends files before the card, keeps a peer turn separate and clears the list on /new", async () => {
+  door.workQuestions = true;
+  door.workFiles = true;
+  door.workEvents = true;
+  reply = async ({ cwd, prompt }) => {
+    if (runs.length === 1) {
+      await writeFile(join(cwd, "result"), "ok");
+      await writeFile(
+        join(cwd, manifest(prompt)),
+        JSON.stringify({ path: "result" }),
+      );
+      await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    }
+    return "answer";
+  };
+  await start();
+  const both = { ...askJob("both"), workFiles: 1 };
+  const first = send(both);
+  await until(() => door.replies.has(first));
+  expect(door.replies.get(first)).toMatchObject([
+    { text: "answer" },
+    { files: [expect.any(String)] },
+    { question: questions[0] },
+  ]);
+  const other = send({ ...askJob("other"), from: "Another" });
+  await until(() => door.replies.has(other));
+  expect(runs).toHaveLength(2);
+  expect(runs[1].prompt).not.toContain("> Which day?");
+  expect(store.data.groups[`${link}:5`].questions?.run).toBe(first);
+  door.control("workNew", { link, thread: "5" });
+  await until(() => !store.data.groups[`${link}:5`]?.questions);
+});
+
+it("replays a prepared question after shutdown before the first receipt", async () => {
+  door.workQuestions = true;
+  door.broken.push({ path: "work/answer", how: "hang" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    return "prepared answer";
+  };
+  await start();
+  const first = send(askJob("start"));
+  const posts = () => door.calls.filter((c) => c.path === "work/answer");
+  await until(() => posts().length === 1);
+  await stop();
+  expect(door.replies.has(first)).toBe(false);
+  await start();
+  await until(() => door.replies.has(first));
+  expect(posts()).toHaveLength(2);
+  expect(posts()[1]).toEqual(posts()[0]);
+  expect(runs).toHaveLength(1);
+  expect(door.replies.get(first)).toMatchObject([
+    { text: "prepared answer" },
+    { question: questions[0] },
+  ]);
+});
+
 it("skips a quoted line without a readable name and still answers", async () => {
   door.workEvents = true;
   await start();
@@ -509,4 +801,79 @@ it("skips a quoted line without a readable name and still answers", async () => 
   expect(runs[0].prompt.split("\n")[1]).toBe(
     '[{"from":"Member","text":"one two"}]',
   );
+});
+
+it("clears the turn folder a killed listener left in the topic", async () => {
+  door.workFiles = true;
+  await start();
+  const first = send(withFiles());
+  await until(() => door.replies.has(first));
+  await stop();
+  const topic = join(`${folder}-groups`, link, "5");
+  const turns = async (path: string) =>
+    (await readdir(path)).filter((name) => name.startsWith("turn-"));
+  await (await openLineFiles(topic, home)).start();
+  expect(await turns(topic)).toHaveLength(1);
+  await start();
+  const second = send(withFiles());
+  await until(() => door.replies.has(second));
+  expect([...(await turns(topic)), ...(await turns(home))]).toEqual([]);
+});
+
+it("takes files after a turn changed the ignore file of the inbox", async () => {
+  door.workFiles = true;
+  reply = async ({ cwd }) => {
+    await writeFile(join(cwd, ".telegram-inbox", ".gitignore"), "x");
+    return "answer";
+  };
+  await start();
+  for (const _ of [1, 2]) {
+    const run = send(withFiles(["note.txt"]));
+    await until(() => door.replies.has(run));
+    expect(door.replies.get(run)).toEqual([{ text: "answer", format: "md" }]);
+  }
+});
+
+it("keeps the words of an answer whose files the server no longer has", async () => {
+  door.workFiles = true;
+  door.broken.push({ path: "work/answer", how: "unknown" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, "one.txt"), "one");
+    await writeFile(join(cwd, manifest(prompt)), '{"path":"one.txt"}');
+    return "answer";
+  };
+  await start();
+  const run = send(withFiles());
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: expect.any(String) },
+  ]);
+});
+
+it("runs nothing when the server says the files expired", async () => {
+  door.workFiles = true;
+  await start();
+  const expired = { ...job(), workFiles: 1, fileError: "file_expired" };
+  const run = send(expired);
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([{ text: expect.any(String) }]);
+  expect(runs).toHaveLength(0);
+});
+
+it("sends a refused card again as plain text and forgets the list", async () => {
+  door.workQuestions = true;
+  door.broken.push({ path: "work/answer", how: "input" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    return "answer";
+  };
+  await start();
+  const run = send(askJob("start"));
+  await until(() => door.replies.has(run));
+  expect(door.replies.get(run)).toEqual([
+    { text: "answer", format: "md" },
+    { text: "Which day?\n1. Today\n2. Tomorrow" },
+  ]);
+  await until(() => !store.data.groups[`${link}:5`].questions);
 });

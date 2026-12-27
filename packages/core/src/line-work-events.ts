@@ -151,7 +151,12 @@ export async function showWork(
     const row = runs.find(({ run }) => run === steps.run);
     if (!row) return false;
     const { link, group, thread } = row;
-    return emit("workSteps", { ...steps, link, group, thread });
+    // With manifests, even a short spoken preview may quote a file or caption.
+    const visible = open.work.files
+      ? steps.steps.filter((step) => !step.said)
+      : steps.steps;
+    if (!visible.length) return false;
+    return emit("workSteps", { ...steps, steps: visible, link, group, thread });
   }
   return emit("workState", { agent: feed.agent, runs });
 }

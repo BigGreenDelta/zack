@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./db/index.ts";
 import { actor, relayMessage as message } from "./db/schema.ts";
@@ -47,7 +47,7 @@ async function privateWrite<T>(run: () => Promise<T>) {
   }
 }
 
-function displayName(raw: string) {
+export function displayName(raw: string) {
   const name = (raw.split(/[\\/]/).pop() ?? "")
     .replace(/^([a-z]:)/i, "")
     .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")
@@ -96,49 +96,63 @@ async function lockPair(db: Db, pair: Pair) {
 }
 
 export async function stageLineFile(ctx: LineContext, input: LineUpload) {
+  return privateWrite(() =>
+    ctx.db.transaction(async (db) => {
+      await lockPair(db, input);
+      if (input.direction === "out" && input.part !== "1") throw unknown();
+      return storeLineFile(db, ctx.now, input);
+    }),
+  );
+}
+
+export async function storeLineFile(
+  db: Db,
+  now: Date,
+  input: Omit<LineUpload, "memberId"> & { sourceId?: string; workId?: string },
+) {
   const { linkId, agentId, direction, ref, part, mime, kind, data } = input;
   const size = data.length;
   if (!size || size > (direction === "in" ? maxIncomingFileSize : maxFileSize))
     throw new LineFileError("file_size");
-  if (direction === "out" && part !== "1") throw unknown();
+
   const name = displayName(input.name);
-  return privateWrite(() =>
-    ctx.db.transaction(async (db) => {
-      await lockPair(db, input);
-      // Compare a retry inside the database. Never return the bytes or extend its life.
-      const [row] = await db
-        .insert(file)
-        .values({
-          linkId,
-          agentId,
-          direction,
-          ref,
-          part,
-          name,
-          mime,
-          kind,
-          data,
-          size,
-          expiresAt: new Date(+ctx.now + 3_600_000).toISOString(),
-        })
-        .onConflictDoUpdate({
-          target: [file.linkId, file.direction, file.ref, file.part],
-          set: { size },
-          setWhere: and(
-            eq(file.agentId, agentId),
-            eq(file.name, name),
-            eq(file.mime, mime),
-            eq(file.kind, kind),
-            eq(file.size, size),
-            sql`${file.data} = excluded.data`,
-          ),
-        })
-        .returning({ id: file.id, size: file.size, expiresAt: file.expiresAt });
-      if (!row) throw unknown();
-      if (Date.parse(row.expiresAt) <= +ctx.now) throw expired();
-      return { id: row.id, size: row.size };
-    }),
-  );
+  // Compare a retry inside the database. Never return the bytes or extend its life.
+  const [row] = await db
+    .insert(file)
+    .values({
+      linkId,
+      sourceId: input.sourceId,
+      workId: input.workId,
+      agentId,
+      direction,
+      ref,
+      part,
+      name,
+      mime,
+      kind,
+      data,
+      size,
+      expiresAt: new Date(+now + 3_600_000).toISOString(),
+    })
+    .onConflictDoUpdate({
+      target: [file.linkId, file.direction, file.ref, file.part],
+      set: { size },
+      setWhere: and(
+        input.sourceId
+          ? eq(file.sourceId, input.sourceId)
+          : isNull(file.sourceId),
+        eq(file.agentId, agentId),
+        eq(file.name, name),
+        eq(file.mime, mime),
+        eq(file.kind, kind),
+        eq(file.size, size),
+        sql`${file.data} = excluded.data`,
+      ),
+    })
+    .returning({ id: file.id, size: file.size, expiresAt: file.expiresAt });
+  if (!row) throw unknown();
+  if (Date.parse(row.expiresAt) <= +now) throw expired();
+  return { id: row.id, size: row.size };
 }
 
 /** Only a file notice from the right door, in this pair's actual DM. */
@@ -250,7 +264,7 @@ function bound(dm: ReturnType<typeof notice>, scope: LineFileRead) {
   );
 }
 
-const descriptor = {
+export const descriptor = {
   id: file.id,
   part: file.part,
   name: file.name,
@@ -315,6 +329,17 @@ export async function deleteExpiredLineFiles(db: Db, now: Date) {
 
 /** An actor kept for history never triggers a cascading delete. */
 export async function deleteActorLineFiles(db: Db, id: string) {
-  await db.delete(file).where(sql`${file.agentId} = ${id} or ${file.linkId} in
-    (select ${link.id} from ${link} where ${link.actorId} = ${id} and ${link.kind} = 'private')`);
+  const owned = db
+    .select({ id: link.id })
+    .from(link)
+    .where(eq(link.actorId, id));
+  await db
+    .delete(file)
+    .where(
+      or(
+        eq(file.agentId, id),
+        inArray(file.linkId, owned),
+        inArray(file.sourceId, owned),
+      ),
+    );
 }

@@ -676,9 +676,12 @@ export async function openLineFiles(folder: string, home: string) {
       };
       let keptRoot: Root | undefined;
       async function destination(keep: Keep) {
-        if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
+        if (keep.telegram !== "group" && !/^[1-9]\d{0,19}$/.test(keep.telegram))
+          refused();
         const root = await childDirectory(work, ".telegram-inbox");
         await ignoreInbox(root, inbox).catch((error) => {
+          // Everyone in the topic can have it changed. Files still go on.
+          if (keep.telegram === "group") return;
           if (error instanceof FileProblem) throw error;
           throw new FileProblem("line.fileIgnore");
         });
@@ -906,6 +909,10 @@ export async function openLineFiles(folder: string, home: string) {
       }
       return {
         files,
+        addGroup: (input: IncomingFile, data: Uint8Array) =>
+          add(input, data, { telegram: "group", save: async () => {} }).catch(
+            refused,
+          ),
         add: (input: IncomingFile, data: Uint8Array, keep?: Keep) =>
           add(input, data, keep).catch(refused),
         restore: (input: IncomingFile, keep: Keep) =>
@@ -969,6 +976,12 @@ export async function openLineFiles(folder: string, home: string) {
     },
     sweep: (keep: ReadonlySet<string>, protectedTurns?: ReadonlySet<string>) =>
       sweep(keep, protectedTurns).catch(refused),
+    /** Only while no turn of this folder runs. */
+    cleanTurns: async () => {
+      for (const name of await readdir(state.path).catch(refused))
+        if (name.startsWith("turn-") && uuid.test(name.slice(5)))
+          await clean(name).catch(() => undefined);
+    },
     clean: (name: string) => {
       if (!name.startsWith("turn-") || !uuid.test(name.slice(5))) refused();
       return clean(name).catch(refused);

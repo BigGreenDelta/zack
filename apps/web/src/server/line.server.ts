@@ -533,13 +533,14 @@ async function startWork(
   stream: Stream,
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
-  agentId?: string,
+  agentId: string | undefined,
+  caps: { workFiles: boolean; workQuestions: boolean },
   links?: (db: Db) => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
       if (!(await valid(db))) return stream.close();
-      const event = await workEvent(db, run, agentId, !!links);
+      const event = await workEvent(db, run, agentId, !!links, caps);
       if (event) stream.event(event.name, event.data);
     });
   const pending = await writeTransaction(ctx.db, async (db) => {
@@ -564,6 +565,9 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const work = wantsEvents(request) && wantsWork(request);
+  const query = new URL(request.url).searchParams;
+  const workQuestions = work && query.get("workQuestions") === "1";
+  const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
     const known = new Map<string, { chat: Chat; link: string; place: Place }>();
@@ -696,6 +700,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     // One bot per workspace: a new connection takes the place of a lost one.
     const mine: NonNullable<typeof lineOpen.bot> = {
       instance: "",
+      workFiles,
+      workQuestions,
       events: wantsEvents(request),
       files: files && enabled,
       close: () => stream.close(),
@@ -713,19 +719,28 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
+        ...(workFiles && { workFiles: 1 }),
+        ...(workQuestions && { workQuestions: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       if (work)
-        await startWork(ctx, stream, stillValid, (notify) => {
-          mine.answer = notify;
-          mine.groups = () =>
-            void stream.next(() =>
-              writeTransaction(ctx.db, async (db) => {
-                if (!(await stillValid(db))) return stream.close();
-                stream.event("groups", await groupList(db));
-              }),
-            );
-        });
+        await startWork(
+          ctx,
+          stream,
+          stillValid,
+          (notify) => {
+            mine.answer = notify;
+            mine.groups = () =>
+              void stream.next(() =>
+                writeTransaction(ctx.db, async (db) => {
+                  if (!(await stillValid(db))) return stream.close();
+                  stream.event("groups", await groupList(db));
+                }),
+              );
+          },
+          undefined,
+          { workFiles, workQuestions },
+        );
       if (work) {
         mine.progress = progress;
         for (const { work } of lineOpen.agents.values())
@@ -763,6 +778,8 @@ async function agentStream(
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
+  const workQuestions = work && query.get("workQuestions") === "1";
+  const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
     // i18n-ignore: stable agent or HTTP protocol text
@@ -851,6 +868,8 @@ async function agentStream(
         }),
         ...(work && { work: 1 }),
         ...(workEvents && { workEvents: 1 }),
+        ...(workFiles && { workFiles: 1 }),
+        ...(workQuestions && { workQuestions: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -961,11 +980,14 @@ async function agentStream(
           (notify) => {
             mine.work = {
               events: progress,
+              files: workFiles,
+              questions: workQuestions,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
           },
           agent.id,
+          { workFiles, workQuestions },
           progress && showLinks,
         );
       await send();
