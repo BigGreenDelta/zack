@@ -116,6 +116,7 @@ export {
   reopenInstallationHandoffs,
 } from "./ops/requests.ts";
 export { sendWorkNotices, type WorkNotice } from "./ops/runner-delivery.ts";
+export { labelFor as signInLabel } from "./ops/sign-in-name.ts";
 export { resumeSources, startJobs } from "./ops/sources.ts";
 export type { SlackReceipt } from "./slack-health.ts";
 export {

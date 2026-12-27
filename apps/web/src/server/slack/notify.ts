@@ -13,6 +13,7 @@ import {
   requestParticipant,
   resolvedWorkspaceLanguage,
   schema,
+  signInLabel,
   sourceDrafts,
   taskIsRecord,
 } from "@zack/core";
@@ -536,9 +537,14 @@ export async function runNotify(
       if (page?.docId && !(await mayReadPage(db, recipient.id, page.docId)))
         return true;
       const language = await languageOf(recipient);
+      const connection = item.meta?.connection ?? item.meta?.connectionId;
       const { title } = localizeInboxRow(
         { ...item, digestLines: null, digestSummary: null },
         language,
+        undefined,
+        item.kind === "agent_connected" && typeof connection === "string"
+          ? await signInLabel(db, connection)
+          : null,
       );
       lines = [
         `${escapeSlack(title ?? "")} · <${config.appUrl}/inbox|${t(language, "serverSlack.openInZack")}>`,
