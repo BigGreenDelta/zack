@@ -38,7 +38,7 @@ import {
   requireEnabled,
   visibleManifest,
 } from "../areas.ts";
-import { sourceById } from "../chores/saved.ts";
+import { savedChats, sourceById } from "../chores/saved.ts";
 import type { ManifestEntry } from "../contract.ts";
 import { writeTransaction } from "../db/index.ts";
 import {
@@ -143,7 +143,7 @@ import {
 } from "./requests.ts";
 import { sweepRoutines } from "./routines.ts";
 import { expireRuns } from "./runs.ts";
-import { searchPassages } from "./search-passages.ts";
+import { findTexts, nothingFound, ranked } from "./search-passages.ts";
 import { canUndoRename, undoRename } from "./sign-in-name.ts";
 import { sweepSwitchedOff } from "./switched-off.ts";
 import { checkChoicesAfterUndo } from "./task-field-undo.ts";
@@ -1015,9 +1015,41 @@ const search = defineOp({
       .describe("Include dormant and archived."),
     project: projectRef.optional(),
     limit,
+    part: z
+      .enum(["records", "saved"])
+      .optional()
+      .describe(
+        "Only a part, for a list that fills as you type: records without passages, or only saved chats.",
+      ),
   }),
-  async handler(ctx, { query, includeArchived, project, limit }) {
+  async handler(ctx, { query, includeArchived, project, limit, part }) {
     const max = limit ?? 20;
+    const areas = await readAreas(ctx.db);
+    const texts = {
+      query,
+      project,
+      includeArchived,
+      wiki: areas.wiki,
+      onlySources: part === "saved",
+    };
+    // Ours: an id names one source, so its words need no search.
+    const named = await sourceById(ctx, query);
+    if (named.length || part === "saved") {
+      const found = named.length ? nothingFound : await findTexts(ctx, texts);
+      const chats = await savedChats(ctx.db, found.sources);
+      return {
+        passages: [],
+        tasks: [],
+        projects: [],
+        docs: [],
+        ideas: [],
+        assets: [],
+        wins: [],
+        actors: [],
+        timeline: [],
+        saved: named.length ? named : ranked(found, chats).chats,
+      };
+    }
     const ideaNum = /^(?:i-)?\d{1,10}$/i.test(query)
       ? Number(query.replace(/^i-/i, ""))
       : 0;
@@ -1026,17 +1058,15 @@ const search = defineOp({
         ? eq(s.idea.num, ideaNum)
         : sql`false`;
     const ideaTitle = searchLike(s.idea.title, query);
-    const areas = await readAreas(ctx.db);
-    const [memory, { passages, chats }, named] = await Promise.all([
+    const [memory, found] = await Promise.all([
       searchMemory(ctx, { query, limit: max, includeArchived, project }),
-      searchPassages(ctx, {
-        query,
-        project,
-        includeArchived,
-        wiki: areas.wiki,
-      }),
-      sourceById(ctx, query),
+      part === "records" ? nothingFound : findTexts(ctx, texts),
     ]);
+    // Ours: this gives the connection the server's rights for one query. A
+    // limited caller has one connection for the whole search, so nothing else
+    // of it may run now, or it would see what is hidden from the caller.
+    const saved = await savedChats(ctx.db, found.sources);
+    const { passages, chats } = ranked(found, saved);
     // Ideas, portfolio and people belong to no project.
     const timelineTitle = searchLike(s.timelineEntry.title, query);
     const [ideas, portfolio, actors, timeline] = await Promise.all([
@@ -1213,8 +1243,8 @@ const search = defineOp({
       ...portfolio,
       actors: enrichedActors,
       timeline,
-      // Ours: saved chats, or the one source the query names by its id.
-      saved: named.length ? named : chats,
+      // Ours: saved chats, below the pages.
+      saved: chats,
     };
   },
 });

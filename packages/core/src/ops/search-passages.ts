@@ -1,6 +1,6 @@
-import { and, desc, eq, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
-import { savedChats } from "../chores/saved.ts";
+import type { Saved } from "../chores/saved.ts";
 import { resultRows } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
@@ -45,8 +45,7 @@ export type Passage = {
   open: string;
 };
 
-/** A saved chat that says every word of the query. */
-type Chat = { id: string; title: string; at: string };
+type Source = { id: string; title: string; at: string };
 
 type Text = Omit<Passage, "passage" | "date"> & {
   text: string | null;
@@ -111,22 +110,44 @@ function bestParagraph(text: string, lexemes: Set<string>, title = "") {
 }
 
 /**
- * The paragraphs that answer a query: from pages (Stand, agent notes, text),
+ * Ours: what the text search found, before it is known which sources are saved
+ * chats. That needs the server's rights for a moment, so `search` asks for it
+ * once nothing else of the search uses the connection, and `ranked` goes on.
+ */
+export type Found = {
+  texts: Text[];
+  lexemes: Set<string>;
+  /** Every source that has all words, best first. */
+  complete: Source[];
+  /** The ids to ask `savedChats` about. */
+  sources: string[];
+};
+export const nothingFound: Found = {
+  texts: [],
+  lexemes: new Set(),
+  complete: [],
+  sources: [],
+};
+
+/**
+ * The texts that answer a query: from pages (Stand, agent notes, text),
  * accepted Verlauf entries, timeline entries and ingested sources, each with
  * its source and date. Every subquery keeps to what the caller may read and to
  * the enabled areas; no vectors, German stemming plus a prefix track.
  */
-export async function searchPassages(
+export async function findTexts(
   ctx: OpContext,
   input: {
     query: string;
     project?: string;
     includeArchived?: boolean;
     wiki: boolean;
+    /** Ours: only `complete`, without reading a single text. */
+    onlySources?: boolean;
   },
-): Promise<{ passages: Passage[]; chats: Chat[] }> {
+): Promise<Found> {
   const terms = await passageTerms(ctx, input.query);
-  if (!terms.length) return { passages: [], chats: [] };
+  if (!terms.length) return nothingFound;
   const vis = memoryVisibility(ctx.actor);
   // A meeting's content stays with its owner (and the owner's agents) until
   // it is shared: its source, and anything that points at that source.
@@ -158,7 +179,69 @@ export async function searchPassages(
   const aliasMatch = sql`${s.doc.aliases} @> array[${input.query.trim().toLowerCase()}]::text[]`;
   const entryText = s.docEntry.text;
   const timelineText = s.taskSearchText(s.timelineEntry);
-  const sourceText = s.sourceSearchText(s.source);
+
+  // Ours: an index of the words says which sources match and how many of the
+  // words each has. No text is read here, however many sources match.
+  const words = [...new Set(terms.map(({ word }) => word))];
+  const findSources = async () => {
+    const matching = await ctx.db
+      .select({
+        id: s.source.id,
+        title: s.source.title,
+        at: s.source.occurredAt,
+        hits: sql<number>`found.hits::int`,
+      })
+      .from(s.source)
+      .innerJoin(
+        sql`ours_source_hits(${`{${words.join(",")}}`}::text[]) found`,
+        sql`found.source_id = ${s.source.id}`,
+      )
+      .leftJoin(s.project, eq(s.project.id, s.source.projectId))
+      .where(
+        and(
+          vis.canSeeProject(),
+          ne(s.source.status, "failed"),
+          sourceVisible(reader),
+          inProject,
+          liveProject,
+        ),
+      )
+      .orderBy(
+        sql`found.hits desc`,
+        desc(rank(s.source.title)),
+        desc(s.source.occurredAt),
+      );
+    return {
+      best: matching.slice(0, candidates).map(({ id }) => id),
+      complete: matching
+        .filter(({ hits }) => hits === words.length)
+        .map(({ id, title, at }) => ({ id, title, at })),
+    };
+  };
+  if (input.onlySources) {
+    const { complete } = await findSources();
+    return { ...nothingFound, complete, sources: complete.map(({ id }) => id) };
+  }
+  // Only the best few are read, to find the paragraph that answers.
+  const readSources = async () => {
+    const { best, complete } = await findSources();
+    const rows = best.length
+      ? await ctx.db
+          .select({
+            id: s.source.id,
+            kind: s.source.kind,
+            title: s.source.title,
+            text: s.source.text,
+            occurredAt: s.source.occurredAt,
+            project: s.project.slug,
+          })
+          .from(s.source)
+          .leftJoin(s.project, eq(s.project.id, s.source.projectId))
+          .where(inArray(s.source.id, best))
+      : [];
+    rows.sort((a, b) => best.indexOf(a.id) - best.indexOf(b.id));
+    return { rows, complete };
+  };
 
   const [pages, entries, timeline, sources] = await Promise.all([
     input.wiki
@@ -248,34 +331,7 @@ export async function searchPassages(
       )
       .orderBy(desc(rank(timelineText)), desc(s.timelineEntry.at))
       .limit(candidates),
-    ctx.db
-      .select({
-        id: s.source.id,
-        kind: s.source.kind,
-        title: s.source.title,
-        text: s.source.text,
-        occurredAt: s.source.occurredAt,
-        project: s.project.slug,
-      })
-      .from(s.source)
-      .leftJoin(s.project, eq(s.project.id, s.source.projectId))
-      .where(
-        and(
-          vis.canSeeProject(),
-          ne(s.source.status, "failed"),
-          sourceVisible(reader),
-          inProject,
-          liveProject,
-          sql`${s.source.id} in (${hits(
-            s.source,
-            s.source.id,
-            sourceText,
-            s.indexableText(s.source.title, s.source.text),
-          )})`,
-        ),
-      )
-      .orderBy(desc(rank(sourceText)), desc(s.source.occurredAt))
-      .limit(candidates),
+    readSources(),
   ]);
 
   const texts: Text[] = [
@@ -340,7 +396,7 @@ export async function searchPassages(
         open: `timeline.list${item.project ? ` ${item.project}` : ""}`,
       }),
     ),
-    ...sources.map(
+    ...sources.rows.map(
       (source): Text => ({
         type: "source",
         title: source.title,
@@ -353,6 +409,20 @@ export async function searchPassages(
       }),
     ),
   ];
+  const { rows, complete } = sources;
+  return {
+    texts,
+    lexemes,
+    complete,
+    sources: [...new Set([...rows, ...complete].map(({ id }) => id))],
+  };
+}
+
+/** The best paragraphs of these texts, and the saved chats with every word. */
+export function ranked(
+  { texts, lexemes, complete }: Found,
+  saved: Map<string, Saved>,
+): { passages: Passage[]; chats: Source[] } {
   const found = texts.flatMap(
     ({ text, at, aliases, decision, ...rest }, order) => {
       if (!text?.trim()) return [];
@@ -378,10 +448,6 @@ export async function searchPassages(
     },
   );
   // Ours: a page comes before the chat it was filed from when both say as much.
-  const saved = await savedChats(
-    ctx.db,
-    sources.map(({ id }) => id),
-  );
   const chat = new Set([...saved.keys()].map((id) => `source:${id}`));
   const isChat = ({ ref = "" }) => Number(chat.has(ref));
   // For equal coverage prefer accepted decisions and corrections, then recency.
@@ -408,14 +474,8 @@ export async function searchPassages(
     result.push(hit);
     if (result.length === passageLimit) break;
   }
-  const chats = sources.flatMap(({ id, title, text, occurredAt }) => {
-    if (!saved.has(id)) return [];
-    const said = fold(`${title} ${text}`);
-    const all = terms.every(
-      ({ word, lexeme }) =>
-        said.includes(fold(word)) || said.includes(fold(lexeme)),
-    );
-    return all ? [{ id, title, at: occurredAt }] : [];
-  });
-  return { passages: result, chats: chats.slice(0, passageLimit) };
+  return {
+    passages: result,
+    chats: complete.filter(({ id }) => saved.has(id)).slice(0, passageLimit),
+  };
 }
