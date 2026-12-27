@@ -354,7 +354,11 @@ async function loadMessages(
     ({ message, createdAt, sender, recipient, task }): RelayMessage => ({
       id: message.id,
       channel: message.channel,
-      body: message.body,
+      // Older line messages kept the readable text behind a placeholder.
+      body:
+        message.body === "?" && message.metadata._line
+          ? (JSON.parse(message.metadata._line).text ?? message.body)
+          : message.body,
       createdAt,
       replyToId: message.replyToId,
       metadata: publicMetadata(message.metadata),
@@ -411,7 +415,7 @@ export async function sendRelayMessage(
     metadata?: unknown;
   },
   // Only the line can set this. Generic metadata keys must begin with a letter.
-  privateLine?: string,
+  line?: { payload?: string; hidePreview: boolean },
 ): Promise<RelayMessage> {
   const body = cleanBody(input.body);
   const target = await resolveRelayTarget(ctx, input);
@@ -506,7 +510,7 @@ export async function sendRelayMessage(
         replyToId: input.replyToId ?? null,
         metadata: {
           ...cleanMetadata(input.metadata, ctx.via),
-          ...(privateLine && { _line: privateLine }),
+          ...(line?.payload && { _line: line.payload }),
         },
       })
       .returning({
@@ -532,6 +536,7 @@ export async function sendRelayMessage(
     ? "you directly"
     : message.channel.replace(/^task:/, "Z-").replace(/^project:/, "#");
   const reply = dm ? `@${ctx.actor.handle}` : message.channel;
+  const preview = line?.hidePreview ? "" : `: ${shortText(body)}`;
   for (const actor of notified.values()) {
     if (actor.kind === "agent")
       // An agent waiting in `zack wait` or `zack chat listen` wakes now.
@@ -541,10 +546,11 @@ export async function sendRelayMessage(
         taskId: message.channel.startsWith("task:") ? target.taskId : null,
         kind: dm ? "chat" : "mention",
         message: wakeText(
-          `@${ctx.actor.handle} wrote ${where}: ${shortText(body)} · zack chat read ${reply}`,
+          `@${ctx.actor.handle} wrote ${where}${preview} · zack chat read ${reply}`,
         ),
       });
     else {
+      if (line?.hidePreview) continue;
       const push = ctx.push ?? configuredPush;
       if (!push) continue;
       const label =

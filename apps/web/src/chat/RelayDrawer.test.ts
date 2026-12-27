@@ -56,6 +56,21 @@ describe("loadThread", () => {
     expect(asked).toEqual([undefined]);
   });
 
+  it("refreshes keys even on older pages after a move", async () => {
+    const { asked, fetchPage } = server();
+    const previous = {
+      channel: "dm:a:b",
+      messages: all
+        .slice(80)
+        .map((m) => ({ ...m, taskKey: "OLD-1" })) as Message[],
+      refreshKeys: true,
+    };
+    const thread = await loadThread(previous, fetchPage);
+    expect(asked).toEqual([undefined, "m130"]);
+    expect(thread.messages).toEqual(all.slice(80));
+    expect(thread.refreshKeys).toBeUndefined();
+  });
+
   it("stays at one page without unread messages", async () => {
     const { asked, fetchPage } = server();
     const thread = await loadThread(undefined, fetchPage);

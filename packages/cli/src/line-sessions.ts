@@ -181,6 +181,7 @@ export function lineSessions(options: Options) {
   }
 
   function assign(thread: string, session: Session) {
+    store.keepTotal(store.session(thread));
     cancelQuestions(data, thread || undefined);
     if (thread) data.sessions[prefix + thread] = session;
     else data.session = session;
@@ -204,7 +205,7 @@ export function lineSessions(options: Options) {
       )
         return;
       const next = id
-        ? { id, started: true, place: selected }
+        ? { id, started: true, place: selected, total: owns(id)?.total }
         : newSession(selected);
       if (id && !owns(id)) remember(next, id, {}, true);
       assign(thread, next);

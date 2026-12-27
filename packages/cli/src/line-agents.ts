@@ -12,7 +12,7 @@ import {
 } from "node:path";
 import { createInterface } from "node:readline";
 import type { LineChoices, LinePick } from "@zack/core/line-model";
-import { type PlainKey, t } from "@zack/i18n";
+import { defaultLanguage, type Language, type PlainKey, t } from "@zack/i18n";
 import { directory, getConfig, profile, readJson, saveJson } from "./client.ts";
 import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
@@ -47,6 +47,7 @@ export type RunInput = LinePick & {
   project?: string;
   beforeInput?: (pid: number) => Promise<void>;
   command?: boolean;
+  language?: Language;
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
   onReplay?: () => void;
@@ -613,7 +614,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     )
       return [
         ...answers,
-        String(result?.result || (compacted ? "Compacted" : "")),
+        String(
+          result?.result ||
+            (compacted
+              ? t(input.language ?? defaultLanguage, "listener.compacted")
+              : ""),
+        ),
       ]
         .filter(Boolean)
         .join("\n\n");

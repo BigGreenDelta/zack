@@ -118,7 +118,7 @@ function AppRoute() {
     return () => window.removeEventListener("pageshow", onShow);
   }, [client, router]);
   return (
-    <UnsavedText key={me.id}>
+    <UnsavedText key={me.id} person={me.id}>
       <AppShell>{visible && <Outlet />}</AppShell>
     </UnsavedText>
   );

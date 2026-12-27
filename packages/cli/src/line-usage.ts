@@ -1,4 +1,5 @@
 import { type LineUsed, modelName } from "@zack/core/line-model";
+import type { Session } from "./line-state.ts";
 
 // JSON events from the two programs.
 // biome-ignore lint/suspicious/noExplicitAny: independent program versions
@@ -37,7 +38,11 @@ function tokens(usage: Row): Counts {
   };
 }
 
-export function turnUsage() {
+export function turnUsage(session?: Session) {
+  // An older listener may have started the conversation without saving totals.
+  const before = session?.started
+    ? session.total
+    : { in: 0, cached: 0, out: 0 };
   const started = performance.now();
   let model: string | undefined;
   let duration: number | undefined;
@@ -57,7 +62,8 @@ export function turnUsage() {
         const { id, usage } = row.message;
         if (!model) model = modelName.safeParse(row.message.model).data;
         if (typeof id === "string" && id.length <= 128)
-          pending.set(id, tokens(usage));
+          // The assistant reports output at the start of the message.
+          pending.set(id, { ...tokens(usage), out: undefined });
       }
       if (row.type !== "result") return;
       // Session totals include every earlier invocation on resume. Even
@@ -97,14 +103,24 @@ export function turnUsage() {
       const usage = row.usage;
       const input = count(usage?.input_tokens);
       const cached = count(usage?.cached_input_tokens);
-      results.push({
+      const total = {
         in:
           input !== undefined && cached !== undefined
             ? count(input - cached)
             : undefined,
         cached,
         out: count(usage?.output_tokens),
-      });
+      };
+      if (session && usage) session.total = total;
+      if (!before) return;
+      const turn: Counts = {};
+      for (const key of ["in", "cached", "out"] as const) {
+        const now = total[key];
+        const last = before[key];
+        if (now !== undefined && last !== undefined)
+          turn[key] = count(now - last);
+      }
+      results.push(turn);
     },
     read(): LineUsed {
       const ms = rounds === 1 && !pending.size ? duration : undefined;

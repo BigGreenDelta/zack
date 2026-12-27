@@ -1437,6 +1437,8 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
             <CommentBox
               fields={text.fields}
               key={idea.num}
+              replyTo={`idea-comment:${idea.num}`}
+              comments={idea.comments}
               placeholder={t("webIdeas.kommentarSchreiben")}
               send={(text) => run("idea.comment.add", { id: idea.num, text })}
             />

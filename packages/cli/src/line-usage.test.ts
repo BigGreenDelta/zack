@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { Session } from "./line-state.ts";
 import { turnUsage } from "./line-usage.ts";
 
 const zero = {
@@ -72,7 +73,7 @@ it("never borrows a cumulative cost on resume when only token counts are known",
   });
 });
 
-it("combines models, counts partial output once and rejects malformed fields", () => {
+it("combines models, omits unfinished output and rejects malformed fields", () => {
   const meter = turnUsage();
   meter.claude(
     {
@@ -108,12 +109,7 @@ it("combines models, counts partial output once and rejects malformed fields", (
     },
     false,
   );
-  expect(meter.read()).toEqual({
-    in: 3,
-    cached: 5,
-    out: 13,
-    ms: expect.any(Number),
-  });
+  expect(meter.read()).toEqual({ in: 3, cached: 5, ms: expect.any(Number) });
   const failed = turnUsage();
   failed.codex({
     type: "turn.failed",
@@ -121,4 +117,28 @@ it("combines models, counts partial output once and rejects malformed fields", (
     usage: { input_tokens: -2, cached_input_tokens: 0.3, output_tokens: 8 },
   });
   expect(failed.read()).toEqual({ out: 8, ms: expect.any(Number) });
+});
+
+it("takes one Codex turn out of the running total of its conversation", () => {
+  const session: Session = { id: "a", started: false };
+  const turn = (n: number, extra = 0) => {
+    const meter = turnUsage(session);
+    session.started = true;
+    meter.codex({
+      type: "turn.completed",
+      usage: {
+        input_tokens: 100 * n + extra,
+        cached_input_tokens: 40 * n,
+        output_tokens: 10 * n,
+      },
+    });
+    return meter.read();
+  };
+  const one = { in: 60, cached: 40, out: 10, ms: expect.any(Number) };
+  expect(turn(1)).toEqual(one);
+  expect(turn(2, 7)).toEqual({ ...one, in: 67 });
+  // A conversation from before this version has no known start.
+  delete session.total;
+  expect(turn(3)).toEqual({ ms: expect.any(Number) });
+  expect(turn(4)).toEqual(one);
 });

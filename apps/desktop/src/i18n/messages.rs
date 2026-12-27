@@ -10312,6 +10312,8 @@ pub fn listener_codex_failed_in(l: Lang) -> &'static str { match l { Lang::En =>
 pub fn listener_codex_failed() -> &'static str { listener_codex_failed_in(lang()) }
 pub fn listener_codex_lost_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my conversation is gone from the computer. Send /new, then your message again.", Lang::De => "Ich konnte nicht antworten: Mein Gespräch ist auf dem Computer nicht mehr da. Schick /new und dann deine Nachricht noch einmal." } }
 pub fn listener_codex_lost() -> &'static str { listener_codex_lost_in(lang()) }
+pub fn listener_compacted_in(l: Lang) -> &'static str { match l { Lang::En => "Compacted", Lang::De => "Kontext gekürzt." } }
+pub fn listener_compacted() -> &'static str { listener_compacted_in(lang()) }
 pub fn listener_cut_off_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: this message was cut off three times on the computer. Parts may be done already.", Lang::De => "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein." } }
 pub fn listener_cut_off() -> &'static str { listener_cut_off_in(lang()) }
 pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.", Lang::De => "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach." } }
@@ -10750,6 +10752,8 @@ pub fn publish_removed_in<T0: std::fmt::Display>(l: Lang, v_agent: T0) -> String
 pub fn publish_removed<T0: std::fmt::Display>(v_agent: T0) -> String { publish_removed_in(lang(), v_agent) }
 pub fn publish_restored_in(l: Lang) -> &'static str { match l { Lang::En => "The restored version is published. You are still editing the draft.", Lang::De => "Die wiederhergestellte Version ist veröffentlicht. Du bearbeitest weiterhin den Entwurf." } }
 pub fn publish_restored() -> &'static str { publish_restored_in(lang()) }
+pub fn publish_restored_words_in(l: Lang) -> &'static str { match l { Lang::En => "Restored words that had not been saved", Lang::De => "Nicht gespeicherter Text wurde wiederhergestellt" } }
+pub fn publish_restored_words() -> &'static str { publish_restored_words_in(lang()) }
 pub fn publish_revoked_in(l: Lang) -> &'static str { match l { Lang::En => "Edit access ended. Copy your unsaved text before leaving.", Lang::De => "Du kannst nicht mehr bearbeiten. Kopiere deinen ungespeicherten Text, bevor du die Seite verlässt." } }
 pub fn publish_revoked() -> &'static str { publish_revoked_in(lang()) }
 #[allow(unused_variables)]

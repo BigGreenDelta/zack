@@ -81,8 +81,6 @@ export type Part = {
   used?: LineUsed;
   linkId?: string;
   scopedText?: string;
-  /** An old server might echo account information into ordinary chat. */
-  commandText?: string;
   file?: SpoolFile;
   noticeNumber?: number;
 };
@@ -92,6 +90,8 @@ export type Session = {
   started: boolean;
   place?: Place;
   draft?: string;
+  /** Last token totals reported for this Codex conversation. */
+  total?: Pick<LineUsed, "in" | "cached" | "out">;
 };
 export type Remembered = LinePick & {
   folder: string;
@@ -99,6 +99,7 @@ export type Remembered = LinePick & {
   at: string;
   title?: string;
   terminal?: true;
+  total?: Session["total"];
 };
 
 export type LineData = {
@@ -317,12 +318,25 @@ export class LineStore {
     return data.sessions[key];
   }
 
+  // Save the baseline before a thread lets go of a conversation.
+  keepTotal(session: Session, program = this.data.program) {
+    const record = this.data.library[`${program}:${session.id}`];
+    if (record && session.total) record.total = session.total;
+  }
+
   freshSession(thread?: string) {
     return this.change((data) => {
       cancelQuestions(data, thread);
-      if (!thread) data.session = newSession(data.session.place);
+      if (!thread) {
+        this.keepTotal(data.session);
+        data.session = newSession(data.session.place);
+      }
       for (const key of Object.keys(data.sessions))
         if (key.endsWith(`:${thread ?? ""}`)) {
+          this.keepTotal(
+            data.sessions[key],
+            key.slice(0, key.lastIndexOf(":")),
+          );
           const { place } = data.sessions[key];
           if (place) data.sessions[key] = newSession(place);
           else delete data.sessions[key];

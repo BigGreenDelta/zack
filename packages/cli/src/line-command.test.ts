@@ -1429,7 +1429,7 @@ const measured = {
   model: "claude-sample",
 };
 const twice = { in: 10, cached: 6, out: 4, usd: 0.25, ms: expect.any(Number) };
-const partial = { in: 5, cached: 2, out: 3, ms: expect.any(Number) };
+const partial = { in: 5, cached: 2, ms: expect.any(Number) };
 
 it("keeps a picked model on retry, ignores additions and isolates session commands", async () => {
   door.used = door.question = true;
@@ -1490,6 +1490,9 @@ it("keeps a picked model on retry, ignores additions and isolates session comman
     text: "Compacted",
     used: measured,
   });
+  expect(answered(context)).toMatchObject({ format: "md" });
+  expect(answered(compact)).not.toHaveProperty("format");
+  expect(answered(usage)).not.toHaveProperty("format");
   expect(await attempt(compact)).toMatchObject({
     model: "claude-sample[1m]",
     effort: "xhigh",
@@ -1542,14 +1545,16 @@ it("uses only the bundled Codex models and shared efforts, including on resume",
       effort,
     });
   const first = send("large", "high");
-  zack(
-    "line",
-    "--agent=codex",
-    "--allow-broader-permissions",
-    "--model=large",
-    "--program",
-    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
-  );
+  const start = () =>
+    zack(
+      "line",
+      "--agent=codex",
+      "--allow-broader-permissions",
+      "--model=large",
+      "--program",
+      fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+    );
+  const listener = start();
   await until(() => answered(first));
   expect(snapshots()[0]).toMatchObject({
     caps: ["threads"],
@@ -1567,7 +1572,17 @@ it("uses only the bundled Codex models and shared efforts, including on resume",
     model: "large",
     effort: "high",
   });
+  expect(answered(first)).toMatchObject({
+    used: { in: 3, cached: 50, out: 7 },
+  });
+  // A turn from the app also advances this session's totals.
+  const app = door.say("From the app", { from: "zack" });
+  await until(() => answered(app));
+  expect(answered(app)).not.toHaveProperty("used");
+  listener.child.kill("SIGTERM");
+  await listener.ended;
   const next = send("tiny", "high");
+  start();
   await until(() => answered(next));
   expect(await attempt(next)).toMatchObject({
     resumed: true,
@@ -1601,6 +1616,8 @@ it("uses the last reported assistant counts once on Stop and omits usage on an o
   await until(() => answered(first));
   expect(answered(first)).toMatchObject({ used: partial });
   expect(answered(first)).not.toHaveProperty("used.usd");
+  // Only a start value is known, never the real count.
+  expect(answered(first)).not.toHaveProperty("used.out");
   listener.child.kill("SIGTERM");
   await listener.ended;
   door.used = false;
@@ -1635,6 +1652,95 @@ const liveAsk = async (what: string, fields: object = {}) => {
     { timeout: 10000, interval: 10 },
   );
 };
+
+it("keeps Codex totals with the conversation across moves, reset and restart", async () => {
+  door.sessions = door.used = door.events = true;
+  door.files = "on";
+  const start = () =>
+    zack(
+      "line",
+      "--agent=codex",
+      "--allow-broader-permissions",
+      "--program",
+      fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+    );
+  const listener = start();
+  const turn = async (thread: string) => {
+    const id = topic(thread, "Next");
+    await until(() => answered(id));
+    expect(answered(id)).toMatchObject({ used: { in: 3, cached: 50, out: 7 } });
+    return (await attempt(id)).session;
+  };
+  const session = await turn("1");
+  await turn("2");
+  expect(await liveAsk("open", { thread: "2", session })).toMatchObject({
+    ok: true,
+  });
+  expect(await turn("2")).toBe(session);
+  const reset = topic("2", "/new");
+  await until(() => answered(reset));
+  listener.child.kill("SIGTERM");
+  await listener.ended;
+  const before = snapshots().length;
+  start();
+  await until(() => snapshots().length > before);
+  expect(await liveAsk("open", { thread: "1", session })).toMatchObject({
+    ok: true,
+  });
+  expect(await turn("1")).toBe(session);
+}, 60_000);
+
+it("runs commands and collects file answers in the chosen folder", async () => {
+  door.sessions = door.used = door.question = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const thread = "4";
+  expect(await liveAsk("folder", { name: "Sample", thread })).toMatchObject({
+    ok: true,
+  });
+  const first = topic(thread, "Ask twice");
+  await until(() => door.answers.length === 2);
+  const { session } = await attempt(first);
+  expect(door.answers[1]).toMatchObject({
+    question: { prompt: "When?" },
+    used: measured,
+  });
+  sendFile(thread, false);
+  await until(() => door.answers.length === 3);
+  const last = topic(thread, "Tomorrow");
+  await until(() => answered(last));
+  expect(await attempt(last)).toMatchObject({
+    session,
+    cwd,
+    prompt: expect.stringMatching(
+      /When\?[\s\S]*private caption[\s\S]*Tomorrow/,
+    ),
+  });
+  for (const prompt of ["/usage", "/context", "/compact"]) {
+    const id = topic(thread, prompt);
+    await until(() => answered(id));
+    expect(await attempt(id)).toMatchObject({
+      session,
+      cwd,
+      prompt,
+      safe: true,
+      restricted: true,
+      streaming: false,
+    });
+    expect(answered(id)).toMatchObject({ used: measured });
+    if (prompt === "/context")
+      expect(answered(id)).toHaveProperty("format", "md");
+    else expect(answered(id)).not.toHaveProperty("format");
+  }
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+  expect(line.output() + JSON.stringify(door.calls)).not.toMatch(
+    /private caption|private bytes|private\.pdf/,
+  );
+}, 60_000);
 
 it("selects an existing folder, moves a conversation and keeps it private across CLI restarts", async () => {
   door.sessions = true;
@@ -1775,3 +1881,70 @@ it("ignores session asks from a server without support", async () => {
     ),
   ).toBe(false);
 });
+
+it("keeps every answer and addition after a kill if the file of an earlier answer is gone", async () => {
+  door.question = true;
+  topic("4", "Ask twice");
+  const line = launchThreads();
+  await until(() => door.answers.length === 2);
+  sendFile("4", false);
+  await until(() => door.answers.length === 3);
+  const last = topic("4", "Tomorrow. Hold here");
+  await attempt(last);
+  const added = topic("4", "More");
+  await until(() => taken(last)?.includes(added));
+  line.child.kill("SIGKILL");
+  await line.ended;
+  door.broken.push({ path: "files/get", how: "unknown" });
+  launchThreads();
+  const again = await attempt(last, 1);
+  expect(again.prompt).toMatch(/Tomorrow\. Hold here[\s\S]*More/);
+  await release(last);
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Done");
+}, 60_000);
+
+it("keeps the questions of a finished answer even if a late round fails", async () => {
+  door.question = true;
+  launchThreads();
+  await until(() => door.connected());
+  const first = topic(
+    "1",
+    "Ask twice. Hold here. Drain after result. Fail late",
+  );
+  await attempt(first);
+  topic("1", "Late");
+  await additions(first, 1);
+  await release(first);
+  await until(() => door.answers.length === 3);
+  expect(answered(first)?.text).toBe("Done");
+  expect(door.answers[2]).toMatchObject({
+    replyTo: first,
+    question: { prompt: "When?" },
+  });
+}, 60_000);
+
+it("confirms compaction in the language of the person", async () => {
+  door.used = true;
+  door.language = "de";
+  const id = topic("1", "/compact");
+  launchThreads();
+  await until(() => answered(id));
+  expect(answered(id)?.text).toBe("Kontext gekürzt.");
+}, 60_000);
+
+it("delivers queued command text after a restart on a server without usage", async () => {
+  door.used = true;
+  door.broken.push({ path: "files/text", how: "hang" });
+  const id = topic("1", "/usage");
+  const listener = launchThreads();
+  await until(() => door.calls.some((call) => call.path === "files/text"));
+  listener.child.kill("SIGKILL");
+  await listener.ended;
+  door.used = false;
+  launchThreads();
+  await until(() => answered(id));
+  expect(answered(id)?.text).toBe("Done");
+  expect(answered(id)).not.toHaveProperty("used");
+  expect(door.answers).toHaveLength(1);
+}, 60_000);

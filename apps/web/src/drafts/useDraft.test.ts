@@ -24,6 +24,7 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  useContext: () => undefined,
   useCallback: (fn: unknown) => fn,
   useMemo: (fn: () => unknown) => fn(),
   useRef: (current: unknown) => (refs.values[refs.index++] ??= { current }),

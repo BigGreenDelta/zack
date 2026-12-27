@@ -40,6 +40,7 @@ export async function codexChoices(
           cwd,
           env,
           timeout: 5000,
+          killSignal: "SIGKILL",
           maxBuffer: 4 * 1024 * 1024,
           windowsHide: true,
         },

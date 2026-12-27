@@ -107,6 +107,27 @@ appendFileSync(
     interrupted: prompt.includes("was cut off"),
   })}\n`,
 );
+if (codex && !resumed) {
+  const date = new Date();
+  const dir = join(
+    process.env.HOME,
+    ".codex",
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `rollout-example-${session}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session, cwd: process.cwd() } },
+      { type: "event_msg", payload: { type: "user_message", message: "Next" } },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+}
 if (!codex && existsSync(join(process.env.HOME, "record"))) {
   const cwd = process.cwd();
   const root = join(
@@ -173,9 +194,17 @@ if (codex) {
     type: "item.completed",
     item: { type: "agent_message", text: "Done" },
   });
+  // Codex reports the whole conversation, including earlier invocations.
+  const totals = join(process.env.HOME, `${session}.turns`);
+  appendFileSync(totals, "x");
+  const n = readFileSync(totals).length;
   say({
     type: "turn.completed",
-    usage: { input_tokens: 53, cached_input_tokens: 50, output_tokens: 7 },
+    usage: {
+      input_tokens: 53 * n,
+      cached_input_tokens: 50 * n,
+      output_tokens: 7 * n,
+    },
   });
   process.exit(0);
 }

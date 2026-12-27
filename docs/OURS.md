@@ -381,7 +381,9 @@ Choose `Replace and drop` on your agent's card or in Settings under your own pro
 
 - The signed-in apps read counts with `actor.mentions_preview`. The write `actor.mentions` scans again under the write lock. The list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
 - Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
-- The workspace owner can replace mentions in anyone's ordinary comments. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
+- The workspace owner can replace mentions in anyone's comments, including status notes, blockers and answers. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
+- A current blocker and its comment count separately. Replacement and undo change both together. A colleague's blocker does not prevent changes to the task title or description.
+- Task options, answers and selections stay as written so agents can match answers to their history. Picking an option posts a new comment, so mentions in options need a manual check and keep the handle reserved until the task is done or in the trash. Stored answers and selections do not count again.
 - Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
 - Migration `0019_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
 
@@ -454,7 +456,7 @@ The listener advertises `choices` in its state. The bot can add `model` and `eff
 - Codex lists up to 12 visible models from `debug models --bundled` and the effort levels they share. With no catalog it offers no picker.
 - With `used: 1` in the agent stream's ready event and a Claude Code that offers `--safe-mode`, the listener advertises `context`, `usage` and `compact`. Each runs on its own in the thread. Use `/compact` alone or add up to 512 characters on the same line. Other program turns keep slash commands disabled.
 - With that server, the last part of the answer can carry `used` to the bot. Count each answer ID once. Fresh input (`in`, including cache writes) and cache reads (`cached`) are separate. Output is `out`. The listener omits unknown costs in `usd`. Time in `ms` comes from the result or the listener's clock.
-- Keep the updated server installed. It hides scoped answers and usage from ordinary relay readers. Older listeners can answer queued messages with their own defaults.
+- Codex reports conversation totals. The listener saves them with the session and sends the difference. On the first resume without saved totals it omits token counts. A turn interrupted before the next report can count towards the next completed turn.
 
 ### Questions on the Telegram line
 
@@ -468,7 +470,7 @@ A built-in listener gets `question: 1` in the agent stream's `ready` with events
 - Optional fields are `header` (64 characters), `description` per option (100) and `multiple: true` for several choices.
 - The listener sends one question after the answer and any attachment. Each reply in that thread advances the list. The last reply starts one turn with all the questions and answers. Files keep their usual expiry and the turn takes up to ten in total.
 - A tap is a reply with ref `pick.<number>`. Even `/new` and `/stop` on buttons are answers. Typed commands clear the thread's questions. A late tap on a previous question keeps the original quote and gets its own turn.
-- The line keeps question text and picks in reserved DM metadata. Only the line projects that content. Keep the updated server in place. Earlier servers can expose that metadata to generic relay readers. An older bot gets readable numbered text.
+- The person and their agent can read questions, chosen words and replies in their direct chat. An older bot gets readable numbered text. Keep the updated server in place to hide the structured questions and usage in `_line` from ordinary chat reads.
 - Questions have no timeout. The listener keeps the open list with the link in private state. Finish the list before using an older listener to answer messages. The previous version can start and stop with the list intact but cannot advance it.
 
 ### Photos and files on the Telegram line

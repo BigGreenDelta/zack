@@ -23,7 +23,6 @@ import {
   reachable,
   repeated,
   replyAgent,
-  silent,
   store,
   whileLinked,
 } from "./line.ts";
@@ -357,6 +356,7 @@ async function answer(
           agent.id,
           { via: fromListener, link: linkId, ref },
           person.id,
+          !file && !!input.question,
         );
         if (before) {
           if (
@@ -392,18 +392,17 @@ async function answer(
           });
         }
         const { id, createdAt } = await store(
-          { ...ctx, push: silent },
+          ctx,
           sender,
           person.id,
           fromListener,
           {
+            silent: true,
             text: file ? await notice(ctx.db, person.id) : input.text,
             link: linkId,
             ref,
             replyTo,
             parts: file ? "1" : undefined,
-            // A scoped answer can quote an attachment or show account usage.
-            privateText: !file,
             used: input.used,
             question: file ? undefined : input.question,
             format: file ? undefined : input.format,

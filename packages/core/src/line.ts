@@ -412,6 +412,8 @@ export async function repeated(
   senderId: string,
   marks: Record<string, string>,
   recipientId?: string,
+  // A question or pick can still be waiting for its receipt days later.
+  anyAge = marks.ref.startsWith("pick."),
 ) {
   const since = new Date(+ctx.now - repeatDays * 86_400_000).toISOString();
   const [row] = await ctx.db
@@ -421,11 +423,9 @@ export async function repeated(
       and(
         eq(s.relayMessage.senderId, senderId),
         recipientId ? eq(s.relayMessage.recipientId, recipientId) : undefined,
-        // A question or pick can still be waiting for its receipt days later.
-        or(
-          sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
-          sql`${s.relayMessage.metadata} ? '_line'`,
-        ),
+        anyAge
+          ? undefined
+          : sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
         sql`${s.relayMessage.metadata} @> ${JSON.stringify(marks)}::text::jsonb`,
       ),
     )
@@ -458,7 +458,7 @@ export async function store(
     parts?: string;
     thread?: string | null;
     question?: LineQuestion;
-    privateText?: boolean;
+    silent?: boolean;
     used?: LineUsed;
     resume?: boolean;
     format?: "md";
@@ -466,12 +466,8 @@ export async function store(
 ) {
   try {
     const text = scrubSecrets(input.text).slice(0, relayBodyLimit);
-    const privateText =
-      input.privateText ||
-      input.question ||
-      (via === fromTelegram && input.replyTo && /^pick\.\d+$/.test(input.ref));
     const payload =
-      privateText || input.used
+      input.question || input.used
         ? JSON.stringify(
             { text, question: input.question, used: input.used },
             (_, value) =>
@@ -482,8 +478,7 @@ export async function store(
       { ...ctx, actor: from, via: via as OpContext["via"] },
       {
         channel: dmChannel(from.id, to),
-        // "[redacted]" can be longer than what it replaces.
-        body: privateText ? "?" : text,
+        body: text,
         replyToId: input.replyTo,
         metadata: {
           ref: input.ref,
@@ -496,7 +491,12 @@ export async function store(
           ...(input.resume && { resume: "1" }),
         },
       },
-      payload,
+      {
+        payload,
+        hidePreview:
+          !!input.silent ||
+          (via === fromTelegram && input.ref.startsWith("pick.")),
+      },
     );
   } catch (error) {
     if (error instanceof OpError && /^Slow down/.test(error.message))
@@ -714,38 +714,27 @@ export function sendToPerson(
       agent.id,
       { via: fromListener, ref: input.ref },
       person.id,
+      !!input.question,
     );
     if (before && (!onLink(before, link?.id) || before.metadata.files))
       throw new LineError("unknown", "Message not found.");
     const { id, createdAt } =
       before ??
-      (await store(
-        // Telegram tells this person already; no second push, unless the bot is away.
-        input.question || (link && lineOpen.bot)
-          ? { ...ctx, push: silent }
-          : ctx,
-        agent,
-        person.id,
-        fromListener,
-        {
-          text: input.text,
-          ref: input.ref,
-          question: input.question,
-          used: input.used,
-          resume: input.resume,
-          format: input.format,
-          replyTo: input.replyTo,
-          link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
-        },
-      ));
+      (await store(ctx, agent, person.id, fromListener, {
+        text: input.text,
+        ref: input.ref,
+        // Never push a question. Telegram delivers ordinary answers while online.
+        silent: !!input.question || !!(link && lineOpen.bot),
+        question: input.question,
+        used: input.used,
+        resume: input.resume,
+        format: input.format,
+        replyTo: input.replyTo,
+        link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
+      }));
     return { id, linked: !!link, ...(input.question && { at: createdAt }) };
   });
 }
-export const silent: NonNullable<OpContext["push"]> = {
-  publicKey: "",
-  origin: "https://localhost",
-  send: async () => 201,
-};
 
 // --------------------------------------------------------- the bot's stream
 

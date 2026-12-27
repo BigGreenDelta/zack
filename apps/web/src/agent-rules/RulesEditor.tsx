@@ -61,15 +61,25 @@ export default function RulesEditor({
         })),
     people: () => people,
   });
-  const { draft, schedule, pending, settle, save, status, conflict, choose } =
-    useDraft({
-      target: { kind: "rules" },
-      editor,
-      initial,
-      value,
-      onApplied: () => setTyped(null),
-      paused: () => !!uploads || (typed ?? 0) > fieldLimits.agentRules,
-    });
+  const {
+    draft,
+    schedule,
+    pending,
+    settle,
+    save,
+    status,
+    conflict,
+    choose,
+    reset,
+    base,
+  } = useDraft({
+    target: { kind: "rules" },
+    editor,
+    initial,
+    value,
+    onApplied: () => setTyped(null),
+    paused: () => !!uploads || (typed ?? 0) > fieldLimits.agentRules,
+  });
   const { snapshot } = draft;
   const used = typed ?? (snapshot ? draftText(snapshot) : rules.text).length;
   const tooLong = used > fieldLimits.agentRules;
@@ -126,7 +136,13 @@ export default function RulesEditor({
         initialFocus={stayButton}
       >
         <div className="flex flex-wrap justify-end gap-2 px-6 pt-5 pb-6">
-          <Button variant="danger" onClick={() => blocker.proceed?.()}>
+          <Button
+            variant="danger"
+            onClick={() => {
+              reset(base.current);
+              blocker.proceed?.();
+            }}
+          >
             {t("webTasks.discardAndLeave")}
           </Button>
           <Button ref={stayButton} variant="primary" onClick={blocker.reset}>
