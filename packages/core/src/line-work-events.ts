@@ -36,6 +36,7 @@ type Steps = Pick<Extract<Event, { kind: "steps" }>, "run" | "steps">;
 type Run = { run: string; startedAt: string };
 type Emit = (name: string, data: object) => boolean;
 export type WorkFeed = {
+  workStopCard?: boolean;
   agentId: string;
   agent: { handle: string; name: string };
   links: () => void;

@@ -107,3 +107,34 @@ export function claudeCommand(text: string) {
     text,
   );
 }
+
+// Only built-ins that do useful work in a single print turn. Keep settings,
+// session controls, background work and new built-ins behind the text prefix.
+const printSkills = new Set([
+  "code-review",
+  "review",
+  "security-review",
+  "simplify",
+  "verify",
+  "dataviz",
+  "claude-api",
+  "deep-research",
+]);
+
+export function offeredCommand(text: string, commands: unknown) {
+  const name = /^\/([^\s/]+)(?:\s|$)/u.exec(text)?.[1];
+  if (!name || !Array.isArray(commands)) return false;
+  const choices = commands.filter(
+    (entry) =>
+      entry?.name === name ||
+      (Array.isArray(entry?.aliases) && entry.aliases.includes(name)),
+  );
+  return (
+    choices.length > 0 &&
+    choices.every((entry) =>
+      entry.builtin === true
+        ? printSkills.has(entry.name)
+        : typeof entry.source === "string" && !!entry.source,
+    )
+  );
+}

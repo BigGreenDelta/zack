@@ -2084,3 +2084,119 @@ it("shows command output in the DM, including replies from an older server", asy
   expect(old?.body).toBe(text);
   expect(old?.metadata).not.toHaveProperty("_line");
 });
+
+it("negotiates live text at both ends, limits it by run and never replays it", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const flags = `instance=${instance}&take=1&files=1&events=1&threads=1&live=1`;
+  const desk = await agentStream("desk", flags);
+  await liveBot();
+  const plain = await ask("1");
+  await desk.until(() => desk.of("message").length === 1);
+  expect(desk.of("message")[0].live).toBeUndefined();
+  await emit(snapshot(1, plain));
+  const sendLive = (run: string, text = "draft") =>
+    emit({ kind: "live", instance, run, text });
+  expect((await sendLive(plain)).data.sent).toBe(false);
+  const stream = await listen(credential, "stream?events=1&live=1");
+  expect(stream.of("ready")[0].live).toBe(1);
+  const run = await ask("2");
+  await desk.until(() => desk.of("message").length === 2);
+  expect(desk.of("message")[1].live).toBe(true);
+  expect((await sendLive(run)).data.sent).toBe(false);
+  await emit(snapshot(2, run));
+  expect((await sendLive(run, "token=abcdefghijk, token=abc")).data.sent).toBe(
+    true,
+  );
+  expect((await sendLive(run)).data.sent).toBe(false);
+  await stream.until(() => stream.of("live").length === 1);
+  expect(stream.of("live")[0]).toEqual({
+    chat: chat(miasChat),
+    linkId,
+    agent: { handle: "desk", name: actors.desk.name },
+    run,
+    text: "[redacted] ",
+  });
+  const again = await listen(credential, "stream?events=1&live=1");
+  await again.until(() => again.of("state").length === 1);
+  expect(again.of("live")).toHaveLength(0);
+  await liveDesk();
+  await emit(snapshot(1, run));
+  expect((await sendLive(run)).data.sent).toBe(false);
+});
+
+it("only projects verified topic excerpts to a listener that asked", async () => {
+  await connect("mia", miasChat);
+  const flags = `instance=${instance}&take=1&files=1&events=1&threads=1&prompts=1`;
+  const desk = await agentStream("desk", flags);
+  const source = await ask("20");
+  const { data: answer } = await post(tokens.desk, "agent/answer", {
+    replyTo: source,
+    ref: "reply",
+    text: "Read a book today.",
+  });
+  const send = (ref: string, more: object) =>
+    bot("send", {
+      chat: chat(miasChat),
+      agent: "desk",
+      text: "Why?",
+      thread: "37",
+      excerpt: "a book",
+      ref,
+      ...more,
+    });
+  await send("21", { replyTo: answer.id });
+  const stream = await listen(credential, "stream?events=1&prompts=1");
+  expect(stream.of("ready")[0].prompts).toBe(1);
+  await send("22", { replyTo: answer.id });
+  await send("23", { replyTo: answer.id, thread: "38" });
+  await send("24", { excerptRef: "20", excerpt: "Question" });
+  await send("25", { excerptRef: "99" });
+  await desk.until(() => desk.of("message").length === 6);
+  expect(desk.of("message").map((m) => m.excerpt)).toEqual([
+    undefined,
+    undefined,
+    "a book",
+    undefined,
+    "Question",
+    undefined,
+  ]);
+  const old = await liveDesk();
+  await old.until(() => old.of("message").length === 6);
+  expect(old.of("message").every((m) => !("excerpt" in m))).toBe(true);
+});
+
+it("only marks directly typed personal commands with both streams opted in", async () => {
+  await connect("mia", miasChat);
+  const desk = await agentStream(
+    "desk",
+    `instance=${instance}&take=1&files=1&events=1&threads=1&prompts=1`,
+  );
+  const send = (ref: string, more: object = {}) =>
+    bot("send", {
+      chat: chat(miasChat),
+      agent: "desk",
+      ref,
+      text: "/review",
+      ownCommand: true,
+      ...more,
+    });
+  const source = await send("1");
+  await listen(credential, "stream?events=1&prompts=1");
+  await send("2");
+  await send("3", { replyTo: source.data.id });
+  await send("pick.4");
+  await send("5", { excerpt: "quote" });
+  await send("6", { text: "Forwarded message:\n/review" });
+  await desk.until(() => desk.of("message").length === 6);
+  expect(desk.of("message").map((m) => !!m.ownCommand)).toEqual([
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  const old = await liveDesk();
+  await old.until(() => old.of("message").length === 6);
+  expect(old.of("message").every((m) => !m.ownCommand)).toBe(true);
+});

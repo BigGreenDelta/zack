@@ -760,3 +760,43 @@ it("only sends an unambiguous valid list entry and keeps original positions on a
   expect(old?.files).toHaveLength(0);
   expect(old?.missing.map((m) => m.n)).toEqual([1, 2, 3, 4]);
 });
+
+it("shares one 40000 character allowance across UTF-8 files in a turn", async () => {
+  const add = (data: Buffer, inline = true) =>
+    turn.add({ ...input, inline, size: data.length }, data);
+  await add(one, false);
+  await add(Buffer.from([0, 65]));
+  await add(Buffer.from([255, 65]));
+  const text = "😀".repeat(39999);
+  await add(Buffer.from(text));
+  await add(Buffer.from("abc"));
+  await add(one);
+  expect(turn.files.inputs.map((f) => f.content)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    text,
+    "a",
+    undefined,
+  ]);
+});
+
+it("quotes verified converted Markdown on first use and on restore", async () => {
+  const save = vi.fn();
+  const keep = {
+    telegram: "42",
+    save,
+    convert: {
+      command: "node -e 'console.log(42)'",
+      stop: new AbortController().signal,
+      log: vi.fn(),
+    },
+  };
+  const file = { ...input, name: "test.pdf", inline: true };
+  await turn.add(file, one, keep);
+  const saved = save.mock.calls.at(-1)?.[0];
+  expect(await turn.restore(file, { ...keep, saved })).toBe(true);
+  expect(turn.files.inputs.map((f) => f.content)).toEqual(["42\n", "42\n"]);
+  expect(turn.files.inputs[0].markdown).toBe(`${turn.files.inputs[0].path}.md`);
+  expect(JSON.stringify(saved)).not.toContain("content");
+});

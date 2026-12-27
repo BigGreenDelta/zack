@@ -541,7 +541,12 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId: string | undefined,
-  caps: { workFiles: boolean; workQuestions: boolean; workJobs: boolean },
+  caps: {
+    prompts?: boolean;
+    workFiles: boolean;
+    workQuestions: boolean;
+    workJobs: boolean;
+  },
   links?: (db: Db) => Promise<void>,
   beforeReplay?: () => Promise<void>,
 ) {
@@ -584,6 +589,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const work = wantsEvents(request) && wantsWork(request);
   const query = new URL(request.url).searchParams;
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
@@ -720,8 +726,11 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       instance: "",
       workFiles,
       workQuestions,
+      workStopCard,
       workJobs,
       events: wantsEvents(request),
+      prompts: wantsEvents(request) && query.get("prompts") === "1",
+      live: wantsEvents(request) && query.get("live") === "1",
       files: files && enabled,
       close: () => stream.close(),
     };
@@ -737,9 +746,12 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         heartbeatMs: lineHeartbeat.ms,
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
+        ...(mine.live && { live: 1 }),
+        ...(mine.prompts && { prompts: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
@@ -795,10 +807,13 @@ async function agentStream(
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const events = files && wantsEvents(request);
+  const prompts = events && query.get("prompts") === "1";
+  const live = events && query.get("live") === "1";
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
   const workQuestions = work && query.get("workQuestions") === "1";
+  const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
@@ -827,6 +842,7 @@ async function agentStream(
           agentId: agent.id,
           memberId: person.id,
           recent: [],
+          ...(live && { live: new Map<string, number>() }),
           seq: 0,
           valid: () => stillValid().catch(() => false),
           stop(event, expected) {
@@ -849,6 +865,7 @@ async function agentStream(
     const progress: WorkFeed | undefined = workEvents
       ? {
           agentId: agent.id,
+          workStopCard,
           get agent() {
             return { handle: shown.handle, name: shown.name };
           },
@@ -882,6 +899,8 @@ async function agentStream(
         ...(files && enabled && { files: 1 }),
         ...(events && {
           events: 1,
+          ...(live && { live: 1 }),
+          ...(prompts && { prompts: 1 }),
           question: 1,
           used: 1,
           sessions: 1,
@@ -891,6 +910,7 @@ async function agentStream(
         ...(workEvents && { workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
+        ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
         ...(files && { linkId }),
         agent: {
@@ -926,6 +946,8 @@ async function agentStream(
           place,
           {
             events,
+            live: live && lineOpen.bot?.live,
+            prompts,
             threads,
             files,
             enabled,
@@ -1010,7 +1032,7 @@ async function agentStream(
             };
           },
           agent.id,
-          { workFiles, workQuestions, workJobs },
+          { workFiles, workQuestions, workJobs, prompts },
           progress && showLinks,
           workJobs ? send : undefined,
         );

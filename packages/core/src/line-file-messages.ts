@@ -29,6 +29,7 @@ import {
   reachable,
   repeated,
   replyAgent,
+  selectedExcerpt,
   store,
   whileLinked,
 } from "./line.ts";
@@ -47,7 +48,13 @@ type Turn = LinePick & { linkId: string; ref: string; thread?: string | null };
 type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
-type Send = Turn & { agentId: string; replyTo?: string; items: LineFileItem[] };
+type Send = Turn & {
+  excerpt?: string;
+  excerptRef?: string;
+  agentId: string;
+  replyTo?: string;
+  items: LineFileItem[];
+};
 export const fileSet = z
   .strictObject({
     n: z.number().int().min(1),
@@ -257,6 +264,7 @@ async function incoming(
         if (!send) return { agentId: agent.id, ...(replyTo && { replyTo }) };
 
         const { id } = await store(ctx, member, agent.id, fromTelegram, {
+          excerpt: await selectedExcerpt(ctx, current, agent.id, input),
           text: await notice(db, member.id),
           ref,
           link: linkId,

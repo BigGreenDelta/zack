@@ -1223,11 +1223,11 @@ const card = {
   prompt: "Which day?",
   options: [{ label: "Today" }, { label: "Tomorrow" }],
 };
-const askGroup = async () => {
+const askGroup = async (flags = questionFlags, botFlags = flags) => {
   await connect(owner, home);
   await connect(member, peer);
-  const agent = await agentStream(token, `&${questionFlags}`);
-  const stream = await botStream(`?${questionFlags}`);
+  const agent = await agentStream(token, `&${flags}`);
+  const stream = await botStream(`?${botFlags}`);
   await stream.until(() => stream.of("groups").length > 0);
   for (const side of [agent, stream]) {
     expect(side.of("ready")[0].workQuestions).toBe(1);
@@ -2039,4 +2039,44 @@ it("refuses a card number that another question already used", async () => {
   const next = (await bot("work/send", turn(link, "43"))).data.run;
   expect((await ask(card, next)).data.accepted).toBe(true);
   await refuse("work/send", { ...pick, replyTo: next }, "not_yours");
+});
+
+it("closes only a card belonging to the stopped run's requester", async () => {
+  const { link, agent, stream, run, pick, ask } = await askGroup(
+    `${questionFlags}&workStopCard=1`,
+  );
+  for (const side of [agent, stream])
+    expect(side.of("ready")[0].workStopCard).toBe(1);
+  expect((await ask(card)).data.accepted).toBe(true);
+  await bot("work/done", { run });
+  const other = (await bot("work/send", { ...turn(link, "43"), chat: home }))
+    .data.run;
+  expect((await stopRun(other, home)).data).toEqual({
+    sent: true,
+    question: null,
+  });
+  const next = (await bot("work/send", pick)).data.run;
+  expect((await ask(card, next)).data.accepted).toBe(true);
+  await bot("work/done", { run: next });
+  const own = (await bot("work/send", turn(link, "44"))).data.run;
+  expect((await stopRun(own)).data).toEqual({ sent: true, question: next });
+  await agent.until(() => agent.of("workStop").length === 2);
+  expect(agent.of("workStop")).toEqual([
+    { run: other, question: null },
+    { run: own, question: next },
+  ]);
+  await refuse("work/send", { ...pick, ref: "45", replyTo: next }, "not_yours");
+});
+
+it.each([
+  ["bot", `${questionFlags}&workStopCard=1`, questionFlags],
+  ["listener", questionFlags, `${questionFlags}&workStopCard=1`],
+])("stops as before with an older %s", async (_, flags, botFlags) => {
+  const { link, agent, run, ask } = await askGroup(flags, botFlags);
+  expect((await ask(card)).data.accepted).toBe(true);
+  await bot("work/done", { run });
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await stopRun(next)).data).toEqual({ sent: true });
+  await agent.until(() => agent.of("workStop").length === 1);
+  expect(agent.of("workStop")).toEqual([{ run: next }]);
 });

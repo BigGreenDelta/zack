@@ -324,6 +324,8 @@ export async function runLine(options: LineOptions) {
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let sets = false;
+  let live = false;
+  let promptsEnabled = false;
   let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
@@ -613,6 +615,7 @@ export async function runLine(options: LineOptions) {
     parent: Queued;
     taken: string[];
     scoped: boolean;
+    privateReply: boolean;
     id: string;
     startedAt: string;
     messages: Queued[];
@@ -677,10 +680,12 @@ export async function runLine(options: LineOptions) {
     answer: string,
     scoped = false,
     markdown = "",
+    privateReply = false,
   ): Part[] {
     const { id, linkId } = parent;
     const formatted = splitMarkdown(markdown);
-    const personal = scoped && agent.ownSetup && parent.chat === "private";
+    const personal =
+      scoped && (privateReply || agent.ownSetup) && parent.chat === "private";
     return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
       ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
@@ -704,6 +709,7 @@ export async function runLine(options: LineOptions) {
     {
       parent = messages[messages.length - 1],
       snapshots,
+      privateReply,
       unsafe,
       resume,
       markdown,
@@ -712,6 +718,7 @@ export async function runLine(options: LineOptions) {
     }: {
       parent?: Queued;
       snapshots?: Snapshots;
+      privateReply?: boolean;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
@@ -729,6 +736,7 @@ export async function runLine(options: LineOptions) {
       answer,
       hasFiles(parent) || !!snapshots || unsafe,
       markdown,
+      privateReply,
     );
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (snapshots) {
@@ -771,7 +779,7 @@ export async function runLine(options: LineOptions) {
           questions,
           outgoing.length + 1,
           !!unsafe || !!snapshots,
-          !!agent.ownSetup && parent.chat === "private",
+          (!!privateReply || !!agent.ownSetup) && parent.chat === "private",
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -811,7 +819,11 @@ export async function runLine(options: LineOptions) {
               },
             }
           : undefined;
-      if (keep?.saved && (await turn.restore(file, keep))) continue;
+      const input = {
+        ...file,
+        inline: promptsEnabled && message.fileText && privateChat(message),
+      };
+      if (keep?.saved && (await turn.restore(input, keep))) continue;
       let failures = 0;
       for (;;) {
         stop.throwIfAborted();
@@ -849,7 +861,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         stop.throwIfAborted();
-        await turn.add(file, bytes, keep);
+        await turn.add(input, bytes, keep);
         break;
       }
     }
@@ -880,6 +892,21 @@ export async function runLine(options: LineOptions) {
       agent.ownSetup === true &&
       messages.every(privateChat) &&
       (!head.context || head.context.replies.flat().every(privateChat));
+    const ownCommand =
+      personal &&
+      promptsEnabled &&
+      head.ownCommand &&
+      !native &&
+      !summary &&
+      !head.pick &&
+      !head.context &&
+      !head.replyTo &&
+      !head.excerpt &&
+      !hasFiles(head) &&
+      !head.runs &&
+      messages.length === 1
+        ? head.text
+        : undefined;
     const privateSession =
       !!session.place ||
       !!data.library[`${data.program}:${session.id}`]?.terminal;
@@ -893,15 +920,19 @@ export async function runLine(options: LineOptions) {
       !command(head);
     const backlogged = accepting && inThread(head).length > messages.length;
     const abort = new AbortController();
+    // Replies can repeat any file content or selected caption the program saw.
+    const quoted = (m: LineMessage) => !!(m.fileText || m.excerpt);
     const current: Run = {
       id: parent.id,
       parent,
       taken: [],
+      privateReply:
+        messages.some(quoted) || !!head.context?.replies.flat().some(quoted),
       scoped:
         personal ||
         (privateSession && here) ||
         native ||
-        messages.some(hasFiles) ||
+        messages.some((m) => hasFiles(m) || m.excerpt) ||
         !!head.context ||
         !!head.pick,
       startedAt: new Date().toISOString(),
@@ -975,6 +1006,8 @@ export async function runLine(options: LineOptions) {
           ? [next]
           : await withPieces(next, reading, (m) => !!m.pick || command(m));
         if (reading.aborted || count + pieces.length > maxTaken) return;
+        if (quoted(next)) current.privateReply = true;
+        if (next.excerpt) current.scoped = true;
         const start = turn?.files.inputs.length ?? 0;
         if (hasFiles(next)) {
           if (
@@ -987,6 +1020,7 @@ export async function runLine(options: LineOptions) {
             return;
           // The program can read a file as soon as it lands in the folder.
           current.scoped = true;
+          events.discardLive(current.id);
           try {
             await fetchInputs(turn, next, reading);
           } catch {
@@ -1155,6 +1189,7 @@ export async function runLine(options: LineOptions) {
           usage,
           language: data.language,
           command: native,
+          ownCommand,
           model: head.model,
           effort: head.effort,
           markdown: formatted,
@@ -1173,6 +1208,23 @@ export async function runLine(options: LineOptions) {
               : prompt,
           files,
           session: { ...session },
+          onLive:
+            live &&
+            !native &&
+            !summary &&
+            !head.context &&
+            !head.pick &&
+            messages.every((m) => m.live && privateChat(m) && !hasFiles(m))
+              ? (text) => {
+                  if (
+                    live &&
+                    !stop.aborted &&
+                    !files?.inputs.length &&
+                    privateChat(head)
+                  )
+                    events?.live(current.id, text);
+                }
+              : undefined,
           onSaid: (text) => {
             if (!native && !stop.aborted && workspace) current.said.push(text);
           },
@@ -1331,6 +1383,7 @@ export async function runLine(options: LineOptions) {
         parent,
         snapshots,
         unsafe: unsafe || current.scoped,
+        privateReply: current.privateReply,
         resume,
         markdown,
         questions,
@@ -1377,6 +1430,9 @@ export async function runLine(options: LineOptions) {
         hasFiles(next) ||
         !sameConversation(head, next) ||
         isCommand(next) ||
+        head.ownCommand ||
+        next.ownCommand ||
+        next.excerpt ||
         (open && repliesTo(head, open) !== repliesTo(next, open)) ||
         next.from !== head.from ||
         gap > timings.apart ||
@@ -1817,6 +1873,8 @@ export async function runLine(options: LineOptions) {
     files?: number;
     sets?: number;
     events?: number;
+    live?: number;
+    prompts?: number;
     question?: number;
     used?: number;
     sessions?: number;
@@ -1824,6 +1882,7 @@ export async function runLine(options: LineOptions) {
     workEvents?: number;
     workFiles?: number;
     workQuestions?: number;
+    workStopCard?: number;
     workJobs?: number;
     linkId?: string | null;
   }) {
@@ -1884,6 +1943,8 @@ export async function runLine(options: LineOptions) {
       /^[1-9]\d{0,19}$/.test(chat)
         ? chat
         : undefined;
+    promptsEnabled = row.events === 1 && row.prompts === 1;
+    live = row.events === 1 && row.live === 1;
     sets = !!workspace && row.events === 1 && row.sets === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
@@ -1932,6 +1993,8 @@ export async function runLine(options: LineOptions) {
       row.files === 1 && row.workFiles === 1,
       row.workQuestions === 1,
       row.workJobs === 1,
+      promptsEnabled,
+      row.workStopCard === 1,
     );
     ring("confirm");
     ring("work");
@@ -1952,6 +2015,7 @@ export async function runLine(options: LineOptions) {
         parent: run.parent,
         usage: run.usage,
         unsafe: run.scoped,
+        privateReply: run.privateReply,
         markdown: run.said.join("\n\n"),
       });
       ended(run);
@@ -2011,6 +2075,7 @@ export async function runLine(options: LineOptions) {
               "",
               current.scoped,
               current.said.join("\n\n"),
+              current.privateReply,
             ),
           );
         }
@@ -2108,11 +2173,14 @@ export async function runLine(options: LineOptions) {
           query.set("files", "1");
           query.set("events", "1");
           query.set("threads", "1");
+          query.set("live", "1");
+          query.set("prompts", "1");
           if (groups) {
             query.set("work", "1");
             query.set("workEvents", "1");
             query.set("workFiles", "1");
             query.set("workQuestions", "1");
+            query.set("workStopCard", "1");
             query.set("workJobs", "1");
           }
         }
@@ -2199,6 +2267,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.live === true && { live: true }),
             ...(row.chat === "private" && { chat: "private" }),
             ...(row.from === "telegram" && {
               model: modelName.safeParse(row.model).data,
@@ -2216,7 +2285,27 @@ export async function runLine(options: LineOptions) {
                 : null,
           };
           // In order; a disk that cannot store ends the listener.
-          taking = taking.then(() => take(message));
+          taking = taking.then(() => {
+            if (
+              promptsEnabled &&
+              privateChat(message) &&
+              message.thread &&
+              typeof row.excerpt === "string" &&
+              row.excerpt.length <= 1024
+            )
+              message.excerpt = row.excerpt;
+            if (
+              promptsEnabled &&
+              privateChat(message) &&
+              agent.ownSetup &&
+              agent.name === "Claude Code" &&
+              row.ownCommand === true
+            )
+              message.ownCommand = true;
+            if (promptsEnabled && privateChat(message) && row.fileText === true)
+              message.fileText = true;
+            return take(message);
+          });
           taking.catch(fail);
         });
         const reader = response.body

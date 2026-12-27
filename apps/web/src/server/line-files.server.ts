@@ -8,6 +8,7 @@ import {
 import {
   answerInput,
   type Chat,
+  excerptInput,
   isLineCredential,
   type LineContext,
   LineError,
@@ -82,6 +83,7 @@ const groupPut = workPut.extend({
 });
 const put = z.strictObject({ ...turn, ...file, agentId: uuid, part });
 const send = z.strictObject({
+  ...excerptInput,
   ...turn,
   agentId: uuid,
   replyTo: uuid.optional(),

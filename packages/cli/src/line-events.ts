@@ -40,6 +40,47 @@ export function lineEvents({
   let announced: Run[] = [];
   // Keep each cumulative list until a state carrying it gets through.
   const unreported = new Map<string, Run>();
+  const drafts = new Map<
+    string,
+    {
+      text?: string;
+      next: number;
+      busy?: boolean;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
+  function scheduleLive() {
+    for (const [run, draft] of drafts) {
+      if (
+        signal.aborted ||
+        draft.busy ||
+        !draft.text ||
+        draft.timer ||
+        !announced.some(({ id }) => id === run)
+      )
+        continue;
+      draft.timer = setTimeout(
+        async () => {
+          draft.timer = undefined;
+          const text = draft.text;
+          delete draft.text;
+          draft.next = Date.now() + 1000;
+          draft.busy = true;
+          await post({ kind: "live", instance, run, text }, signal).catch(
+            () => undefined,
+          );
+          draft.busy = false;
+          scheduleLive();
+        },
+        Math.max(0, draft.next - Date.now()),
+      );
+    }
+  }
+
+  function discardLive(run: string) {
+    clearTimeout(drafts.get(run)?.timer);
+    drafts.delete(run);
+  }
   const batches = new Map<string, Step[]>();
   let sendingSteps = false;
   let nextSteps = 0;
@@ -116,6 +157,7 @@ export function lineEvents({
       );
       failures = 0;
       announced = snapshot;
+      if (!signal.aborted) scheduleLive();
       for (const run of snapshot)
         if (unreported.get(run.id)?.taken?.length === run.taken?.length)
           unreported.delete(run.id);
@@ -147,6 +189,14 @@ export function lineEvents({
 
   return {
     now,
+    live(run: string, text: string) {
+      if (signal.aborted || program === "group") return;
+      const draft = drafts.get(run) ?? { next: 0 };
+      draft.text = text;
+      drafts.set(run, draft);
+      scheduleLive();
+    },
+    discardLive,
     step(run: string, step: Step) {
       if (signal.aborted) return;
       const steps = batches.get(run) ?? [];
@@ -157,12 +207,15 @@ export function lineEvents({
     },
     changed() {
       const active = runs();
+      for (const run of drafts.keys())
+        if (!active.some(({ id }) => id === run)) discardLive(run);
       for (const run of batches.keys())
         if (!active.some(({ id }) => id === run)) batches.delete(run);
       if (!signal.aborted) timer ??= setTimeout(send, 250);
     },
     close() {
       stream.abort();
+      for (const run of drafts.keys()) discardLive(run);
       clearTimeout(timer);
       clearTimeout(heartbeat);
       clearTimeout(stepTimer);

@@ -304,8 +304,13 @@ export async function workTarget(db: Db, input: { chat: Chat; link: string }) {
 
 // Only one card is current per topic. Once answered, a delivered card
 // becomes an ordinary short-lived receipt again.
-async function closeQuestion(db: Db, link: string, thread?: string | null) {
-  await db
+async function closeQuestion(
+  db: Db,
+  link: string,
+  thread?: string | null,
+  source?: string,
+) {
+  const [closed] = await db
     .update(work)
     .set({
       questionOpen: false,
@@ -316,8 +321,11 @@ async function closeQuestion(db: Db, link: string, thread?: string | null) {
         eq(work.linkId, link),
         thread ? eq(work.thread, thread) : isNull(work.thread),
         eq(work.questionOpen, true),
+        source ? eq(work.fromLinkId, source) : undefined,
       ),
-    );
+    )
+    .returning({ run: work.id });
+  return closed?.run ?? null;
 }
 
 // A private link may have no pin. A group always needs its pinned agent.
@@ -555,7 +563,12 @@ async function controlTarget(
       !row.answer &&
       (row.chat === input.chat.id || row.owner === input.chat.id)
     )
-      return { agentId: row.agentId, link: row.link, thread: row.thread };
+      return {
+        agentId: row.agentId,
+        link: row.link,
+        thread: row.thread,
+        source: row.sourceId,
+      };
   } else {
     const [target] = await groups(db, input.link);
     if (target?.agentId)
@@ -574,6 +587,7 @@ export async function botWork(
   route: string,
   body: unknown,
 ) {
+  const stopped: { question?: string | null } = {};
   const result = await writeTransaction(ctx.db, async (db) => {
     if (!(await isLineCredential(db, credential))) throw noCredential();
     if (!workEnabled()) throw unknown();
@@ -596,9 +610,24 @@ export async function botWork(
                   (await controlTarget(tx, input))?.agentId !== target.agentId
                 )
                   return false;
-                await closeQuestion(tx, target.link, target.thread);
+                if (
+                  "run" in input &&
+                  target.source &&
+                  feed.workStopCard &&
+                  lineOpen.bot?.workStopCard
+                )
+                  stopped.question = await closeQuestion(
+                    tx,
+                    target.link,
+                    target.thread,
+                    target.source,
+                  );
+                else await closeQuestion(tx, target.link, target.thread);
                 return "run" in input
-                  ? emit("workStop", { run: input.run.toLowerCase() })
+                  ? emit("workStop", {
+                      run: input.run.toLowerCase(),
+                      ...stopped,
+                    })
                   : emit("workNew", {
                       link: input.link.toLowerCase(),
                       thread: input.thread ?? null,
@@ -666,7 +695,7 @@ export async function botWork(
     }
   });
   if ("control" in result && result.control)
-    return { sent: await result.control() };
+    return { sent: await result.control(), ...stopped };
   if ("notify" in result) result.notify?.();
   return result.data;
 }
@@ -869,7 +898,12 @@ export async function workEvent(
   run: string,
   agentId?: string,
   withContext = false,
-  { workFiles: files, workQuestions: questions, workJobs: jobs } = {
+  {
+    workFiles: files,
+    workQuestions: questions,
+    workJobs: jobs,
+    prompts = false,
+  } = {
     workFiles: false,
     workQuestions: false,
     workJobs: false,
@@ -907,6 +941,9 @@ export async function workEvent(
           ...(questions && lineOpen.bot?.workQuestions && { workQuestions: 1 }),
           ...(row.replyTo && { replyTo: row.replyTo }),
           ...(files && lineOpen.bot?.workFiles && { workFiles: 1 }),
+          ...(input.files &&
+            prompts &&
+            lineOpen.bot?.prompts && { fileText: true }),
           ...(input.files &&
             (await workAttachments(db, run, "in", input.files))),
           ...(context.length && { context }),

@@ -188,8 +188,11 @@ export async function lineSeen(
 // ----------------------------------------------------- who is connected now
 
 type Open = {
+  prompts?: boolean;
+  live?: boolean;
   workFiles?: boolean;
   workQuestions?: boolean;
+  workStopCard?: boolean;
   workJobs?: boolean;
   events?: boolean;
   files?: boolean;
@@ -338,6 +341,8 @@ export const listAgents = async (
 /** A place in a conversation: everything up to it is confirmed. */
 export type Place = { at: string; id: string };
 export type LineProjection = {
+  prompts?: boolean;
+  live?: boolean;
   events?: boolean;
   threads?: boolean;
   files: boolean;
@@ -475,6 +480,8 @@ function content(
   showNames = false,
 ): {
   text: string;
+  excerpt?: string;
+  ownCommand?: true;
   question?: LineQuestion;
   used?: LineUsed;
   set?: LineFileSet;
@@ -493,6 +500,8 @@ export async function store(
   via: string,
   input: LinePick & {
     text: string;
+    excerpt?: string;
+    ownCommand?: true;
     ref: string;
     link?: string;
     replyTo?: string;
@@ -511,10 +520,17 @@ export async function store(
   try {
     const text = scrubSecrets(input.text).slice(0, relayBodyLimit);
     const payload =
-      input.question || input.used || input.set || input.placeholder
+      input.question ||
+      input.used ||
+      input.set ||
+      input.placeholder ||
+      input.excerpt ||
+      input.ownCommand
         ? JSON.stringify(
             {
               text,
+              excerpt: input.excerpt,
+              ownCommand: input.ownCommand,
               question: input.question,
               used: input.used,
               set: input.set,
@@ -563,7 +579,22 @@ const messageText = z
   .max(relayBodyLimit)
   .refine((text) => text.trim() !== "", "Write a text.");
 
+export const excerptInput = {
+  excerpt: z
+    .string()
+    .min(1)
+    .max(1024)
+    .regex(/^[^\p{Cs}]*$/u)
+    .optional(),
+  excerptRef: z
+    .string()
+    .regex(/^[1-9]\d{0,19}$/)
+    .optional(),
+};
+
 export const sendInput = z.object({
+  ...excerptInput,
+  ownCommand: z.literal(true).optional(),
   ...linePick,
   ref,
   thread: z
@@ -623,6 +654,46 @@ export function lineReceipt(
   return { id, agent: brief(agent), online, redacted };
 }
 
+/** Telegram verifies the selection against the rendered message. Check the
+ * source here too: an answer inherits its topic from the original request. */
+export async function selectedExcerpt(
+  ctx: LineContext,
+  link: Link,
+  agent: string,
+  input: {
+    thread?: string | null;
+    replyTo?: string;
+    excerpt?: string;
+    excerptRef?: string;
+  },
+) {
+  if (!lineOpen.bot?.prompts || !input.excerpt || !input.thread) return;
+  const source = input.replyTo
+    ? await messageById(ctx.db, input.replyTo)
+    : input.excerptRef
+      ? await repeated(
+          ctx,
+          link.actorId,
+          { via: fromTelegram, link: link.id, ref: input.excerptRef },
+          agent,
+          true,
+        )
+      : undefined;
+  if (!source || !onLink(source, link.id)) return;
+  const original =
+    source.metadata.via === fromListener && source.replyToId
+      ? await messageById(ctx.db, source.replyToId)
+      : source;
+  if (
+    original &&
+    original.senderId === link.actorId &&
+    original.recipientId === agent &&
+    onLink(original, link.id) &&
+    telegramThread(original) === input.thread
+  )
+    return input.excerpt;
+}
+
 /** From the member's chat to one of their own agents. */
 export function sendToAgent(
   ctx: LineContext,
@@ -631,7 +702,9 @@ export function sendToAgent(
 ) {
   return inTurn(member.id, async () => {
     const agents = await ownAgents(ctx.db, member.id);
-    const redacted = scrubSecrets(input.text) !== input.text;
+    const redacted =
+      scrubSecrets(input.text) !== input.text ||
+      !!(input.excerpt && scrubSecrets(input.excerpt) !== input.excerpt);
     const before = await repeated(ctx, member.id, {
       via: fromTelegram,
       link: link.id,
@@ -675,8 +748,16 @@ export function sendToAgent(
     const { id: agentId } = agent;
     // A slow write must not count against the listener's time to take it.
     const online = await reachable(ctx.db, agentId, member.id);
-    const { id } = await whileLinked(ctx, link, (ctx) =>
+    const { id } = await whileLinked(ctx, link, async (ctx) =>
       store(ctx, member, agentId, fromTelegram, {
+        excerpt: await selectedExcerpt(ctx, link, agentId, input),
+        ...(lineOpen.bot?.prompts &&
+          input.ownCommand &&
+          !input.replyTo &&
+          !input.excerpt &&
+          !input.excerptRef &&
+          /^[1-9]\d{0,19}$/.test(input.ref) &&
+          input.text.startsWith("/") && { ownCommand: true }),
         text: input.text,
         ref: input.ref,
         thread: input.thread,
@@ -1141,6 +1222,16 @@ export async function forAgent(
           data: {
             id: row.id,
             text: content(row).text,
+            ...(options?.prompts &&
+              lineOpen.bot?.prompts &&
+              extra.files?.length && { fileText: true }),
+            ...(options?.prompts &&
+              extra.chat === "private" &&
+              !row.replyToId &&
+              content(row).ownCommand && { ownCommand: true }),
+            ...(options?.prompts &&
+              extra.chat === "private" &&
+              row.metadata.thread && { excerpt: content(row).excerpt }),
             ...(options?.events &&
               row.metadata.via === fromTelegram && {
                 model: row.metadata.model,
@@ -1152,6 +1243,9 @@ export async function forAgent(
             at: row.createdAt,
             from: row.metadata.via === fromTelegram ? "telegram" : "zack",
             ...extra,
+            ...(options?.live &&
+              extra.chat === "private" &&
+              !row.metadata.files && { live: true }),
             ...(options?.events &&
               telegramThread(row) && { thread: row.metadata.thread }),
             // The notice of a private answer says nothing about what it quotes.

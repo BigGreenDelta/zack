@@ -24,14 +24,17 @@ import {
   claudeCommand,
   claudeCommands,
   codexChoices,
+  offeredCommand,
   picked,
 } from "./line-model.ts";
 import {
   answerLimit,
+  claudeDraft,
   claudeSteps,
   claudeText,
   codexSteps,
   codexText,
+  draftText,
   type Step,
 } from "./line-steps.ts";
 import { instruction, slashPrefix } from "./line-text.ts";
@@ -50,6 +53,7 @@ export type RunInput = LinePick & {
   project?: string;
   beforeInput?: (pid: number) => Promise<void>;
   command?: boolean;
+  ownCommand?: string;
   language?: Language;
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
@@ -64,6 +68,7 @@ export type RunInput = LinePick & {
   /** The session exists now; another id if the program chose its own. */
   onSession: (id: string) => Promise<void>;
   onStep?: (step: Step) => void;
+  onLive?: (text: string) => void;
   onSaid?: (text: string) => void;
   signal: AbortSignal;
   env: Record<string, string>;
@@ -619,16 +624,34 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     const pending = new Map<string, () => void>();
     const answers: string[] = [];
     let feeding: Promise<void> | undefined;
-    function message(content: string, taken?: () => void) {
+    // Ask this process before sending a command, even on its first turn.
+    const lookup =
+      ownSetup &&
+      !command &&
+      !input.schedule &&
+      !input.followUps &&
+      !input.files?.inputs.length &&
+      input.ownCommand?.startsWith("/")
+        ? crypto.randomUUID()
+        : undefined;
+    function message(content: string, taken?: () => void, offered = false) {
       const uuid = crypto.randomUUID();
       if (taken) pending.set(uuid, taken);
       return `${JSON.stringify({
         type: "user",
         uuid,
-        message: { role: "user", content: literal(content) },
+        message: {
+          role: "user",
+          content: offered ? content : literal(content),
+        },
       })}\n`;
     }
-    if (input.followUps)
+    const draft =
+      input.onLive && !input.schedule && !input.files?.inputs.length
+        ? claudeDraft(input.onLive)
+        : undefined;
+    if (draft) args.push("--include-partial-messages");
+    if (input.followUps || lookup)
       args.push("--input-format", "stream-json", "--replay-user-messages");
     let denied = false;
     let wrongMode = false;
@@ -645,10 +668,16 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         beforeInput: input.beforeInput,
         ownSetup,
         env: { ...claudeEnv(ownSetup), ...input.env },
-        input: input.followUps
-          ? message(input.prompt, input.onReplay)
-          : literal(input.prompt),
-        keepOpen: !!input.followUps,
+        input: lookup
+          ? `${JSON.stringify({
+              type: "control_request",
+              request_id: lookup,
+              request: { subtype: "initialize" },
+            })}\n`
+          : input.followUps
+            ? message(input.prompt, input.onReplay)
+            : literal(input.prompt),
+        keepOpen: !!input.followUps || !!lookup,
         signal: input.signal,
       },
       (child, stop) => {
@@ -662,6 +691,22 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         pipe?.once("error", () => closed.abort());
         child.once("exit", () => closed.abort());
         jsonLines(child, input, (row) => {
+          if (
+            lookup &&
+            row.type === "control_response" &&
+            row.response?.request_id === lookup &&
+            pipe?.writable
+          ) {
+            const text = input.ownCommand;
+            const offered =
+              text &&
+              row.response.subtype === "success" &&
+              offeredCommand(text, row.response.response?.commands);
+            pipe.end(
+              offered ? message(text, undefined, true) : message(input.prompt),
+            );
+            return;
+          }
           input.usage?.claude(row, !input.session.started);
           if (
             command &&
@@ -721,6 +766,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             if (!closed.signal.aborted)
               feeding = input.followUps?.(write, closed.signal);
           } else if (began && !result) {
+            if (!input.files?.inputs.length) draft?.(row);
             if (input.onSaid)
               for (const text of claudeText(row)) {
                 if (input.signal.aborted) return;
@@ -973,6 +1019,16 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       (child) =>
         jsonLines(child, input, (row) => {
           input.usage?.codex(row, pick.model);
+          if (
+            input.onLive &&
+            !input.schedule &&
+            !input.files?.inputs.length &&
+            (row.type === "item.updated" || row.type === "item.completed") &&
+            row.item?.phase !== "commentary"
+          ) {
+            const text = codexText(row.item);
+            if (text) input.onLive(draftText(text));
+          }
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"

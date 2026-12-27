@@ -9,3 +9,11 @@ const chatCredential =
 export function scrubSecrets(text: string) {
   return text.replace(chatCredential, "[redacted]");
 }
+
+// A growing text can end in a credential that is still too short to match.
+const begunCredential =
+  /(?:\b(?:Bearer\s+|zk_|sk[-_]|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA)[\w.\-/+=]*|(?:password|passwort|api[ _-]?key|secret|token)\s*[:=]\s*["']?\S*|:\/\/[^\s/@]*)$/i;
+
+export function scrubDraft(text: string) {
+  return scrubSecrets(text).replace(begunCredential, "");
+}

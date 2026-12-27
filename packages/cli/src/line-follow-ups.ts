@@ -9,7 +9,8 @@ export const maxTaken = 32;
 export const command = (message: Queued) =>
   !message.pick &&
   !hasFiles(message) &&
-  /^\/\w+(?:@\w+)?(?:\s|$)/.test(message.text.trimStart());
+  (!!message.ownCommand ||
+    /^\/\w+(?:@\w+)?(?:\s|$)/.test(message.text.trimStart()));
 
 export function promptFor(pieces: Queued[], files?: TurnFiles, start = 0) {
   const text = pieces.map((piece) => piece.text).join("\n");

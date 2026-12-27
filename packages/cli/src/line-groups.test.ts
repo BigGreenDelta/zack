@@ -1388,3 +1388,50 @@ it("sends a refused card again as plain text and forgets the list", async () => 
   ]);
   await until(() => !store.data.groups[`${link}:5`].questions);
 });
+
+it("includes opted-in group file contents only inside the prompt", async () => {
+  door.workFiles = door.prompts = true;
+  await start();
+  const first = send({ ...withFiles(["file.txt"]), fileText: true });
+  await until(() => door.replies.has(first));
+  const second = send(withFiles(["file.txt"]));
+  await until(() => door.replies.has(second));
+  expect(runs[0].prompt).toContain('"content":"privateMarker content"');
+  expect(runs[1].prompt).not.toContain("privateMarker content");
+  expect(JSON.stringify([log, door.calls, store.data])).not.toContain(
+    "privateMarker content",
+  );
+});
+
+it("keeps another member's question through queued and active stops", async () => {
+  door.workQuestions = door.workEvents = door.workStopCard = true;
+  reply = async ({ cwd, prompt, signal }) => {
+    if (runs.length === 1) {
+      await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+      return "first";
+    }
+    await new Promise((resolve) =>
+      signal.addEventListener("abort", resolve, { once: true }),
+    );
+    return "ignored";
+  };
+  await start();
+  const first = send(askJob("start"));
+  await until(() => door.replies.has(first));
+  const active = send({ ...askJob("active"), from: "Other" });
+  await until(() => runs.length === 2);
+  const queued = send({ ...askJob("waiting"), from: "Other" });
+  door.control("workStop", { run: queued, question: null });
+  await until(() => door.replies.has(queued));
+  const current = () => store.data.groups[`${link}:5`].questions?.run;
+  expect(current()).toBe(first);
+  door.control("workStop", { run: active, question: null });
+  await until(() => door.replies.has(active));
+  const second = send(askJob("Tomorrow", first));
+  await until(() => door.replies.has(second));
+  expect(door.replies.get(second)).toMatchObject([{ question: questions[1] }]);
+  const own = send(askJob("another"));
+  await until(() => runs.length === 3);
+  door.control("workStop", { run: own, question: second });
+  await until(() => door.replies.has(own) && !current());
+});

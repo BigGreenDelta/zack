@@ -58,6 +58,10 @@ export type LineMessage = LinePick & {
   replyTo: { id: string; text: string } | null;
   from?: "telegram" | "zack";
   chat?: "private";
+  live?: true;
+  excerpt?: string;
+  fileText?: true;
+  ownCommand?: true;
   pick?: true;
   thread?: string;
   linkId?: string;

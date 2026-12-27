@@ -31,6 +31,8 @@ export async function startDoor() {
     files: "old" as "on" | "off" | "old",
     requestedFiles: false,
     events: false,
+    live: false,
+    prompts: false,
     sets: false,
     chat: undefined as Message["chat"],
     telegram: undefined as string | undefined,
@@ -44,6 +46,7 @@ export async function startDoor() {
     workEvents: false,
     workFiles: false,
     workQuestions: false,
+    workStopCard: false,
     workJobs: false,
     requestedWorkJobs: false,
     requestedWorkQuestions: false,
@@ -106,6 +109,8 @@ export async function startDoor() {
           ...(door.events &&
             door.requestedEvents && {
               events: 1,
+              ...(door.live && { live: 1 }),
+              ...(door.prompts && { prompts: 1 }),
               ...(door.work && door.requestedWork && { work: 1 }),
               ...(door.work &&
                 door.workEvents &&
@@ -119,6 +124,7 @@ export async function startDoor() {
               ...(door.work &&
                 door.workJobs &&
                 door.requestedWorkJobs && { workJobs: 1 }),
+              ...(door.workStopCard && { workStopCard: 1 }),
               ...(door.sets && { sets: 1 }),
               ...(door.used && { used: 1 }),
               ...(door.sessions && { sessions: 1 }),
