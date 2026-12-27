@@ -190,6 +190,7 @@ export async function lineSeen(
 type Open = {
   workFiles?: boolean;
   workQuestions?: boolean;
+  workJobs?: boolean;
   events?: boolean;
   files?: boolean;
   instance: string;
@@ -211,6 +212,7 @@ export const lineOpen: {
       work?: {
         files?: boolean;
         questions?: boolean;
+        jobs?: boolean;
         events?: WorkFeed;
         valid: (db: Db) => Promise<boolean>;
         notify: (run: string) => void;

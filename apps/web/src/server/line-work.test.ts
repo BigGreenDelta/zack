@@ -1470,3 +1470,193 @@ it("leaves out words of a person who is switched off before delivery", async () 
     { from: owner.name, text: "still here" },
   ]);
 });
+
+const jobFlags = "events=1&work=1&workJobs=1";
+const jobBot = () => botStream(`?${jobFlags}`);
+const jobAgent = (who = token) =>
+  agentStream(who, `&${jobFlags}&workEvents=1&workQuestions=1`);
+const job = (link: string, key = "m.42") => ({
+  kind: "job",
+  chat: home,
+  link,
+  agent: "desk",
+  key,
+  text: "privateMarker Bearer abcdefghijkl",
+});
+
+it("routes jobs only over opted-in work streams, with a private owner and no fake sender", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await jobAgent();
+  const stream = await jobBot();
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const side of [agent, stream])
+    expect(side.of("ready")[0].workJobs).toBe(1);
+  const link = await setupGroup();
+  for (const target of [linkId, link]) {
+    const { data } = await bot("work/send", { ...job(target), thread: "5" });
+    expect(data).toEqual({
+      run: expect.any(String),
+      online: true,
+      duplicate: false,
+    });
+    const { run } = data;
+    await agent.until(() => agent.of("work").some((row) => row.run === run));
+    expect(agent.of("work").at(-1)).toEqual({
+      kind: "job",
+      run,
+      link: target,
+      target: target === link ? "group" : "private",
+      text: "privateMarker [redacted]",
+      expiresAt: expect.any(String),
+    });
+    expect(
+      (
+        await post(token, "agent/work/answer", {
+          run,
+          parts: [{ text: "no", question: card }],
+        })
+      ).error.reason,
+    ).toBe("input");
+    expect(
+      (
+        await post(token, "agent/work/answer", {
+          run,
+          parts: [{ text: "no", files: [crypto.randomUUID()] }],
+        })
+      ).error.reason,
+    ).toBe("input");
+    expect((await bot("work/stop", { chat: home, run })).data.sent).toBe(false);
+    await post(token, "agent/work/event", {
+      instance: "group-test",
+      kind: "state",
+      seq: 1,
+      runs: [{ run, startedAt: new Date().toISOString() }],
+    });
+    expect((await answer(run, "result Bearer abcdefghijkl")).data).toEqual({
+      accepted: true,
+    });
+    await stream.until(() =>
+      stream.of("workAnswer").some((row) => row.run === run),
+    );
+    expect(stream.of("workAnswer").at(-1)).toEqual({
+      kind: "job",
+      run,
+      link: target,
+      group: target === link ? "-11" : null,
+      thread: "5",
+      chat: home,
+      ref: null,
+      key: "m.42",
+      parts: [{ text: "result [redacted]", format: "md" }],
+    });
+    expect((await bot("work/done", { run })).data).toEqual({ done: true });
+  }
+  expect(stream.of("workState").flatMap((row) => row.runs)).toEqual([]);
+  expect(await runs()).toMatchObject(
+    [0, 1].map(() => ({
+      fromLinkId: null,
+      ref: null,
+      input: null,
+      answer: null,
+      doneAt: expect.any(String),
+    })),
+  );
+  expect((await bot("work/send", { ...turn(link), chat: home })).status).toBe(
+    200,
+  );
+  expect(stream.state.raw).not.toMatch(/privateMarker|abcdefghijkl/);
+  for (const side of [agent, stream]) expect(side.of("message")).toEqual([]);
+});
+
+it("refuses foreign job routes, pin changes and attempts to add capabilities", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  await callOp(ctx(member), "agent.create", { handle: "foreign" });
+  await callOp(ctx(owner), "agent.create", { handle: "second" });
+  const second = (
+    await callOp(ctx(owner), "token.create", {
+      name: "Second",
+      actor: "second",
+    })
+  ).token;
+  const agent = await jobAgent();
+  await jobAgent(second);
+  const stream = await jobBot();
+  const link = await setupGroup();
+  for (const patch of [
+    { link: other.linkId },
+    { agent: "foreign" },
+    { link, agent: "second" },
+    { chat: peer, link, agent: "foreign" },
+    { chat: peer, agent: "foreign" },
+  ])
+    await refuse("work/send", { ...job(linkId), ...patch }, "not_yours");
+  for (const patch of [
+    { key: "" },
+    { key: "x\n" },
+    { key: "ą" },
+    { key: "x".repeat(129) },
+    { text: "" },
+    { text: "a".repeat(4001) },
+    { text: "\0" },
+    { thread: "0" },
+    { ref: "1" },
+    { from: "owner" },
+    { context: [] },
+    { run: crypto.randomUUID() },
+    { tools: ["Bash"] },
+    { folder: "." },
+    { instruction: "privateMarker" },
+  ])
+    await refuse("work/send", { ...job(linkId), ...patch }, "input");
+  expect(await runs()).toHaveLength(0);
+  const { run } = (await bot("work/send", job(linkId))).data;
+  await agent.until(() => agent.of("work").length === 1);
+  expect((await answer(run, "hidden", second)).error.reason).toBe("unknown");
+  expect(
+    (await bot("settings", { chat: home, set: { agent: "second" } })).status,
+  ).toBe(200);
+  await refuse("work/send", job(linkId), "not_yours");
+  expect((await answer(run)).error.reason).toBe("unknown");
+  const group = (await bot("work/send", job(link))).data;
+  await agent.until(() => agent.of("work").length === 2);
+  await bot("work/unlink", { link });
+  expect((await answer(group.run)).error.reason).toBe("unknown");
+  expect(stream.of("workAnswer")).toEqual([]);
+});
+
+it("keeps jobs pending through older peers and rechecks the target before replay", async () => {
+  const { linkId } = await connect(owner, home);
+  const oldBot = await botStream();
+  const oldAgent = await agentStream();
+  for (const side of [oldAgent, oldBot])
+    expect(side.of("ready")[0].workJobs).toBeUndefined();
+  await refuse("work/send", job(linkId), "unknown");
+  const stream = await jobBot();
+  const { run, online } = (await bot("work/send", job(linkId))).data;
+  expect(online).toBe(false);
+  expect((await answer(run)).error.reason).toBe("unknown");
+  await stream.close();
+  await oldAgent.close();
+  expect(oldAgent.of("work")).toEqual([]);
+  const legacy = await botStream();
+  const agent = await jobAgent();
+  await agent.until(() => agent.of("workLinks").length > 0);
+  expect(agent.of("work")).toEqual([]);
+  const current = await jobBot();
+  await agent.until(() => agent.of("work").length === 1);
+  await current.close();
+  const older = await botStream();
+  expect((await answer(run)).data).toEqual({ accepted: true });
+  await older.close();
+  for (const side of [legacy, older]) expect(side.of("workAnswer")).toEqual([]);
+  const resumed = await jobBot();
+  await resumed.until(() => resumed.of("workAnswer").length === 1);
+  expect(resumed.of("workAnswer")[0].run).toBe(run);
+  await resumed.close();
+  await connect(owner, home);
+  const next = await jobBot();
+  await next.until(() => next.of("groups").length > 0);
+  expect(next.of("workAnswer")).toEqual([]);
+  expect(await runs()).toEqual([]);
+});
