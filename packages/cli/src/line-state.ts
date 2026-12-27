@@ -128,6 +128,7 @@ export type LineData = {
   session: Session;
   program?: string;
   sessions: Record<string, Session>;
+  groups: Record<string, Pick<Session, "id" | "started">>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
   queue: Queued[];
@@ -283,6 +284,7 @@ export class LineStore {
       program:
         saved.program ?? (await readJson(join(home, "status.json")))?.program,
       sessions: { ...saved.sessions, ...projects },
+      groups: saved.groups ?? {},
       library: saved.library ?? {},
       children: saved.children ?? {},
       queue,

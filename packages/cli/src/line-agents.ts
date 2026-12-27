@@ -130,7 +130,7 @@ export function agentEnv(
   return { ...Object.fromEntries(kept), ZACK_PROFILE: profile(), ...set };
 }
 
-const within = (parent: string, child: string) => {
+export const within = (parent: string, child: string) => {
   const rel = relative(parent, child);
   return (
     rel === "" ||
@@ -144,11 +144,15 @@ const within = (parent: string, child: string) => {
  * empty folder is taken, or one that was taken before. Which ones were is
  * noted with our state, where the agent can neither write nor remove it.
  */
-export async function agentFolder(folder: string, state: string) {
+export async function agentFolder(
+  folder: string,
+  state: string,
+  ledger = "folders.json",
+) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const real = await realpath(folder);
   await checkAgentFolder(real, state);
-  const marker = join(state, "folders.json");
+  const marker = join(state, ledger);
   const ours: string[] = (await readJson(marker)) ?? [];
   if (!ours.includes(real)) {
     if ((await readdir(real)).length)
