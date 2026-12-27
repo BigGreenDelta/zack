@@ -123,7 +123,13 @@ it("finds the original Slack mention after an ambiguous reply", async () => {
     const dm = await forAudience(database.db, actor.id, true, answer);
     expect(dm.refs.get(`Z-${task.num}`)?.key).toBe("SHOP-1");
     await send({ ...notice, id: "hidden-notice" });
-    expect(slack.messages("C001")).toHaveLength(1);
+    const messages = slack.messages("C001");
+    expect(messages).toHaveLength(2);
+    expect(messages[1].text).toContain(`Z-${task.num}`);
+    expect(messages[1].text).toContain(
+      `https://zack.example.test/?t=${task.num}`,
+    );
+    expect(messages[1].text).not.toContain("SHOP");
   } finally {
     await slack.close();
     await database.close();

@@ -30,13 +30,12 @@ export function workNotifier(
       // Posted into a channel: the workspace language.
       const language = await resolvedWorkspaceLanguage(db);
       const ref = await readFor(db, nobody, (db) => keyOf(db, { num: task }));
-      if (!ref) return;
       await postOnce(db, slackClient(slack), `worker-assignment:${id}`, {
         channel: delivery.destination,
         text: t(language, "serverSlack.workerTask", {
           user: delivery.slackUser,
           link,
-          task: ref,
+          task: ref ?? `Z-${task}`,
         }),
       });
       return;
