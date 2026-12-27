@@ -1579,6 +1579,27 @@ const schedule = (link: string, key = "scheduled") => ({
 const checkSchedule = (run: string, link: string, who = token) =>
   post(who, "agent/work/schedule", { run, link });
 
+it("replays unread private messages and mentions ahead of queued schedules", async () => {
+  const { linkId } = await connect(owner, home);
+  await jobBot();
+  const live = await jobAgent();
+  const link = await setupGroup();
+  await live.close();
+  const { run } = (await bot("work/send", schedule(linkId))).data;
+  const mention = (await bot("work/send", { ...turn(link), chat: home })).data;
+  const dm = await bot("send", { chat: home, ref: "99", text: "interactive" });
+  expect(dm.status).toBe(200);
+  const agent = await jobAgent();
+  await agent.until(
+    () => agent.of("work").length === 2 && agent.of("message").length === 1,
+  );
+  expect(
+    agent.frames
+      .filter((f) => f.event === "message" || f.event === "work")
+      .map((f) => f.data.run ?? f.data.id),
+  ).toEqual([dm.data.id, mention.run, run]);
+});
+
 it("rechecks a private schedule before launch and never approves a group or webhook", async () => {
   const { linkId } = await connect(owner, home);
   const agent = await jobAgent();

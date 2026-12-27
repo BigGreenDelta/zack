@@ -543,6 +543,7 @@ async function startWork(
   agentId: string | undefined,
   caps: { workFiles: boolean; workQuestions: boolean; workJobs: boolean },
   links?: (db: Db) => Promise<void>,
+  beforeReplay?: () => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
@@ -568,6 +569,8 @@ async function startWork(
     attach((run) => void stream.next(() => send(run)));
     return rows;
   });
+  // Offer unread private messages before a job can take a private slot.
+  await beforeReplay?.();
   for (const { run } of pending) {
     if (stream.closed) return;
     await send(run);
@@ -1009,8 +1012,9 @@ async function agentStream(
           agent.id,
           { workFiles, workQuestions, workJobs },
           progress && showLinks,
+          workJobs ? send : undefined,
         );
-      await send();
+      if (!workJobs) await send();
     });
     return () => {
       unsubscribe?.();

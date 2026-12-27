@@ -63,11 +63,15 @@ export function jobRequest(row: Record<string, unknown>) {
     !sessionId.test(link) ||
     (target !== "private" && target !== "group") ||
     !valid(prompt, 2000) ||
-    (hook && !valid(text, 4000)) ||
     typeof expiresAt !== "string" ||
     !(Date.parse(expiresAt) > Date.now())
   )
     return;
+  let content = prompt;
+  if (hook) {
+    if (!valid(text, 4000)) return;
+    content = withData(prompt, text);
+  }
   const notification: Notification = {
     private: target === "private",
     profile: hook ? "webhook" : target,
@@ -79,7 +83,7 @@ export function jobRequest(row: Record<string, unknown>) {
     thread: null,
     notification,
     instruction: hook ? webhook : instruction,
-    prompt: hook ? withData(prompt, text) : prompt,
+    prompt: content,
   };
 }
 
