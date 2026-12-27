@@ -81,6 +81,9 @@ it("requires the app and the agent's own person, with no automatic request", asy
   ).rejects.toMatchObject({ code: "forbidden" });
   expect(await database.db.select().from(choreAccess)).toEqual([]);
   expect(JSON.stringify(groupedMcpManifest(manifest))).not.toContain(
+    "chore_retry",
+  );
+  expect(JSON.stringify(groupedMcpManifest(manifest))).not.toContain(
     "chore_switch",
   );
 });

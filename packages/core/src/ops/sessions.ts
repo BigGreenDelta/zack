@@ -266,9 +266,10 @@ const list = defineOp({
     return {
       sessions: rows,
       listenerMode: listenerMode(ctx.actor.kind, ctx.connectionId, ctx.scopes),
-      connections: Array.from(wake, ([id, { client, reason }]) => ({
+      connections: Array.from(wake, ([id, { client, reason, signInName }]) => ({
         id,
         client,
+        ...(signInName ? { signInName } : {}),
         wakeStatus: reason,
       })),
     };

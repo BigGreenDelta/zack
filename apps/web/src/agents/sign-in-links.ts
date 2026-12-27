@@ -18,9 +18,20 @@ export function agentLink(meta?: Record<string, unknown> | null) {
   return { to: "/agents" as const, hash };
 }
 
+type Handles = ReadonlyMap<string, { handle: string }>;
+export function currentAgentHash(hash: string, byHandle: Handles) {
+  if (!hash.startsWith("agent-card-")) return hash;
+  const actor = byHandle.get(hash.slice("agent-card-".length));
+  return actor ? agentHash(actor.handle) : hash;
+}
+
 /** The list can arrive after the route. Do not reopen a fold on a refresh. */
-export function useSignInJump(connections?: { id: string }[]) {
-  const hash = useLocation({ select: (location) => location.hash });
+export function useSignInJump(
+  connections: { id: string }[] | undefined,
+  byHandle: Handles,
+) {
+  const requested = useLocation({ select: (location) => location.hash });
+  const hash = currentAgentHash(requested, byHandle);
   const step = useLocation({ select: (location) => location.state.key });
   const ready =
     hash.startsWith("agent-card-") ||

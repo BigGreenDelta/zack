@@ -109,6 +109,7 @@ export const browserOnly: ReadonlySet<string> = new Set([
   "ai.chores",
   "ai.chore_switch",
   "ai.chore_picks",
+  "ai.chore_retry",
   "ai.chore_request",
   "ai.chore_decide",
   "field.group",

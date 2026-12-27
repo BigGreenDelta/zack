@@ -70,6 +70,10 @@ const request = {
 };
 const work = {
   job: "memory.check",
+  attempts: 1,
+  reason: null,
+  retried: false,
+  retryId: null,
   state: "done",
   agent: "sun",
   createdAt: "2026-11-01",
@@ -320,4 +324,46 @@ it("names visible projects and confirms only an applied inbox decision", async (
   expect(toast).not.toHaveBeenCalled();
   await card?.options[0].run();
   expect(toast).toHaveBeenCalledWith("Workspace chores are on for @sun.");
+});
+
+it("separates outcomes by reason and tries in both languages", () => {
+  const jobs = [
+    { ...work, retried: true },
+    { ...work, state: "obsolete", reason: "changed" as const },
+    { ...work, state: "failed", reason: "format" as const, attempts: 3 },
+    { ...work, state: "failed", reason: "timeout" as const },
+  ];
+  const english = render(<ChoreSettings />, { work: jobs });
+  for (const label of [
+    "Completed after retry",
+    "No longer needed",
+    "3 tries",
+    "1 try",
+    "did not fit the format",
+    "finish in time",
+  ])
+    expect(english).toContain(label);
+  const german = render(<ChoreSettings />, { work: jobs }, "de");
+  for (const label of [
+    "Nach erneutem Versuch",
+    "Nicht mehr nötig",
+    "3 Versuche",
+    "1 Versuch",
+    "Format",
+    "rechtzeitig",
+  ])
+    expect(german).toContain(label);
+});
+
+it("gives each failed wiki check its own retry button", () => {
+  const failed = { ...work, state: "failed", reason: "program" as const };
+  const jobs = [
+    { ...failed, retryId: "a" },
+    { ...failed, retryId: "b" },
+    { ...failed, job: "source.extract" },
+  ];
+  expect(
+    render(<ChoreSettings />, { work: jobs }).match(/Try again/g),
+  ).toHaveLength(2);
+  expect(render(<PersonalChores />, { work: jobs })).not.toContain("Try again");
 });

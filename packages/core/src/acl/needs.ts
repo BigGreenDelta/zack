@@ -71,7 +71,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["group", "create rename delete member"],
     ["agent", "rules"],
     ["line", "credential"],
-    ["ai", "chore_picks chore_request"],
+    ["ai", "chore_picks chore_request chore_retry"],
   ],
   none: [
     ["area", "set"],

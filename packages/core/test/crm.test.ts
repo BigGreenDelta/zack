@@ -110,6 +110,10 @@ it("filters by project, literal text and stage, counts the filtered pipeline and
 });
 
 it("rejects invalid data, inactive actors, insufficient access and project changes", async () => {
+  const [author] = await database.db
+    .insert(s.actor)
+    .values({ kind: "agent", name: "Zack AI", handle: "zack-ai" })
+    .returning();
   for (const patch of [
     { name: " " },
     { valueCents: -1 },
@@ -118,6 +122,7 @@ it("rejects invalid data, inactive actors, insufficient access and project chang
     { nextStepOn: "2026-02-29" },
     { notes: "x".repeat(8001) },
     { owner: disabled.id },
+    { owner: author.id },
     { project: "missing" },
   ]) {
     await expect(

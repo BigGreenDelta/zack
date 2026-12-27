@@ -923,6 +923,9 @@ export async function runLine(options: LineOptions) {
               : "listener.notStarted";
         text = own(sentence);
         resume = sentence === "listener.cutOff";
+        // A finished answer keeps its file too.
+        if (markdown && !stop.aborted)
+          file = await turn?.snapshot().catch(() => undefined);
         // Program diagnostics can quote a prompt or a step.
         if (!stop.aborted) {
           const detail = error instanceof AgentFailed ? error.logDetail : "";

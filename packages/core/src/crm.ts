@@ -28,6 +28,7 @@ import {
 } from "./db/schema.ts";
 import { forbidden, found, validation } from "./errors.ts";
 import { liveMeeting, meetingVisible } from "./meetings/visibility.ts";
+import { aiIdentity } from "./ops/ai-actor.ts";
 import type { OpContext } from "./ops/define.ts";
 import { noteMarks } from "./ops/draft-read.ts";
 import { refreshContact } from "./ops/drafts.ts";
@@ -152,6 +153,7 @@ async function resolvePerson(db: Db, key: string) {
     .where(
       and(
         recordId.safeParse(key).success ? eq(actor.id, key) : actorHandle(key),
+        sql`not ${aiIdentity}`,
         isNull(actor.disabledAt),
         isNull(actor.removedAt),
       ),

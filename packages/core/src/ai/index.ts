@@ -7,7 +7,7 @@ import { timelineFields } from "../ops/projects.ts";
 import { assemblePrompt } from "./prompt.ts";
 import { type AiContext, runJob } from "./run.ts";
 
-const shortBody = body.max(400).refine((text) => {
+const shortBody = body.max(400, { abort: true }).refine((text) => {
   const lines = text
     .split(/\r?\n/u)
     .map((line) => line.trim())
