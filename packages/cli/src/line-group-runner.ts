@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { type LineQuestion, questionText } from "@zack/core/line-question";
 import { t } from "@zack/i18n";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome } from "./hook-events.ts";
@@ -14,8 +15,11 @@ import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import type { FileResult, groupFiles } from "./line-group-files.ts";
 import { sessionId } from "./line-history.ts";
+import { askInstruction } from "./line-questions.ts";
 import {
   childOwner,
+  type GroupQuestions,
+  type GroupSession,
   type LineStore,
   newSession,
   ownerAlive,
@@ -37,17 +41,24 @@ type Options = {
 };
 
 export type GroupResult =
-  | ({ text: string; restarted: boolean; stopped?: true } & FileResult)
+  | ({
+      text: string;
+      restarted: boolean;
+      stopped?: true;
+      question?: LineQuestion;
+    } & FileResult)
   | { failure: "timeout" | "program" };
 
 type Job = {
   run: string;
   link: string;
   thread: string | null;
+  questions?: boolean;
+  replyTo?: string;
   transfer?: ReturnType<typeof groupFiles>;
   prompt: string;
   instruction: string;
-  reply: (result: GroupResult) => Promise<void>;
+  reply: (result: GroupResult) => Promise<void> | Promise<undefined | "plain">;
 };
 
 type Active = {
@@ -112,12 +123,42 @@ export async function groupRunner(
     const limit = AbortSignal.timeout(options.minutes * 60_000);
     const stop = AbortSignal.any([signal, limit, cancel.signal]);
     try {
-      let session = data.groups[key] ?? newSession();
+      let session: GroupSession = data.groups[key] ?? newSession();
       const fresh = session.reset;
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       stop.throwIfAborted();
       if (fresh) session = newSession();
+      const open = session.questions;
+      const prepare = async (next: GroupQuestions) => {
+        if (!current.reset && !stop.aborted)
+          await save(() => {
+            session.questions = next;
+            data.groups[key] = session;
+          });
+        return {
+          ...(next.prepared ?? { text: "", restarted: false }),
+          question: next.list[next.replies.length],
+        };
+      };
+      if (open?.run === job.run && open.prepared) return prepare(open);
+      let request = job.prompt;
+      if (job.replyTo && open?.run === job.replyTo) {
+        const replies = [...open.replies, job.prompt];
+        if (job.questions && replies.length < open.list.length)
+          return prepare({
+            run: job.run,
+            list: open.list,
+            replies,
+            prepared: { text: "", restarted: false },
+          });
+        request = replies
+          .map(
+            (answer, i) =>
+              `> ${questionText(open.list[i]).replaceAll("\n", "\n> ")}\n${answer}`,
+          )
+          .join("\n\n");
+      }
       await directory(config);
       await directory(root);
       const name = job.thread ?? "main";
@@ -142,7 +183,8 @@ export async function groupRunner(
       const files = await openLineFiles(path, home);
       stop.throwIfAborted();
       const transfer = job.transfer;
-      const folder = transfer ? await files.start() : undefined;
+      const folder =
+        transfer || job.questions ? await files.start() : undefined;
       try {
         if (transfer && folder) {
           try {
@@ -157,12 +199,18 @@ export async function groupRunner(
             };
           }
         }
-        const extra = transfer && folder ? transfer.prompt(folder) : "";
+        const prompt = [
+          request,
+          transfer && folder && transfer.prompt(folder),
+          job.questions && folder && askInstruction(folder.questionPath),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         const launch = () =>
           files.runHere(stamp, (cwd) =>
             program({
               cwd,
-              prompt: extra ? `${job.prompt}\n\n${extra}` : job.prompt,
+              prompt,
               instruction: job.instruction,
               signal: stop,
               session: { id: session.id, started: session.started },
@@ -210,7 +258,17 @@ export async function groupRunner(
             transfer && folder
               ? await transfer.collect(folder, files, stop)
               : {};
-          return { text, restarted, ...result };
+          const prepared = { text, restarted, ...result };
+          if (job.questions && folder && !current.reset) {
+            const list = await folder.questions().catch(() => {
+              log("ignored invalid group questions");
+              return undefined;
+            });
+            stop.throwIfAborted();
+            if (list)
+              return prepare({ run: job.run, list, replies: [], prepared });
+          }
+          return prepared;
         } finally {
           if (!ownerAlive(data.children[session.id]))
             await save(() => {
@@ -316,10 +374,29 @@ export async function groupRunner(
       track(
         job,
         turn(current, key)
-          .then((result) => {
+          .then(async (result) => {
             current.answering = true;
             options.changed?.();
-            if (!signal.aborted && !current.removed) return job.reply(result);
+            if (signal.aborted || current.removed) return;
+            const receipt = await job.reply(result);
+            const session = data.groups[key];
+            const open = session?.questions;
+            if (signal.aborted || !open) return;
+            if (
+              open.run === job.run ||
+              open.run === job.replyTo ||
+              current.cancel.signal.aborted
+            )
+              await save(() => {
+                if (
+                  open.run === job.run &&
+                  receipt !== "plain" &&
+                  !current.reset &&
+                  !current.cancel.signal.aborted
+                )
+                  delete open.prepared;
+                else delete session.questions;
+              });
           })
           .finally(() => {
             active.delete(key);
@@ -358,7 +435,17 @@ export async function groupRunner(
       const index = waiting.findIndex((job) => job.run === run);
       if (index < 0) return;
       const [job] = waiting.splice(index, 1);
-      track(job, job.reply({ text: "", stopped: true, restarted: false }));
+      track(
+        job,
+        job
+          .reply({ text: "", stopped: true, restarted: false })
+          .then(() => undefined),
+      );
+      const session = data.groups[topic(job)];
+      if (session?.questions)
+        return save(() => {
+          delete session.questions;
+        });
     },
     fresh(link: string, thread: string | null) {
       if (linked && !linked.has(link)) return;
@@ -369,6 +456,7 @@ export async function groupRunner(
       return save(() => {
         const session = data.groups[key];
         if (!session) return;
+        delete session.questions;
         if (current || ownerAlive(data.children[session.id]))
           session.reset = true;
         else delete data.groups[key];

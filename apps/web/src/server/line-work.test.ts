@@ -1216,3 +1216,166 @@ it("rechecks an upload after the group disappears and drops an unlinked member's
   expect((await pending).error.reason).toBe("unknown");
   expect(await database.db.$count(lineFile)).toBe(0);
 });
+
+const questionFlags = "events=1&work=1&workEvents=1&workQuestions=1";
+const card = {
+  prompt: "Which day?",
+  options: [{ label: "Today" }, { label: "Tomorrow" }],
+};
+const askGroup = async () => {
+  await connect(owner, home);
+  await connect(member, peer);
+  const agent = await agentStream(token, `&${questionFlags}`);
+  const stream = await botStream(`?${questionFlags}`);
+  await stream.until(() => stream.of("groups").length > 0);
+  for (const side of [agent, stream]) {
+    expect(side.of("ready")[0].workQuestions).toBe(1);
+    expect(side.of("ready")[0].workFiles).toBeUndefined();
+  }
+  const link = await setupGroup();
+  const { run } = (await bot("work/send", turn(link))).data;
+  const pick = { ...turn(link), replyTo: run, text: "Tomorrow" };
+  const ask = (question: object, job = run) =>
+    post(token, "agent/work/answer", {
+      run: job,
+      parts: [{ text: "Which day?", question }],
+    });
+  return { agent, stream, link, run, pick, ask };
+};
+
+it("accepts exactly one pick by the original asker and topic after delivery and reconnect", async () => {
+  const { agent, stream, link, run, pick, ask } = await askGroup();
+  await refuse("work/send", pick, "not_yours");
+  await refuse(
+    "work/send",
+    { ...pick, run, items: [attachment(run)] },
+    "input",
+  );
+  for (const bad of [
+    { ...card, prompt: " " },
+    { ...card, extra: "privateMarker" },
+    { ...card, options: [{ label: "one" }, { label: "one" }] },
+  ]) {
+    const result = await ask(bad);
+    expect(result.error.reason).toBe("input");
+    expect(JSON.stringify(result.error)).not.toContain("privateMarker");
+  }
+  const question = { ...card, header: "Bearer abcdefghijkl" };
+  expect((await ask(question)).data.accepted).toBe(true);
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")[0].parts[0].question).toEqual({
+    ...card,
+    header: "[redacted]",
+  });
+  expect(stream.state.raw).not.toContain("abcdefghijkl");
+  await bot("work/done", { run });
+  expect((await runs())[0]).toMatchObject({
+    input: null,
+    answer: null,
+    questionOpen: true,
+  });
+  await agent.close();
+  const again = await botStream(`?${questionFlags}`);
+  await again.until(() => again.of("groups").length > 0);
+  const other = await database.db
+    .insert(telegramLink)
+    .values({
+      kind: "group",
+      agentId,
+      actorId: owner.id,
+      chatId: "-22",
+      name: "Group",
+      linkedAt: new Date().toISOString(),
+      placeAt: new Date().toISOString(),
+      placeId: owner.id,
+    })
+    .returning({ link: telegramLink.id });
+  for (const change of [
+    { chat: home },
+    { link: other[0].link },
+    { thread: "6" },
+    { replyTo: crypto.randomUUID() },
+  ])
+    await refuse("work/send", { ...pick, ...change }, "not_yours");
+  const [one, two] = await Promise.all([
+    bot("work/send", pick),
+    bot("work/send", { ...pick, text: "Today" }),
+  ]);
+  expect(one.data).toEqual({ run: expect.any(String), online: false });
+  expect(two.data).toEqual(one.data);
+  expect(one.data.run).not.toBe(run);
+  await refuse("work/send", { ...pick, ref: "43" }, "not_yours");
+  const old = await liveAgent();
+  await old.until(() => old.of("workLinks").length > 0);
+  await quiet();
+  expect(old.of("work")).toEqual([]);
+  const next = await agentStream(token, `&${questionFlags}`);
+  await next.until(() => next.of("work").length === 1);
+  expect(next.of("work")[0]).toMatchObject({
+    run: one.data.run,
+    link,
+    replyTo: run,
+    workQuestions: 1,
+  });
+  const stored = await runs();
+  expect(stored.map((r) => r.key).sort()).toEqual(["m.42", "pick.42"]);
+  expect(stored.some((r) => r.questionOpen)).toBe(false);
+  await bot("work/done", { run: one.data.run });
+  expect((await bot("work/send", pick)).data.run).toBe(one.data.run);
+});
+
+it("rejects stale questions after a new card, a reset, Stop, unlink, or deletion", async () => {
+  const { link, run, pick, ask, agent } = await askGroup();
+  expect((await ask(card)).data.accepted).toBe(true);
+  const open = async (ref: string) => {
+    const next = (await bot("work/send", turn(link, ref))).data.run;
+    expect((await ask(card, next)).data.accepted).toBe(true);
+    await bot("work/done", { run: next });
+    return { ...pick, replyTo: next, ref };
+  };
+  const second = await open("43");
+  await refuse("work/send", pick, "not_yours");
+  expect(
+    (await bot("work/new", { link, thread: "5", chat: peer })).data.sent,
+  ).toBe(true);
+  await refuse("work/send", second, "not_yours");
+  const third = await open("44");
+  const active = (await bot("work/send", turn(link, "45"))).data.run;
+  expect((await stopRun(active)).data.sent).toBe(true);
+  await refuse("work/send", third, "not_yours");
+  const fourth = await open("46");
+  await database.db.delete(lineWork).where(eq(lineWork.id, fourth.replyTo));
+  await refuse("work/send", fourth, "not_yours");
+  const expired = (await bot("work/send", turn(link, "48"))).data.run;
+  expect((await ask(card, expired)).status).toBe(200);
+  await database.db
+    .update(lineWork)
+    .set({ expiresAt: new Date(0).toISOString() })
+    .where(eq(lineWork.id, expired));
+  await bot("work/done", { run: expired });
+  await refuse(
+    "work/send",
+    { ...pick, replyTo: expired, ref: "48" },
+    "not_yours",
+  );
+  const fifth = await open("47");
+  await bot("unlink", { chat: peer });
+  await refuse("work/send", fifth, "not_linked");
+  await connect(member, peer);
+  await refuse("work/send", fifth, "not_yours");
+  expect((await runs()).find((r) => r.id === run)).toBeUndefined();
+  expect(agent.of("work").some((r) => r.replyTo)).toBe(false);
+});
+
+it("shows numbered text only to an older bot and offers no new cards without both ends", async () => {
+  const { ask, run, link } = await askGroup();
+  expect((await ask(card)).status).toBe(200);
+  const old = await botStream();
+  await old.until(() => old.of("workAnswer").length === 1);
+  expect(old.of("workAnswer")[0].parts).toEqual([{ text: "Which day?" }]);
+  await bot("work/done", { run });
+  await refuse("work/send", { ...turn(link), replyTo: run }, "input");
+  const next = (await bot("work/send", turn(link, "43"))).data.run;
+  expect((await ask(card, next)).error.reason).toBe("input");
+  expect((await answer(next)).status).toBe(200);
+});

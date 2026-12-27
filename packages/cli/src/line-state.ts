@@ -121,6 +121,24 @@ export type Remembered = LinePick & {
   total?: Session["total"];
 };
 
+export type GroupQuestions = {
+  run: string;
+  list: LineQuestion[];
+  replies: string[];
+  // If the server replays this run, repeat the same card and attachments.
+  prepared?: {
+    text: string;
+    restarted: boolean;
+    files?: string[];
+    notice?: string;
+  };
+};
+
+export type GroupSession = Pick<Session, "id" | "started"> & {
+  reset?: true;
+  questions?: GroupQuestions;
+};
+
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;
@@ -130,7 +148,7 @@ export type LineData = {
   program?: string;
   sessions: Record<string, Session>;
   groupFolders: Record<string, GroupFolder>;
-  groups: Record<string, Pick<Session, "id" | "started"> & { reset?: true }>;
+  groups: Record<string, GroupSession>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
   queue: Queued[];

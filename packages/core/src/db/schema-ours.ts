@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LineQuestion } from "../line-question.ts";
 import {
   actor,
   agentConnection,
@@ -340,6 +341,9 @@ export const lineWork = pgTable(
     thread: text("thread"),
     ref: text("ref"),
     key: text("key").notNull(),
+    // A receipt keeps no words. Only the original link can answer it.
+    questionOpen: boolean("question_open").notNull().default(false),
+    replyTo: uuid("reply_to"),
     input: jsonb("input").$type<{
       text: string;
       context?: { link: string; text: string }[];
@@ -347,7 +351,12 @@ export const lineWork = pgTable(
     }>(),
     answer:
       jsonb("answer").$type<
-        { text: string; format?: "md"; files?: string[] }[]
+        {
+          text: string;
+          format?: "md";
+          files?: string[];
+          question?: LineQuestion;
+        }[]
       >(),
     doneAt: time("done_at"),
   },

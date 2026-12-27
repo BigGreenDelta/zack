@@ -640,3 +640,146 @@ it("keeps text working without the file capability on either end", async () => {
   for (const turn of runs) expect(turn.prompt).not.toContain("send.json");
   expect(door.calls.some((c) => c.path.startsWith("files/"))).toBe(false);
 });
+
+const questions = ["Which day?", "Which room?"].map((prompt, i) => ({
+  prompt,
+  options: (i ? ["Here", "There"] : ["Today", "Tomorrow"]).map((label) => ({
+    label,
+  })),
+}));
+const askPath = (prompt: string) =>
+  prompt.match(/turn-[a-f0-9-]+\/questions\.json/)?.[0] ?? "";
+const askJob = (text: string, replyTo?: string) => ({
+  ...job(),
+  text,
+  workQuestions: 1,
+  ...(replyTo && { replyTo }),
+});
+it("advances cards across restarts without a running child and resumes with both answers once", async () => {
+  door.workQuestions = true;
+  door.workEvents = true;
+  door.broken.push({ path: "work/answer", how: "after" });
+  reply = async ({ cwd, prompt }) => {
+    if (runs.length === 1) {
+      await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+      return "First answer";
+    }
+    return "Complete";
+  };
+  await start();
+  const first = send(askJob("start"));
+  await until(
+    () => door.calls.filter((c) => c.path === "work/answer").length === 2,
+  );
+  expect(door.replies.get(first)).toEqual([
+    { text: "First answer", format: "md" },
+    { text: "Which day?\n1. Today\n2. Tomorrow", question: questions[0] },
+  ]);
+  const key = `${link}:5`;
+  const id = store.data.groups[key].id;
+  await stop();
+  await start();
+  const second = send(askJob("Tomorrow", first));
+  await until(() => door.replies.has(second));
+  expect(door.replies.get(second)).toEqual([
+    { text: "Which room?\n1. Here\n2. There", question: questions[1] },
+  ]);
+  expect(runs).toHaveLength(1);
+  expect(store.data.children).toEqual({});
+  await stop();
+  await start();
+  const last = send(askJob("There", second));
+  await until(() => door.replies.has(last));
+  await until(() => !store.data.groups[key].questions);
+  expect(runs).toHaveLength(2);
+  expect(runs[1].session.id).toBe(id);
+  expect(runs[1].prompt).toMatch(
+    /Which day\?[\s\S]*Third: Tomorrow[\s\S]*Which room\?[\s\S]*Third: There/,
+  );
+  expect(door.replies.get(last)).toEqual([{ text: "Complete", format: "md" }]);
+  expect(door.answers).toHaveLength(0);
+  expect(JSON.stringify([store.data, log])).not.toMatch(
+    /Which room|Tomorrow|There/,
+  );
+});
+
+it("keeps invalid question manifests out of logs and ignores prose, old capabilities and links", async () => {
+  door.workQuestions = true;
+  reply = async ({ cwd, prompt }) => {
+    const path = askPath(prompt);
+    if (path && runs.length === 1)
+      await writeFile(join(cwd, path), "privateMarker");
+    if (path && runs.length === 2)
+      await symlink(join(home, "state.json"), join(cwd, path));
+    return "ordinary text";
+  };
+  await start();
+  for (const row of [askJob("bad"), askJob("link"), job()]) {
+    const run = send(row);
+    await until(() => door.replies.has(run));
+    expect(door.replies.get(run)).toEqual([
+      { text: "ordinary text", format: "md" },
+    ]);
+  }
+  expect(askPath(runs[2].prompt)).toBe("");
+  expect(
+    log.filter((line) => line.includes("invalid group questions")),
+  ).toHaveLength(2);
+  expect(JSON.stringify(log)).not.toContain("privateMarker");
+});
+
+it("sends files before the card, keeps a peer turn separate and clears the list on /new", async () => {
+  door.workQuestions = true;
+  door.workFiles = true;
+  door.workEvents = true;
+  reply = async ({ cwd, prompt }) => {
+    if (runs.length === 1) {
+      await writeFile(join(cwd, "result"), "ok");
+      await writeFile(
+        join(cwd, manifest(prompt)),
+        JSON.stringify({ path: "result" }),
+      );
+      await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    }
+    return "answer";
+  };
+  await start();
+  const first = send({ ...askJob("both"), workFiles: 1 });
+  await until(() => door.replies.has(first));
+  expect(door.replies.get(first)).toMatchObject([
+    { text: "answer" },
+    { files: [expect.any(String)] },
+    { question: questions[0] },
+  ]);
+  const other = send({ ...askJob("other"), from: "Another" });
+  await until(() => door.replies.has(other));
+  expect(runs).toHaveLength(2);
+  expect(runs[1].prompt).not.toContain("> Which day?");
+  expect(store.data.groups[`${link}:5`].questions?.run).toBe(first);
+  door.control("workNew", { link, thread: "5" });
+  await until(() => !store.data.groups[`${link}:5`]?.questions);
+});
+
+it("replays a prepared question after shutdown before the first receipt", async () => {
+  door.workQuestions = true;
+  door.broken.push({ path: "work/answer", how: "hang" });
+  reply = async ({ cwd, prompt }) => {
+    await writeFile(join(cwd, askPath(prompt)), JSON.stringify(questions));
+    return "prepared answer";
+  };
+  await start();
+  const first = send(askJob("start"));
+  const posts = () => door.calls.filter((c) => c.path === "work/answer");
+  await until(() => posts().length === 1);
+  await stop();
+  expect(door.replies.has(first)).toBe(false);
+  await start();
+  await until(() => door.replies.has(first));
+  expect(posts()).toHaveLength(2);
+  expect(posts()[1]).toEqual(posts()[0]);
+  expect(runs).toHaveLength(1);
+  expect(door.replies.get(first)).toMatchObject([
+    { text: "prepared answer" },
+    { question: questions[0] },
+  ]);
+});

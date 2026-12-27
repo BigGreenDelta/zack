@@ -534,13 +534,13 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId: string | undefined,
-  files: boolean,
+  caps: { workFiles: boolean; workQuestions: boolean },
   links?: (db: Db) => Promise<void>,
 ) {
   const send = (run: string) =>
     writeTransaction(ctx.db, async (db) => {
       if (!(await valid(db))) return stream.close();
-      const event = await workEvent(db, run, agentId, !!links, files);
+      const event = await workEvent(db, run, agentId, !!links, caps);
       if (event) stream.event(event.name, event.data);
     });
   const pending = await writeTransaction(ctx.db, async (db) => {
@@ -565,6 +565,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const work = wantsEvents(request) && wantsWork(request);
+  const workQuestions =
+    work && new URL(request.url).searchParams.get("workQuestions") === "1";
   const workFiles =
     work &&
     enabled &&
@@ -703,6 +705,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     const mine: NonNullable<typeof lineOpen.bot> = {
       instance: "",
       workFiles,
+      workQuestions,
       events: wantsEvents(request),
       files: files && enabled,
       close: () => stream.close(),
@@ -721,6 +724,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(mine.events && { events: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
+        ...(workQuestions && { workQuestions: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
       if (work)
@@ -739,7 +743,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
               );
           },
           undefined,
-          workFiles,
+          { workFiles, workQuestions },
         );
       if (work) {
         mine.progress = progress;
@@ -778,6 +782,7 @@ async function agentStream(
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
+  const workQuestions = work && query.get("workQuestions") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
@@ -868,6 +873,7 @@ async function agentStream(
         ...(work && { work: 1 }),
         ...(workEvents && { workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
+        ...(workQuestions && { workQuestions: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -979,12 +985,13 @@ async function agentStream(
             mine.work = {
               events: progress,
               files: workFiles,
+              questions: workQuestions,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
           },
           agent.id,
-          workFiles,
+          { workFiles, workQuestions },
           progress && showLinks,
         );
       await send();

@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { scrubSecrets } from "@zack/core/credential";
+import { type LineQuestion, questionText } from "@zack/core/line-question";
 import { groupStep } from "@zack/core/line-work-step";
 import { type Language, t } from "@zack/i18n";
 import { lineEvents } from "./line-events.ts";
@@ -49,7 +50,12 @@ function prompt(from: string, text: string, context: unknown) {
   return `Earlier messages (quoted):\n${JSON.stringify(lines)}\nCurrent message:\n${current}`;
 }
 
-function work(frame: string, events: boolean, files: boolean) {
+function work(
+  frame: string,
+  events: boolean,
+  files: boolean,
+  questions: boolean,
+) {
   try {
     const row = JSON.parse(frame);
     if (
@@ -58,9 +64,16 @@ function work(frame: string, events: boolean, files: boolean) {
         (key) =>
           ["run", "link", "thread", "at", "from", "text"].includes(key) ||
           (events && key === "context") ||
+          (questions && (key === "replyTo" || key === "workQuestions")) ||
           (files &&
             ["workFiles", "files", "expiresAt", "fileError"].includes(key)),
       ) &&
+      (row.workQuestions === undefined || row.workQuestions === 1) &&
+      (row.replyTo === undefined ||
+        (typeof row.replyTo === "string" &&
+          sessionId.test(row.replyTo) &&
+          !row.files &&
+          !row.fileError)) &&
       (row.workFiles === undefined || row.workFiles === 1) &&
       (row.files === undefined
         ? row.expiresAt === undefined
@@ -87,6 +100,8 @@ function work(frame: string, events: boolean, files: boolean) {
           link: row.link as string,
           thread: row.thread as string | null,
           prompt: request,
+          questions: row.workQuestions === 1,
+          replyTo: row.replyTo,
           attachments: row.files,
           expiresAt: row.expiresAt,
           fileError: row.fileError,
@@ -98,7 +113,12 @@ function work(frame: string, events: boolean, files: boolean) {
   }
 }
 
-type Part = { text: string; format?: "md"; files?: string[] };
+type Part = {
+  text: string;
+  format?: "md";
+  files?: string[];
+  question?: LineQuestion;
+};
 export function groupParts(
   result: GroupResult,
   language: Language,
@@ -118,7 +138,13 @@ export function groupParts(
   const text = result.text.replace(/(?![\t\n\r])\p{Cc}|[\ud800-\udfff]/gu, " ");
   // The server checks each part separately. A cut could hide a credential.
   const pieces = splitMarkdown(scrubSecrets(text));
-  if (!pieces.length && !result.stopped && !result.files && !result.notice)
+  if (
+    !pieces.length &&
+    !result.stopped &&
+    !result.files &&
+    !result.notice &&
+    !result.question
+  )
     return [{ text: t(language, "listener.noWords") }];
   const parts: Part[] = result.restarted
     ? [{ text: t(language, "listener.conversationGone") }]
@@ -129,6 +155,11 @@ export function groupParts(
   if (result.files)
     tail.push({ text: t(language, "line.fileNotice"), files: result.files });
   if (result.notice) tail.push({ text: result.notice });
+  if (result.question)
+    tail.push({
+      text: questionText(result.question),
+      question: result.question,
+    });
   if (result.stopped) tail.push({ text: t(language, "listener.stopped") });
   const max = 12 - tail.length;
   if (parts.length > max)
@@ -165,8 +196,12 @@ export async function lineGroups(
   const { signal, store, minutes, post, log, backoff } = options;
   let enabled = false;
   let files = false;
+  let questions = false;
 
-  async function reply(run: string, result: GroupResult) {
+  async function reply(
+    run: string,
+    result: GroupResult,
+  ): Promise<undefined | "plain"> {
     const body = {
       run,
       parts: groupParts(result, store.data.language, minutes),
@@ -176,9 +211,17 @@ export async function lineGroups(
       if (enabled) {
         try {
           const answer = await lineJson(await post("work/answer", body));
-          if (answer?.ok === true && answer.data?.accepted === true) return;
+          if (answer?.ok === true && answer.data?.accepted === true)
+            return body.parts.some((p) => p.question) ? undefined : "plain";
         } catch (error) {
           if (error instanceof Refused && error.reason !== "slow_down") {
+            if (
+              error.reason === "input" &&
+              body.parts.some((p) => p.question)
+            ) {
+              body.parts = body.parts.map(({ question: _, ...part }) => part);
+              continue;
+            }
             if (
               body.parts.some((p) => p.files) &&
               [
@@ -192,7 +235,7 @@ export async function lineGroups(
               continue;
             }
             if (error.reason !== "unknown") log("group answer refused");
-            return;
+            return "plain";
           }
         }
       }
@@ -202,7 +245,13 @@ export async function lineGroups(
     }
   }
   return {
-    ready(allowed: boolean, progress = false, transfers = false) {
+    ready(
+      allowed: boolean,
+      progress = false,
+      transfers = false,
+      cards = false,
+    ) {
+      questions = allowed && cards;
       files = allowed && transfers;
       enabled = allowed;
       if (enabled && progress) {
@@ -246,7 +295,7 @@ export async function lineGroups(
         typeof row?.run === "string" &&
         sessionId.test(row.run)
       )
-        runner.stop(row.run);
+        await runner.stop(row.run);
       if (
         name === "workNew" &&
         typeof row?.link === "string" &&
@@ -259,7 +308,7 @@ export async function lineGroups(
     },
     take(frame: string) {
       if (!enabled) return;
-      const row = work(frame, !!events, files);
+      const row = work(frame, !!events, files, questions);
       if (!row) return log("ignored invalid group work");
       runner.enqueue({
         ...row,

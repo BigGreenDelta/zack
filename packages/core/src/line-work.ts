@@ -19,6 +19,7 @@ import {
   noCredential,
 } from "./line.ts";
 import { eventsEnabled } from "./line-events.ts";
+import { lineQuestion } from "./line-question.ts";
 import { bindWorkFiles, workAttachments } from "./line-work-files.ts";
 import { scrubSecrets } from "./relay.ts";
 
@@ -61,6 +62,7 @@ const send = disconnect.extend({
     .regex(/^[1-9]\d{0,18}$/)
     .nullish(),
   text: message(4096),
+  replyTo: z.guid().toLowerCase().optional(),
   run: z.guid().toLowerCase().optional(),
   items: z
     .array(
@@ -256,21 +258,64 @@ export async function workTarget(db: Db, input: { chat: Chat; link: string }) {
   return { link: target.link, agentId: target.agentId, sourceId: from.id };
 }
 
+// Only one card is current per topic. Once answered, a delivered card
+// becomes an ordinary short-lived receipt again.
+async function closeQuestion(db: Db, link: string, thread?: string | null) {
+  await db
+    .update(work)
+    .set({
+      questionOpen: false,
+      expiresAt: sql`case when ${work.doneAt} is null then ${work.expiresAt} else clock_timestamp()+interval '48 hours' end`,
+    })
+    .where(
+      and(
+        eq(work.linkId, link),
+        thread ? eq(work.thread, thread) : isNull(work.thread),
+        eq(work.questionOpen, true),
+      ),
+    );
+}
+
 async function sendWork(db: Db, input: z.output<typeof send>) {
   await expireWork(db);
-  if (!!input.run !== !!input.items)
+  if (
+    !!input.run !== !!input.items ||
+    (input.replyTo && (input.run || !lineOpen.bot?.workQuestions))
+  )
     throw new LineError("input", "Invalid work request.");
   const target = await workTarget(db, input);
   const listener = await workListener(db, target.agentId);
-  const key = `m.${input.ref}`;
+  const online = input.replyTo ? !!listener?.questions : !!listener;
+  const key = input.replyTo ? `pick.${input.ref}` : `m.${input.ref}`;
   const [old] = await db
-    .select({ run: work.id, from: work.fromLinkId })
+    .select({
+      run: work.id,
+      from: work.fromLinkId,
+      replyTo: work.replyTo,
+      thread: work.thread,
+    })
     .from(work)
     .where(and(eq(work.linkId, target.link), eq(work.key, key)));
   if (old) {
+    if (
+      input.replyTo &&
+      (old.replyTo !== input.replyTo || old.thread !== (input.thread ?? null))
+    )
+      throw foreign();
     if (old.from !== target.sourceId || (input.run && old.run !== input.run))
       throw unknown();
-    return { data: { run: old.run, online: !!listener } };
+    return { data: { run: old.run, online } };
+  }
+  if (input.replyTo) {
+    const question = await currentWork(db, input.replyTo, target.agentId);
+    if (
+      !question?.questionOpen ||
+      question.sourceId !== target.sourceId ||
+      question.link !== target.link ||
+      question.thread !== (input.thread ?? null)
+    )
+      throw foreign();
+    await closeQuestion(db, target.link, input.thread);
   }
   if (input.run && (await db.$count(work, eq(work.id, input.run))))
     throw unknown();
@@ -286,13 +331,17 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
     ),
   );
   if (waiting >= 20 || recent >= 10) throw busy();
-  const context = await contextFor(db, input.context);
+  // A saved pick must not retain other members' background messages.
+  const context = input.replyTo
+    ? undefined
+    : await contextFor(db, input.context);
   const files = input.items?.map((item) => item.id);
   const [row] = await db
     .insert(work)
     .values({
       kind: "group",
       id: input.run,
+      replyTo: input.replyTo,
       linkId: target.link,
       agentId: target.agentId,
       fromLinkId: target.sourceId,
@@ -317,7 +366,10 @@ async function sendWork(db: Db, input: z.output<typeof send>) {
       { ...input, items: input.items },
     );
   return {
-    data: { ...row, online: !!listener },
+    data: {
+      ...row,
+      online,
+    },
     notify: () => listener?.notify(row.run),
   };
 }
@@ -336,10 +388,15 @@ async function controlTarget(
       !row.answer &&
       (row.chat === input.chat.id || row.owner === input.chat.id)
     )
-      return row.agentId;
+      return { agentId: row.agentId, link: row.link, thread: row.thread };
   } else {
     const [target] = await groups(db, input.link);
-    return target?.agentId;
+    if (target?.agentId)
+      return {
+        agentId: target.agentId,
+        link: target.link,
+        thread: input.thread,
+      };
   }
 }
 
@@ -359,7 +416,7 @@ export async function botWork(
         const input =
           route === "POST work/stop" ? parse(stop, body) : parse(fresh, body);
         const target = await controlTarget(db, input);
-        const feed = target && (await workListener(db, target))?.events;
+        const feed = target && (await workListener(db, target.agentId))?.events;
         return {
           data: { sent: false },
           control:
@@ -369,9 +426,10 @@ export async function botWork(
                 if (
                   !(await isLineCredential(tx, credential)) ||
                   !workEnabled() ||
-                  (await controlTarget(tx, input)) !== target
+                  (await controlTarget(tx, input))?.agentId !== target.agentId
                 )
                   return false;
+                await closeQuestion(tx, target.link, target.thread);
                 return "run" in input
                   ? emit("workStop", { run: input.run.toLowerCase() })
                   : emit("workNew", {
@@ -407,11 +465,9 @@ export async function botWork(
             input: null,
             answer: null,
             doneAt: sql`clock_timestamp()`,
-            expiresAt: sql`clock_timestamp() + interval '48 hours'`,
+            expiresAt: sql`case when ${work.questionOpen} then 'infinity'::timestamptz else clock_timestamp() + interval '48 hours' end`,
           })
-          .where(
-            and(eq(work.id, run), eq(work.kind, "group"), isNull(work.doneAt)),
-          );
+          .where(and(eq(work.id, run), alive, isNull(work.doneAt)));
         await db.delete(lineFile).where(eq(lineFile.workId, run));
         return { data: { done: true } };
       }
@@ -475,6 +531,8 @@ export async function currentWork(db: Db, run: string, agentId?: string) {
     .select({
       link: work.linkId,
       sourceId: work.fromLinkId,
+      questionOpen: work.questionOpen,
+      replyTo: work.replyTo,
       thread: work.thread,
       ref: work.ref,
       at: work.createdAt,
@@ -514,14 +572,17 @@ export async function workEvent(
   run: string,
   agentId?: string,
   withContext = false,
-  files = false,
+  { workFiles: files, workQuestions: questions } = {
+    workFiles: false,
+    workQuestions: false,
+  },
 ) {
   const row = await currentWork(db, run, agentId);
   if (!row || row.done) return;
   const { link, thread, from, input, answer, at, group, chat, ref } = row;
   if (agentId) {
     if (!answer && input) {
-      if (input.files && !files) return;
+      if ((input.files && !files) || (row.replyTo && !questions)) return;
       const lines = withContext ? input.context : undefined;
       const people = lines?.length
         ? await authors(
@@ -544,6 +605,8 @@ export async function workEvent(
           thread,
           from: scrubSecrets(from),
           text: input.text,
+          ...(questions && lineOpen.bot?.workQuestions && { workQuestions: 1 }),
+          ...(row.replyTo && { replyTo: row.replyTo }),
           ...(files && lineOpen.bot?.workFiles && { workFiles: 1 }),
           ...(input.files &&
             (await workAttachments(db, run, "in", input.files))),
@@ -563,8 +626,9 @@ export async function workEvent(
         chat: { kind: "private", id: chat },
         ref,
         parts: await Promise.all(
-          answer.map(async ({ files: ids, ...part }) => ({
+          answer.map(async ({ files: ids, question, ...part }) => ({
             ...part,
+            ...(questions && question && row.questionOpen && { question }),
             ...(ids && files && (await workAttachments(db, run, "out", ids))),
           })),
         ),
@@ -579,11 +643,18 @@ const answer = done.extend({
       z.strictObject({
         text: message(4000),
         format: z.literal("md").optional(),
+        question: lineQuestion.optional(),
         files: z.array(z.guid().toLowerCase()).min(1).max(10).optional(),
       }),
     )
     .min(1)
-    .max(12),
+    .max(12)
+    .refine((parts) =>
+      parts.every(
+        (part, index) =>
+          !part.question || (index === parts.length - 1 && !part.files),
+      ),
+    ),
 });
 
 export async function answerWork(
@@ -599,6 +670,15 @@ export async function answerWork(
     const row = await currentWork(db, run, listener.agent.id);
     if (!row) throw unknown();
     if (row.answer || row.done) return;
+    const questionOpen = !!parts.at(-1)?.question;
+    if (questionOpen) {
+      if (
+        !(await workListener(db, row.agentId))?.questions ||
+        !lineOpen.bot?.workQuestions
+      )
+        throw new LineError("input", "Questions are unavailable.");
+      await closeQuestion(db, row.link, row.thread);
+    }
     const ids = parts.flatMap((part) => part.files ?? []);
     if (ids.length) {
       if (!row.sourceId) throw unknown();
@@ -607,8 +687,19 @@ export async function answerWork(
     await db
       .update(work)
       .set({
-        answer: parts.map((part) => ({
+        questionOpen,
+        answer: parts.map(({ question, ...part }) => ({
           ...part,
+          ...(question && {
+            question: parse(
+              lineQuestion,
+              JSON.parse(
+                JSON.stringify(question, (_, value) =>
+                  typeof value === "string" ? scrubSecrets(value) : value,
+                ),
+              ),
+            ),
+          }),
           // A short secret grows when it is replaced.
           text: cleanText(part.text, 4000),
         })),
