@@ -1710,7 +1710,7 @@ it.each(["answer", "files/text"])(
     vi.stubEnv("ZACK_LINE_FILES", "off");
     const { linkId } = (await connect("mia", miasChat)).settings;
     const desk = await liveDesk();
-    expect(desk.of("ready")[0]).toMatchObject({ question: 1 });
+    expect(desk.of("ready")[0]).toMatchObject({ question: 1, used: 1 });
     const id = await ask();
     const prompt = "private-choice".repeat(50);
     const question = {
@@ -1720,7 +1720,15 @@ it.each(["answer", "files/text"])(
       multiple: true,
     };
     const text = `${prompt}\n1. Early\n2. Late`;
-    const input = { linkId, replyTo: id, ref: `${id}.1`, text, question };
+    const used = {
+      in: 4,
+      cached: 5,
+      out: 6,
+      usd: 0.02,
+      ms: 112,
+      model: "sample-model",
+    };
+    const input = { linkId, replyTo: id, ref: `${id}.1`, text, question, used };
     const send = (value: unknown) => post(tokens.desk, `agent/${route}`, value);
     for (const bad of [
       null,
@@ -1742,11 +1750,13 @@ it.each(["answer", "files/text"])(
     await old.until(() => old.texts().length === 1);
     expect(old.texts()).toEqual([text]);
     expect(old.of("message")[0]).not.toHaveProperty("question");
+    expect(old.of("message")[0]).not.toHaveProperty("used");
     await old.close();
     const stream = await liveBot();
     await stream.until(() => stream.texts().length === 1);
     expect(stream.of("message")[0]).toMatchObject({
       question,
+      used,
       text,
       thread: "37",
       replyTo: { id },
@@ -1785,7 +1795,74 @@ it.each(["answer", "files/text"])(
     expect((await send(input)).data.id).toBe(sent.data.id);
     expect((await bot("send", pick)).data.id).toBe(chosen.data.id);
     expect(JSON.stringify([logged, events])).not.toMatch(
-      /private-choice|Early, Late/,
+      /private-choice|Early, Late|sample-model/,
     );
   },
 );
+
+it("checks picks, replays choices and keeps usage off generic messages", async () => {
+  await connect("mia", miasChat);
+  const desk = await liveDesk();
+  const pick = { model: "claude-sample[1m]", effort: "high" };
+  const choices = {
+    ...pick,
+    models: [{ value: "sample.v2", label: "Sample" }],
+    efforts: ["high", "low"],
+  };
+  for (const bad of [
+    { ...choices, models: Array(13).fill(choices.models[0]) },
+    { ...choices, efforts: Array(9).fill("low") },
+    { ...choices, models: [{ value: "a", label: "x".repeat(41) }] },
+    { ...choices, efforts: [""] },
+  ])
+    expect(await emit({ ...snapshot(1), choices: bad })).toMatchObject(
+      refusedWith(422, "input"),
+    );
+  expect((await emit({ ...snapshot(1), choices })).status).toBe(200);
+  const stream = await liveBot();
+  await stream.until(() => stream.of("state").length === 1);
+  expect(stream.of("state")[0]).toMatchObject({ choices });
+  const sent = { chat: chat(miasChat), ref: "41", text: "First", ...pick };
+  for (const bad of [
+    { model: "--flag" },
+    { model: "x".repeat(65) },
+    { effort: "x".repeat(17) },
+    { model: "x y" },
+    { effort: "a=b" },
+  ])
+    expect(await bot("send", { ...sent, ...bad })).toMatchObject(
+      refusedWith(422, "input"),
+    );
+  const { id } = (await bot("send", sent)).data;
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.of("message")[0]).toMatchObject(pick);
+  const answer = { ref: `${id}.1`, replyTo: id, text: "Reply" };
+  const send = (used: unknown) =>
+    post(tokens.desk, "agent/answer", { ...answer, used });
+  for (const used of [
+    {},
+    { ms: -1 },
+    { ms: 2, in: 1.5 },
+    { ms: 0, usd: -1 },
+    { ms: 1, model: "private word" },
+  ]) {
+    const reply = await send(used);
+    expect(reply).toMatchObject(refusedWith(422, "input"));
+    expect(JSON.stringify(reply)).not.toContain("private word");
+  }
+  const used = { model: "reported-model", ms: 5, usd: 1.2 };
+  const receipt = await send(used);
+  expect(await send({ ms: 1 })).toEqual(receipt);
+  await stream.until(() => stream.texts().length === 1);
+  expect(stream.of("message")[0]).toMatchObject({ used, text: "Reply" });
+  const { readRelayMessage } = await import(
+    "../../../../packages/core/src/relay"
+  );
+  const row = await readRelayMessage(
+    ctx("mia"),
+    actors.mia.id,
+    receipt.data.id,
+  );
+  expect(row?.body).toBe("Reply");
+  expect(JSON.stringify([row, logged])).not.toContain("reported-model");
+});

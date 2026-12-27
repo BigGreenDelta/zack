@@ -714,11 +714,14 @@ it("recovers two running children, starts waiting topics in order and resets jus
 }, 90_000);
 
 it("sends text from another child during a held file receipt", async () => {
+  door.used = true;
   const id = "00000000-0000-4000-8000-000000000200";
   const bytes = Buffer.from("private bytes");
   door.inputs.set(id, bytes);
   door.broken.push({ path: "files/answer", how: "holdReceipt" });
   const file = door.say("File attachment.", {
+    model: "sonnet",
+    effort: "max",
     from: "telegram",
     linkId: door.linkId ?? undefined,
     thread: "1",
@@ -754,6 +757,11 @@ it("sends text from another child during a held file receipt", async () => {
   const again = launchThreads();
   await until(() => answered(after));
   expect(door.uploads).toEqual([bytes, bytes]);
+  expect(await attempt(file)).toMatchObject({ model: "sonnet", effort: "max" });
+  expect(answered(file)).not.toHaveProperty("used");
+  expect(door.answers.find((a) => a.ref === `${file}.file`)).toMatchObject({
+    used: measured,
+  });
   expect(door.answers.filter((a) => a.ref === `${file}.file`)).toHaveLength(1);
   expect((await attempt(after)).session).toBe((await attempt(file)).session);
   again.child.kill("SIGTERM");
@@ -838,6 +846,7 @@ it("feeds two threads independently and stops at a queued reset", async () => {
 }, 60_000);
 
 it("drains a replay after the result and leaves an unacknowledged write for its own turn", async () => {
+  door.used = true;
   const a = topic("1", "Hold here. Drain after result");
   const b = topic("2");
   launchThreads();
@@ -851,6 +860,7 @@ it("drains a replay after the result and leaves an unacknowledged write for its 
   await Promise.all([release(a), release(b)]);
   await until(() => answered(a) && answered(next));
   expect(answered(a)?.text).toBe("Done\n\nAlso done");
+  expect(answered(a)).toMatchObject({ used: twice });
   expect(answered(late)).toBeUndefined();
   expect(answered(b)?.text).toBe("Done");
   expect(door.answers).toHaveLength(3);
@@ -858,6 +868,7 @@ it("drains a replay after the result and leaves an unacknowledged write for its 
 }, 60_000);
 
 it("keeps the finished answer when a late replay fails or has no result", async () => {
+  door.used = true;
   const failed = topic("1", "Hold here. Drain after result. Fail late");
   const quiet = topic("2", "Hold here. Drain after result. Exit late");
   const line = launchThreads();
@@ -868,6 +879,10 @@ it("keeps the finished answer when a late replay fails or has no result", async 
   await Promise.all([release(failed), release(quiet)]);
   await until(() => answered(failed) && answered(quiet));
   expect(answered(failed)?.text).toBe("Done");
+  expect(answered(failed)).not.toHaveProperty("used");
+  expect(door.answers.find((x) => x.ref === `${failed}.2`)).toMatchObject({
+    used: twice,
+  });
   expect(answered(quiet)?.text).toBe("Done");
   await until(() => door.answers.length === 3);
   expect(door.answers.find((x) => x.ref === `${failed}.2`)?.text).toContain(
@@ -1219,7 +1234,8 @@ it("keeps unacknowledged messages queued at the time limit", async () => {
   await mkdir(folder);
   door.events = true;
   door.files = "on";
-  const first = topic("1");
+  door.used = true;
+  const first = topic("1", "Measure. Hold here");
   const stop = new AbortController();
   const store = await LineStore.open(join(home, "state"));
   vi.stubEnv("HOME", home);
@@ -1246,7 +1262,7 @@ it("keeps unacknowledged messages queued at the time limit", async () => {
     const waiting = topic("1", "No replay");
     await additions(first, 2);
     await until(() => answered(waiting));
-    expect(answered(first)).toMatchObject({ resume: true });
+    expect(answered(first)).toMatchObject({ resume: true, used: partial });
     expect(door.answers.map((x) => x.replyTo)).toEqual([first, waiting]);
     expect(store.data.done).toEqual([first, accepted, waiting]);
   } finally {
@@ -1279,6 +1295,7 @@ it("keeps messages already waiting for a slot in their original turns", async ()
 
 it("recovers questions across kills after the manifest, during delivery and inside the last turn", async () => {
   door.question = true;
+  door.used = true;
   const first = topic("4", "Ask twice. Hold here");
   let line = launchThreads();
   const original = await attempt(first);
@@ -1306,6 +1323,7 @@ it("recovers questions across kills after the manifest, during delivery and insi
   await until(() => door.answers.length === 2);
   expect(door.answers[1]).toMatchObject({
     question: { prompt: "When?" },
+    used: measured,
     replyTo: first,
   });
   // Lose the next question's receipt. The reply reaches the queue first.
@@ -1396,3 +1414,199 @@ it("lets Codex ask, stops an unfinished list and continues only after the final 
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 60000);
+
+const measured = {
+  in: 5,
+  cached: 3,
+  out: 2,
+  usd: 0.125,
+  ms: 73,
+  model: "claude-sample",
+};
+const twice = { in: 10, cached: 6, out: 4, usd: 0.25, ms: expect.any(Number) };
+const partial = { in: 5, cached: 2, out: 3, ms: expect.any(Number) };
+
+it("keeps a picked model on retry, ignores additions and isolates session commands", async () => {
+  door.used = door.question = true;
+  const send = (text: string, model?: string, effort?: string, pick?: true) =>
+    door.say(text, {
+      thread: "5",
+      from: "telegram",
+      linkId: door.linkId ?? undefined,
+      model,
+      effort,
+      pick,
+    });
+  const first = send("Hold here", "sonnet", "high");
+  const line = launchThreads("--model=opus");
+  const initial = await attempt(first);
+  expect(initial).toMatchObject({
+    model: "sonnet",
+    effort: "high",
+    disabled: true,
+    resumed: false,
+  });
+  expect(snapshots()[0]).toMatchObject({
+    caps: ["threads", "follow_ups", "compact", "context", "usage"],
+    choices: {
+      model: "opus",
+      models: ["fable", "opus", "sonnet", "haiku"].map((value) => ({ value })),
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    },
+  });
+  const added = send("Include this", "haiku", "low");
+  await until(() => taken(first)?.includes(added));
+  const compact = send("/compact keep notes", "claude-sample[1m]", "xhigh");
+  const context = send("/context");
+  const usage = send("/usage");
+  await until(() => door.taken().includes(usage));
+  line.child.kill("SIGKILL");
+  await line.ended;
+  const next = launchThreads("--model=opus");
+  const retry = await attempt(first, 1);
+  expect(retry).toMatchObject({
+    model: "sonnet",
+    effort: "high",
+    session: initial.session,
+    resumed: true,
+  });
+  expect(retry.prompt).toContain("Include this");
+  expect(retry.prompt).not.toContain("/compact");
+  await release(first);
+  await until(() => answered(usage));
+  expect(door.answers.map((a) => a.replyTo)).toEqual([
+    first,
+    compact,
+    context,
+    usage,
+  ]);
+  expect(answered(first)).toMatchObject({ used: measured });
+  expect(answered(compact)).toMatchObject({
+    text: "Compacted",
+    used: measured,
+  });
+  expect(await attempt(compact)).toMatchObject({
+    model: "claude-sample[1m]",
+    effort: "xhigh",
+  });
+  for (const [id, prompt] of [
+    [compact, "/compact keep notes"],
+    [context, "/context"],
+    [usage, "/usage"],
+  ]) {
+    expect(await attempt(id)).toMatchObject({
+      prompt,
+      safe: true,
+      disabled: false,
+      streaming: false,
+      resumed: true,
+      session: initial.session,
+    });
+  }
+  for (const text of [
+    "/usage extra",
+    "/other",
+    "/compact word\n/custom",
+    `/compact ${"a".repeat(513)}`,
+    "/context",
+  ]) {
+    const id = send(
+      text,
+      "--flag",
+      "--flag",
+      text === "/context" ? true : undefined,
+    );
+    await until(() => answered(id));
+    const run = await attempt(id);
+    expect(run).toMatchObject({ disabled: true, safe: false, model: "opus" });
+    expect(run).not.toHaveProperty("effort");
+  }
+  expect(next.output() + JSON.stringify(door.answers)).not.toContain(
+    "private summary",
+  );
+}, 60_000);
+
+it("uses only the bundled Codex models and shared efforts, including on resume", async () => {
+  door.used = door.events = true;
+  door.files = "on";
+  const send = (model: string, effort: string) =>
+    door.say("Next", {
+      from: "telegram",
+      linkId: door.linkId ?? undefined,
+      model,
+      effort,
+    });
+  const first = send("large", "high");
+  zack(
+    "line",
+    "--agent=codex",
+    "--allow-broader-permissions",
+    "--model=large",
+    "--program",
+    fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+  );
+  await until(() => answered(first));
+  expect(snapshots()[0]).toMatchObject({
+    caps: ["threads"],
+    choices: {
+      model: "large",
+      models: [
+        { value: "tiny", label: "TINY" },
+        { value: "large", label: "LARGE" },
+      ],
+      efforts: ["high"],
+    },
+  });
+  expect(await attempt(first)).toMatchObject({
+    resumed: false,
+    model: "large",
+    effort: "high",
+  });
+  const next = send("tiny", "high");
+  await until(() => answered(next));
+  expect(await attempt(next)).toMatchObject({
+    resumed: true,
+    model: "tiny",
+    effort: "high",
+  });
+  expect(answered(next)).toMatchObject({
+    used: { in: 3, cached: 50, out: 7, model: "tiny", ms: expect.any(Number) },
+  });
+  expect(answered(next)).not.toHaveProperty("used.usd");
+  const bad = send("secret", "low");
+  await until(() => answered(bad));
+  const attempt3 = await attempt(bad);
+  expect(attempt3.model).toBe("large");
+  expect(attempt3).not.toHaveProperty("effort");
+}, 60_000);
+
+it("uses the last reported assistant counts once on Stop and omits usage on an old server", async () => {
+  door.used = true;
+  const first = topic("1", "Measure. Hold here");
+  const listener = launchThreads();
+  await vi.waitFor(() => stat(join(home, `${first}.measured`)), {
+    timeout: 20000,
+  });
+  await until(() =>
+    snapshots()
+      .at(-1)
+      ?.runs.some((r) => r.id === first),
+  );
+  door.event(first);
+  await until(() => answered(first));
+  expect(answered(first)).toMatchObject({ used: partial });
+  expect(answered(first)).not.toHaveProperty("used.usd");
+  listener.child.kill("SIGTERM");
+  await listener.ended;
+  door.used = false;
+  const second = topic("1", "/usage");
+  launchThreads();
+  await until(() => answered(second));
+  expect(await attempt(second)).toMatchObject({
+    resumed: true,
+    disabled: true,
+    safe: false,
+  });
+  expect(answered(second)).not.toHaveProperty("used");
+  expect(snapshots().at(-1)?.caps).not.toContain("usage");
+}, 60_000);

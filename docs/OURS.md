@@ -446,6 +446,16 @@ The bot asks for `events=1` on its stream. A listener with a workspace asks for 
 
 The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
 
+### Models and usage on the Telegram line
+
+The listener advertises `choices` in its state. The bot can add `model` and `effort` to text or file messages. A turn uses the first message's choices through retries. Additions leave the running program alone. Without a valid pick, the listener uses its configured model or the program's own default.
+
+- Claude Code offers four aliases and five effort levels. It also accepts a full Claude model ID.
+- Codex lists up to 12 visible models from `debug models --bundled` and the effort levels they share. With no catalog it offers no picker.
+- With `used: 1` in the agent stream's ready event and a Claude Code that offers `--safe-mode`, the listener advertises `context`, `usage` and `compact`. Each runs on its own in the thread. Use `/compact` alone or add up to 512 characters on the same line. Other program turns keep slash commands disabled.
+- With that server, the last part of the answer can carry `used` to the bot. Count each answer ID once. Fresh input (`in`, including cache writes) and cache reads (`cached`) are separate. Output is `out`. The listener omits unknown costs in `usd`. Time in `ms` comes from the result or the listener's clock.
+- Keep the updated server installed. It hides scoped answers and usage from ordinary relay readers. Older listeners can answer queued messages with their own defaults.
+
 ### Questions on the Telegram line
 
 A built-in listener gets `question: 1` in the agent stream's `ready` with events enabled. It gives the program a fresh path to `questions.json` inside the turn folder, even when file transfers are off. The file is optional. Write a JSON array in UTF-8 of at most 4,096 bytes. It can accompany `send.json`. An invalid list leaves the ordinary answer intact.

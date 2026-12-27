@@ -1138,7 +1138,8 @@ it("keeps split Markdown, Stop, resume and a file refusal in their threads", asy
 it("keeps a file turn in its first thread for progress and both answer routes", async () => {
   const desk = await listen(token, `${instance}&files=1&events=1&threads=1`);
   const stream = await listen(credential, "stream?files=1&events=1");
-  const fields = { chat: to, linkId, ref: "9", thread: "12" };
+  const pick = { model: "sample", effort: "high" };
+  const fields = { chat: to, linkId, ref: "9", thread: "12", ...pick };
   const route = await post(credential, "files/prepare", {
     ...fields,
     parts: ["9"],
@@ -1161,7 +1162,7 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
     (await post(credential, "files/send", { ...album, thread: "13" })).data.id,
   ).toBe(replyTo);
   await desk.until(() => desk.texts().length === 1);
-  expect(desk.of("message")[0].thread).toBe("12");
+  expect(desk.of("message")[0]).toMatchObject({ thread: "12", ...pick });
   const startedAt = new Date().toISOString();
   await post(token, "agent/event", {
     kind: "state",
@@ -1178,9 +1179,16 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
   expect(stream.state.raw).not.toMatch(
     /private caption|private bytes|private\.pdf/,
   );
+  const used = { in: 42, cached: 2, out: 5, ms: 37 };
   expect(
-    (await upload(token, "agent/files/answer", answer(replyTo), "result"))
-      .status,
+    (
+      await upload(
+        token,
+        "agent/files/answer",
+        { ...answer(replyTo), used },
+        "result",
+      )
+    ).status,
   ).toBe(200);
   expect(
     (
@@ -1196,6 +1204,7 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
   ).toBe(200);
   await stream.until(() => stream.texts().length === 2);
   expect(stream.of("message").map((part) => part.thread)).toEqual(["12", "12"]);
+  expect(stream.of("message")[0]).toMatchObject({ used });
   expect(stream.of("message")[0]).not.toHaveProperty("format");
   expect(stream.of("message")[1]).toMatchObject({ resume: true, format: "md" });
   expect(

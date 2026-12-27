@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import { effortName, modelName } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
 import {
@@ -537,6 +538,7 @@ export async function runLine(options: LineOptions) {
       resume,
       markdown,
       questions,
+      native,
       usage,
     }: {
       parent?: Queued;
@@ -545,6 +547,7 @@ export async function runLine(options: LineOptions) {
       resume?: boolean;
       markdown?: string;
       questions?: LineQuestion[];
+      native?: boolean;
       usage?: Run["usage"];
     } = {},
   ) {
@@ -554,6 +557,11 @@ export async function runLine(options: LineOptions) {
       hasFiles(parent) || !!file || unsafe,
       markdown,
     );
+    if (native)
+      for (const part of outgoing) {
+        part.commandText = part.scopedText;
+        part.scopedText = own("listener.claudeFailed");
+      }
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (file) {
       expire(file);
@@ -883,7 +891,7 @@ export async function runLine(options: LineOptions) {
         files,
         session: { ...session },
         onSaid: (text) => {
-          if (!stop.aborted && workspace) current.said.push(text);
+          if (!native && !stop.aborted && workspace) current.said.push(text);
         },
         onStep: (step) => {
           if (native || stop.aborted || !events) return;
@@ -993,6 +1001,7 @@ export async function runLine(options: LineOptions) {
         resume,
         markdown,
         questions,
+        native,
         usage: current.usage,
       });
       ended(current);
@@ -1251,7 +1260,13 @@ export async function runLine(options: LineOptions) {
       return receipt(
         await post(
           "files/text",
-          { linkId, replyTo, ref, text: scopedText, ...metadata },
+          {
+            linkId,
+            replyTo,
+            ref,
+            text: usageEnabled ? (part.commandText ?? scopedText) : scopedText,
+            ...metadata,
+          },
           stop,
         ),
       );
@@ -1671,6 +1686,10 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.from === "telegram" && {
+              model: modelName.safeParse(row.model).data,
+              effort: effortName.safeParse(row.effort).data,
+            }),
             ...(row.pick === true && { pick: true }),
             thread: row.thread ?? undefined,
             linkId: row.linkId ?? undefined,

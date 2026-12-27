@@ -102,5 +102,7 @@ export function picked(
 // Only one plain command. Never parse another line as part of the command.
 export const claudeCommands = ["compact", "context", "usage"];
 export function claudeCommand(text: string) {
-  return /^\/(context|usage|compact(?: [^\p{Cc}]{1,512})?)$/u.test(text);
+  return /^\/(context|usage|compact(?: [^\p{Cc}\p{Zl}\p{Zp}]{1,512})?)$/u.test(
+    text,
+  );
 }

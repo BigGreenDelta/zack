@@ -30,6 +30,7 @@ export async function startDoor() {
     requestedFiles: false,
     events: false,
     question: false,
+    used: false,
     requestedEvents: false,
     requestedThreads: false,
     linkId: "00000000-0000-4000-8000-000000000100" as string | null,
@@ -76,6 +77,7 @@ export async function startDoor() {
           ...(door.events &&
             door.requestedEvents && {
               events: 1,
+              ...(door.used && { used: 1 }),
               ...(door.question && { question: 1 }),
             }),
         });
