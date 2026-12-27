@@ -47,11 +47,27 @@ async function rollout(id: string, created: string) {
     String(when.getMonth() + 1).padStart(2, "0"),
     String(when.getDate()).padStart(2, "0"),
   );
-  if (!(await plainDirectory(dir))) return;
+  if ((await realpath(dir)) !== dir) return null;
   const name = (await readdir(dir)).find(
     (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
   );
   if (name) return join(dir, name);
+}
+
+// An unreadable or unsafe transcript is not evidence that it was deleted.
+export async function transcriptMissing(
+  folder: string,
+  id: string,
+  codexCreated?: string,
+) {
+  if (!sessionId.test(id)) return false;
+  try {
+    if (codexCreated) return (await rollout(id, codexCreated)) === undefined;
+    await lstat(join(project(folder), `${id}.jsonl`));
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
 }
 
 // Never create a missing conversation, including between lookup and rename.

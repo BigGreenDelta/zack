@@ -450,7 +450,7 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
   ];
 }
 
-const noSession = /no conversation found|already in use/i;
+const noSession = /no conversation found/i;
 
 export const limitReached =
   /rate[_ -]?limit|usage limit|limit reached|hit your .*limit|out of .*usage|\b429\b/i;
@@ -758,6 +758,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const pick = picked(choices, options, input);
     let answer = "";
     let failed = "";
+    let began = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
     const ended = await runProgram(
@@ -785,9 +786,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"
-          )
+          ) {
+            began = true;
             saved = input.onSession(row.thread_id);
-          else if (row.type === "item.completed") {
+          } else if (row.type === "item.completed") {
             const text = codexText(row.item);
             if (text !== undefined) {
               answer = text;
@@ -818,7 +820,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     await saved;
     if (ended.code === 0 && !failed) return answer;
-    if (/no rollout found/i.test(ended.stderr))
+    if (!began && /no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
         "listener.codexLost",
         "Codex does not know the conversation",

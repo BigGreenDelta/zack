@@ -54,6 +54,8 @@ export type LineMessage = LinePick & {
   fileError?: string;
 };
 export type Queued = LineMessage & {
+  /** Keep the notice if the replacement conversation is interrupted. */
+  restarted?: true;
   /** Carried by the last reply until its turn is committed. */
   context?: OpenQuestions;
   /** The program can finish writing before we get its result. */

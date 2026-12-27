@@ -8,7 +8,12 @@ import {
 } from "@zack/core/line-ask";
 import type { LinePick } from "@zack/core/line-model";
 import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
-import { claudeIds, sessionId, transcript } from "./line-history.ts";
+import {
+  claudeIds,
+  sessionId,
+  transcript,
+  transcriptMissing,
+} from "./line-history.ts";
 import {
   cancelQuestions,
   type LineStore,
@@ -60,9 +65,11 @@ export function lineSessions(options: Options) {
   ];
   const owner = (id: string) =>
     active().find(([, session]) => session.id === id)?.[0];
+  const current = (thread: string) =>
+    thread ? data.sessions[prefix + thread] : data.session;
   const occupied = (thread: string) =>
     options.busy(thread) ||
-    ownerAlive(data.children[store.session(thread).id]) ||
+    ownerAlive(data.children[current(thread)?.id]) ||
     data.queue.some((m) => (m.thread ?? "") === thread) ||
     data.outbox.some((part) => !!part.file && (part.thread ?? "") === thread);
 
@@ -214,7 +221,8 @@ export function lineSessions(options: Options) {
 
   async function ask(request: ListenerAsk): Promise<ListenerReply> {
     const thread = request.thread ?? "";
-    const session = store.session(thread);
+    // A failed open must not create a session in a new topic.
+    const session = current(thread) ?? newSession();
     const path = folderOf(session);
     const folder = basename(path);
     if (request.what === "folder" || request.what === "folders") {
@@ -277,7 +285,7 @@ export function lineSessions(options: Options) {
     if (request.what === "rename" && !request.session && !session.started) {
       if (occupied(thread)) return busy;
       await store.change(() => {
-        session.draft = request.title;
+        store.session(thread).draft = request.title;
       });
       return success({ title: request.title });
     }
@@ -338,8 +346,18 @@ export function lineSessions(options: Options) {
       session.started &&
       (verify || record?.terminal || session.place) &&
       !(await lookup(folderOf(session), session.id))
-    )
+    ) {
+      if (
+        record &&
+        (await transcriptMissing(
+          folderOf(session),
+          session.id,
+          codex ? record.created : undefined,
+        ))
+      )
+        return "missing";
       throw new AgentFailed("listener.codexLost");
+    }
     // The child may have made the file just before its init was lost.
     if (
       interrupted &&

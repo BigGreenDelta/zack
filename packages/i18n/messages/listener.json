@@ -23,6 +23,10 @@
     "en": "New conversation. I no longer know the old one.",
     "de": "Neues Gespräch. Das alte kenne ich nicht mehr."
   },
+  "listener.conversationGone": {
+    "en": "The previous conversation is gone. I started a new one.",
+    "de": "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen."
+  },
   "listener.compacted": {
     "en": "Compacted",
     "de": "Kontext gekürzt."

@@ -602,6 +602,11 @@ export async function runLine(options: LineOptions) {
       usage?: Run["usage"];
     } = {},
   ) {
+    if (messages[0]?.restarted) {
+      const notice = own("listener.conversationGone");
+      if (markdown) markdown = `${notice}\n${markdown}`;
+      else answer = `${notice}\n${answer}`;
+    }
     const outgoing = parts(
       parent,
       answer,
@@ -925,9 +930,22 @@ export async function runLine(options: LineOptions) {
       if (ask) prompts.push(askInstruction(ask.questionPath));
       const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
-      await sessions?.check(session, sessionsEnabled, interrupted);
+      const missing = await sessions?.check(
+        session,
+        sessionsEnabled,
+        interrupted,
+      );
+      stop.throwIfAborted();
+      function restart() {
+        delete data.children[session.id];
+        store.keepTotal(session);
+        delete session.total;
+        Object.assign(session, newSession(session.place));
+        head.restarted = true;
+      }
       await store
         .change(() => {
+          if (missing) restart();
           if (ask) head.questionTurn = ask.questionPath.split("/")[0];
           for (const message of messages) message.runs += 1;
         })
@@ -939,11 +957,11 @@ export async function runLine(options: LineOptions) {
       if (expired()) return own("line.fileExpired");
       const formatted = !!events && (!native || head.text === "/context");
       // App turns advance the same Codex totals even without a bot receipt.
-      const usage = turnUsage(session);
-      if (usageEnabled && head.from === "telegram" && head.linkId)
-        current.usage = usage;
-      const invoke = (cwd?: string) =>
-        agent.run({
+      const invoke = (cwd?: string) => {
+        const usage = turnUsage(session);
+        if (usageEnabled && head.from === "telegram" && head.linkId)
+          current.usage = usage;
+        return agent.run({
           cwd,
           project: session.place?.path,
           beforeInput: async (pid) => {
@@ -1006,10 +1024,25 @@ export async function runLine(options: LineOptions) {
             ZACK_LINE_MESSAGE: current.id,
           },
         });
-      const result =
+      };
+      const launch = () =>
         session.place && directory
-          ? await directory.runHere(session.place.stamp, invoke)
-          : await invoke();
+          ? directory.runHere(session.place.stamp, invoke)
+          : invoke();
+      const result = await launch().catch(async (error) => {
+        // The file can disappear after the check, or the server may be older.
+        if (
+          !sessions ||
+          !session.started ||
+          !(error instanceof AgentFailed) ||
+          error.sentence !== "listener.codexLost"
+        )
+          throw error;
+        stop.throwIfAborted();
+        await store.change(restart);
+        stop.throwIfAborted();
+        return launch();
+      });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       if (formatted) markdown = result;

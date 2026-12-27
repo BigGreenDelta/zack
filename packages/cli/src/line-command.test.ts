@@ -7,6 +7,7 @@ import {
   readFile,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1653,6 +1654,89 @@ const liveAsk = async (what: string, fields: object = {}) => {
   );
 };
 
+it("answers once when the program reports a missing conversation on resume", async () => {
+  const first = door.say("First");
+  zack("line", "--agent=claude", "--no-chores");
+  await until(() => answered(first));
+  await unlink(join(home, "conversations.json"));
+  const next = door.say("Continue");
+  await until(() => answered(next));
+  expect(answered(next)?.text).toBe(
+    "The previous conversation is gone. I started a new one.\nMessage 1",
+  );
+  const last = door.say("Again");
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Message 2");
+  expect(door.answers).toHaveLength(3);
+}, 60_000);
+
+it("keeps the folder and the notice across a kill after a transcript disappears", async () => {
+  door.sessions = door.used = true;
+  door.language = "de";
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const launch = () => launchThreads("--projects", root);
+  const line = launch();
+  await until(() => snapshots().length);
+  const thread = "5";
+  expect(await liveAsk("folder", { thread, name: "Sample" })).toMatchObject({
+    ok: true,
+  });
+  const first = topic(thread, "First");
+  await until(() => answered(first));
+  const { session } = await attempt(first);
+  await unlink(
+    join(
+      home,
+      ".claude",
+      "projects",
+      cwd.replace(/[^a-z0-9]/gi, "-"),
+      `${session}.jsonl`,
+    ),
+  );
+  expect(await liveAsk("open", { thread, session })).toMatchObject({
+    ok: false,
+    reason: "gone",
+  });
+  expect((await localState()).projectSessions["Claude Code:5"].id).toBe(
+    session,
+  );
+  const next = topic(thread, "Hold here");
+  const fresh = await attempt(next);
+  expect(fresh).toMatchObject({ cwd, resumed: false });
+  expect(fresh.session).not.toBe(session);
+  await vi.waitFor(
+    async () => {
+      expect(
+        (await localState()).projectSessions["Claude Code:5"].started,
+      ).toBe(true);
+    },
+    { timeout: 10000 },
+  );
+  line.child.kill("SIGKILL");
+  await line.ended;
+  launch();
+  expect(await attempt(next, 1)).toMatchObject({
+    cwd,
+    session: fresh.session,
+    resumed: true,
+  });
+  await release(next);
+  await until(() => answered(next));
+  expect(answered(next)).toMatchObject({
+    text: "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen.\nDone",
+    format: "md",
+    used: measured,
+  });
+  const last = topic(thread, "Continue");
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Done");
+  expect((await attempt(last)).session).toBe(fresh.session);
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+}, 60_000);
+
 it("keeps Codex totals with the conversation across moves, reset and restart", async () => {
   door.sessions = door.used = door.events = true;
   door.files = "on";
@@ -1688,6 +1772,15 @@ it("keeps Codex totals with the conversation across moves, reset and restart", a
     ok: true,
   });
   expect(await turn("1")).toBe(session);
+  const root = join(home, ".codex", "sessions");
+  const files = await readdir(root, { recursive: true });
+  const rollout = files.find((name) => name.endsWith(`-${session}.jsonl`));
+  if (!rollout) throw new Error("Missing test rollout");
+  await unlink(join(root, rollout));
+  expect(await turn("1")).not.toBe(session);
+  expect(door.answers.at(-1)?.text).toBe(
+    "The previous conversation is gone. I started a new one.\nDone",
+  );
 }, 60_000);
 
 it("runs commands and collects file answers in the chosen folder", async () => {

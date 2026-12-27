@@ -850,6 +850,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.codexFailed": "I could not answer: Codex ended with an error on the computer. The reason is in the log of zack line.",
   "listener.codexLost": "I could not answer: my conversation is gone from the computer. Send /new, then your message again.",
   "listener.compacted": "Compacted",
+  "listener.conversationGone": "The previous conversation is gone. I started a new one.",
   "listener.cutOff": "I could not answer: this message was cut off three times on the computer. Parts may be done already.",
   "listener.moreTools": "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.",
   "listener.newConversation": "New conversation. I no longer know the old one.",

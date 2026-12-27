@@ -174,8 +174,10 @@ it("rejects path collisions, other ids, broken files, links and a replaced direc
   expect(await data("sessions", { page: 0 })).toMatchObject({ total: 0 });
   await unlink(hard);
   expect(await data("sessions", { page: 0 })).toMatchObject({ total: 1 });
+  await data("open", { session: id });
   await rename(inside, join(root, "moved"));
   await symlink(join(root, "moved"), inside);
+  await expect(menu.check(store.session(), true)).rejects.toThrow();
   for (const what of ["open", "history", "rename"])
     expect(await ask(what, { session: id, count: 1, title: "Edit" })).toEqual({
       ok: false,
@@ -254,10 +256,16 @@ it("keeps drafts and ownership across a restart and hides terminal sessions on r
   await data("folder", { name: "sample", thread: "30" });
   expect(store.session("30").id).toBe(own.id);
   await unlink(own.file);
+  const before = structuredClone(store.data);
+  expect(await ask("open", { session: own.id, thread: "40" })).toEqual({
+    ok: false,
+    reason: "gone",
+  });
   expect(await ask("open", { session: own.id, thread: "30" })).toEqual({
     ok: false,
     reason: "gone",
   });
+  expect(store.data).toEqual(before);
 });
 
 it("protects queued files and cancels both threads' questions on a move", async () => {

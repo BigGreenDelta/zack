@@ -850,6 +850,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.codexFailed": "Ich konnte nicht antworten: Codex endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line.",
   "listener.codexLost": "Ich konnte nicht antworten: Mein Gespräch ist auf dem Computer nicht mehr da. Schick /new und dann deine Nachricht noch einmal.",
   "listener.compacted": "Kontext gekürzt.",
+  "listener.conversationGone": "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen.",
   "listener.cutOff": "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein.",
   "listener.moreTools": "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach.",
   "listener.newConversation": "Neues Gespräch. Das alte kenne ich nicht mehr.",
