@@ -6,9 +6,10 @@ Every production step below is for a person to run. Probed read-only on 2026-12-
 
 ## Do not cut over until these are closed
 
+The importer has run on production data. What its first release left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import). A new import brings it along.
+
 | # | Blocker | Closed when |
 |---|---|---|
-| 1 | **The importer has not run on production data yet.** `zack migrate-v1` works and is tested on the v1 schema with made-up rows: dry run, blocked apply, apply, repeated apply and vault check. | Steps 6 to 8 pass on a restored copy of production |
 | 2 | **Production runs Postgres 18.** Development uses 17. A dump from 18 is not supported on 17. | The v2 database is Postgres 18 and CI has passed on `pgvector/pgvector:pg18` once |
 | 3 | **Clients that parse the health body.** v1 answers `{"ok":true,"data":{"status","meta"}}`, v2 answers `{"status","meta"}`. Railway only looks at the status code. | Monitors and v1 clients are checked |
 
@@ -170,7 +171,8 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
    | `blockers` | Has to be `[]`. Each entry names a table, a row and a reason |
    | `unreadable_key_versions` | Has to be 0. `verified_key_versions` counts the ones that opened |
    | `tables` | `read`, `imported`, `unchanged` and `skipped` per v1 table |
-   | `excluded`, `notes` | v1 tables without a place in v2, and what was left out or changed, by reason |
+   | `excluded`, `notes` | v1 tables that stay behind, and what was left out or changed, by reason. Each v1 column with content that v2 has no field for is named here |
+   | `rest` | What came over in another shape and what only the archive keeps, see [below](#complete-an-earlier-import) |
    | `workspace` | The value for `ZACK_WORKSPACE_ID` |
    | `applied` | `true` only after the commit |
 
@@ -189,6 +191,43 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 9. **Switch.** Move `zack.artesiana.de` from `web` to `zack-v2`, port 3000. Update the CNAME and the verification TXT record at Cloudflare. Set `ZACK_PUBLIC_ORIGIN` to `https://zack.artesiana.de` and let the service restart. Check health on the public name, sign in again, and watch the logs for 15 minutes.
 
    v1 sessions and agent OAuth connections do not carry over. People sign in again and agents run `zack connect`. v1 paths that v2 does not serve, such as `/cli/*`, `/install.ps1` and `/mcp.readonly`, stop working. Tell people before step 5.
+
+## Complete an earlier import
+
+The first released importer gave every old version, name and fact of a shared page the audience the page has today. An agent's page began as a draft in v1, so text from before it was published became readable. It also left behind what v2 keeps in another shape. Two steps repair that, in this order:
+
+1. Deploy. Migration `0009` hides old rows of pages that an agent began, until somebody can say when they were published. It rather hides too much.
+2. Run the command once, as the owner of the tables. `V2_COPY` is the v1 copy the workspace was imported from:
+
+   ```sh
+   export DATABASE_URL="$MIGRATION_DATABASE_URL"
+   zack migrate-v1-rest --from "$V2_COPY" > /tmp/rest-dry.json; echo "status $?"; cat /tmp/rest-dry.json
+   # Only when the report is clean:
+   zack migrate-v1-rest --from "$V2_COPY" --apply > /tmp/rest.json; echo "status $?"; cat /tmp/rest.json
+   ```
+
+Without `--apply` it does all the work and takes it back, so the counts are the real ones. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs. It needs no vault key.
+
+| v1 | v2 |
+|---|---|
+| Done date, resolved mark | A comment on the issue, dated and signed as in v1 |
+| Parent page | A link `part of` from the page to its parent |
+| Verified on | A note among the facts of the page |
+| Open question | A pending request with its deadline |
+| Pending page suggestion | A proposal to the same reviewer. It expires after seven days |
+| When a page was published | Who reads old versions, names and facts, corrected in both directions |
+| Everything else, such as history, time entries, clients and sources | `legacy_records` |
+
+`legacy_records` is an archive with row security. Workspace owners read it, except what was private to one person, which only that person reads. Agents read nothing. No screen or operation shows it yet. Sessions, tokens and stored keys stay in v1, and anything that looks like a token or a password is cut out of the texts.
+
+| Field | Meaning |
+|---|---|
+| `blockers` | Has to be `[]`. Anything here stops the run, for example a v1 copy other than the imported one |
+| `kinds` | Per kind `found`, `taken_over`, `already_there`, `changed_in_v2` (left alone) and `archive_only` with the reason |
+| `readers` | Old rows `withheld` because they are from a draft, and `released` because v1 had published them |
+| `archive` | `found`, `written` and `already_there` per v1 table |
+| `not_possible` | Rows that stay in v1, by reason and table |
+| `removed_secrets` | Values cut out of archived texts |
 
 ## Roll back
 
