@@ -69,6 +69,7 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
   --program <path> Where claude or codex is, if it is not found
+  --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
                    With --agent claude it runs even without Telegram.
   --take           Take the place of another zack line of this agent`;
@@ -98,9 +99,13 @@ export function parseLineArgs(args: string[]) {
       if (!value) throw new Usage(`--${name} needs a value.\n${lineUsage}`);
       flags[name as Valued] = value;
     } else if (
-      ["take", "json", "no-chores", "allow-broader-permissions"].includes(
-        name,
-      ) &&
+      [
+        "take",
+        "json",
+        "no-chores",
+        "no-follow-ups",
+        "allow-broader-permissions",
+      ].includes(name) &&
       inline === undefined
     )
       switches.add(name);
@@ -186,6 +191,7 @@ function serviceFlags(
       return value ? [`--${name}=${value}`] : [];
     }),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
+    ...(switches.has("no-follow-ups") ? ["--no-follow-ups"] : []),
     ...(switches.has("allow-broader-permissions")
       ? ["--allow-broader-permissions"]
       : []),
@@ -284,6 +290,7 @@ export async function runLineCommand(
             ? claudeChores(program)
             : undefined,
         take: parsed.switches.has("take"),
+        followUps: !parsed.switches.has("no-follow-ups"),
         credentials: () => getCredentials(),
         recheck: recheckSignIn,
         signal,

@@ -235,6 +235,10 @@ export async function startDoor() {
           "content-type": "application/octet-stream",
           ...(!door.chunked && { "content-length": input.length }),
         });
+        if (broken === "holdReceipt") {
+          door.receipts.push(() => response.end(input));
+          return;
+        }
         response.write(input);
         return response.end();
       }

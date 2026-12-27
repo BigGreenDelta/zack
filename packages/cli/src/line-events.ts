@@ -1,10 +1,11 @@
 import type { Step } from "./line-steps.ts";
 
-type Run = { id: string; startedAt: string };
+type Run = { id: string; startedAt: string; taken?: string[] };
 
 type Options = {
   instance: string;
   program: "claude" | "codex";
+  followUps?: boolean;
   runs: () => Run[];
   post: (body: object, signal: AbortSignal) => Promise<void>;
   backoff: (failures: number) => number;
@@ -14,6 +15,7 @@ type Options = {
 export function lineEvents({
   instance,
   program,
+  followUps,
   runs,
   post,
   backoff,
@@ -27,6 +29,8 @@ export function lineEvents({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let announced: Run[] = [];
+  // Keep each cumulative list until a state carrying it gets through.
+  const unreported = new Map<string, Run>();
   const batches = new Map<string, Step[]>();
   let sendingSteps = false;
   let nextSteps = 0;
@@ -66,7 +70,12 @@ export function lineEvents({
     }
     busy = true;
     clearTimeout(heartbeat);
-    const snapshot = runs();
+    const active = runs();
+    const snapshot = [...active];
+    for (const run of unreported.values()) {
+      if (snapshot.length >= 8) break;
+      if (!active.some(({ id }) => id === run.id)) snapshot.push(run);
+    }
     if (snapshot.length) heartbeat = setTimeout(now, 15_000);
     try {
       await post(
@@ -75,13 +84,18 @@ export function lineEvents({
           instance,
           seq: ++seq,
           program,
-          caps: ["threads"],
+          caps: followUps ? ["threads", "follow_ups"] : ["threads"],
           runs: snapshot,
         },
         signal,
       );
       failures = 0;
       announced = snapshot;
+      for (const run of snapshot)
+        if (unreported.get(run.id)?.taken?.length === run.taken?.length)
+          unreported.delete(run.id);
+      // Remove finished runs again, but do not spin when all slots are busy.
+      if (snapshot.length > active.length) pending = true;
       scheduleSteps();
     } catch {
       failures += 1;
@@ -96,6 +110,11 @@ export function lineEvents({
   }
 
   function now() {
+    for (const run of runs()) {
+      if (!run.taken?.length) continue;
+      const sent = announced.find(({ id }) => id === run.id);
+      if (sent?.taken?.length !== run.taken.length) unreported.set(run.id, run);
+    }
     if (failures || signal.aborted) return;
     clearTimeout(timer);
     void send();

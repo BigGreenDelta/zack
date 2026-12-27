@@ -866,35 +866,57 @@ const telegramRef = ({ metadata }: Message, link: Link) =>
       : metadata.ref
     : null;
 
+/** Check an entire snapshot in two reads, even for eight busy threads. */
+export async function aboutMessages(
+  db: Db,
+  { link, member }: Linked,
+  ids: string[],
+  agentId?: string,
+) {
+  const valid = ids.filter((id) => uuid.test(id));
+  if (!valid.length) return new Map<string, never>();
+  const rows: Message[] = await db
+    .select(messageFields)
+    .from(s.relayMessage)
+    .where(inArray(s.relayMessage.id, valid));
+  const agents = await ownAgents(db, member.id);
+  const messages = rows.flatMap((row) => {
+    const agent = agents.find((one) => one.id === row.recipientId);
+    if (
+      !agent ||
+      (agentId && agent.id !== agentId) ||
+      row.senderId !== member.id ||
+      row.channel !== dmChannel(member.id, agent.id) ||
+      row.metadata.via !== fromTelegram ||
+      row.metadata.link !== link.id
+    )
+      return [];
+    return [
+      {
+        chat: chatOf(link),
+        id: row.id,
+        ref: telegramRef(row, link) ?? null,
+        agent: brief(agent),
+        thread: telegramThread(row),
+      },
+    ];
+  });
+  return new Map(messages.map((message) => [message.id, message]));
+}
+
 /** What `taken` and `away` say about a message; nothing for one from elsewhere. */
 export async function aboutMessage(
   db: Db,
-  { link, member }: Linked,
+  one: Linked,
   id: string,
   events = false,
   agentId?: string,
 ) {
-  const row = await messageById(db, id);
-  if (
-    !row?.recipientId ||
-    (agentId && row.recipientId !== agentId) ||
-    row.senderId !== member.id ||
-    row.channel !== dmChannel(member.id, row.recipientId) ||
-    row.metadata.via !== fromTelegram ||
-    row.metadata.link !== link.id
-  )
-    return;
-  const agent = (await ownAgents(db, member.id)).find(
-    (one) => one.id === row.recipientId,
-  );
-  if (!agent) return;
-  return {
-    chat: chatOf(link),
-    id: row.id,
-    ref: telegramRef(row, link) ?? null,
-    agent: brief(agent),
-    ...(events && { thread: telegramThread(row) }),
-  };
+  const rows = await aboutMessages(db, one, [id], agentId);
+  const row = rows.get(id.toLowerCase());
+  if (!row) return;
+  const { thread, ...about } = row;
+  return { ...about, ...(events && { thread }) };
 }
 
 const beyond = (at: typeof ours.lineAgent | typeof ours.telegramLink) =>

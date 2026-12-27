@@ -42,6 +42,8 @@ export type LineMessage = {
   fileError?: string;
 };
 export type Queued = LineMessage & {
+  /** IDs offered to a running program, for one retry after interruption. */
+  offered?: string[][];
   /** Zack knows that we have it, so it does not come again. */
   confirmed: boolean;
   /** How often a run began. More than none after a start: it was cut off. */

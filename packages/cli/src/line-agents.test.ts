@@ -186,6 +186,25 @@ it("keeps one conversation, and begins a new one when it is lost", async () => {
   expect(await chat.say("Four")).toBe("Message 2");
 });
 
+it("retries a lost conversation with streaming input still open", async () => {
+  const agent = await claudeAgent({ folder, program });
+  const id = crypto.randomUUID();
+  const onSession = vi.fn(async (_id: string) => {});
+  const followUps = vi.fn(async () => {});
+  const result = await agent.run({
+    prompt: "Continue",
+    session: { id, started: true },
+    signal: AbortSignal.timeout(10_000),
+    env: {},
+    onSession,
+    followUps,
+  });
+  expect(result).toBe("Message 1");
+  expect(onSession).toHaveBeenCalledTimes(1);
+  expect(onSession.mock.calls[0][0]).not.toBe(id);
+  expect(followUps).toHaveBeenCalledTimes(1);
+});
+
 it("ends Claude Code when it offers a tool that is not allowed", async () => {
   const chat = talk(await claudeAgent({ folder, program }));
   await expect(chat.say("offer more")).rejects.toMatchObject({

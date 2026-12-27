@@ -1623,3 +1623,83 @@ it("drops steps for a stalled reader and offers only the latest snapshot on reco
   expect(back.of("state").map((state) => state.runs)).toEqual([[]]);
   expect(back.of("steps")).toEqual([]);
 });
+
+it("shows only additions of the same person, link, agent and thread", async () => {
+  await connect("mia", miasChat);
+  await liveDesk();
+  const previous = await ask("401");
+  await connect("mia", miasChat);
+  await connect("leo", leosChat);
+  await agentStream("laptop");
+  await agentStream("scout");
+  const run = await ask("402");
+  const first = await ask("403");
+  const second = await ask("404");
+  const main = await ask("405", null);
+  const other = await ask("406", "371");
+  const foreign = (
+    await bot("send", {
+      chat: chat(leosChat),
+      ref: "407",
+      text: "Other",
+      thread: "37",
+    })
+  ).data.id;
+  const differentAgent = (
+    await bot("send", {
+      chat: chat(miasChat),
+      agent: "laptop",
+      ref: "408",
+      text: "Other",
+      thread: "37",
+    })
+  ).data.id;
+  const { sendRelayMessage, dmChannel } = await import(
+    "../../../../packages/core/src/relay"
+  );
+  const ordinary = await sendRelayMessage(ctx("mia"), {
+    channel: dmChannel(actors.mia.id, actors.desk.id),
+    body: "Only in the app",
+    metadata: { thread: "37" },
+  });
+  const state = (taken: unknown) => ({
+    ...snapshot(1),
+    caps: ["threads", "follow_ups"],
+    program: "claude",
+    runs: [
+      { id: run, startedAt, taken },
+      { id: main, startedAt, taken: [first, other] },
+    ],
+  });
+  for (const wrong of [first, ["guess"], Array(33).fill(first)])
+    expect(await emit(state(wrong))).toMatchObject(refusedWith(422, "input"));
+  expect(
+    (
+      await emit(
+        state([
+          run,
+          previous,
+          first.toUpperCase(),
+          main,
+          other,
+          first,
+          crypto.randomUUID(),
+          foreign,
+          differentAgent,
+          ordinary.id,
+          second,
+        ]),
+      )
+    ).data,
+  ).toEqual({ sent: false });
+  const stream = await liveBot();
+  await stream.until(() => stream.of("state").length === 1);
+  expect(stream.of("state")[0]).toMatchObject({
+    caps: ["threads", "follow_ups"],
+    runs: [
+      { id: run, thread: "37", taken: [first, second] },
+      { id: main, thread: null, taken: [] },
+    ],
+  });
+  expect(stream.state.raw).not.toContain("Only in the app");
+});

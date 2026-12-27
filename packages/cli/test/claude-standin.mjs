@@ -3,6 +3,7 @@
 // keeps its conversations in a file, and does what the message says.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readPrompt } from "./line-input.mjs";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -14,7 +15,7 @@ if (args.includes("--help")) {
   process.exit(0);
 }
 const flag = (name) => args[args.indexOf(name) + 1];
-const text = readFileSync(0, "utf8");
+const text = await readPrompt(args);
 const home = process.env.HOME;
 if (args.includes("--no-session-persistence")) {
   const { chore } = await import("./chore-standin.mjs");
@@ -28,7 +29,17 @@ const sessions = existsSync(known)
 const resumed = args.includes("--resume");
 const id = resumed ? flag("--resume") : flag("--session-id");
 if (resumed && !sessions[id]) {
-  console.error(`No conversation found with session ID: ${id}`);
+  const error = `No conversation found with session ID: ${id}`;
+  console.error(error);
+  if (args.includes("--input-format"))
+    console.log(
+      JSON.stringify({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: [error],
+      }),
+    );
   process.exit(1);
 }
 sessions[id] = [...(sessions[id] ?? []), text];

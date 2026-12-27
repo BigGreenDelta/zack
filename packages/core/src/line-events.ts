@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   aboutMessage,
+  aboutMessages,
   type Chat,
   chatOf,
   type LineContext,
@@ -36,7 +37,13 @@ export const agentEventInput = z.discriminatedUnion("kind", [
     program: word,
     caps: z.array(word).max(16),
     runs: z
-      .array(z.object({ id: run, startedAt: z.iso.datetime({ offset: true }) }))
+      .array(
+        z.object({
+          id: run,
+          startedAt: z.iso.datetime({ offset: true }),
+          taken: z.array(z.guid()).max(32).optional(),
+        }),
+      )
       .max(8),
   }),
   z.object({
@@ -71,6 +78,7 @@ export type LineState = Destination & {
     ref: string | null;
     thread: string | null;
     startedAt: string;
+    taken?: string[];
   }[];
 };
 export type LineSteps = Destination & {
@@ -135,16 +143,30 @@ export async function agentEvent(
   const one = await linkOfMember(ctx, person.id);
   if (!one) return { sent: false };
   const runs: LineState["runs"] = [];
-  for (const { id, startedAt } of input.runs) {
-    if (runs.some((run) => run.id === id.toLowerCase())) continue;
-    const about = await aboutMessage(ctx.db, one, id, true, agent.id);
-    if (about)
-      runs.push({
-        id: about.id,
-        ref: about.ref,
-        thread: about.thread ?? null,
-        startedAt,
-      });
+  const rows = await aboutMessages(
+    ctx.db,
+    one,
+    input.runs.flatMap(({ id, taken }) => [id, ...(taken ?? [])]),
+    agent.id,
+  );
+  const used = new Set(input.runs.map(({ id }) => id.toLowerCase()));
+  for (const { id, startedAt, taken } of input.runs) {
+    const about = rows.get(id.toLowerCase());
+    if (!about || runs.some((run) => run.id === about.id)) continue;
+    const additions = taken?.flatMap((value) => {
+      const message = rows.get(value.toLowerCase());
+      if (!message || message.thread !== about.thread || used.has(message.id))
+        return [];
+      used.add(message.id);
+      return [message.id];
+    });
+    runs.push({
+      id: about.id,
+      ref: about.ref,
+      thread: about.thread,
+      startedAt,
+      ...(additions && { taken: additions }),
+    });
   }
   // A newer state or a replacement may have arrived during the reads.
   if (!current(feed) || seq <= feed.seq) return { sent: false };
