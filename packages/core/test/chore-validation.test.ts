@@ -37,6 +37,34 @@ it("spells out the effective limits and unwraps only complete answers", () => {
   });
 });
 
+it("checks complete and broken fences without backtracking over blanks", () => {
+  const blanks = " ".repeat(8_000);
+  const json = JSON.stringify(answer);
+  const start = performance.now();
+  for (const tag of ["", "JSON"]) {
+    const prefix = `\`\`\`${tag}${blanks}`;
+    expect(validate("merge_proposal", request, `${prefix}x`)).toMatch(/JSON/);
+    expect(
+      validate("merge_proposal", request, `${prefix}${json}${blanks}\`\`\``),
+    ).toEqual({ kind: "wiki", value: answer });
+  }
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
+it("drops an oversized personal task body before checking sentences", () => {
+  const task = {
+    title: "Read",
+    evidence: "Read",
+    body: `${"!".repeat(80_000)}x`,
+  };
+  const text = JSON.stringify({ tasks: [task], timeline: [] });
+  const start = performance.now();
+  expect(validate("personal", request, text)).toMatchObject({
+    value: { tasks: [{ body: null }] },
+  });
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
 it("only shortens a slightly long explanation at a sentence boundary", () => {
   const reason = `Both pages agree. ${"More ".repeat(60)}`;
   expect(check({ ...answer, reason })).toMatchObject({

@@ -42,8 +42,13 @@ function issueNote(issue: z.core.$ZodIssue) {
 
 function decode(text: string) {
   // An older listener JSON-encoded even a string-valued structured_output.
-  const parse = (s: string) =>
-    JSON.parse(s.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+  const parse = (s: string) => {
+    const value = s.trim();
+    if (!value.startsWith("```") || !value.endsWith("```"))
+      return JSON.parse(value);
+    const start = value.slice(3, 7).toLowerCase() === "json" ? 7 : 3;
+    return JSON.parse(value.slice(start, -3).trim());
+  };
   let raw = parse(text);
   if (typeof raw === "string") raw = parse(raw);
   if (

@@ -989,6 +989,19 @@ describe("text is data", () => {
     );
   });
 
+  it("handles long spaces near a data delimiter in prompts and quotes", () => {
+    const blanks = " ".repeat(80_000);
+    const text = `<${blanks}x <${blanks}/${blanks}data>`;
+    const start = performance.now();
+    expect(wrap(text)).toBe(
+      `<data>\n<${blanks}x ‹${blanks}/${blanks}data>\n</data>`,
+    );
+    expect(normalizeEvidence(`‹${blanks}x ‹${blanks}/${blanks}data>`)).toBe(
+      "‹ x < / data>",
+    );
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("wraps the data, keeps the instructions fixed and validates the answer", async () => {
     const answers = ['{"ok":"ja"}', "kein json"];
     const provider = new FakeAiProvider(testModels, (params) =>

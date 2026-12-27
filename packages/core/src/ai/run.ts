@@ -239,7 +239,7 @@ export async function callModel(
  */
 export function wrap(data: unknown) {
   const text = typeof data === "string" ? data : JSON.stringify(data);
-  return `<data>\n${text.replace(/<(\s*\/?\s*data\b)/giu, "‹$1")}\n</data>`;
+  return `<data>\n${text.replace(/<(\s*(?:\/\s*)?data\b)/giu, "‹$1")}\n</data>`;
 }
 
 export function jobRequest(
