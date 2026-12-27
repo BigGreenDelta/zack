@@ -42,6 +42,7 @@ const agent = {
   seenAt: null,
   online: false,
   pauseUntil: null,
+  atOnce: 1,
   writable: true,
   readOnlyConnections: [],
 };
@@ -53,6 +54,7 @@ const pick = {
   seenAt: null,
   online: false,
   pauseUntil: null,
+  atOnce: 1,
   hidden: 2,
   total: 5,
   warnings: [{ reason: "agent_projects", fix: "may" }],

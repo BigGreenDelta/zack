@@ -11145,6 +11145,8 @@ pub fn server_ai_job_memory_stand_in(l: Lang) -> &'static str { match l { Lang::
 pub fn server_ai_job_memory_stand() -> &'static str { server_ai_job_memory_stand_in(lang()) }
 pub fn server_ai_job_source_extract_in(l: Lang) -> &'static str { match l { Lang::En => "Transcripts and threads to proposals", Lang::De => "Transkripte und Threads zu Vorschlägen" } }
 pub fn server_ai_job_source_extract() -> &'static str { server_ai_job_source_extract_in(lang()) }
+pub fn server_ai_job_source_file_in(l: Lang) -> &'static str { match l { Lang::En => "Wiki: file saved conversations", Lang::De => "Wiki: gespeicherte Gespräche einsortieren" } }
+pub fn server_ai_job_source_file() -> &'static str { server_ai_job_source_file_in(lang()) }
 pub fn server_ai_job_source_voice_in(l: Lang) -> &'static str { match l { Lang::En => "Voice memos to task text", Lang::De => "Sprachnotizen zu Aufgabentext" } }
 pub fn server_ai_job_source_voice() -> &'static str { server_ai_job_source_voice_in(lang()) }
 #[allow(unused_variables)]
@@ -13397,10 +13399,14 @@ pub fn web_agents_chore_all_added_in(l: Lang) -> &'static str { match l { Lang::
 pub fn web_agents_chore_all_added() -> &'static str { web_agents_chore_all_added_in(lang()) }
 pub fn web_agents_chore_allow_in(l: Lang) -> &'static str { match l { Lang::En => "Allow", Lang::De => "Erlauben" } }
 pub fn web_agents_chore_allow() -> &'static str { web_agents_chore_allow_in(lang()) }
+pub fn web_agents_chore_at_once_in(l: Lang) -> &'static str { match l { Lang::En => "Chores at the same time", Lang::De => "Aufgaben gleichzeitig" } }
+pub fn web_agents_chore_at_once() -> &'static str { web_agents_chore_at_once_in(lang()) }
 pub fn web_agents_chore_budget_in(l: Lang) -> &'static str { match l { Lang::En => "API budget and models", Lang::De => "API-Budget und Modelle" } }
 pub fn web_agents_chore_budget() -> &'static str { web_agents_chore_budget_in(lang()) }
 pub fn web_agents_chore_cancel_in(l: Lang) -> &'static str { match l { Lang::En => "Cancel request", Lang::De => "Anfrage zurückziehen" } }
 pub fn web_agents_chore_cancel() -> &'static str { web_agents_chore_cancel_in(lang()) }
+pub fn web_agents_chore_cap_in(l: Lang) -> &'static str { match l { Lang::En => "Today’s limit for new pages is reached. The rest follows tomorrow", Lang::De => "Das heutige Limit für neue Seiten ist erreicht. Der Rest folgt morgen" } }
+pub fn web_agents_chore_cap() -> &'static str { web_agents_chore_cap_in(lang()) }
 pub fn web_agents_chore_change_in(l: Lang) -> &'static str { match l { Lang::En => "Change scope", Lang::De => "Bereich ändern" } }
 pub fn web_agents_chore_change() -> &'static str { web_agents_chore_change_in(lang()) }
 pub fn web_agents_chore_changed_in(l: Lang) -> &'static str { match l { Lang::En => "No longer needed", Lang::De => "Nicht mehr nötig" } }

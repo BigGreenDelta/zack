@@ -518,6 +518,7 @@ fn ai_job_label(job: &AiJob) -> &str {
     match job.job.as_str() {
         "source.extract" => messages::server_ai_job_source_extract(),
         "source.voice" => messages::server_ai_job_source_voice(),
+        "source.file" => messages::server_ai_job_source_file(),
         "agent.chat" => messages::server_ai_job_agent_chat(),
         "agent.authorize" => messages::server_ai_job_agent_authorize(),
         "memory.stand" => messages::server_ai_job_memory_stand(),
