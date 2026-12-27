@@ -1149,6 +1149,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "runner.waitingEnded": "T3 confirmed that the waiting run ended.",
   "saved.empty": "No saved chats yet.",
   "saved.failed": "Could not finish",
+  "saved.held": "Waiting for an earlier part of this chat",
   "saved.missing": "This saved chat does not exist, or you may not see it.",
   "saved.noPages": "Nothing from it went into a page.",
   "saved.pages": "Went into",

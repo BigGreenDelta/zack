@@ -24,6 +24,7 @@ const LONGEST: usize = 4_000;
 pub struct Filing {
     pub state: String,
     pub urgent: bool,
+    pub held: bool,
     pub note: Option<String>,
 }
 
@@ -33,6 +34,9 @@ impl Filing {
     }
 
     pub fn state_label(&self) -> &'static str {
+        if self.held {
+            return messages::saved_held();
+        }
         match self.state.as_str() {
             "sorting" => messages::saved_sorting(),
             "sorted" => messages::saved_sorted(),
@@ -290,6 +294,13 @@ mod tests {
         assert_eq!(parts.iter().filter(|part| part.starts_with("## ")).count(), 2);
         assert!(parts.iter().any(|part| part.contains(&code)), "a code block that fits stays whole");
         assert!(pieces("").is_empty());
+    }
+
+    #[test]
+    fn a_later_part_of_a_chat_says_what_it_waits_for() {
+        let filing = |held: bool| -> Filing { serde_json::from_value(json!({"state": "waiting", "urgent": false, "note": null, "held": held})).unwrap() };
+        assert_eq!(filing(false).state_label(), messages::saved_waiting());
+        assert_eq!(filing(true).state_label(), messages::saved_held());
     }
 
     #[test]

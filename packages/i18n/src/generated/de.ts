@@ -1149,6 +1149,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "runner.waitingEnded": "T3 bestätigt, dass der wartende Lauf beendet ist.",
   "saved.empty": "Noch keine gespeicherten Chats.",
   "saved.failed": "Nicht fertig geworden",
+  "saved.held": "Wartet auf einen früheren Teil dieses Chats",
   "saved.missing": "Diesen gespeicherten Chat gibt es nicht, oder du darfst ihn nicht sehen.",
   "saved.noPages": "Daraus ging nichts in eine Seite.",
   "saved.pages": "Eingeflossen in",
