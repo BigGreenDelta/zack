@@ -153,6 +153,7 @@ function inboxName(raw: string) {
       .split(/[\\/]/)
       .at(-1)
       ?.replace(/[^\p{L}\p{N}_. -]/gu, "_")
+      .replace(/[. ]+$/, "")
       .trim() || "file";
   const bytes = Buffer.from(safe);
   if (bytes.length <= 120) return safe;
@@ -348,6 +349,34 @@ async function checked(
   });
 }
 
+// Git ignores a symlink here. Never follow or replace an existing entry.
+async function ignoreInbox(root: Root, stage: Root) {
+  const name = ".gitignore";
+  let bytes = await checked(root, name, 4096, true);
+  if (!bytes) {
+    // A kill during creation must not leave an empty ignore file.
+    const temp = randomUUID();
+    await writePrivate(stage, temp, "*\n");
+    await inDirectory(stage, async (base) => {
+      const source = join(base, temp);
+      await inDirectory(root, async (dir, handle) => {
+        try {
+          await link(source, join(dir, name));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        } finally {
+          await unlink(source);
+        }
+        await handle?.sync();
+      });
+    });
+    bytes = await checked(root, name, 4096);
+  }
+  const rules = bytes?.toString().split(/\r?\n/);
+  if (rules?.findLast((line) => line && !line.startsWith("#")) !== "*")
+    refused();
+}
+
 async function writePrivate(
   root: Root,
   name: string,
@@ -531,12 +560,13 @@ export async function openLineFiles(folder: string, home: string) {
         inputs: [],
         images: [],
       };
+      let keptRoot: Root | undefined;
       async function destination(keep: Keep) {
         if (!/^[1-9]\d{0,19}$/.test(keep.telegram)) refused();
-        return childDirectory(
-          await childDirectory(work, ".telegram-inbox"),
-          keep.telegram,
-        );
+        const root = await childDirectory(work, ".telegram-inbox");
+        await ignoreInbox(root, inbox);
+        keptRoot = root;
+        return childDirectory(root, keep.telegram);
       }
 
       // Stage and sync in the marked turn. Record the inode before publishing
@@ -613,12 +643,18 @@ export async function openLineFiles(folder: string, home: string) {
         const saved = keep.saved;
         if (!saved) return false;
         const root = await destination(keep);
-        if (!matches(saved.folder, root.info)) refused();
-        const bytes = await checked(root, saved.name, 20 * mb, true);
-        if (!bytes) return false;
-        const info = await inspect(join(root.path, saved.name));
-        if (!matches(saved.stamp, info) || hash(bytes) !== saved.hash)
-          refused();
+        // The agent may have edited or replaced it, or a kill came before a
+        // free name was found. Leave that file alone and take a new copy.
+        if (!matches(saved.folder, root.info)) return false;
+        let bytes: Buffer | undefined;
+        try {
+          bytes = await checked(root, saved.name, 20 * mb, true);
+          if (!bytes || hash(bytes) !== saved.hash) return false;
+          const info = await inspect(join(root.path, saved.name));
+          if (!matches(saved.stamp, info)) return false;
+        } catch {
+          return false;
+        }
         await add(input, bytes, keep, saved);
         return true;
       }
@@ -766,7 +802,13 @@ export async function openLineFiles(folder: string, home: string) {
         questionPath: `${name}/questions.json`,
         questions: () => readQuestions(turn).catch(refused),
         snapshot: (many = true) => snapshot(many).catch(refused),
-        close: () => clean(name).catch(refused),
+        close: async () => {
+          try {
+            if (keptRoot) await ignoreInbox(keptRoot, inbox).catch(refused);
+          } finally {
+            await clean(name).catch(refused);
+          }
+        },
       };
     } catch {
       await clean(name);

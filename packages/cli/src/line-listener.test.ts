@@ -1,9 +1,12 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2186,6 +2189,94 @@ it("reuses the kept input without another download after interruption", async ()
 });
 
 it.each([
+  "edited",
+  "replaced",
+  "name taken",
+  "other folder",
+  "unreadable",
+] as const)("runs the turn again with a new copy: %s", async (how) => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album([{ ...input(), name: "private." }]);
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  const path = join(folder, runs[0].files?.inputs[0].path ?? "");
+  expect(path).toMatch(/-private$/);
+  await first.stop();
+  if (how === "edited") await writeFile(path, "changed");
+  if (how === "unreadable") await chmod(path, 0);
+  if (how === "replaced") {
+    await writeFile(`${path}.new`, "changed");
+    await rename(`${path}.new`, path);
+  }
+  if (how === "name taken") {
+    const state = await saved();
+    state.queue[0].files[0].kept.stamp = "1:1";
+    await writeFile(join(home, "state.json"), JSON.stringify(state));
+  }
+  const next = how === "other folder" ? join(home, "..", "next") : folder;
+  await mkdir(next, { recursive: true });
+  const second = await start({ folder: next });
+  await until(() => runs.length === 2);
+  await second.stop();
+  const again = join(next, runs[1].files?.inputs[0].path ?? "");
+  expect(again).not.toBe(path);
+  expect(await readFile(again, "utf8")).toBe("private bytes 1");
+  if (how === "edited" || how === "replaced")
+    expect(await readFile(path, "utf8")).toBe("changed");
+  if (how === "unreadable") expect((await stat(path)).mode & 0o777).toBe(0);
+  door.inputs.clear();
+  reply = () => "ok";
+  await start({ folder: next });
+  await until(() => door.answers.length);
+  expect(texts()).toEqual(["ok"]);
+  expect(join(next, runs[2].files?.inputs[0].path ?? "")).toBe(again);
+  expect(calls("files/get")).toHaveLength(2);
+});
+
+it("keeps the inbox out of git and never replaces a file there", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album();
+  await start({ folder });
+  await until(() => door.answers.length);
+  const ignore = join(folder, ".telegram-inbox", ".gitignore");
+  expect(await readFile(ignore, "utf8")).toBe("*\n");
+  await writeFile(ignore, "mine");
+  album();
+  await until(() => door.answers.length === 2);
+  expect(await readFile(ignore, "utf8")).toBe("mine");
+  expect(runs).toHaveLength(1);
+});
+
+it("restores a removed ignore file after a turn and before reusing a copy", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  const ignore = join(folder, ".telegram-inbox", ".gitignore");
+  album();
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  await first.stop();
+  await unlink(ignore);
+  let rule = "";
+  reply = async () => {
+    rule = await readFile(ignore, "utf8");
+    await unlink(ignore);
+    return "ok";
+  };
+  await start({ folder });
+  await until(() => door.answers.length);
+  expect(rule).toBe("*\n");
+  expect(calls("files/get")).toHaveLength(1);
+  expect(await readFile(ignore, "utf8")).toBe("*\n");
+});
+
+it.each([
   [false, true, "42"],
   [true, false, "42"],
   [true, true, "../42"],
@@ -2283,6 +2374,26 @@ it("reports failed uploads and missing paths together after the surviving files"
   expect(calls("answer")).toEqual([]);
 });
 
+it("names a refused upload once, behind the later files", async () => {
+  door.files = "on";
+  door.events = door.sets = door.used = true;
+  door.broken.push({ path: "files/answer", how: "files_unavailable" });
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction);
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 3);
+  expect(door.uploads.map(String)).toEqual(["2", "3"]);
+  expect(texts()[2]).toContain("private-1.txt");
+  expect(door.answers.map((part) => "used" in part)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
 it("falls back to one file and private-safe positions on an older server", async () => {
   door.files = "on";
   door.events = door.used = true;
@@ -2366,6 +2477,7 @@ it("converts only the supported documents, once, passing the whole kept path las
 
 it.each([
   "process.exit(1)",
+  "console.log('half');process.exitCode=1",
   "console.log('  ')",
   "process.stdout.write(Buffer.from([255]))",
 ])("keeps only the original when conversion fails with %s", async (script) => {

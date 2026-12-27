@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   link,
@@ -559,6 +560,33 @@ it.each([false, true])(
     expect(await readdir(home)).toHaveLength(1);
   },
 );
+
+it("keeps attachments out of git status and git add", async () => {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: folder, encoding: "utf8" });
+  git("init", "-q");
+  await turn.add(input, one, { telegram: "42", save: async () => {} });
+  await turn.close();
+  expect(git("status", "--porcelain")).toBe("");
+  git("add", "-A");
+  expect(git("ls-files")).toBe("");
+});
+
+it("never follows a linked ignore file or publishes an unprotected attachment", async () => {
+  const root = join(folder, ".telegram-inbox");
+  const outside = join(home, "other");
+  const ignore = join(root, ".gitignore");
+  await mkdir(root);
+  await writeFile(outside, "*\n");
+  await symlink(outside, ignore);
+  await expect(
+    turn.add(input, one, { telegram: "42", save: async () => {} }),
+  ).rejects.toThrow(refused);
+  expect(await readFile(outside, "utf8")).toBe("*\n");
+  expect(await readdir(root)).toEqual([".gitignore"]);
+  await unlink(outside);
+  await expect(stat(ignore)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("does not publish a partial file on a full disk or a failed save", async () => {
   const full = Object.assign(new Error("private name"), { code: "ENOSPC" });
