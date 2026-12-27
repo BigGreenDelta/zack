@@ -8,7 +8,7 @@ import { conflict, forbidden, found } from "../errors.ts";
 import { type Patch, restore, rewrite } from "../mention-text.ts";
 import { type Actor, defineOp, type RunContext } from "./define.ts";
 import { actorRef, recordId } from "./fields.ts";
-import { canChange, mentionPlaces, type Place } from "./mention-places.ts";
+import { mentionPlaces, type Place, restriction } from "./mention-places.ts";
 
 type Reversal = { key: string; patches: Record<string, Patch> };
 const key = (p: Place) => p.draft ?? p.kind + p.id;
@@ -94,6 +94,7 @@ async function clean(
     mentions: 0,
     places: 0,
     denied: 0,
+    others: 0,
     typing: 0,
     tooLong: 0,
     uncertain: 0,
@@ -120,10 +121,11 @@ async function clean(
     const hits = changes.flatMap((change) => change.hits);
     const uncertain = changes.flatMap((change) => change.uncertain);
     if (!hits.length && !uncertain.length) continue;
-    let reason: "denied" | "typing" | "tooLong" | undefined;
+    let reason: "denied" | "others" | "typing" | "tooLong" | undefined;
     for (const { place, values } of changes) {
-      if (!(await canChange(ctx, place))) {
-        reason = "denied";
+      const blocked = await restriction(ctx, place);
+      if (blocked) {
+        reason = blocked;
         break;
       }
       if (ctx.typingAt?.(place.kind, place.id)) reason = "typing";
@@ -134,7 +136,8 @@ async function clean(
       (c) => c.uncertain.length || (pending && c.hits.length),
     ).length;
     report.mentions += uncertain.length + (pending ? hits.length : 0);
-    report[reason === "denied" ? reason : "uncertain"] += uncertain.length;
+    report[reason === "denied" || reason === "others" ? reason : "uncertain"] +=
+      uncertain.length;
     for (const name of uncertain) remaining.add(name);
     if (pending) {
       if (reason) report[reason] += hits.length;
@@ -291,7 +294,7 @@ export async function undoMentions(
     const place = places.get(edit.key);
     if (
       !place ||
-      !(await canChange(ctx, place)) ||
+      (await restriction(ctx, place)) ||
       ctx.typingAt?.(place.kind, place.id)
     )
       conflict("A text is unavailable or being edited.");

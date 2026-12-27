@@ -239,9 +239,7 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
   const old = await versions();
   const changed = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
   expect(changed.events).toHaveLength(1);
-  expect(changed.data).toMatchObject([
-    { handles: ["finch"], replaced: 5, denied: 1 },
-  ]);
+  expect(changed.data).toMatchObject([{ handles: [], replaced: 6, denied: 0 }]);
   expect(await messages()).toEqual(sent);
   expect(await versions()).toEqual([
     ...old,
@@ -262,7 +260,11 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
   expect(await comments()).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: mine.id, body: "Ask @bird-anna" }),
-      expect.objectContaining({ id: other.id, body: "Hello @finch" }),
+      expect.objectContaining({
+        id: other.id,
+        body: "Hello @bird-anna",
+        editedAt: null,
+      }),
       expect.objectContaining({ id: receipt.id, body: "Finished @finch" }),
     ]),
   );
@@ -283,6 +285,109 @@ it("does not redeliver comments, change earlier versions, or leak drafts into on
     agentNotes: "@Finch",
   });
   expect(await messages()).toEqual(sent);
+});
+
+it("renames ordinary comments by author and preserves metadata in the trash", async () => {
+  const ctx = as(member);
+  const replace = await rename(ctx, "stork", "egret");
+  const [agent] = await test.db
+    .select()
+    .from(s.actor)
+    .where(eq(s.actor.id, replace.id));
+  const task = await callOp(ctx, "task.create", { title: "Bin @stork" });
+  const add = (actor: Actor) =>
+    callOp(
+      actor.kind === "agent" ? { ...as(actor), via: "api" } : as(actor),
+      "comment.add",
+      { id: task.num, text: "Hi @stork" },
+    );
+  const mine = await add(member);
+  await add(agent);
+  await add(peer);
+  const stamp = new Date().toISOString();
+  await test.db
+    .update(s.comment)
+    .set({ resolvedAt: stamp, editedAt: stamp })
+    .where(eq(s.comment.id, mine.id));
+  const idea = await callOp(ctx, "idea.create", { title: "Pond" });
+  const comment = await callOp(as(peer), "idea.comment.add", {
+    id: idea.num,
+    text: "Ask @stork",
+  });
+  await test.db
+    .update(s.ideaComment)
+    .set({ resolvedAt: stamp })
+    .where(eq(s.ideaComment.id, comment.id));
+  await callOp(ctx, "task.status", { id: task.num, status: "trash" });
+  const comments = () =>
+    test.db
+      .select()
+      .from(s.comment)
+      .where(eq(s.comment.taskId, task.id))
+      .orderBy(s.comment.id);
+  const ideaComment = () =>
+    test.db.query.ideaComment.findFirst({
+      where: eq(s.ideaComment.id, comment.id),
+    });
+  const trashed = () =>
+    test.db.query.task.findFirst({ where: eq(s.task.id, task.id) });
+  const before = await comments();
+  const ideaBefore = await ideaComment();
+  const first = await invokeOpWithEvents(ctx, "actor.mentions", { replace });
+  expect(first.data).toMatchObject([
+    { handles: ["stork"], replaced: 3, mentions: 2, others: 2, denied: 0 },
+  ]);
+  const renamed = before.map((row) => ({ ...row, body: "Hi @egret-lee" }));
+  const partial = renamed.map((row, i) =>
+    row.authorId === peer.id ? before[i] : row,
+  );
+  expect(await comments()).toEqual(partial);
+  expect(await ideaComment()).toEqual(ideaBefore);
+  expect(await trashed()).toMatchObject({
+    title: "Bin @egret-lee",
+    status: "trash",
+  });
+  const last = await invokeOpWithEvents(as(), "actor.mentions", { replace });
+  expect(last.data).toMatchObject([{ handles: [], replaced: 2, others: 0 }]);
+  expect(await comments()).toEqual(renamed);
+  expect(await ideaComment()).toEqual({
+    ...ideaBefore,
+    body: "Ask @egret-lee",
+  });
+  await callOp(as(), "history.revert", { id: last.events?.[0] ?? "" });
+  expect(await comments()).toEqual(partial);
+  expect(await ideaComment()).toEqual(ideaBefore);
+  await callOp(ctx, "history.revert", { id: first.events?.[0] ?? "" });
+  expect(await comments()).toEqual(before);
+  expect(await trashed()).toMatchObject({
+    title: "Bin @stork",
+    status: "trash",
+  });
+});
+
+it("only reports the general access count for hidden comments", async () => {
+  const ctx = as(member);
+  const replace = await rename(ctx, "cranelet", "egretlet");
+  const idea = await callOp(as(), "idea.create", {
+    title: "Hidden",
+    project: "garden",
+  });
+  await callOp(as(), "idea.comment.add", {
+    id: idea.num,
+    text: "Ask @cranelet and @cranelet.Please",
+  });
+  const result = await callOp(ctx, "actor.mentions", { replace });
+  expect(result).toMatchObject([
+    {
+      handles: ["cranelet"],
+      mentions: 2,
+      denied: 2,
+      others: 0,
+      uncertain: 0,
+      replaced: 0,
+    },
+  ]);
+  expect(JSON.stringify(result)).not.toContain(idea.id);
 });
 
 it("keeps a faded page marked for review after replacement and undo", async () => {

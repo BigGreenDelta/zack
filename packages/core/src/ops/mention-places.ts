@@ -7,7 +7,7 @@ import { readAreas } from "../areas.ts";
 import * as s from "../db/schema.ts";
 import { agentRules, textDraft } from "../db/schema-ours.ts";
 import { fieldLimits } from "../text-limits.ts";
-import { editableComment, ordinaryComment } from "./comment-edit.ts";
+import { ordinaryComment } from "./comment-edit.ts";
 import type { RunContext } from "./define.ts";
 import { docPlaybookSchema } from "./memory-core.ts";
 import { updateDoc } from "./projects.ts";
@@ -30,6 +30,7 @@ export type Place = {
   fields: s.Snapshot;
   draft?: string;
   allowed: boolean;
+  comment?: { parent: string; otherAuthor: boolean };
   fits?: (values: s.Snapshot) => boolean;
   save: (values: s.Snapshot) => Promise<unknown>;
 };
@@ -56,13 +57,13 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
     const places: Place[] = [];
     const t = s.task;
     for (const row of await db
-      .select({ id: t.id, title: t.title, body: t.body, status: t.status })
+      .select({ id: t.id, title: t.title, body: t.body })
       .from(t)
       .where(contains(t.title, t.body)))
       places.push({
         kind: "task",
         id: row.id,
-        allowed: row.status !== "trash",
+        allowed: true,
         fields: { title: row.title, body: row.body },
         save: (values) =>
           db
@@ -72,35 +73,32 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
       });
     for (const idea of [false, true]) {
       const c = idea ? s.ideaComment : s.comment;
-      const active = idea
-        ? sql`true`
-        : sql`exists(select 1 from task where id = ${s.comment.taskId} and status <> 'trash')`;
       const rows = await db
         .select({
           row: c,
-          allowed: sql<boolean>`${active} and (${editableComment(ctx, idea)})`,
+          ownerId: s.actor.ownerId,
         })
         .from(c)
+        .leftJoin(
+          s.actor,
+          and(eq(s.actor.id, c.authorId), eq(s.actor.kind, "agent")),
+        )
         .where(and(ordinaryComment(idea), contains(c.body)));
-      for (const { row, allowed } of rows)
+      for (const { row, ownerId } of rows)
         places.push({
           kind: idea ? "ideaComment" : "comment",
           id: row.id,
-          allowed: allowed && (!idea || areas.ideas),
+          allowed: !idea || areas.ideas,
+          comment: {
+            parent: "taskId" in row ? row.taskId : row.ideaId,
+            otherAuthor:
+              ctx.actor.role !== "owner" &&
+              row.authorId !== ctx.actor.id &&
+              ownerId !== ctx.actor.id,
+          },
           fields: { body: row.body },
-          save: (values) =>
-            db
-              .update(c)
-              .set({
-                ...values,
-                editedAt: new Date(
-                  Math.max(
-                    ctx.now.getTime(),
-                    Date.parse(row.editedAt ?? row.createdAt) + 1,
-                  ),
-                ).toISOString(),
-              })
-              .where(eq(c.id, row.id)),
+          // Rename in place without marking the author's comment edited.
+          save: (values) => db.update(c).set(values).where(eq(c.id, row.id)),
         });
     }
     const d = s.doc;
@@ -271,25 +269,17 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
     const drafts = await db
       .select({
         row: draft,
-        taskStatus: t.status,
         removed: r.removedAt,
         archived: s.asset.archivedAt,
         projectArchived: s.project.archivedAt,
       })
       .from(draft)
-      .leftJoin(t, eq(t.id, draft.taskId))
       .leftJoin(r, eq(r.id, draft.routineId))
       .leftJoin(s.asset, eq(s.asset.id, draft.assetId))
       .leftJoin(c, eq(c.id, draft.contactId))
       .leftJoin(s.project, eq(s.project.id, c.projectId))
       .where(contains(draft.text, draft.base));
-    for (const {
-      row,
-      taskStatus,
-      removed,
-      archived,
-      projectArchived,
-    } of drafts) {
+    for (const { row, removed, archived, projectArchived } of drafts) {
       const kind = row.kind === "page" ? "doc" : row.kind;
       const id = row[`${kind}Id`];
       if (!id) continue;
@@ -299,7 +289,7 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
         idea: areas.ideas,
         asset: areas.asse && !archived,
         routine: !removed,
-        task: taskStatus !== "trash",
+        task: true,
         contact: !projectArchived,
       }[kind];
       places.push({
@@ -331,22 +321,26 @@ export async function mentionPlaces(ctx: RunContext, names: string[]) {
   });
 }
 
-export async function canChange(ctx: RunContext, place: Place) {
-  const { kind, id } = place;
-  if (!place.allowed) return false;
+export async function restriction(ctx: RunContext, place: Place) {
+  const { kind, id, comment } = place;
+  if (!place.allowed) return "denied";
   if (
     kind === "client" ||
     kind === "project" ||
     kind === "rules" ||
-    kind === "playbook" ||
-    kind === "comment" ||
-    kind === "ideaComment"
+    kind === "playbook"
   )
-    return true;
-  return mayEdit(
-    ctx.db,
-    ctx.actor.id,
-    kind === "contact" ? "crm_contact" : kind,
-    id,
-  );
+    return;
+  const subject =
+    kind === "contact"
+      ? "crm_contact"
+      : kind === "comment"
+        ? "task"
+        : kind === "ideaComment"
+          ? "idea"
+          : kind;
+  // Check access before classifying authors, even in the preview.
+  if (!(await mayEdit(ctx.db, ctx.actor.id, subject, comment?.parent ?? id)))
+    return "denied";
+  if (comment?.otherAuthor) return "others";
 }

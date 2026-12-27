@@ -21,7 +21,11 @@ export function OldHandles({ id }: { id: string }) {
     onError: (error) => toast.error(errorText(error)),
   });
   if (!row?.handles.length) return null;
+  const left =
+    row.denied + row.others + row.typing + row.uncertain + row.tooLong;
   const reasons = [
+    left ? t("webAgents.mentionsLeft", { count: left }) : "",
+    row.others ? t("webAgents.mentionsOthers", { count: row.others }) : "",
     row.denied ? t("webAgents.mentionsDenied", { count: row.denied }) : "",
     row.typing ? t("webAgents.mentionsTyping", { count: row.typing }) : "",
     row.uncertain

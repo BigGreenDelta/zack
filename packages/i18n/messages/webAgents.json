@@ -15,9 +15,17 @@
     "en": "Old handles released.",
     "de": "Frühere Kürzel freigegeben."
   },
+  "webAgents.mentionsLeft": {
+    "en": "{count} left.",
+    "de": "{count} übrig."
+  },
+  "webAgents.mentionsOthers": {
+    "en": "{count, plural, one {# is in someone else's comment. A workspace owner can replace it.} other {# are in comments by others. A workspace owner can replace them.}}",
+    "de": "{count, plural, one {# steht in einem fremden Kommentar.} other {# stehen in fremden Kommentaren.}} Wer den Arbeitsbereich besitzt, kann sie ersetzen."
+  },
   "webAgents.mentionsDenied": {
-    "en": "{count, plural, one {# needs edit access.} other {# need edit access.}}",
-    "de": "{count, plural, one {Für # fehlt das Bearbeitungsrecht.} other {Für # fehlt das Bearbeitungsrecht.}}"
+    "en": "{count, plural, one {# is in a record you cannot edit.} other {# are in records you cannot edit.}}",
+    "de": "{count, plural, one {# steht in einem Eintrag, den du nicht bearbeiten kannst.} other {# stehen in Einträgen, die du nicht bearbeiten kannst.}}"
   },
   "webAgents.mentionsTyping": {
     "en": "{count, plural, one {# is being edited.} other {# are being edited.}}",

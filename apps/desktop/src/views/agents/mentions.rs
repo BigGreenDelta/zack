@@ -15,6 +15,9 @@ pub(crate) fn line(state: &State, actor: &Actor) -> Option<El> {
         messages::web_agents_old_handles(names),
         messages::web_agents_mention_count(row.mentions, row.places),
     ];
+    let left = row.denied + row.others + row.typing + row.uncertain + row.too_long;
+    if left > 0 { parts.push(messages::web_agents_mentions_left(left)); }
+    if row.others > 0 { parts.push(messages::web_agents_mentions_others(row.others)); }
     if row.denied > 0 { parts.push(messages::web_agents_mentions_denied(row.denied)); }
     if row.typing > 0 { parts.push(messages::web_agents_mentions_typing(row.typing)); }
     if row.uncertain > 0 { parts.push(messages::web_agents_mentions_uncertain(row.uncertain)); }
