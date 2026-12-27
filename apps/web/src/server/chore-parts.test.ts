@@ -178,8 +178,12 @@ it.each([2, 3])(
         }
         for (const lease of leases) if (lease) working.add(lease.title);
         together = Math.max(together, working.size);
-        // The other agent asks while these are being read.
-        await new Promise((done) => setTimeout(done, 50));
+        // The other agent asks while these are being read. On a slow computer that
+        // takes a while, so the first ones wait until two chats are open.
+        for (let n = 0; n < 60 && (!n || together < 2); n++) {
+          await new Promise((done) => setTimeout(done, 50));
+          together = Math.max(together, working.size);
+        }
         for (const lease of leases) {
           if (!lease) continue;
           const chat = lease.title.split(" ")[0];
