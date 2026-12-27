@@ -1,13 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
+import type { LineFileSet } from "@zack/core/file-limit";
 import type { LinePick, LineUsed } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
-import type { IncomingFile, SpoolFile } from "./line-files.ts";
+import type {
+  IncomingFile,
+  KeptFile,
+  MissingFile,
+  SpoolFile,
+} from "./line-files.ts";
 
 /** What `zack line` keeps on disk: 0600 files in a 0700 folder. */
 export const lineHome = () =>
@@ -36,6 +43,7 @@ export type OpenQuestions = {
   sent?: { id: string; at?: string };
 };
 export type LineAttachment = IncomingFile & {
+  kept?: KeptFile;
   id: string;
   part: string;
   kind: "photo" | "document";
@@ -54,6 +62,8 @@ export type LineMessage = LinePick & {
   fileError?: string;
 };
 export type Queued = LineMessage & {
+  /** Keep the notice if the replacement conversation is interrupted. */
+  restarted?: true;
   /** Carried by the last reply until its turn is committed. */
   context?: OpenQuestions;
   /** The program can finish writing before we get its result. */
@@ -82,14 +92,30 @@ export type Part = {
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
+  set?: LineFileSet;
+  missing?: MissingFile[];
   noticeNumber?: number;
 };
+export type Place = { path: string; stamp: string };
 export type Session = {
   id: string;
   started: boolean;
+  place?: Place;
+  /** This thread's conversation in the agent's folder while away. */
+  homeId?: string;
+  draft?: string;
   /** Last token totals reported for this Codex conversation. */
   total?: Pick<LineUsed, "in" | "cached" | "out">;
 };
+export type Remembered = LinePick & {
+  folder: string;
+  created: string;
+  at: string;
+  title?: string;
+  terminal?: true;
+  total?: Session["total"];
+};
+
 export type LineData = {
   /** Names this listener to Zack across restarts. */
   instance: string;
@@ -98,6 +124,8 @@ export type LineData = {
   session: Session;
   program?: string;
   sessions: Record<string, Session>;
+  library: Record<string, Remembered>;
+  children: Record<string, Owner>;
   queue: Queued[];
   outbox: Part[];
   /** Ids only: an answered message that comes again is not run again. */
@@ -109,18 +137,59 @@ export type LineData = {
 // Older listeners rewrite only the fields they know. Never put a topic in
 // their queue, even between receiving it and confirming it to the server.
 export type SavedLine = Partial<LineData> & {
+  projectSessions?: Record<string, Session>;
+  projectQuestions?: Record<string, OpenQuestions>;
+  projectQueue?: [number, Queued][];
   threadQueue?: [number, Queued][];
   threadOutbox?: Part[];
 };
 
 function serialize(data: LineData) {
   const threadQueue: [number, Queued][] = [];
+  // An older listener only knows the default working directory. It must
+  // never resume a project there or run its waiting messages there.
+  const projectQueue: [number, Queued][] = [];
+  const projectSessions: Record<string, Session> = {};
+  const sessions = { ...data.sessions };
+  for (const [key, session] of Object.entries(sessions)) {
+    const program = key.slice(0, key.lastIndexOf(":"));
+    if (!session.place && !data.library[`${program}:${session.id}`]?.terminal)
+      continue;
+    projectSessions[key] = session;
+    delete sessions[key];
+  }
+  if (
+    data.session.place ||
+    data.library[`${data.program}:${data.session.id}`]?.terminal
+  )
+    projectSessions[""] = data.session;
   const queue = data.queue.filter((message, index) => {
-    if (message.thread) threadQueue.push([index, message]);
-    return !message.thread;
+    const key = message.thread ? `${data.program}:${message.thread}` : "";
+    if (projectSessions[key]) projectQueue.push([index, message]);
+    else if (message.thread) threadQueue.push([index, message]);
+    else return true;
+    return false;
   });
+  let scope = data.scope;
+  const projectQuestions: Record<string, OpenQuestions> = {};
+  if (scope?.questions) {
+    scope = { ...scope, questions: { ...scope.questions } };
+    for (const [thread, value] of Object.entries(scope.questions ?? {})) {
+      const key = thread ? `${data.program}:${thread}` : "";
+      if (projectSessions[key]) {
+        projectQuestions[thread] = value;
+        if (scope.questions) delete scope.questions[thread];
+      }
+    }
+  }
   return JSON.stringify({
     ...data,
+    scope,
+    projectQuestions,
+    session: projectSessions[""] ? undefined : data.session,
+    sessions,
+    projectSessions,
+    projectQueue,
     queue,
     threadQueue,
     outbox: data.outbox.filter((part) => !part.thread),
@@ -128,7 +197,11 @@ function serialize(data: LineData) {
   });
 }
 
-export const newSession = () => ({ id: randomUUID(), started: false });
+export const newSession = (place?: Place): Session => ({
+  id: randomUUID(),
+  started: false,
+  ...(place && { place }),
+});
 const keptIds = 500;
 
 /** Written to the disk itself before it counts: also after a power cut. */
@@ -184,15 +257,30 @@ export class LineStore {
       );
     }
     const queue = saved.queue ?? [];
-    for (const [index, message] of saved.threadQueue ?? [])
+    const extra = [...(saved.threadQueue ?? []), ...(saved.projectQueue ?? [])];
+    for (const [index, message] of extra.sort(([a], [b]) => a - b))
       queue.splice(index, 0, message);
+    const projects = saved.projectSessions ?? {};
+    const main = projects[""];
+    delete projects[""];
+    if (
+      saved.scope &&
+      saved.projectQuestions &&
+      Object.keys(saved.projectQuestions).length
+    )
+      saved.scope.questions = {
+        ...saved.scope.questions,
+        ...saved.projectQuestions,
+      };
     const store = new LineStore(path, {
       instance: saved.instance ?? randomUUID(),
       scope: saved.scope,
-      session: saved.session ?? newSession(),
+      session: main ?? saved.session ?? newSession(),
       program:
         saved.program ?? (await readJson(join(home, "status.json")))?.program,
-      sessions: saved.sessions ?? {},
+      sessions: { ...saved.sessions, ...projects },
+      library: saved.library ?? {},
+      children: saved.children ?? {},
       queue,
       outbox: [...(saved.outbox ?? []), ...(saved.threadOutbox ?? [])],
       done: saved.done ?? [],
@@ -244,14 +332,36 @@ export class LineStore {
     return data.sessions[key];
   }
 
-  freshSession(thread?: string) {
+  // Save the baseline before a thread lets go of a conversation.
+  keepTotal(session: Session, program = this.data.program) {
+    const record = this.data.library[`${program}:${session.id}`];
+    if (record && session.total) record.total = session.total;
+  }
+
+  freshSession(thread?: string, keepPlace = true) {
     return this.change((data) => {
       cancelQuestions(data, thread);
-      if (!thread) data.session = newSession();
+      if (!thread) {
+        this.keepTotal(data.session);
+        data.session = keepPlace ? resetSession(data.session) : newSession();
+      }
       for (const key of Object.keys(data.sessions))
-        if (key.endsWith(`:${thread ?? ""}`)) delete data.sessions[key];
+        if (key.endsWith(`:${thread ?? ""}`)) {
+          this.keepTotal(
+            data.sessions[key],
+            key.slice(0, key.lastIndexOf(":")),
+          );
+          const { place } = data.sessions[key];
+          if (place && keepPlace)
+            data.sessions[key] = resetSession(data.sessions[key]);
+          else delete data.sessions[key];
+        }
     });
   }
+}
+
+function resetSession(session: Session) {
+  return { ...newSession(session.place), homeId: session.homeId };
 }
 
 export function cancelQuestions(data: LineData, thread?: string) {
@@ -262,10 +372,26 @@ export function cancelQuestions(data: LineData, thread?: string) {
 }
 
 const bootedAt = () => Date.now() - uptime() * 1000;
-type Owner = { pid: number; booted: number };
+type Owner = { pid: number; booted: number; startTicks?: string };
+
+function startTicks(pid: number) {
+  if (process.platform !== "linux") return;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // Field 22. The name in field 2 can contain spaces and parentheses.
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return;
+  }
+}
+export const childOwner = (pid: number): Owner => ({
+  pid,
+  booted: bootedAt(),
+  startTicks: startTicks(pid),
+});
 
 /** Is the listener that wrote this lock still there? */
-export function ownerAlive(owner: Owner | null) {
+export function ownerAlive(owner: Owner | null | undefined) {
   // After a restart of the computer or container a number is somebody else's.
   if (
     !owner ||
@@ -277,10 +403,11 @@ export function ownerAlive(owner: Owner | null) {
     return false;
   try {
     process.kill(owner.pid, 0);
-    return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
   }
+  const actual = owner.startTicks && startTicks(owner.pid);
+  return !actual || actual === owner.startTicks;
 }
 export const listenerAlive = async (home: string) =>
   ownerAlive(await readJson(join(home, "lock")));
@@ -292,9 +419,7 @@ export async function lockLine(home: string) {
   for (let tries = 0; tries < 2; tries += 1) {
     try {
       const file = await open(path, "wx", 0o600);
-      await file.writeFile(
-        JSON.stringify({ pid: process.pid, booted: bootedAt() }),
-      );
+      await file.writeFile(JSON.stringify(childOwner(process.pid)));
       await file.close();
       return () => rm(path, { force: true });
     } catch (error) {

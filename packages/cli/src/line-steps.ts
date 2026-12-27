@@ -15,7 +15,11 @@ const assignment =
 const passwordFlag =
   /(\bcurl\b.*?[ \t]-[a-zA-Z]*?[ub]|\b(?:sshpass|mysql(?:dump|admin)?|7z|(?:docker|podman)[ \t]+login)\b.*?[ \t]-p|\bredis-cli\b.*?[ \t]-a|\bopenssl\b.*?[ \t]-k).*/g;
 
+export const mentionsInbox = (text: string) =>
+  text.includes(".telegram-inbox") || /\d{8}-\d{6}-/.test(text);
+
 function preview(text: string, limit = 120, spoken = false) {
+  if (mentionsInbox(text)) return "";
   const line = text
     .slice(0, 512)
     .trim()
@@ -63,7 +67,8 @@ function summary(name: string, input: Record<string, unknown>) {
         "$2",
       );
       // A command can contain a whole question list before the destination.
-      if (command.includes("questions.json")) return "";
+      if (command.includes("questions.json") || command.includes("send.json"))
+        return "";
       // Inline patches and redirected data are file contents.
       if (
         /\bapply_patch\b|--password-stdin\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(

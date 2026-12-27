@@ -2,6 +2,7 @@
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -97,9 +98,53 @@ appendFileSync(
     resumed,
     turn,
     cwd: process.cwd(),
+    restricted:
+      args.includes("--restricted") &&
+      flag("--setting-sources") === "" &&
+      JSON.parse(flag("--settings")).disableAllHooks &&
+      args.includes("--strict-mcp-config") &&
+      process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS === "1",
     interrupted: prompt.includes("was cut off"),
   })}\n`,
 );
+if (codex && !resumed) {
+  const date = new Date();
+  const dir = join(
+    process.env.HOME,
+    ".codex",
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `rollout-example-${session}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session, cwd: process.cwd() } },
+      { type: "event_msg", payload: { type: "user_message", message: "Next" } },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+}
+if (!codex && existsSync(join(process.env.HOME, "record"))) {
+  const cwd = process.cwd();
+  const root = join(
+    process.env.HOME,
+    ".claude",
+    "projects",
+    cwd.replace(/[^a-z0-9]/gi, "-"),
+  );
+  mkdirSync(root, { recursive: true });
+  const row = {
+    type: "user",
+    cwd,
+    sessionId: session,
+    message: { content: "Saved words" },
+  };
+  appendFileSync(join(root, `${session}.jsonl`), `${JSON.stringify(row)}\n`);
+}
 say(codex ? { type: "thread.started", thread_id: session } : init);
 const path = prompt.match(/turn-[\w-]+\/questions\.json/)?.[0];
 if (path && prompt.includes("Ask twice") && !prompt.includes("was cut off")) {
@@ -127,9 +172,24 @@ if (prompt.includes("Measure") && !codex) {
 }
 if (prompt.includes("Hold here")) {
   while (!existsSync(`${message}.go`)) {
-    if (parent !== process.ppid) process.exit(0);
+    if (parent !== process.ppid) {
+      if (!prompt.includes("Stay alive") || prompt.includes("was cut off"))
+        process.exit(0);
+      writeFileSync(`${message}.orphan`, "");
+      await sleep(1400);
+      writeFileSync(`${message}.finished`, "");
+      process.exit(0);
+    }
     await sleep(30);
   }
+}
+if (prompt.includes("Return a set")) {
+  const entries = ["a", "b", "c"].map((letter) => {
+    const path = join(turn, `${letter}.txt`);
+    writeFileSync(path, letter);
+    return { path };
+  });
+  writeFileSync(join(turn, "send.json"), JSON.stringify(entries));
 }
 if (prompt.includes("Return private file")) {
   const path = join(turn, "copy.pdf");

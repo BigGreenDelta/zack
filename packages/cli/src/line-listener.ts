@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileTransferMs, lineFileWaitMs } from "@zack/core/file-limit";
+import {
+  fileAnswerRef,
+  fileTransferMs,
+  lineFileWaitMs,
+} from "@zack/core/file-limit";
+import { type ListenerAsk, listenerAsk } from "@zack/core/line-ask";
 import { effortName, modelName } from "@zack/core/line-model";
 import type { LineQuestion } from "@zack/core/line-question";
 import { isLanguage, type PlainKey, t } from "@zack/i18n";
@@ -18,8 +23,11 @@ import { type ChoreProgram, runChores } from "./line-chores.ts";
 import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
+  FileProblem,
   type FileTurn,
+  type KeptFile,
   openLineFiles,
+  type Snapshots,
   type SpoolFile,
 } from "./line-files.ts";
 import {
@@ -37,12 +45,15 @@ import {
   questionPrompts,
   repliesTo,
 } from "./line-questions.ts";
+import { lineSessions } from "./line-sessions.ts";
 import {
   cancelQuestions,
+  childOwner,
   type LineMessage,
   type LineScope,
   type LineStore,
   newSession,
+  ownerAlive,
   type Part,
   type Queued,
 } from "./line-state.ts";
@@ -93,10 +104,14 @@ export type LineOptions = {
   home: string;
   /** Only the built-in programs have a private, validated work folder. */
   folder?: string;
+  projects?: string;
+  ownSessions?: boolean;
   agent: LineAgent;
   chores?: ChoreProgram;
   minutes: number;
   parallel?: number;
+  inbox?: boolean;
+  convert?: string;
   followUps?: boolean;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
@@ -230,28 +245,72 @@ export async function runLine(options: LineOptions) {
     ? await openLineFiles(options.folder, options.home)
     : undefined;
   if (!workspace) await clearLineSpool(options.home);
+  const busy = new Map<string, Promise<void>>();
+  const sessions =
+    options.folder && ["Claude Code", "Codex"].includes(agent.name)
+      ? lineSessions({
+          ...options,
+          folder: options.folder,
+          defaults: agent.choices,
+          running: (key) => running.get(key)?.messages.length ?? 0,
+          busy: (key) => busy.has(key),
+        })
+      : undefined;
+  sessions?.migrate();
+  for (const [id, owner] of Object.entries(data.children))
+    if (!ownerAlive(owner)) delete data.children[id];
+  async function workFolder(thread?: string) {
+    if (!sessions) return workspace;
+    const session = store.session(thread);
+    if (!session.place) return workspace;
+    await sessions.check(session);
+    return openLineFiles(session.place.path, options.home);
+  }
   const alive = (file: SpoolFile) => Date.parse(file.expiresAt) > Date.now();
   // A kill after the manifest but before the answer leaves a marked folder.
   // Keep the choices even if the interrupted program does not write them again.
   if (workspace) {
     for (const head of data.queue) {
-      if (!head.questionTurn) continue;
-      const list = await workspace.recover(head.questionTurn).catch(() => {
-        log("ignored an invalid question list");
-      });
+      if (
+        !head.questionTurn ||
+        ownerAlive(data.children[store.session(head.thread).id])
+      )
+        continue;
+      const name = head.questionTurn;
+      const list = await workFolder(head.thread)
+        .then((files) => files?.recover(name))
+        .catch(() => {
+          log("ignored an invalid question list");
+        });
       await store.change(() => {
         if (list) head.recovered = list;
         delete head.questionTurn;
       });
     }
   }
-  await workspace?.sweep(
-    new Set(
-      data.outbox.flatMap(({ file }) =>
-        file && alive(file) ? [file.key] : [],
-      ),
+  const keepFiles = new Set(
+    data.outbox.flatMap(({ file }) => (file && alive(file) ? [file.key] : [])),
+  );
+  const protectedTurns = new Set(
+    data.queue.flatMap((head) =>
+      head.questionTurn ? [head.questionTurn] : [],
     ),
   );
+  await workspace?.sweep(keepFiles, protectedTurns);
+  if (sessions) {
+    const swept = new Set<string>();
+    for (const session of [data.session, ...Object.values(data.sessions)]) {
+      if (!session.place || swept.has(session.place.path)) continue;
+      try {
+        await sessions.check(session);
+        const project = await openLineFiles(session.place.path, options.home);
+        await project.sweep(keepFiles, protectedTurns);
+        swept.add(session.place.path);
+      } catch {
+        /* No longer an allowed project. */
+      }
+    }
+  }
   let ready = false;
   // The stream can go away during an upload or its retry delay.
   let readyAt = 0;
@@ -259,8 +318,11 @@ export async function runLine(options: LineOptions) {
   const connectedTime = () =>
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
+  let sets = false;
+  let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
+  let sessionsEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -473,6 +535,8 @@ export async function runLine(options: LineOptions) {
       followUps,
       choices: agent.choices,
       commands: usageEnabled ? agent.commands : undefined,
+      sessions: sessionsEnabled,
+      folders: sessionsEnabled && !!options.projects,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -533,7 +597,7 @@ export async function runLine(options: LineOptions) {
     answer: string,
     {
       parent = messages[messages.length - 1],
-      file,
+      snapshots,
       unsafe,
       resume,
       markdown,
@@ -541,7 +605,7 @@ export async function runLine(options: LineOptions) {
       usage,
     }: {
       parent?: Queued;
-      file?: SpoolFile;
+      snapshots?: Snapshots;
       unsafe?: boolean;
       resume?: boolean;
       markdown?: string;
@@ -549,24 +613,45 @@ export async function runLine(options: LineOptions) {
       usage?: Run["usage"];
     } = {},
   ) {
+    if (messages[0]?.restarted) {
+      const notice = own("listener.conversationGone");
+      if (markdown) markdown = `${notice}\n${markdown}`;
+      else answer = `${notice}\n${answer}`;
+    }
     const outgoing = parts(
       parent,
       answer,
-      hasFiles(parent) || !!file || unsafe,
+      hasFiles(parent) || !!snapshots || unsafe,
       markdown,
     );
     if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
-    if (file) {
-      expire(file);
-      outgoing.push({
-        ref: `${parent.id}.file`,
+    if (snapshots) {
+      const { files, missing } = snapshots;
+      const noticeNumber = outgoing.length + 1;
+      const destination = {
         thread: parent.thread,
         replyTo: parent.id,
         linkId: parent.linkId,
         text: own("line.fileNotice"),
-        file,
-        noticeNumber: outgoing.length + 1,
-      });
+      };
+      for (const [index, file] of files.entries()) {
+        expire(file);
+        const set =
+          files.length > 1 ? { n: index + 1, of: files.length } : undefined;
+        outgoing.push({
+          ...destination,
+          ref: fileAnswerRef(parent.id, set),
+          file,
+          set,
+          noticeNumber,
+        });
+      }
+      if (missing.length)
+        outgoing.push({
+          ...destination,
+          ref: `${parent.id}.${noticeNumber}`,
+          missing,
+        });
     }
     await store.change((state) => {
       state.queue = state.queue.filter((m) => !messages.includes(m));
@@ -579,7 +664,7 @@ export async function runLine(options: LineOptions) {
           parent,
           questions,
           outgoing.length + 1,
-          !!unsafe || !!file,
+          !!unsafe || !!snapshots,
         );
       const last = state.outbox.at(-1);
       if (usage && last?.replyTo === parent.id) last.used = usage.read();
@@ -596,6 +681,30 @@ export async function runLine(options: LineOptions) {
     stop: AbortSignal,
   ) {
     for (const file of message.files ?? []) {
+      stop.throwIfAborted();
+      const keep =
+        telegram && message.linkId === linkId
+          ? {
+              telegram,
+              saved: file.kept,
+              convert: options.convert
+                ? { command: options.convert, stop, log }
+                : undefined,
+              save: async (saved: KeptFile) => {
+                stop.throwIfAborted();
+                await store
+                  .change(() => {
+                    file.kept = saved;
+                  })
+                  .catch((error) => {
+                    fail(error);
+                    throw error;
+                  });
+                stop.throwIfAborted();
+              },
+            }
+          : undefined;
+      if (keep?.saved && (await turn.restore(file, keep))) continue;
       let failures = 0;
       for (;;) {
         stop.throwIfAborted();
@@ -633,7 +742,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         stop.throwIfAborted();
-        await turn.add(file, bytes);
+        await turn.add(file, bytes, keep);
         break;
       }
     }
@@ -659,6 +768,11 @@ export async function runLine(options: LineOptions) {
     const groups = [first, ...retry];
     const messages = groups.flat();
     // Existing work already waits for its own turn. Only later arrivals can join.
+    const session = store.session(head.thread);
+    const privateSession =
+      !!session.place ||
+      !!data.library[`${data.program}:${session.id}`]?.terminal;
+    const here = canUseProject(head);
     const pending = openQuestion(data, head.thread);
     const accepting =
       followUps &&
@@ -673,7 +787,11 @@ export async function runLine(options: LineOptions) {
       parent,
       taken: [],
       scoped:
-        native || messages.some(hasFiles) || !!head.context || !!head.pick,
+        (privateSession && here) ||
+        native ||
+        messages.some(hasFiles) ||
+        !!head.context ||
+        !!head.pick,
       startedAt: new Date().toISOString(),
       messages,
       abort,
@@ -706,7 +824,7 @@ export async function runLine(options: LineOptions) {
     ]);
     const started = Date.now();
     let turn: FileTurn | undefined;
-    let file: SpoolFile | undefined;
+    let snapshots: Snapshots | undefined;
     let unsafe = false;
     let markdown = "";
     let questions: LineQuestion[] | undefined;
@@ -794,6 +912,14 @@ export async function runLine(options: LineOptions) {
     };
 
     async function run() {
+      if (privateSession && !here)
+        throw new AgentFailed(
+          session.place
+            ? "listener.folderGone"
+            : "listener.terminalUnavailable",
+        );
+      while (ownerAlive(data.children[session.id]))
+        await sleep(200, undefined, { signal: stop });
       for (const message of messages) {
         if (!hasFiles(message)) continue;
         const error = checkAlbum(message);
@@ -801,7 +927,17 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
         if (!enabled) return own("line.filesOff");
       }
-      if (workspace && !native) turn = await workspace.start();
+      const directory = await workFolder(head.thread);
+      if (directory && head.questionTurn) {
+        const name = head.questionTurn;
+        const list = await directory.recover(name).catch(() => undefined);
+        await store.change(() => {
+          if (list) head.recovered = list;
+          delete head.questionTurn;
+        });
+        await directory.clean(name);
+      }
+      if (directory && !native) turn = await directory.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
       const context = head.context;
@@ -813,10 +949,14 @@ export async function runLine(options: LineOptions) {
               return own("line.fileExpired");
             try {
               await fetchInputs(turn, prior, stop);
-            } catch {
+            } catch (error) {
               // A missing file must not cost the other answers.
               stop.throwIfAborted();
-              return own("line.fileInvalid");
+              return own(
+                error instanceof FileProblem
+                  ? error.sentence
+                  : "line.fileInvalid",
+              );
             }
           })
         : [];
@@ -847,9 +987,24 @@ export async function runLine(options: LineOptions) {
       if (ask) prompts.push(askInstruction(ask.questionPath));
       const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
-      const session = store.session(head.thread);
+      const missing = await sessions?.check(
+        session,
+        sessionsEnabled,
+        interrupted,
+      );
+      stop.throwIfAborted();
+      function restart() {
+        const lost = session.started;
+        delete data.children[session.id];
+        store.keepTotal(session);
+        delete session.total;
+        Object.assign(session, newSession(session.place));
+        // Nothing was said yet if only the file of a stopped start is there.
+        if (lost) head.restarted = true;
+      }
       await store
         .change(() => {
+          if (missing) restart();
           if (ask) head.questionTurn = ask.questionPath.split("/")[0];
           for (const message of messages) message.runs += 1;
         })
@@ -861,53 +1016,90 @@ export async function runLine(options: LineOptions) {
       if (expired()) return own("line.fileExpired");
       const formatted = !!events && (!native || head.text === "/context");
       // App turns advance the same Codex totals even without a bot receipt.
-      const usage = turnUsage(session);
-      if (usageEnabled && head.from === "telegram" && head.linkId)
-        current.usage = usage;
-      const result = await agent.run({
-        usage,
-        language: data.language,
-        command: native,
-        model: head.model,
-        effort: head.effort,
-        markdown: formatted,
-        followUps:
-          accepting && formatted
-            ? (write, closed) => feed(write, closed).catch(fail)
-            : undefined,
-        onReplay: retry.length ? () => taken(retry.flat()) : undefined,
-        onAnswered: (text) => {
-          if (formatted) markdown = text;
-        },
-        prompt: native
-          ? head.text
-          : interrupted && !summary
-            ? `${cutOffNote}\n\n${prompt}`
-            : prompt,
-        files,
-        session: { ...session },
-        onSaid: (text) => {
-          if (!native && !stop.aborted && workspace) current.said.push(text);
-        },
-        onStep: (step) => {
-          if (native || stop.aborted || !events) return;
-          // A summary can quote the name or caption of an attachment.
-          if (!current.scoped) events.step(current.id, step);
-          else if (!step.said)
-            events.step(current.id, { name: step.name, text: "" });
-        },
-        onSession: async (id) => {
-          if (!stop.aborted && store.session(head.thread) === session)
-            await store.change(() => {
-              session.id = id;
-              session.started = true;
-            });
-        },
-        signal: stop,
-        env: {
-          ZACK_LINE_SESSION: session.id,
-          ZACK_LINE_MESSAGE: current.id,
-        },
+      const invoke = (cwd?: string) => {
+        const usage = turnUsage(session);
+        if (usageEnabled && head.from === "telegram" && head.linkId)
+          current.usage = usage;
+        return agent.run({
+          cwd,
+          project: session.place?.path,
+          beforeInput: async (pid) => {
+            if (stop.aborted) return;
+            await store
+              .change(() => {
+                data.children[session.id] = childOwner(pid);
+              })
+              .catch((error) => {
+                fail(error);
+                throw error;
+              });
+          },
+          usage,
+          language: data.language,
+          command: native,
+          model: head.model,
+          effort: head.effort,
+          markdown: formatted,
+          followUps:
+            accepting && formatted
+              ? (write, closed) => feed(write, closed).catch(fail)
+              : undefined,
+          onReplay: retry.length ? () => taken(retry.flat()) : undefined,
+          onAnswered: (text) => {
+            if (formatted) markdown = text;
+          },
+          prompt: native
+            ? head.text
+            : interrupted && !summary
+              ? `${cutOffNote}\n\n${prompt}`
+              : prompt,
+          files,
+          session: { ...session },
+          onSaid: (text) => {
+            if (!native && !stop.aborted && workspace) current.said.push(text);
+          },
+          onStep: (step) => {
+            if (native || stop.aborted || !events) return;
+            // A summary can quote the name or caption of an attachment.
+            if (!current.scoped) events.step(current.id, step);
+            else if (!step.said)
+              events.step(current.id, { name: step.name, text: "" });
+          },
+          onSession: async (id) => {
+            if (!stop.aborted && store.session(head.thread) === session)
+              await store.change(() => {
+                if (id !== session.id && data.children[session.id]) {
+                  data.children[id] = data.children[session.id];
+                  delete data.children[session.id];
+                }
+                sessions?.remember(session, id, head);
+                session.id = id;
+                session.started = true;
+              });
+          },
+          signal: stop,
+          env: {
+            ZACK_LINE_SESSION: session.id,
+            ZACK_LINE_MESSAGE: current.id,
+          },
+        });
+      };
+      const launch = () =>
+        session.place && directory
+          ? directory.runHere(session.place.stamp, invoke)
+          : invoke();
+      const result = await launch().catch(async (error) => {
+        // The file can disappear after the check, or the server may be older.
+        if (
+          !sessions ||
+          !(error instanceof AgentFailed) ||
+          error.sentence !== "listener.codexLost"
+        )
+          throw error;
+        stop.throwIfAborted();
+        await store.change(restart);
+        stop.throwIfAborted();
+        return launch();
       });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
@@ -922,17 +1114,21 @@ export async function runLine(options: LineOptions) {
       }
       if (turn && files) {
         try {
-          file = await turn.snapshot();
-        } catch {
+          snapshots = await turn.snapshot(sets);
+        } catch (error) {
           unsafe = true;
-          if (formatted) return own("line.fileUnsafe");
-          return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
+          const notice = own(
+            error instanceof FileProblem ? error.sentence : "line.fileUnsafe",
+          );
+          if (formatted) return notice;
+          return `${result.trim()}\n\n${notice}`;
         }
       }
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
-      if (!questions && !file && !result.trim()) return own("listener.noWords");
+      if (!questions && !snapshots && !result.trim())
+        return own("listener.noWords");
       return formatted ? "" : result;
     }
 
@@ -952,7 +1148,7 @@ export async function runLine(options: LineOptions) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
       } else {
         const sentence =
-          error instanceof AgentFailed
+          error instanceof AgentFailed || error instanceof FileProblem
             ? error.sentence
             : hasFiles(head) && !head.runs
               ? "line.fileInvalid"
@@ -961,7 +1157,7 @@ export async function runLine(options: LineOptions) {
         resume = sentence === "listener.cutOff";
         // A finished answer keeps its file and its questions too.
         if (markdown && !stop.aborted) {
-          file = await turn?.snapshot().catch(() => undefined);
+          snapshots = await turn?.snapshot(sets).catch(() => undefined);
           questions = head.questionTurn
             ? await turn?.questions().catch(() => undefined)
             : head.recovered;
@@ -973,19 +1169,29 @@ export async function runLine(options: LineOptions) {
         }
       }
     } finally {
+      if (!ownerAlive(data.children[session.id]))
+        delete data.children[session.id];
+      if (
+        session.draft &&
+        sessions &&
+        !ownerAlive(data.children[session.id]) &&
+        store.session(head.thread) === session
+      )
+        await sessions.applyTitle(session);
       if (!questions) await closeTurn();
       clearTimeout(timer);
     }
     try {
       // A stop has its own answer. A shutdown leaves the turn on disk.
       if (stop.aborted || (current.scoped && !head.fileError && expired())) {
-        if (file) await workspace?.remove(file.key);
+        for (const file of snapshots?.files ?? [])
+          await workspace?.remove(file.key);
         if (signal.aborted || abort.signal.aborted) {
           await store.saved();
           ended(current);
           return;
         }
-        file = undefined;
+        snapshots = undefined;
         questions = undefined;
         markdown = "";
         resume = !expired() && !deadline.signal.aborted;
@@ -996,7 +1202,7 @@ export async function runLine(options: LineOptions) {
       if (resume && events) markdown = current.said.join("\n\n");
       await finish(messages, text, {
         parent,
-        file,
+        snapshots,
         unsafe: unsafe || current.scoped,
         resume,
         markdown,
@@ -1009,6 +1215,10 @@ export async function runLine(options: LineOptions) {
       if (turn) await closeTurn();
     }
   }
+
+  /** Words of a project or terminal session only go to the linked chat. */
+  const canUseProject = (head: Queued) =>
+    sessionsEnabled && !!head.linkId && head.from === "telegram";
 
   const inThread = (head: Queued) =>
     data.queue.filter((message) => message.thread === head.thread);
@@ -1055,7 +1265,12 @@ export async function runLine(options: LineOptions) {
     finish(messages, own("listener.cutOff"), { resume: true });
 
   async function reset(head: Queued) {
-    await store.freshSession(head.thread);
+    // A folder that cannot be used here must not hold the next conversation.
+    const { place } = store.session(head.thread);
+    await store.freshSession(
+      head.thread,
+      !place || (canUseProject(head) && !!(await sessions?.valid(place))),
+    );
     if (data.queue.includes(head))
       await finish([head], own("listener.newConversation"));
   }
@@ -1156,7 +1371,6 @@ export async function runLine(options: LineOptions) {
 
   async function workLoop() {
     // Keep the slot through gathering and child cleanup, even after Stop.
-    const busy = new Map<string, Promise<void>>();
     const parallel = workspace ? (options.parallel ?? 3) : 1;
     let occupied = 0;
     try {
@@ -1244,7 +1458,7 @@ export async function runLine(options: LineOptions) {
           ...(questionsEnabled && { question: part.question }),
         }
       : {};
-    if (!file && scopedText === undefined) {
+    if (!file && !part.missing && scopedText === undefined) {
       return receipt(
         await post(
           "answer",
@@ -1263,7 +1477,15 @@ export async function runLine(options: LineOptions) {
             linkId,
             replyTo,
             ref,
-            text: scopedText,
+            // An older server would put the names in the ordinary DM.
+            text: part.missing
+              ? t(data.language, "line.fileMissing", {
+                  files: part.missing
+                    .map(({ n, name }) => (sets && name ? name : `#${n}`))
+                    .join(", "),
+                })
+              : scopedText,
+            ...(part.missing && sets && { private: true }),
             ...metadata,
           },
           stop,
@@ -1271,6 +1493,7 @@ export async function runLine(options: LineOptions) {
       );
     }
     if (!enabled) throw new Refused("files_off");
+    if (!sets && part.set && part.set.n > 1) throw new Refused("input");
     const remaining = Date.parse(file.expiresAt) - Date.now();
     if (!(remaining > 0)) throw new Refused("file_expired");
     const left = Math.ceil(uploadUntil - connectedTime());
@@ -1284,9 +1507,11 @@ export async function runLine(options: LineOptions) {
         "files/answer",
         {
           method: "POST",
-          headers: uploadHeaders(
-            usageEnabled ? part : { ...part, used: undefined },
-          ),
+          headers: uploadHeaders({
+            ...part,
+            set: sets ? part.set : undefined,
+            used: usageEnabled ? part.used : undefined,
+          }),
           body,
           signal: AbortSignal.any([stop, expiry]),
         },
@@ -1358,7 +1583,12 @@ export async function runLine(options: LineOptions) {
                     uploadUntil - connectedTime(),
                   );
             if (left > 0) {
-              await pause(Math.min(left, timings.slowDown));
+              // A fractional last wait can wake early and send an extra retry.
+              const retryAt =
+                connectedTime() + Math.min(left, timings.slowDown);
+              do {
+                await pause(Math.ceil(retryAt - connectedTime()));
+              } while (ready && !signal.aborted && connectedTime() < retryAt);
               continue;
             }
             reason = "files_unavailable";
@@ -1381,7 +1611,12 @@ export async function runLine(options: LineOptions) {
             used: part.used,
             thread: part.thread,
             text: own("line.fileNotice"),
-            scopedText: own(fileNotice(reason, true)),
+            ...(part.set ||
+            data.outbox.some(
+              (other) => other.replyTo === part.replyTo && other.missing,
+            )
+              ? { missing: [{ n: part.set?.n ?? 1, name: part.file.name }] }
+              : { scopedText: own(fileNotice(reason, true)) }),
             linkId: part.linkId,
             replyTo: part.replyTo,
           };
@@ -1397,7 +1632,25 @@ export async function runLine(options: LineOptions) {
       const index = data.outbox.indexOf(part);
       if (index < 0) continue;
       await store.change((state) => {
-        state.outbox.splice(index, 1, ...(notice ? [notice] : []));
+        state.outbox.splice(index, 1);
+        if (notice?.missing) {
+          // Keep one refusal behind the other uploads, ahead of a question.
+          const later = state.outbox.filter((p) => p.replyTo === part.replyTo);
+          const existing = later.find((p) => p.missing);
+          if (existing?.missing) existing.missing.push(...notice.missing);
+          else {
+            const last = later.findLast((p) => p.file);
+            if (last?.used) {
+              notice.used = last.used;
+              delete last.used;
+            }
+            state.outbox.splice(
+              last ? state.outbox.indexOf(last) + 1 : index,
+              0,
+              notice,
+            );
+          }
+        } else if (notice) state.outbox.splice(index, 0, notice);
         const open = openQuestion(state, part.thread);
         if (part.question && open?.ref === part.ref) {
           if (sent) open.sent = sent;
@@ -1414,11 +1667,13 @@ export async function runLine(options: LineOptions) {
   // A rename also sends ready. Only ids can change the binding.
   async function bind(row: {
     agent?: { id?: string };
-    person?: { id?: string; language?: string };
+    person?: { id?: string; language?: string; telegram?: string };
     files?: number;
+    sets?: number;
     events?: number;
     question?: number;
     used?: number;
+    sessions?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -1469,6 +1724,17 @@ export async function runLine(options: LineOptions) {
       }
     }
     enabled = !!workspace && row.files === 1;
+    const chat = row.person?.telegram;
+    telegram =
+      next &&
+      row.events === 1 &&
+      options.inbox !== false &&
+      typeof chat === "string" &&
+      /^[1-9]\d{0,19}$/.test(chat)
+        ? chat
+        : undefined;
+    sets = !!workspace && row.events === 1 && row.sets === 1;
+    sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
     linkId = next;
@@ -1484,6 +1750,8 @@ export async function runLine(options: LineOptions) {
         if (changed) {
           state.session = newSession();
           state.sessions = {};
+          state.library = {};
+          sessions?.clear();
         }
         if (isLanguage(language)) state.language = language;
         if (!changed && scope && old?.questions)
@@ -1596,6 +1864,9 @@ export async function runLine(options: LineOptions) {
       ring("send");
     } else
       await store.change((state) => {
+        // Only the private queue can supply a saved inbox identity.
+        if (Array.isArray(message.files))
+          for (const file of message.files) if (file) delete file.kept;
         state.queue.push({ ...message, confirmed: false, runs: 0 });
       });
     toConfirm = message.id;
@@ -1608,6 +1879,55 @@ export async function runLine(options: LineOptions) {
       program: agent.name,
       ...more,
     }).catch(() => undefined);
+
+  const recentAsks = new Map<string, number>();
+  async function answerAsk(request: ListenerAsk, connection: AbortSignal) {
+    if (
+      !sessionsEnabled ||
+      !sessions ||
+      !linkId ||
+      !events ||
+      connection.aborted
+    )
+      return;
+    const now = Date.now();
+    for (const [id, until] of recentAsks)
+      if (until <= now) recentAsks.delete(id);
+    if (recentAsks.has(request.ask) || recentAsks.size >= 512) return;
+    recentAsks.set(request.ask, now + 30_000);
+    const reply = await sessions.ask(request).catch(async () => {
+      // A failed durable save still ends the listener.
+      await store.saved();
+      return { ok: false, reason: "failed" };
+    });
+    const body = {
+      kind: "reply",
+      instance: data.instance,
+      ask: request.ask,
+      ...reply,
+    };
+    const stop = AbortSignal.any([
+      signal,
+      link.signal,
+      connection,
+      AbortSignal.timeout(10_000),
+    ]);
+    // State and replies share the server's ten events per second. Retry
+    // only an explicit rate refusal, without repeating the local action.
+    void sendReply(body, stop).catch(() => undefined);
+  }
+
+  async function sendReply(body: object, stop: AbortSignal) {
+    while (!stop.aborted) {
+      try {
+        await lineJson(await post("event", body, stop));
+        return;
+      } catch (error) {
+        if (!(error instanceof Refused) || error.reason !== "slow_down") return;
+        await sleep(1000, undefined, { signal: stop });
+      }
+    }
+  }
 
   async function streamLoop() {
     let failures = 0;
@@ -1649,6 +1969,14 @@ export async function runLine(options: LineOptions) {
             if (row?.kind === "stop" && typeof row.run === "string") {
               taking = taking.then(() => stopRun(row.run));
               taking.catch(fail);
+            } else if (row?.kind === "ask") {
+              const ask = listenerAsk.safeParse(row);
+              if (ask.success) {
+                taking = taking.then(() =>
+                  answerAsk(ask.data, connection.signal),
+                );
+                taking.catch(fail);
+              }
             }
             return;
           }
@@ -1722,6 +2050,7 @@ export async function runLine(options: LineOptions) {
           log(`Zack refused the connection${reasonForLog(error.reason)}`);
         if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
+        connection.abort();
         clearInterval(watchdog);
         await taking.catch(() => undefined);
         connectedMs = connectedTime();

@@ -120,6 +120,7 @@ async function body<T extends z.ZodType>(
   request: Request,
   shape: T,
   limit = maxBody,
+  event = false,
 ) {
   if (
     !/^application\/json(?:\s*;|$)/i.test(
@@ -139,6 +140,12 @@ async function body<T extends z.ZodType>(
     // i18n-ignore: stable agent or HTTP protocol text
     throw new OpError("validation", "Invalid JSON.");
   }
+  if (
+    event &&
+    Buffer.byteLength(text) > 16 * 1024 &&
+    (value as { kind?: unknown } | null)?.kind !== "reply"
+  )
+    throw new LineError("input", "Event too large.");
   return shape.parse(value);
 }
 
@@ -204,8 +211,12 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
   switch (route) {
     case "GET stream":
       return botStream(ctx, request, credential);
-    case "POST event":
-      return ok(await botEvent(ctx, await read(request, botEventInput)));
+    case "POST event": {
+      const forward = lineOpen.bot?.forward;
+      return ok(
+        await botEvent(ctx, await read(request, botEventInput), forward),
+      );
+    }
     case "POST bot": {
       const { username } = await read(
         request,
@@ -337,7 +348,7 @@ async function listenerRoute(
       return agentStream(ctx, request, listener, current);
     case "POST agent/event": {
       const feed = lineOpen.agents.get(listener.agent.id)?.feed;
-      const input = await body(request, agentEventInput, 16 * 1024);
+      const input = await body(request, agentEventInput, maxBody, true);
       await verify();
       return ok(await agentEvent(ctx, listener, input, feed));
     }
@@ -534,16 +545,27 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         stream.next(() => look(id));
     };
     const unsubscribe = ctx.bus?.subscribe(heard);
-    const forward: Forward = async (feed, steps) => {
+    const forward: Forward = async (feed, steps, reply) => {
       if (steps && stream.behind) return false;
       const state = feed.state;
       let sent = false;
       await stream.next(async () => {
-        if (state !== feed.state) return;
+        if (!reply && state !== feed.state) return;
         if (!(await stillValid())) return stream.close();
-        const event = await forBot(now(), feed, steps);
+        const event = await forBot(now(), feed, steps, reply?.pending.linkId);
         if (!event || (steps && stream.behind)) return;
-        stream.event(event.name, event.data);
+        if (reply) {
+          const { pending, body } = reply;
+          const { linkId, chat, agent } = event.data;
+          if (
+            lineOpen.bot !== mine ||
+            pending.until <= Date.now() ||
+            pending.chat !== chat.id ||
+            pending.linkId !== linkId
+          )
+            return;
+          stream.event("reply", { chat, linkId, agent, ...body });
+        } else stream.event(event.name, event.data);
         sent = !stream.closed;
       });
       return sent;
@@ -578,6 +600,9 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     return () => {
       unsubscribe?.();
       if (lineOpen.bot !== mine) return;
+      for (const { feed } of lineOpen.agents.values())
+        for (const pending of feed?.asks?.values() ?? [])
+          if (pending.forward === forward) delete pending.forward;
       lineOpen.bot = undefined;
       lineOpen.fileClosed.set("bot", mine.files ? Date.now() : 0);
     };
@@ -615,6 +640,7 @@ async function agentStream(
     let place = start.place;
     let shown: Pick<Actor, "handle" | "name"> = agent;
     let linkId: string | null | undefined;
+    let telegram: string | undefined;
     const feed: AgentFeed | undefined = events
       ? {
           agentId: agent.id,
@@ -622,8 +648,9 @@ async function agentStream(
           recent: [],
           seq: 0,
           valid: () => stillValid().catch(() => false),
-          stop(event) {
-            if (linkId === undefined) return false;
+          stop(event, expected) {
+            if (linkId === undefined || (expected && linkId !== expected))
+              return false;
             stream.event("event", event);
             return !stream.closed;
           },
@@ -633,7 +660,13 @@ async function agentStream(
       stream.event("ready", {
         heartbeatMs: lineHeartbeat.ms,
         ...(files && enabled && { files: 1 }),
-        ...(events && { events: 1, question: 1, used: 1 }),
+        ...(events && {
+          events: 1,
+          question: 1,
+          used: 1,
+          sessions: 1,
+          sets: 1,
+        }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -642,6 +675,7 @@ async function agentStream(
         },
         person: {
           ...(files && { id: person.id }),
+          ...(events && telegram && { telegram }),
           handle: person.handle,
           name: person.name,
           language: start.language,
@@ -649,9 +683,9 @@ async function agentStream(
         linked: !!linkId,
       });
     const refresh = async () => {
-      const next =
-        (await linkOfMember({ ...ctx, now: new Date() }, person.id))?.link.id ??
-        null;
+      const linked = await linkOfMember({ ...ctx, now: new Date() }, person.id);
+      const next = linked?.link.id ?? null;
+      telegram = linked?.link.chatId;
       if (linkId === next) return false;
       const initial = linkId === undefined;
       linkId = next;
@@ -707,7 +741,7 @@ async function agentStream(
             });
             if (current && current.handle !== shown.handle) {
               shown = current;
-              ready();
+              if (!(await refresh())) ready();
             }
           }
         });
@@ -733,6 +767,7 @@ async function agentStream(
     return () => {
       unsubscribe?.();
       if (lineOpen.agents.get(agent.id) !== mine) return;
+      feed?.asks?.clear();
       lineOpen.agents.delete(agent.id);
       lineOpen.fileClosed.set(agent.id, mine.files ? Date.now() : 0);
       listeningChanged(ctx.bus, listener);

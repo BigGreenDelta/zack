@@ -9,6 +9,8 @@ type Options = {
   followUps?: boolean;
   choices?: LineChoices;
   commands?: string[];
+  sessions?: boolean;
+  folders?: boolean;
   runs: () => Run[];
   post: (body: object, signal: AbortSignal) => Promise<void>;
   backoff: (failures: number) => number;
@@ -21,6 +23,8 @@ export function lineEvents({
   followUps,
   choices,
   commands = [],
+  sessions,
+  folders,
   runs,
   post,
   backoff,
@@ -89,7 +93,13 @@ export function lineEvents({
           instance,
           seq: ++seq,
           program,
-          caps: ["threads", ...(followUps ? ["follow_ups"] : []), ...commands],
+          caps: [
+            "threads",
+            ...(followUps ? ["follow_ups"] : []),
+            ...commands,
+            ...(sessions ? ["sessions"] : []),
+            ...(folders ? ["folders"] : []),
+          ],
           ...(choices && { choices }),
           runs: snapshot,
         },

@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getConfig,
@@ -21,6 +21,7 @@ import {
   requireSavedSignIn,
 } from "./line-agents.ts";
 import { claudeChores } from "./line-chores.ts";
+import { converterCommand } from "./line-convert.ts";
 import { runLine } from "./line-listener.ts";
 import {
   installLine,
@@ -63,12 +64,19 @@ In each thread, /new starts a new conversation and /stop ends its running answer
                    does not wait for what the program leaves running.
   --folder <path>  The agent's own folder. Default: ~/zack-line/<profile>
                    For --agent: a new or an empty one, or the one it had.
+  --projects <folder>  Allow choosing its immediate subfolders, including
+                   existing files and Claude Code conversations there.
+  --no-own-sessions  Hide Claude Code conversations started outside this line.
   --minutes <n>    Longest time for one answer. Default: 15
   --parallel <n>   Threads to run at once with --agent. Default: 3, maximum: 8
   --web <name>=<url>  An MCP server for reading web pages, instead of the
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
   --program <path> Where claude or codex is, if it is not found
+  --convert <command>  Convert kept documents to Markdown without a shell.
+  --no-inbox       Remove received files after the turn instead of keeping them.
+                   Keeping files requires a disk that supports hard links in
+                   the work folder.
   --no-follow-ups  Answer later messages in separate turns with Claude Code.
   --no-chores      Skip background work with Claude Code on this computer.
                    With --agent claude it runs even without Telegram.
@@ -78,6 +86,8 @@ const valued = [
   "agent",
   "exec",
   "folder",
+  "projects",
+  "convert",
   "minutes",
   "parallel",
   "model",
@@ -103,7 +113,9 @@ export function parseLineArgs(args: string[]) {
         "take",
         "json",
         "no-chores",
+        "no-own-sessions",
         "no-follow-ups",
+        "no-inbox",
         "allow-broader-permissions",
       ].includes(name) &&
       inline === undefined
@@ -123,6 +135,8 @@ function checked({ flags, switches }: Parsed) {
     throw new Usage(`Give either --agent or --exec.\n${lineUsage}`);
   if (flags.agent && !["claude", "codex"].includes(flags.agent))
     throw new Usage("--agent is claude or codex. Use --exec for others.");
+  if (flags.exec && (flags.projects || switches.has("no-own-sessions")))
+    throw new Usage("--projects and --no-own-sessions belong to --agent.");
   if (flags.exec && (flags.web || flags.model || flags.program))
     throw new Usage("--web, --model and --program belong to --agent.");
   if (flags.agent === "codex" && !switches.has("allow-broader-permissions"))
@@ -163,6 +177,7 @@ function checked({ flags, switches }: Parsed) {
 async function prepare(parsed: Parsed) {
   const { flags } = parsed;
   const { minutes, parallel, web, folder: wanted } = checked(parsed);
+  if (flags.convert) flags.convert = await converterCommand(flags.convert);
   if (flags.exec) {
     await mkdir(wanted, { recursive: true, mode: 0o700 });
     const folder = await realpath(wanted);
@@ -182,21 +197,37 @@ async function prepare(parsed: Parsed) {
     web,
     commands,
   });
-  return { agent, minutes, parallel, folder, program };
+  let projects: string | undefined;
+  if (flags.projects) {
+    projects = await realpath(flags.projects).catch(() => undefined);
+    if (
+      !projects ||
+      !(await stat(projects).catch(() => undefined))?.isDirectory()
+    )
+      throw new Usage("--projects needs an existing folder.");
+  }
+  return { agent, minutes, parallel, folder, program, projects };
 }
 
 /** The flags again, with the paths as they were found. */
 function serviceFlags(
   { flags, switches }: Parsed,
-  found: { folder: string; program?: string },
+  found: { folder: string; program?: string; projects?: string },
 ) {
-  const all = { ...flags, folder: found.folder, program: found.program };
+  const all = {
+    ...flags,
+    projects: found.projects,
+    folder: found.folder,
+    program: found.program,
+  };
   return [
     ...valued.flatMap((name) => {
       const value = all[name];
       return value ? [`--${name}=${value}`] : [];
     }),
+    ...(switches.has("no-own-sessions") ? ["--no-own-sessions"] : []),
     ...(switches.has("no-chores") ? ["--no-chores"] : []),
+    ...(switches.has("no-inbox") ? ["--no-inbox"] : []),
     ...(switches.has("no-follow-ups") ? ["--no-follow-ups"] : []),
     ...(switches.has("allow-broader-permissions")
       ? ["--allow-broader-permissions"]
@@ -278,15 +309,18 @@ export async function runLineCommand(
     );
   const log = (line: string) => console.error(`zack line: ${line}`);
   try {
-    const { agent, minutes, parallel, folder, program } = await prepare(parsed);
+    const { agent, minutes, parallel, folder, program, projects } =
+      await prepare(parsed);
     const store = await LineStore.open(home);
-    log(`the agent's folder is ${folder}`);
+    log("the agent folder is ready");
     await untilStopped((signal) =>
       runLine({
         store,
         home,
         folder: parsed.flags.exec ? undefined : folder,
         agent,
+        projects,
+        ownSessions: !parsed.switches.has("no-own-sessions"),
         minutes,
         parallel,
         chores:
@@ -296,6 +330,8 @@ export async function runLineCommand(
             ? claudeChores(program)
             : undefined,
         take: parsed.switches.has("take"),
+        convert: parsed.flags.convert,
+        inbox: !parsed.switches.has("no-inbox"),
         followUps: !parsed.switches.has("no-follow-ups"),
         credentials: () => getCredentials(),
         recheck: recheckSignIn,

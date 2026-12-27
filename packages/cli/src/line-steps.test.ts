@@ -104,3 +104,16 @@ it("hides credentials in commands before clipping", () => {
     "db://***@example.invalid",
   );
 });
+
+it("keeps known inbox paths and file manifests out of later previews", () => {
+  const path = ".telegram-inbox/42/20250101-010203-private.pdf";
+  expect(command(`cat ${path}`)).toBe("");
+  expect(command("node -e 'write(\"send.json\", private)'")).toBe("");
+  expect(spoken(`Opening ${path}`)).toBeUndefined();
+  expect(
+    codexSteps({
+      type: "item.completed",
+      item: { type: "file_change", changes: [{ path }] },
+    }),
+  ).toEqual([{ name: "Edit", text: "" }]);
+});

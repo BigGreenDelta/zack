@@ -1,9 +1,15 @@
 import { t } from "@zack/i18n";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { Db } from "./db/index.ts";
 import { actor, relayMessage as message } from "./db/schema.ts";
 import { lineFile } from "./db/schema-ours.ts";
-import { lineFileWaitMs } from "./file-limit.ts";
+import {
+  fileAnswerRef,
+  type LineFileSet,
+  lineFileWaitMs,
+  maxLineSetSize,
+} from "./file-limit.ts";
 import { languageOfActor } from "./language.ts";
 import {
   answering,
@@ -42,7 +48,15 @@ type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
 type Send = Turn & { agentId: string; replyTo?: string; items: LineFileItem[] };
+export const fileSet = z
+  .strictObject({
+    n: z.number().int().min(1),
+    of: z.number().int().min(2).max(10),
+  })
+  .refine(({ n, of }) => n <= of);
+
 type TextAnswer = {
+  private?: true;
   text: string;
   resume?: boolean;
   format?: "md";
@@ -284,9 +298,13 @@ async function incoming(
 export async function answerLineFile(
   ctx: LineContext,
   listener: Listener,
-  input: Answer & Upload,
+  input: Answer & Upload & { set?: LineFileSet },
 ): Promise<{ id: string; linked: true }> {
-  if (input.ref !== `${input.replyTo}.file`) throw unknown();
+  if (
+    (input.set !== undefined && !fileSet.safeParse(input.set).success) ||
+    input.ref !== fileAnswerRef(input.replyTo, input.set)
+  )
+    throw unknown();
   return answer(ctx, listener, input);
 }
 
@@ -309,7 +327,7 @@ export async function answerLineText(
 async function answer(
   ctx: LineContext,
   { agent, person }: Listener,
-  input: Answer & (Upload | TextAnswer),
+  input: Answer & ((Upload & { set?: LineFileSet }) | TextAnswer),
 ) {
   const { ref, linkId, replyTo } = input;
   const link = { id: linkId, actorId: person.id };
@@ -356,8 +374,30 @@ async function answer(
           agent.id,
           { via: fromListener, link: linkId, ref },
           person.id,
-          !file && !!input.question,
+          file || !!input.question || !!input.private,
         );
+        // The link lock serializes the size check and the new receipt.
+        // Keep the total valid even after earlier bytes have expired.
+        if (file) {
+          const previous = await ctx.db
+            .select({ metadata: message.metadata })
+            .from(message)
+            .where(
+              and(
+                eq(message.senderId, agent.id),
+                eq(message.recipientId, person.id),
+                eq(message.replyToId, replyTo),
+                sql`${message.metadata} @> ${JSON.stringify({ via: fromListener, link: linkId, files: "1" })}::text::jsonb`,
+              ),
+            );
+          let total = before ? 0 : input.data.length;
+          for (const { metadata } of previous) {
+            const saved = metadata._line && JSON.parse(metadata._line);
+            if (saved?.set?.of !== input.set?.of) throw unknown();
+            total += saved?.size ?? 0;
+          }
+          if (total > maxLineSetSize) throw new LineFileError("file_size");
+        }
         if (before) {
           if (
             before.replyToId !== replyTo ||
@@ -403,6 +443,12 @@ async function answer(
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            ...(file &&
+              input.set && { set: input.set, size: input.data.length }),
+            ...(!file &&
+              input.private && {
+                placeholder: await notice(ctx.db, person.id),
+              }),
             used: input.used,
             question: file ? undefined : input.question,
             format: file ? undefined : input.format,

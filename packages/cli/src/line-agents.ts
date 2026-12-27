@@ -1,7 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { access, constants, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
 import { createInterface } from "node:readline";
 import type { LineChoices, LinePick } from "@zack/core/line-model";
 import { defaultLanguage, type Language, type PlainKey, t } from "@zack/i18n";
@@ -35,6 +43,9 @@ export type FollowUps = (
 ) => Promise<void>;
 
 export type RunInput = LinePick & {
+  cwd?: string;
+  project?: string;
+  beforeInput?: (pid: number) => Promise<void>;
   command?: boolean;
   language?: Language;
   usage?: ReturnType<typeof turnUsage>;
@@ -130,8 +141,23 @@ const within = (parent: string, child: string) => {
 export async function agentFolder(folder: string, state: string) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const real = await realpath(folder);
+  await checkAgentFolder(real, state);
+  const marker = join(state, "folders.json");
+  const ours: string[] = (await readJson(marker)) ?? [];
+  if (!ours.includes(real)) {
+    if ((await readdir(real)).length)
+      throw new Usage(
+        `The agent's folder cannot be ${real}: it holds files that are not from zack line. Choose a new or an empty folder with --folder.`,
+      );
+    await saveJson(marker, [...ours, real]);
+  }
+  if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
+  return real;
+}
+
+export async function checkAgentFolder(real: string, state: string) {
   const guarded = [
-    state,
+    basename(dirname(state)) === "line" ? dirname(dirname(state)) : state,
     directory,
     claudeHome(),
     codexHome(),
@@ -148,17 +174,6 @@ export async function agentFolder(folder: string, state: string) {
     throw new Usage(
       `The agent's folder cannot be ${real}: it holds your home folder. Choose a folder of its own with --folder.`,
     );
-  const marker = join(state, "folders.json");
-  const ours: string[] = (await readJson(marker)) ?? [];
-  if (!ours.includes(real)) {
-    if ((await readdir(real)).length)
-      throw new Usage(
-        `The agent's folder cannot be ${real}: it holds files that are not from zack line. Choose a new or an empty folder with --folder.`,
-      );
-    await saveJson(marker, [...ours, real]);
-  }
-  if (folder.startsWith(join(homedir(), "zack-line"))) await chmod(real, 0o700);
-  return real;
 }
 
 /** The full path of a program, so a service finds it without a shell. */
@@ -205,6 +220,7 @@ export async function runProgram(
   args: string[],
   options: {
     cwd: string;
+    beforeInput?: RunInput["beforeInput"];
     env: NodeJS.ProcessEnv;
     input: string;
     keepOpen?: boolean;
@@ -238,11 +254,9 @@ export async function runProgram(
     stderr = (stderr + chunk).slice(-2_000);
   });
   child.stdin?.on("error", () => undefined);
-  if (options.keepOpen) child.stdin?.write(options.input);
-  else child.stdin?.end(options.input);
   try {
     onStart(child, stop);
-    const code = await new Promise<number | null>((resolve, reject) => {
+    const exited = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
       // "close" waits for everybody who holds the pipes, and a child in a
@@ -251,6 +265,17 @@ export async function runProgram(
         grace = setTimeout(() => resolve(code), lastOutput);
       });
     });
+    // A restart can now see the child even if the listener dies just
+    // after sending the first byte. Install exit handlers before the save.
+    if (options.beforeInput && child.pid) {
+      exited.catch(() => undefined);
+      await options.beforeInput(child.pid);
+    }
+    if (!options.signal.aborted) {
+      if (options.keepOpen) child.stdin?.write(options.input);
+      else child.stdin?.end(options.input);
+    }
+    const code = await exited;
     options.signal.throwIfAborted();
     return { code, stderr };
   } finally {
@@ -425,7 +450,7 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
   ];
 }
 
-const noSession = /no conversation found|already in use/i;
+const noSession = /no conversation found/i;
 
 export const limitReached =
   /rate[_ -]?limit|usage limit|limit reached|hit your .*limit|out of .*usage|\b429\b/i;
@@ -498,7 +523,8 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       options.program,
       args,
       {
-        cwd: options.folder,
+        cwd: input.cwd ?? options.folder,
+        beforeInput: input.beforeInput,
         env: { ...claudeEnv(), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
@@ -598,16 +624,18 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         .filter(Boolean)
         .join("\n\n");
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
-    return { lost: !began && noSession.test(detail), code: ended.code, detail };
+    // An interrupted first start can leave a file before its init event.
+    const lost =
+      !began &&
+      (input.session.started
+        ? noSession.test(detail)
+        : detail.includes(`Session ID ${input.session.id} is already in use`));
+    return { lost, code: ended.code, detail };
   };
   const agent = builtin("Claude Code", async (input) => {
-    let answer = await once(input);
-    if (typeof answer !== "string" && answer.lost) {
-      // Its conversation is gone from this computer: begin a new one.
-      const session = { id: crypto.randomUUID(), started: false };
-      answer = await once({ ...input, session });
-    }
+    const answer = await once(input);
     if (typeof answer === "string") return answer;
+    if (answer.lost) throw new AgentFailed("listener.codexLost");
     throw new AgentFailed(
       "listener.claudeFailed",
       failureDetail(answer.code, answer.detail),
@@ -699,6 +727,8 @@ export function codexArgs(
     ...set("shell_environment_policy.inherit", "core"),
     ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
+    "-c",
+    `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
     ...set(
       "developer_instructions",
       markdown ? markdownInstruction : lineInstruction,
@@ -734,19 +764,21 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const pick = picked(choices, options, input);
     let answer = "";
     let failed = "";
+    let began = false;
     const shown = new Set<string>();
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, ...pick },
+        { ...options, folder: input.project ?? options.folder, ...pick },
         bridge,
         input.session,
         input.files?.images,
         input.markdown,
       ),
       {
-        cwd: options.folder,
+        cwd: input.cwd ?? options.folder,
+        beforeInput: input.beforeInput,
         env: {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,
@@ -760,9 +792,10 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"
-          )
+          ) {
+            began = true;
             saved = input.onSession(row.thread_id);
-          else if (row.type === "item.completed") {
+          } else if (row.type === "item.completed") {
             const text = codexText(row.item);
             if (text !== undefined) {
               answer = text;
@@ -793,7 +826,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     );
     await saved;
     if (ended.code === 0 && !failed) return answer;
-    if (/no rollout found/i.test(ended.stderr))
+    if (!began && /no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
         "listener.codexLost",
         "Codex does not know the conversation",

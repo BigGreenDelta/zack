@@ -1,6 +1,7 @@
 import { OpError } from "@zack/core";
 import { z } from "zod";
 import {
+  fileAnswerRef,
   fileTransferMs,
   maxFileSize,
 } from "../../../../packages/core/src/file-limit";
@@ -19,6 +20,7 @@ import {
 import {
   answerLineFile,
   answerLineText,
+  fileSet,
   prepareLineFiles,
   putLineFile,
   sendLineFiles,
@@ -81,11 +83,12 @@ const answer = {
   used: answerInput.shape.used,
 };
 const attachment = z
-  .strictObject({ ...answer, ...file })
-  .refine(({ ref, replyTo }) => ref === `${replyTo}.file`);
+  .strictObject({ ...answer, ...file, set: fileSet.optional() })
+  .refine(({ ref, replyTo, set }) => ref === fileAnswerRef(replyTo, set));
 const text = z
   .strictObject({
     ...answer,
+    private: z.literal(true).optional(),
     question: answerInput.shape.question,
     format: answerInput.shape.format,
     resume: answerInput.shape.resume,

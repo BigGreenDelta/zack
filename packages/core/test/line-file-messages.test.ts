@@ -672,3 +672,88 @@ it("rechecks ownership before committing staged files or serving repeats", async
   ).rejects.toMatchObject(unknown);
   expect((await forAgent(db, listener, place, options)).messages).toEqual([]);
 });
+
+it("binds set sizes to the parent under the link lock and keeps missing names private", async () => {
+  const {
+    ctx,
+    db,
+    agent,
+    place,
+    linked,
+    listener,
+    link,
+    options,
+    events,
+    album,
+    answer,
+    text,
+  } = await setup();
+  const { id } = await sendLineFiles(ctx, linked, await album());
+  const first = { ...answer(id), set: { n: 1, of: 3 } };
+  const third = { ...first, ref: `${id}.file.3`, set: { n: 3, of: 3 } };
+  const sent = await answerLineFile(ctx, listener, first);
+  expect(await answerLineFile(ctx, listener, first)).toEqual(sent);
+  await expect(
+    answerLineFile(ctx, listener, { ...first, set: { n: 1, of: 2 } }),
+  ).rejects.toMatchObject(unknown);
+  await expect(answerLineFile(ctx, listener, answer(id))).rejects.toMatchObject(
+    unknown,
+  );
+  await answerLineFile(ctx, listener, third);
+  const missing = await answerLineText(ctx, listener, {
+    ...text(id),
+    private: true,
+    text: "Missing private.pdf",
+  });
+  expect(JSON.stringify(events)).not.toContain("private");
+  expect(
+    JSON.stringify(await readRelayMessage(ctx, agent.id, missing.id)),
+  ).not.toContain("private");
+  const page = await forMember(db, linked, placeOf(link), {
+    ...options,
+    events: true,
+  });
+  expect(page.messages.map((m) => m.data)).toMatchObject([
+    { set: first.set },
+    { set: third.set },
+    { text: "Missing private.pdf" },
+  ]);
+  const old = await forMember(db, linked, placeOf(link), options);
+  expect(old.messages[0].data).not.toHaveProperty("set");
+  expect(old.messages[1].data.files).toHaveLength(1);
+  expect(
+    JSON.stringify(await forMember(db, linked, placeOf(link))),
+  ).not.toContain("private.pdf");
+  await sendToAgent(ctx, linked, {
+    ref: "25",
+    text: "Try again",
+    replyTo: missing.id,
+  });
+  const quoted = await forAgent(db, listener, place);
+  expect(quoted.messages.at(-1)?.data.replyTo?.id).toBe(missing.id);
+  expect(quoted.messages.at(-1)?.data.replyTo?.text).not.toContain(
+    "private.pdf",
+  );
+  // Simulate the byte budget already being spent, even after file expiry.
+  const [row] = await db
+    .select()
+    .from(s.relayMessage)
+    .where(eq(s.relayMessage.id, sent.id));
+  const payload = JSON.parse(row.metadata._line);
+  await db
+    .update(s.relayMessage)
+    .set({
+      metadata: {
+        ...row.metadata,
+        _line: JSON.stringify({ ...payload, size: 200 * 1024 * 1024 }),
+      },
+    })
+    .where(eq(s.relayMessage.id, sent.id));
+  await expect(
+    answerLineFile(ctx, listener, {
+      ...first,
+      ref: `${id}.file.2`,
+      set: { n: 2, of: 3 },
+    }),
+  ).rejects.toMatchObject({ reason: "file_size" });
+});

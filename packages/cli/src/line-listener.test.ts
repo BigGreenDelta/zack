@@ -1,15 +1,19 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
+import * as homeFs from "./home-fs.ts";
 import { AgentFailed, type RunInput } from "./line-agents.ts";
 import { type lineTimings, runLine } from "./line-listener.ts";
 import {
@@ -56,6 +60,8 @@ async function start(
     take?: boolean;
     minutes?: number;
     parallel?: number;
+    inbox?: boolean;
+    convert?: string;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -79,6 +85,8 @@ async function start(
     },
     minutes: options.minutes ?? 15,
     parallel: options.parallel,
+    inbox: options.inbox,
+    convert: options.convert,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -2156,4 +2164,406 @@ it("drops an open list on a server without a link id instead of the replies", as
   const id = door.say("Today", { from: "telegram" });
   await until(() => door.answers.length === 2);
   expect(door.answers[1]).toMatchObject({ replyTo: id, text: "Done" });
+});
+
+it("reuses the kept input without another download after interruption", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "123456";
+  const id = album();
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  const path = runs[0].files?.inputs[0].path ?? "";
+  expect(path).toMatch(/^\.telegram-inbox\/123456\/\d{8}-\d{6}-private-1.pdf$/);
+  expect(runs[0].prompt).toContain(path);
+  await first.stop();
+  door.inputs.clear();
+  reply = () => "ok";
+  door.again(id);
+  const second = await start({ folder });
+  await until(() => door.answers.length);
+  expect(runs[1].files?.inputs[0].path).toBe(path);
+  expect(calls("files/get")).toHaveLength(1);
+  expect(await readFile(join(folder, path), "utf8")).toBe("private bytes 1");
+  expect([...first.log, ...second.log].join()).not.toMatch(/123456|private/);
+});
+
+it.each([
+  "edited",
+  "replaced",
+  "name taken",
+  "other folder",
+  "unreadable",
+] as const)("runs the turn again with a new copy: %s", async (how) => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album([{ ...input(), name: "private." }]);
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  const path = join(folder, runs[0].files?.inputs[0].path ?? "");
+  expect(path).toMatch(/-private$/);
+  await first.stop();
+  if (how === "edited") await writeFile(path, "changed");
+  if (how === "unreadable") await chmod(path, 0);
+  if (how === "replaced") {
+    await writeFile(`${path}.new`, "changed");
+    await rename(`${path}.new`, path);
+  }
+  if (how === "name taken") {
+    const state = await saved();
+    state.queue[0].files[0].kept.stamp = "1:1";
+    await writeFile(join(home, "state.json"), JSON.stringify(state));
+  }
+  const next = how === "other folder" ? join(home, "..", "next") : folder;
+  await mkdir(next, { recursive: true });
+  const second = await start({ folder: next });
+  await until(() => runs.length === 2);
+  await second.stop();
+  const again = join(next, runs[1].files?.inputs[0].path ?? "");
+  expect(again).not.toBe(path);
+  expect(await readFile(again, "utf8")).toBe("private bytes 1");
+  if (how === "edited" || how === "replaced")
+    expect(await readFile(path, "utf8")).toBe("changed");
+  if (how === "unreadable") expect((await stat(path)).mode & 0o777).toBe(0);
+  door.inputs.clear();
+  reply = () => "ok";
+  await start({ folder: next });
+  await until(() => door.answers.length);
+  expect(texts()).toEqual(["ok"]);
+  expect(join(next, runs[2].files?.inputs[0].path ?? "")).toBe(again);
+  expect(calls("files/get")).toHaveLength(2);
+});
+
+it("keeps the inbox out of git and never replaces a file there", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album();
+  await start({ folder });
+  await until(() => door.answers.length);
+  const ignore = join(folder, ".telegram-inbox", ".gitignore");
+  expect(await readFile(ignore, "utf8")).toBe("*\n");
+  await writeFile(ignore, "mine");
+  album();
+  await until(() => door.answers.length === 2);
+  expect(await readFile(ignore, "utf8")).toBe("mine");
+  expect(texts()[1]).toContain(".gitignore");
+  expect(runs).toHaveLength(1);
+});
+
+it("explains a hard link failure without disclosing the file", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  album();
+  const fail = vi
+    .spyOn(homeFs, "link")
+    .mockRejectedValueOnce(
+      Object.assign(new Error("private name"), { code: "ENOTSUP" }),
+    );
+  onTestFinished(() => {
+    fail.mockRestore();
+  });
+  const line = await start({ folder });
+  await until(() => door.answers.length);
+  expect(texts()[0]).toMatch(/hard link.*--no-inbox/);
+  expect(texts().join() + line.log.join()).not.toContain("private");
+  expect(runs).toHaveLength(0);
+  expect(calls("answer")).toEqual([]);
+});
+
+it("restores a removed ignore file after a turn and before reusing a copy", async () => {
+  door.events = true;
+  door.files = "on";
+  door.telegram = "42";
+  const ignore = join(folder, ".telegram-inbox", ".gitignore");
+  album();
+  reply = forever;
+  const first = await start({ folder });
+  await until(() => runs.length);
+  await first.stop();
+  await unlink(ignore);
+  let rule = "";
+  reply = async () => {
+    rule = await readFile(ignore, "utf8");
+    await unlink(ignore);
+    return "ok";
+  };
+  await start({ folder });
+  await until(() => door.answers.length);
+  expect(rule).toBe("*\n");
+  expect(calls("files/get")).toHaveLength(1);
+  expect(await readFile(ignore, "utf8")).toBe("*\n");
+});
+
+it.each([
+  [false, true, "42"],
+  [true, false, "42"],
+  [true, true, "../42"],
+] as const)(
+  "keeps transient inputs with inbox %s, events %s and id %s",
+  async (inbox, events, telegram) => {
+    door.events = events;
+    door.files = "on";
+    door.telegram = telegram;
+    album();
+    await start({ folder, inbox });
+    await until(() => door.answers.length);
+    expect(runs[0].files?.inputs[0].path).toMatch(/^turn-/);
+    expect(await readdir(folder)).toEqual([]);
+  },
+);
+
+async function attachList({ files }: RunInput, count = 3, missing = 0) {
+  const paths = [];
+  for (let n = 1; n <= count; n++) {
+    const path = `private-${n}.txt`;
+    if (n !== missing) await writeFile(join(folder, path), String(n));
+    paths.push({ path });
+  }
+  await writeFile(join(folder, files?.manifest ?? ""), JSON.stringify(paths));
+}
+
+it.each([0, 11])(
+  "explains an invalid file list length of %i and keeps the text",
+  async (count) => {
+    door.files = "on";
+    door.events = door.sets = true;
+    telegram("List");
+    reply = async (instruction) => {
+      await attachList(instruction, count);
+      return "Answer";
+    };
+    await start({ folder });
+    await until(() => door.answers.length === 2);
+    expect(texts()).toEqual([
+      "Answer",
+      expect.stringContaining("1 to 10 files"),
+    ]);
+    expect(door.uploads).toEqual([]);
+    expect(calls("answer")).toEqual([]);
+  },
+);
+
+it("retries a file set with stable refs and one usage report, followed by a question", async () => {
+  enableQuestions();
+  door.used = door.sets = true;
+  const id = telegram("List");
+  door.broken.push({ path: "files/answer", how: "after" });
+  reply = async (instruction) => {
+    await attachList(instruction, 10);
+    await manifest(instruction);
+    return "**Here**";
+  };
+  const line = await start({ folder });
+  await until(
+    () => door.answers.length === 12 && !line.store.data.outbox.length,
+  );
+  expect(door.answers[0]).toMatchObject({ format: "md", text: "**Here**" });
+  expect(door.uploads.map(String)).toEqual([
+    "1",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+  ]);
+  for (let n = 1; n <= 10; n++) {
+    expect(door.answers[n]).toMatchObject({
+      ref: `${id}.file${n === 1 ? "" : `.${n}`}`,
+      set: { n, of: 10 },
+    });
+    expect(door.answers[n]).not.toHaveProperty("format");
+  }
+  expect(door.answers[11]).toMatchObject({
+    question: choices[0],
+    used: { ms: expect.any(Number) },
+  });
+  expect(door.answers.filter((part) => "used" in part)).toHaveLength(1);
+  await line.stop();
+  expect(await spool()).toEqual([]);
+});
+
+it("reports failed uploads and missing paths together after the surviving files", async () => {
+  door.files = "on";
+  door.events = door.sets = door.used = true;
+  door.broken.push(
+    { path: "files/answer", how: "files_unavailable" },
+    { path: "files/answer", how: "files_unavailable" },
+  );
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction, 4, 3);
+    return "";
+  };
+  const line = await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(door.uploads.map(String)).toEqual(["4"]);
+  expect(door.answers[0]).not.toHaveProperty("used");
+  expect(door.answers[1]).toMatchObject({
+    private: true,
+    used: { ms: expect.any(Number) },
+  });
+  for (const n of [1, 2, 3]) expect(texts()[1]).toContain(`private-${n}.txt`);
+  expect(texts()[1]).not.toContain("private-4");
+  expect(line.log.join()).not.toContain("private-");
+  expect(calls("answer")).toEqual([]);
+});
+
+it("names a refused upload once, behind the later files", async () => {
+  door.files = "on";
+  door.events = door.sets = door.used = true;
+  door.broken.push({ path: "files/answer", how: "files_unavailable" });
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction);
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 3);
+  expect(door.uploads.map(String)).toEqual(["2", "3"]);
+  expect(texts()[2]).toContain("private-1.txt");
+  expect(door.answers.map((part) => "used" in part)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
+it("falls back to one file and private-safe positions on an older server", async () => {
+  door.files = "on";
+  door.events = door.used = true;
+  telegram("List");
+  reply = async (instruction) => {
+    await attachList(instruction);
+    return "";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(door.uploads.map(String)).toEqual(["1"]);
+  expect(door.answers[0]).not.toHaveProperty("set");
+  expect(door.answers[1]).toMatchObject({
+    text: "I couldn't send #2, #3.",
+    used: { ms: expect.any(Number) },
+  });
+  expect(door.answers[1]).not.toHaveProperty("private");
+});
+
+it("converts only the supported documents, once, passing the whole kept path last", async () => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  const program = join(folder, "test converter.mjs");
+  await writeFile(
+    program,
+    `
+    import {readFileSync} from "node:fs";
+    if (process.argv.length !== 4 || process.argv[2] !== "$HOME; *") process.exit(1);
+    console.error("private diagnostic");
+    console.log("# " + readFileSync(process.argv[3], "utf8"));
+  `,
+  );
+  const names = [
+    "PDF",
+    "docx",
+    "pptx",
+    "xlsx",
+    "html",
+    "epub",
+    "eml",
+    "txt",
+    "zip",
+    "md",
+  ];
+  album(
+    names.map((ext, i) => ({
+      ...input(String(i + 1)),
+      name: `private book.${ext}`,
+    })),
+  );
+  const convert = `node "${program}" '$HOME; *'`;
+  reply = forever;
+  const line = await start({ folder, convert });
+  await until(() => runs.length);
+  await line.stop();
+  const inputs = runs[0].files?.inputs ?? [];
+  expect(inputs).toHaveLength(names.length);
+  for (const [index, file] of inputs.entries()) {
+    if (index >= 7) {
+      expect(file.markdown).toBeUndefined();
+      continue;
+    }
+    const md = `${file.path}.md`;
+    expect(file.markdown).toBe(md);
+    expect(runs[0].prompt).toContain(md);
+    expect(await readFile(join(folder, md), "utf8")).toBe(
+      `# private bytes ${index + 1}\n`,
+    );
+  }
+  await writeFile(program, "process.exit(1)");
+  reply = () => "ok";
+  const retry = await start({ folder, convert });
+  await until(() => door.answers.length);
+  expect(runs[1].files?.inputs).toEqual(inputs);
+  expect([...line.log, ...retry.log].join()).not.toMatch(
+    /private|convert a document/,
+  );
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(17);
+});
+
+it.each([
+  "process.exit(1)",
+  "console.log('half');process.exitCode=1",
+  "console.log('  ')",
+  "process.stdout.write(Buffer.from([255]))",
+])("keeps only the original when conversion fails with %s", async (script) => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  album();
+  const line = await start({
+    folder,
+    convert: `node -e "console.error('private');${script}"`,
+  });
+  await until(() => door.answers.length);
+  expect(runs[0].files?.inputs[0].markdown).toBeUndefined();
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(1);
+  expect(line.log.filter((s) => s.includes("convert"))).toEqual([
+    "could not convert a document",
+  ]);
+  expect(line.log.join()).not.toContain("private");
+});
+
+it("Stop cancels a converter and still lets the next turn run", async () => {
+  door.files = "on";
+  door.events = true;
+  door.telegram = "42";
+  const script = join(folder, "wait.mjs");
+  const ready = join(folder, "started");
+  await writeFile(
+    script,
+    `import {writeFileSync} from "node:fs";
+    writeFileSync(process.argv[2],"");
+    setInterval(()=>{},1000);`,
+  );
+  const id = album();
+  const line = await start({ folder, convert: `node "${script}" "${ready}"` });
+  await vi.waitFor(() => stat(ready), { timeout: 10000 });
+  door.event(id);
+  telegram("Next");
+  await until(() => door.answers.length === 2);
+  expect(door.answers[0].replyTo).toBe(id);
+  expect(texts()[0]).toContain("Stopped");
+  expect(runs).toHaveLength(1);
+  expect(runs[0].prompt).toContain("Next");
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(1);
+  expect(line.log.join()).not.toMatch(/private|convert a document/);
 });

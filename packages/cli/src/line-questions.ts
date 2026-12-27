@@ -72,16 +72,17 @@ export async function questionPrompts(
     const start = files?.inputs.length ?? 0;
     const error = hasFiles(prior) && (await fetch(prior));
     prompts.push(
-      error ||
-        plainPrompt(
-          {
-            ...prior,
-            replyTo: null,
-            text: pieces.map((p) => p.text).join("\n"),
-          },
-          files && { ...files, inputs: files.inputs.slice(start) },
-          false,
-        ),
+      error
+        ? `[Note from zack line: ${error}]`
+        : plainPrompt(
+            {
+              ...prior,
+              replyTo: null,
+              text: pieces.map((p) => p.text).join("\n"),
+            },
+            files && { ...files, inputs: files.inputs.slice(start) },
+            false,
+          ),
     );
   }
   return prompts;

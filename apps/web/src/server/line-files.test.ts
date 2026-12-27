@@ -1219,3 +1219,40 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
     ).status,
   ).toBe(422);
 });
+
+it("only identifies the current inbox to an events listener while linked", async () => {
+  const older = await agent();
+  expect(older.of("ready")[0].person).not.toHaveProperty("telegram");
+  const current = await listen(token, `${instance}&files=1&events=1`);
+  expect(current.of("ready")[0].person.telegram).toBe(to.id);
+  await post(credential, "unlink", { chat: to });
+  await current.until(() => current.of("ready").length === 2);
+  expect(current.of("ready")[1].person).not.toHaveProperty("telegram");
+  await current.close();
+});
+
+it("validates each set position and projects it with the right reply", async () => {
+  const current = await listen(token, `${instance}&files=1&events=1`);
+  expect(current.of("ready")[0].sets).toBe(1);
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const { messageId } = await sendAlbum();
+  const fields = answer(messageId);
+  const send = (set: unknown, ref = fields.ref) =>
+    upload(token, "agent/files/answer", { ...fields, ref, set }, "data");
+  for (const set of [
+    { n: 0, of: 3 },
+    { n: 1, of: 1 },
+    { n: 2, of: 2 },
+    { n: 1, of: 11 },
+    { n: 1, of: 2.1 },
+    { n: 1, of: 2, extra: true },
+  ])
+    await refusal(await send(set), 422, "input");
+  await refusal(await send(undefined, `${fields.ref}.2`), 422, "input");
+  expect((await send({ n: 1, of: 2 })).status).toBe(200);
+  expect((await send({ n: 2, of: 2 }, `${fields.ref}.2`)).status).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.of("message")).toMatchObject(
+    [1, 2].map((n) => ({ set: { n, of: 2 }, replyTo: { id: messageId } })),
+  );
+});

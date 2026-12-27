@@ -5,15 +5,17 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type Door, startDoor } from "../test/line-door.ts";
+import { type Answer, type Door, startDoor } from "../test/line-door.ts";
 import { LineStore } from "./line-state.ts";
 
 const main = fileURLToPath(new URL("./main.ts", import.meta.url));
@@ -140,7 +142,7 @@ it("keeps Claude's conversation across a restart", async () => {
     await readFile(join(home, "last-run.json"), "utf8"),
   );
   expect(cwd).toBe(join(home, "zack-line", "default"));
-  expect(first.output()).toContain(`the agent's folder is ${cwd}`);
+  expect(first.output()).not.toContain(cwd);
   expect(JSON.stringify({ env, args })).not.toContain(door.token);
 }, 60_000);
 
@@ -168,6 +170,36 @@ it("goes on after a program that left something running, and after /stop", async
   expect(await line.ended).toBe(0);
 }, 60_000);
 
+it.each(["missing", "absolute", "directory", "permissions", "quotes"])(
+  "rejects an unusable converter before listening: %s",
+  async (how) => {
+    const file = join(home, "private converter");
+    if (how === "permissions")
+      await writeFile(file, "example", { mode: 0o600 });
+    const command =
+      how === "missing"
+        ? "absent-converter-example"
+        : how === "quotes"
+          ? "'invalid"
+          : `"${how === "directory" ? home : file}"`;
+    const line = zack("line", "--agent=claude", "--convert", command);
+    expect(await line.ended).toBe(2);
+    expect(line.output()).toContain(
+      how === "quotes"
+        ? "matching quotes"
+        : "--convert needs an executable program",
+    );
+    expect(line.output()).not.toContain("private");
+    expect(door.calls).toEqual([]);
+  },
+);
+
+it("documents the disk requirement for keeping attachments", async () => {
+  const line = zack("line", "--help");
+  expect(await line.ended).toBe(0);
+  expect(line.output()).toMatch(/--no-inbox[\s\S]*disk.*hard links/);
+});
+
 it("stops with a clear sentence when the sign-in is refused", async () => {
   door.refuse = { status: 401, reason: "sign_in" };
   const line = zack("line", "--exec", "cat");
@@ -183,13 +215,21 @@ it.runIf(process.platform === "linux")(
     const systemctl = join(home, "bin", "systemctl");
     await writeFile(systemctl, `#!/bin/sh\necho "$@" >> ${calls}\n`);
     await chmod(systemctl, 0o755);
+    const converter = join(home, "bin", "convert-example");
+    await symlink(process.execPath, converter);
     const install = zack(
       "line",
       "install",
       "--agent",
       "claude",
       "--parallel=8",
+      "--projects",
+      home,
+      "--no-own-sessions",
       "--no-follow-ups",
+      "--no-inbox",
+      "--convert",
+      "convert-example --markdown",
       "--no-chores",
     );
     expect(await install.ended, install.output()).toBe(0);
@@ -198,8 +238,12 @@ it.runIf(process.platform === "linux")(
       "utf8",
     );
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
+    expect(unit).toContain(`"--projects=${home}"`);
+    expect(unit).toContain('"--no-own-sessions"');
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--no-follow-ups"');
+    expect(unit).toContain('"--no-inbox"');
+    expect(unit).toContain(`"--convert=${converter} --markdown"`);
     expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
@@ -877,14 +921,14 @@ it("keeps the finished answer when a late replay fails or has no result", async 
   const b = topic("2", "Late");
   await Promise.all([additions(failed, 1), additions(quiet, 1)]);
   await Promise.all([release(failed), release(quiet)]);
-  await until(() => answered(failed) && answered(quiet));
+  // The two threads can send their first parts before the failure arrives.
+  await until(() => door.answers.length === 3);
   expect(answered(failed)?.text).toBe("Done");
   expect(answered(failed)).not.toHaveProperty("used");
   expect(door.answers.find((x) => x.ref === `${failed}.2`)).toMatchObject({
     used: twice,
   });
   expect(answered(quiet)?.text).toBe("Done");
-  await until(() => door.answers.length === 3);
   expect(door.answers.find((x) => x.ref === `${failed}.2`)?.text).toContain(
     "ended with an error",
   );
@@ -1628,6 +1672,347 @@ it("uses the last reported assistant counts once on Stop and omits usage on an o
   expect(snapshots().at(-1)?.caps).not.toContain("usage");
 }, 60_000);
 
+const liveAsk = async (what: string, fields: object = {}) => {
+  const ask = crypto.randomUUID();
+  door.ask({ ask, what, ...fields });
+  return vi.waitFor(
+    () => {
+      const call = door.calls.find(
+        ({ path, body }) =>
+          path === "event" && (body as { ask?: string }).ask === ask,
+      );
+      expect(call).toBeDefined();
+      return call?.body as {
+        ok: boolean;
+        reason?: string;
+        data?: Record<string, unknown>;
+      };
+    },
+    { timeout: 10000, interval: 10 },
+  );
+};
+
+it("answers once when the program reports a missing conversation on resume", async () => {
+  const first = door.say("First");
+  zack("line", "--agent=claude", "--no-chores");
+  await until(() => answered(first));
+  await unlink(join(home, "conversations.json"));
+  const next = door.say("Continue");
+  await until(() => answered(next));
+  expect(answered(next)?.text).toBe(
+    "The previous conversation is gone. I started a new one.\nMessage 1",
+  );
+  const last = door.say("Again");
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Message 2");
+  expect(door.answers).toHaveLength(3);
+}, 60_000);
+
+it("keeps the folder and the notice across a kill after a transcript disappears", async () => {
+  door.sessions = door.used = true;
+  door.language = "de";
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const launch = () => launchThreads("--projects", root);
+  const line = launch();
+  await until(() => snapshots().length);
+  const thread = "5";
+  expect(await liveAsk("folder", { thread, name: "Sample" })).toMatchObject({
+    ok: true,
+  });
+  const first = topic(thread, "First");
+  await until(() => answered(first));
+  const { session } = await attempt(first);
+  await unlink(
+    join(
+      home,
+      ".claude",
+      "projects",
+      cwd.replace(/[^a-z0-9]/gi, "-"),
+      `${session}.jsonl`,
+    ),
+  );
+  expect(await liveAsk("open", { thread, session })).toMatchObject({
+    ok: false,
+    reason: "gone",
+  });
+  expect((await localState()).projectSessions["Claude Code:5"].id).toBe(
+    session,
+  );
+  const next = topic(thread, "Hold here");
+  const fresh = await attempt(next);
+  expect(fresh).toMatchObject({ cwd, resumed: false });
+  expect(fresh.session).not.toBe(session);
+  await vi.waitFor(
+    async () => {
+      expect(
+        (await localState()).projectSessions["Claude Code:5"].started,
+      ).toBe(true);
+    },
+    { timeout: 10000 },
+  );
+  line.child.kill("SIGKILL");
+  await line.ended;
+  launch();
+  expect(await attempt(next, 1)).toMatchObject({
+    cwd,
+    session: fresh.session,
+    resumed: true,
+  });
+  await release(next);
+  await until(() => answered(next));
+  expect(answered(next)).toMatchObject({
+    text: "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen.\nDone",
+    format: "md",
+    used: measured,
+  });
+  const last = topic(thread, "Continue");
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Done");
+  expect((await attempt(last)).session).toBe(fresh.session);
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+}, 60_000);
+
+it("keeps Codex totals with the conversation across moves, reset and restart", async () => {
+  door.sessions = door.used = door.events = true;
+  door.files = "on";
+  const start = () =>
+    zack(
+      "line",
+      "--agent=codex",
+      "--allow-broader-permissions",
+      "--program",
+      fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+    );
+  const listener = start();
+  const turn = async (thread: string) => {
+    const id = topic(thread, "Next");
+    await until(() => answered(id));
+    expect(answered(id)).toMatchObject({ used: { in: 3, cached: 50, out: 7 } });
+    return (await attempt(id)).session;
+  };
+  const session = await turn("1");
+  await turn("2");
+  expect(await liveAsk("open", { thread: "2", session })).toMatchObject({
+    ok: true,
+  });
+  expect(await turn("2")).toBe(session);
+  const reset = topic("2", "/new");
+  await until(() => answered(reset));
+  listener.child.kill("SIGTERM");
+  await listener.ended;
+  const before = snapshots().length;
+  start();
+  await until(() => snapshots().length > before);
+  expect(await liveAsk("open", { thread: "1", session })).toMatchObject({
+    ok: true,
+  });
+  expect(await turn("1")).toBe(session);
+  const root = join(home, ".codex", "sessions");
+  const files = await readdir(root, { recursive: true });
+  const rollout = files.find((name) => name.endsWith(`-${session}.jsonl`));
+  if (!rollout) throw new Error("Missing test rollout");
+  await unlink(join(root, rollout));
+  expect(await turn("1")).not.toBe(session);
+  expect(door.answers.at(-1)?.text).toBe(
+    "The previous conversation is gone. I started a new one.\nDone",
+  );
+}, 60_000);
+
+it("runs commands and collects file answers in the chosen folder", async () => {
+  door.sessions = door.used = door.question = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const thread = "4";
+  expect(await liveAsk("folder", { name: "Sample", thread })).toMatchObject({
+    ok: true,
+  });
+  const first = topic(thread, "Ask twice");
+  await until(() => door.answers.length === 2);
+  const { session } = await attempt(first);
+  expect(door.answers[1]).toMatchObject({
+    question: { prompt: "When?" },
+    used: measured,
+  });
+  sendFile(thread, false);
+  await until(() => door.answers.length === 3);
+  const last = topic(thread, "Tomorrow");
+  await until(() => answered(last));
+  expect(await attempt(last)).toMatchObject({
+    session,
+    cwd,
+    prompt: expect.stringMatching(
+      /When\?[\s\S]*private caption[\s\S]*Tomorrow/,
+    ),
+  });
+  for (const prompt of ["/usage", "/context", "/compact"]) {
+    const id = topic(thread, prompt);
+    await until(() => answered(id));
+    expect(await attempt(id)).toMatchObject({
+      session,
+      cwd,
+      prompt,
+      safe: true,
+      restricted: true,
+      streaming: false,
+    });
+    expect(answered(id)).toMatchObject({ used: measured });
+    if (prompt === "/context")
+      expect(answered(id)).toHaveProperty("format", "md");
+    else expect(answered(id)).not.toHaveProperty("format");
+  }
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+  expect(line.output() + JSON.stringify(door.calls)).not.toMatch(
+    /private caption|private bytes|private\.pdf/,
+  );
+}, 60_000);
+
+it("selects an existing folder, moves a conversation and keeps it private across CLI restarts", async () => {
+  door.sessions = true;
+  door.question = true;
+  const root = join(home, "work");
+  const folder = join(root, "Private folder");
+  await mkdir(join(folder, ".claude"), { recursive: true });
+  await writeFile(
+    join(folder, ".claude", "settings.json"),
+    '{"permissions":{"allow":["Bash"]}}',
+  );
+  await writeFile(join(folder, "CLAUDE.md"), "Unused instructions");
+  await writeFile(join(home, "record"), "");
+  const launch = () => launchThreads("--projects", root, "--no-own-sessions");
+  const line = launch();
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).toContain("sessions");
+  expect(snapshots()[0].caps).toContain("folders");
+  door.broken.push({ path: "event", how: "slow_down" });
+  const ask = crypto.randomUUID();
+  door.ask({ ask, what: "status" });
+  door.ask({ ask, what: "status" });
+  await until(
+    () =>
+      door.calls.filter((call) => (call.body as { ask?: string })?.ask === ask)
+        .length === 2,
+  );
+  expect(await liveAsk("folders", { page: 0 })).toMatchObject({
+    data: { items: [{ name: "Private folder" }] },
+  });
+  const thread = "20";
+  expect(
+    await liveAsk("folder", { name: "Private folder", thread }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await liveAsk("rename", { title: "Private name", thread }),
+  ).toMatchObject({ ok: true });
+  const first = topic(thread, "Hold here");
+  const row = await attempt(first);
+  expect(row).toMatchObject({ cwd: folder, restricted: true });
+  const session = row.session;
+  expect(await liveAsk("open", { session, thread: "40" })).toMatchObject({
+    reason: "busy",
+  });
+  expect(await liveAsk("rename", { session, title: "No" })).toMatchObject({
+    reason: "busy",
+  });
+  await release(first);
+  await until(() => answered(first));
+  expect(await liveAsk("sessions", { page: 0, thread })).toMatchObject({
+    data: {
+      items: [{ id: session, title: "Private name", current: true, thread }],
+    },
+  });
+  expect(
+    await liveAsk("history", { session, count: 30, thread }),
+  ).toMatchObject({
+    data: { messages: [{ from: "person", text: "Saved words" }] },
+  });
+  expect(await liveAsk("open", { session, thread: "40" })).toMatchObject({
+    ok: true,
+    data: { folder: "Private folder" },
+  });
+  expect(await liveAsk("status", { thread })).toMatchObject({
+    data: { folder: "Private folder", running: false, waiting: 0 },
+  });
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+  const previous = snapshots().length;
+  const next = launch();
+  await until(() => snapshots().length > previous);
+  expect(await liveAsk("status", { thread: "40" })).toMatchObject({
+    data: { session, title: "Private name" },
+  });
+  const resumed = topic("40", "Continue");
+  const other = topic(thread, "Start fresh");
+  await until(() => answered(resumed) && answered(other));
+  expect(await attempt(resumed)).toMatchObject({
+    cwd: folder,
+    resumed: true,
+    session,
+  });
+  expect((await attempt(other)).session).not.toBe(session);
+  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+  for (const output of [
+    line.output(),
+    next.output(),
+    JSON.stringify(
+      door.calls.filter(
+        (c) =>
+          c.path === "event" && (c.body as { kind: string }).kind !== "reply",
+      ),
+    ),
+  ])
+    expect(output).not.toMatch(/Private folder|Private name|Saved words/);
+}, 60000);
+
+it("waits for the old child to exit before retrying a killed listener's turn", async () => {
+  const id = topic("9", "Hold here. Stay alive");
+  const first = launchThreads();
+  const initial = await attempt(id);
+  const statePath = join(home, ".local/state/zack/line/default/state.json");
+  await vi.waitFor(
+    async () => {
+      const saved = JSON.parse(await readFile(statePath, "utf8"));
+      expect(saved.sessions["Claude Code:9"].started).toBe(true);
+      expect(saved.children[initial.session].pid).toBeGreaterThan(0);
+    },
+    { timeout: 10000 },
+  );
+  first.child.kill("SIGKILL");
+  await first.ended;
+  await vi.waitFor(() => stat(join(home, `${id}.orphan`)));
+  launchThreads();
+  await until(() => door.streams >= 2);
+  const retry = await attempt(id, 1);
+  expect(await stat(join(home, `${id}.finished`))).toBeDefined();
+  expect(retry).toMatchObject({
+    session: initial.session,
+    resumed: true,
+    interrupted: true,
+  });
+  await release(id);
+  await until(() => answered(id));
+}, 60000);
+
+it("ignores session asks from a server without support", async () => {
+  launchThreads();
+  await until(() => snapshots().length);
+  expect(snapshots()[0].caps).not.toContain("sessions");
+  door.ask({ ask: crypto.randomUUID(), what: "rename", title: "Ignored" });
+  const message = topic("1", "Hello");
+  await until(() => answered(message));
+  expect(
+    door.calls.some(
+      (c) =>
+        c.path === "event" && (c.body as { kind: string }).kind === "reply",
+    ),
+  ).toBe(false);
+});
+
 it("keeps every answer and addition after a kill if the file of an earlier answer is gone", async () => {
   door.question = true;
   topic("4", "Ask twice");
@@ -1693,4 +2078,310 @@ it("delivers queued command text after a restart on a server without usage", asy
   expect(answered(id)?.text).toBe("Done");
   expect(answered(id)).not.toHaveProperty("used");
   expect(door.answers).toHaveLength(1);
+}, 60_000);
+
+it("keeps files in each folder and hides inbox paths in session titles after a restart", async () => {
+  door.sessions = true;
+  door.telegram = "12345";
+  const thread = "3";
+  const root = join(home, "work");
+  const project = join(root, "Sample");
+  const base = join(home, "zack-line", "default");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const launch = () => launchThreads("--projects", root);
+  const choose = async (name: string) => {
+    expect(await liveAsk("folder", { thread, name })).toMatchObject({
+      ok: true,
+    });
+  };
+  const send = async (folder: string) => {
+    const id = sendFile(thread, false);
+    await until(() => answered(id));
+    const run = await attempt(id);
+    expect(run.cwd).toBe(folder);
+    const path = JSON.parse(
+      run.prompt
+        .split("\n")
+        .find((line: string) => line.startsWith('{"path":')),
+    ).path;
+    expect(path).toMatch(/^\.telegram-inbox\/12345\//);
+    expect(await readFile(join(folder, path), "utf8")).toBe("private bytes");
+    return { path, session: run.session };
+  };
+  const first = launch();
+  const own = await send(base);
+  await choose("Sample");
+  const away = await send(project);
+  expect(away.session).not.toBe(own.session);
+  first.child.kill("SIGTERM");
+  await first.ended;
+  const file = join(
+    home,
+    ".claude",
+    "projects",
+    project.replace(/[^a-z0-9]/gi, "-"),
+    `${away.session}.jsonl`,
+  );
+  await writeFile(
+    file,
+    (await readFile(file, "utf8")).replace("Saved words", away.path),
+  );
+  const before = snapshots().length;
+  const second = launch();
+  await until(() => snapshots().length > before);
+  expect(await liveAsk("sessions", { thread, page: 0 })).toMatchObject({
+    data: { items: [{ id: away.session, title: away.session, current: true }] },
+  });
+  expect(await liveAsk("status", { thread })).toMatchObject({
+    data: { title: away.session },
+  });
+  await choose("Agent's own folder");
+  const back = await send(base);
+  expect(back.session).toBe(own.session);
+  expect(await readdir(join(base, ".telegram-inbox", "12345"))).toHaveLength(2);
+  expect(await readdir(join(project, ".telegram-inbox", "12345"))).toHaveLength(
+    1,
+  );
+  expect(first.output() + second.output()).not.toMatch(/12345|private/);
+}, 60_000);
+
+it("reuses an inbox file after a kill before the program starts in its chosen folder", async () => {
+  await writeFile(join(home, "record"), "");
+  door.sessions = true;
+  door.telegram = "12345";
+  const root = join(home, "projects");
+  const cwd = join(root, "Example");
+  await mkdir(cwd, { recursive: true });
+  const script = join(home, "converter.mjs");
+  await writeFile(
+    script,
+    `
+    import {writeFileSync} from "node:fs";
+    const parent = process.ppid;
+    writeFileSync(process.argv[2],process.argv[3]);
+    setInterval(() => {
+      if (process.ppid !== parent) process.exit(0);
+    }, 25);
+  `,
+  );
+  const start = () =>
+    launchThreads(
+      "--projects",
+      root,
+      "--convert",
+      `node "${script}" "${home}/started"`,
+    );
+  const first = start();
+  await until(() => snapshots().length);
+  expect(
+    await liveAsk("folder", { thread: "3", name: "Example" }),
+  ).toMatchObject({ ok: true });
+  const id = sendFile("3", false, "Hold here");
+  const path = await vi.waitFor(() => readFile(join(home, "started"), "utf8"), {
+    timeout: 20000,
+  });
+  expect(path.startsWith(`${join(cwd, ".telegram-inbox", "12345")}/`)).toBe(
+    true,
+  );
+  expect(await readFile(path, "utf8")).toBe("private bytes");
+  await expect(stat(join(home, id))).rejects.toMatchObject({ code: "ENOENT" });
+  first.child.kill("SIGKILL");
+  await first.ended;
+  await writeFile(script, "console.log('# Converted')");
+  door.inputs.clear();
+  const second = start();
+  const run = await attempt(id);
+  expect(run.cwd).toBe(cwd);
+  expect(run.prompt).toContain(`${path.slice(cwd.length + 1)}.md`);
+  expect(await readFile(`${path}.md`, "utf8")).toBe("# Converted\n");
+  second.child.kill("SIGKILL");
+  await second.ended;
+  const third = start();
+  await release(id);
+  await until(() => answered(id));
+  expect((await attempt(id, 1)).prompt).toContain(
+    `${path.slice(cwd.length + 1)}.md`,
+  );
+  expect(door.calls.filter((c) => c.path === "files/get")).toHaveLength(1);
+  expect(await readdir(join(cwd, ".telegram-inbox", "12345"))).toHaveLength(2);
+  expect(first.output() + second.output() + third.output()).not.toMatch(
+    /12345|private|convert a document/,
+  );
+}, 60000);
+
+it("replays the pending part of a file set after a kill and ignores Stop after the run", async () => {
+  door.sets = door.used = true;
+  const id = topic("1", "Return a set");
+  door.broken.push({ path: "files/answer", how: "holdReceipt" });
+  const first = launchThreads();
+  await until(() => door.receipts.length);
+  expect(door.answers[1]).toMatchObject({
+    ref: `${id}.file`,
+    set: { n: 1, of: 3 },
+  });
+  door.event(id);
+  await until(() => snapshots().at(-1)?.runs.length === 0);
+  first.child.kill("SIGKILL");
+  await first.ended;
+  launchThreads();
+  await until(() => door.answers.length === 4);
+  expect(door.answers.map((part) => part.ref)).toEqual(
+    ["1", "file", "file.2", "file.3"].map((n) => `${id}.${n}`),
+  );
+  expect(door.answers[3]).toMatchObject({ used: measured });
+  expect(door.uploads.map(String)).toEqual(["a", "a", "b", "c"]);
+  expect(
+    door.calls
+      .filter((call) => call.path === "files/answer")
+      .map((call) => call.body),
+  ).toMatchObject([1, 1, 2, 3].map((n) => ({ set: { n, of: 3 } })));
+}, 60000);
+
+it("answers in the app and leaves a project folder that can no longer be used", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const main = async (text: string, from: "telegram" | "zack" = "telegram") => {
+    const id = door.say(text, {
+      from,
+      ...(from === "telegram" && { linkId: door.linkId ?? undefined }),
+    });
+    await until(() => answered(id));
+    const { text: said, scopedText } = answered(id) as Answer & {
+      scopedText?: string;
+    };
+    return { id, said: scopedText ?? said };
+  };
+  const base = join(home, "zack-line", "default");
+  const dir = join(
+    home,
+    ".claude",
+    "projects",
+    base.replace(/[^a-z0-9]/gi, "-"),
+  );
+  const session = crypto.randomUUID();
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, `${session}.jsonl`),
+    JSON.stringify({
+      type: "user",
+      sessionId: session,
+      cwd: base,
+      message: { content: "Private" },
+    }),
+  );
+  expect(await liveAsk("open", { session })).toMatchObject({ ok: true });
+  expect((await main("From the app", "zack")).said).toContain(
+    "cannot use this terminal conversation",
+  );
+  await main("/new", "zack");
+  const refused = expect.stringContaining("cannot use the chosen project");
+  const choose = () => liveAsk("folder", { name: "Sample" });
+  expect(await choose()).toMatchObject({ ok: true });
+  expect((await main("From the app", "zack")).said).toEqual(refused);
+  const kept = await main("/new");
+  expect(kept.said).toContain("New conversation");
+  expect((await attempt((await main("Still there")).id)).cwd).toBe(cwd);
+  await main("/new", "zack");
+  expect((await main("From the app", "zack")).said).toBe("Done");
+  expect(await choose()).toMatchObject({ ok: true });
+  line.child.kill("SIGTERM");
+  await line.ended;
+  const other = join(home, "other");
+  await mkdir(join(other, "Sample"), { recursive: true });
+  let before = snapshots().length;
+  const moved = launchThreads("--projects", other);
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const reset = await main("Back home");
+  expect((await attempt(reset.id)).cwd).toBe(
+    join(home, "zack-line", "default"),
+  );
+  expect(await choose()).toMatchObject({ ok: true });
+  moved.child.kill("SIGTERM");
+  await moved.ended;
+  before = snapshots().length;
+  launchThreads();
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const next = await main("Continue");
+  expect(next.said).toBe("Done");
+  expect((await attempt(next.id)).cwd).not.toBe(cwd);
+}, 60_000);
+
+it("retries an occupied first id once without announcing a lost conversation", async () => {
+  const store = await LineStore.open(
+    join(home, ".local/state/zack/line/default"),
+  );
+  const { id } = store.session();
+  await writeFile(
+    join(home, "conversations.json"),
+    JSON.stringify({ [id]: [] }),
+  );
+  const first = door.say("First");
+  zack("line", "--agent=claude", "--no-chores");
+  await until(() => answered(first));
+  expect(answered(first)?.text).toBe("Message 1");
+  expect((await localState()).session.id).not.toBe(id);
+  expect(door.answers).toHaveLength(1);
+}, 60_000);
+
+it("returns to the main conversation even if the project disappeared and retries a read failure", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const send = async () => {
+    const id = door.say("Continue", {
+      from: "telegram",
+      linkId: door.linkId ?? undefined,
+    });
+    await until(() => answered(id));
+    return id;
+  };
+  const first = await attempt(await send());
+  expect(await liveAsk("folder", { name: "Sample" })).toMatchObject({
+    ok: true,
+  });
+  expect((await attempt(await send())).cwd).toBe(cwd);
+  await rename(root, join(home, "moved"));
+  const name = "Agent's own folder";
+  expect(await liveAsk("folders", { page: 0 })).toMatchObject({
+    data: { items: [{ name }] },
+  });
+  expect(await liveAsk("folder", { name })).toMatchObject({
+    ok: true,
+    data: { name },
+  });
+  const file = join(
+    home,
+    ".claude",
+    "projects",
+    first.cwd.replace(/[^a-z0-9]/gi, "-"),
+    `${first.session}.jsonl`,
+  );
+  await chmod(file, 0);
+  try {
+    expect(answered(await send())?.text).toBe(
+      "I could not read the conversation. Please try again.",
+    );
+  } finally {
+    await chmod(file, 0o600);
+  }
+  await writeFile(file, '{"type":"future","data":"other format"}\n');
+  expect(await attempt(await send())).toMatchObject({
+    session: first.session,
+    cwd: first.cwd,
+    resumed: true,
+  });
 }, 60_000);

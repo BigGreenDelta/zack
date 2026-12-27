@@ -12,6 +12,13 @@ import {
   linkOfMember,
   ownAgents,
 } from "./line.ts";
+import {
+  type ListenerAsk,
+  type ListenerReply,
+  listenerAsk,
+  listenerReply,
+  replyData,
+} from "./line-ask.ts";
 import { type LineChoices, lineChoices } from "./line-model.ts";
 import { scrubSecrets } from "./relay.ts";
 
@@ -30,7 +37,10 @@ const step = z.union([
   z.object({ name: z.literal(""), text, said: z.literal(true) }),
 ]);
 
-export const agentEventInput = z.discriminatedUnion("kind", [
+export const agentEventInput = z.union([
+  z
+    .object({ kind: z.literal("reply"), instance, ask: z.guid() })
+    .and(listenerReply),
   z.object({
     kind: z.literal("state"),
     instance,
@@ -56,15 +66,25 @@ export const agentEventInput = z.discriminatedUnion("kind", [
   }),
 ]);
 export type AgentEvent = z.output<typeof agentEventInput>;
-export const botEventInput = z.object({
+const recipient = z.object({
   chat: z.string(),
   linkId: z.string(),
   agent: z.string(),
-  kind: z.literal("stop"),
-  run: z.string(),
 });
+export const botEventInput = z.union([
+  recipient.extend({ kind: z.literal("stop"), run: z.string() }),
+  recipient.and(listenerAsk),
+]);
 export type BotEvent = z.output<typeof botEventInput>;
-export type ListenerEvent = Pick<BotEvent, "kind" | "run">;
+export type ListenerEvent = { kind: "stop"; run: string } | ListenerAsk;
+type Reply = ListenerReply & { ask: string };
+type Pending = {
+  forward?: Forward;
+  linkId: string;
+  chat: string;
+  what: ListenerAsk["what"];
+  until: number;
+};
 export type EventResult = { sent: boolean };
 
 type Destination = {
@@ -94,12 +114,17 @@ export type AgentFeed = {
   agentId: string;
   memberId: string;
   recent: number[];
+  asks?: Map<string, Pending>;
   seq: number;
   state?: Pick<LineState, "linkId" | "program" | "caps" | "choices" | "runs">;
   valid: () => Promise<boolean>;
-  stop: (event: ListenerEvent) => boolean;
+  stop: (event: ListenerEvent, linkId?: string) => boolean;
 };
-export type Forward = (feed: AgentFeed, steps?: Steps) => Promise<boolean>;
+export type Forward = (
+  feed: AgentFeed,
+  steps?: Steps,
+  reply?: { body: Reply; pending: Pending },
+) => Promise<boolean>;
 
 const current = (feed: AgentFeed) =>
   lineOpen.agents.get(feed.agentId)?.feed === feed;
@@ -126,6 +151,28 @@ export async function agentEvent(
     throw new LineError("slow_down", "Too many events.");
   feed.recent.push(now);
 
+  if (input.kind === "reply") {
+    const pending = feed.asks?.get(input.ask);
+    const forward = pending?.forward;
+    if (
+      !pending ||
+      !forward ||
+      forward !== lineOpen.bot?.forward ||
+      pending.until <= now ||
+      pending.linkId !== feed.state?.linkId
+    )
+      return { sent: false };
+    const data = input.ok
+      ? replyData[pending.what].safeParse(input.data)
+      : undefined;
+    if (data && !data.success) throw new LineError("input", "Invalid reply.");
+    const body: Reply = input.ok
+      ? { ask: input.ask, ok: true, data: data?.data ?? {} }
+      : { ask: input.ask, ok: false, reason: input.reason };
+    // Claim once, before waiting for the stream. Keep no reply for replay.
+    delete pending.forward;
+    return { sent: await forward(feed, undefined, { body, pending }) };
+  }
   if (input.kind === "steps") {
     const { run, steps } = input;
     if (!running(feed, run)) return { sent: false };
@@ -185,7 +232,12 @@ export async function agentEvent(
 }
 
 /** Called inside the bot's ordered stream, including on a reconnect. */
-export async function forBot(ctx: LineContext, feed: AgentFeed, steps?: Steps) {
+export async function forBot(
+  ctx: LineContext,
+  feed: AgentFeed,
+  steps?: Steps,
+  replyLink?: string,
+) {
   const { state, memberId, agentId } = feed;
   if (!state || !current(feed)) return;
   const agent = (await ownAgents(ctx.db, memberId)).find(
@@ -196,7 +248,9 @@ export async function forBot(ctx: LineContext, feed: AgentFeed, steps?: Steps) {
   if (
     one?.link.id !== state.linkId ||
     !current(feed) ||
-    feed.state !== state ||
+    (replyLink
+      ? state.linkId !== replyLink || feed.state?.linkId !== replyLink
+      : feed.state !== state) ||
     (steps && !running(feed, steps.run))
   )
     return;
@@ -215,6 +269,7 @@ const unknown = () => new LineError("unknown", "Message not found.");
 export async function botEvent(
   ctx: LineContext,
   input: BotEvent,
+  forward?: Forward,
 ): Promise<EventResult> {
   const one = await linkOfChat(ctx, { kind: "private", id: input.chat }).catch(
     (error) => {
@@ -228,14 +283,56 @@ export async function botEvent(
     (a) => a.handle === input.agent,
   );
   if (!agent) throw unknown();
-  const about = await aboutMessage(ctx.db, one, input.run, true, agent.id);
-  if (!about) throw unknown();
+  const about =
+    input.kind === "stop"
+      ? await aboutMessage(ctx.db, one, input.run, true, agent.id)
+      : undefined;
+  if (input.kind === "stop" && !about) throw unknown();
   const feed = lineOpen.agents.get(agent.id)?.feed;
   if (!feed || feed.memberId !== one.member.id || !(await feed.valid()))
     return { sent: false };
   if ((await linkOfMember(ctx, one.member.id))?.link.id !== one.link.id)
     throw unknown();
-  return {
-    sent: current(feed) && feed.stop({ kind: "stop", run: about.id }),
+  if (about)
+    return {
+      sent: current(feed) && feed.stop({ kind: "stop", run: about.id }),
+    };
+  if (
+    input.kind !== "ask" ||
+    !current(feed) ||
+    !forward ||
+    forward !== lineOpen.bot?.forward ||
+    feed.state?.linkId !== input.linkId ||
+    !feed.state.caps.includes("sessions") ||
+    (["folders", "folder"].includes(input.what) &&
+      !feed.state.caps.includes("folders"))
+  )
+    return { sent: false };
+  const now = Date.now();
+  feed.asks ??= new Map<string, Pending>();
+  const asks = feed.asks;
+  let open = 0;
+  for (const [id, entry] of asks) {
+    if (entry.until <= now) asks.delete(id);
+    else if (entry.forward === forward && entry.linkId === input.linkId) open++;
+  }
+  const prior = asks.get(input.ask);
+  if (prior)
+    return { sent: prior.forward === forward && prior.linkId === input.linkId };
+  if (open >= 32 || asks.size >= 512)
+    throw new LineError("slow_down", "Too many requests.");
+  if (!feed.stop(listenerAsk.parse(input), input.linkId))
+    return { sent: false };
+  const pending = {
+    forward,
+    linkId: input.linkId,
+    chat: input.chat,
+    what: input.what,
+    until: now + 30_000,
   };
+  asks.set(input.ask, pending);
+  setTimeout(() => {
+    if (asks.get(input.ask) === pending) asks.delete(input.ask);
+  }, 30_000).unref?.();
+  return { sent: true };
 }

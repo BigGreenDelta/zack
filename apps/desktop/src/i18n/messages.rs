@@ -10258,10 +10258,19 @@ pub fn line_error_gone_in(l: Lang) -> &'static str { match l { Lang::En => "Tele
 pub fn line_error_gone() -> &'static str { line_error_gone_in(lang()) }
 pub fn line_error_listened_in(l: Lang) -> &'static str { match l { Lang::En => "This agent has never listened. Run zack line where it works first.", Lang::De => "Dieser Agent hat noch nie zugehört. Starte zuerst zack line, wo er arbeitet." } }
 pub fn line_error_listened() -> &'static str { line_error_listened_in(lang()) }
+pub fn line_file_count_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't send the attachments. The list must contain 1 to 10 files.", Lang::De => "Ich konnte die Anhänge nicht senden. Die Liste muss 1 bis 10 Dateien enthalten." } }
+pub fn line_file_count() -> &'static str { line_file_count_in(lang()) }
 pub fn line_file_expired_in(l: Lang) -> &'static str { match l { Lang::En => "The file expired. Please send it again.", Lang::De => "Die Datei ist abgelaufen. Schick sie bitte noch einmal." } }
 pub fn line_file_expired() -> &'static str { line_file_expired_in(lang()) }
+pub fn line_file_ignore_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't protect the inbox from Git. Check its .gitignore or restart the listener with --no-inbox.", Lang::De => "Ich konnte den Posteingang nicht vor Git schützen. Prüfe seine .gitignore oder starte den Listener mit --no-inbox neu." } }
+pub fn line_file_ignore() -> &'static str { line_file_ignore_in(lang()) }
 pub fn line_file_invalid_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't send these files. Please send them again.", Lang::De => "Ich konnte diese Dateien nicht senden. Schick sie bitte noch einmal." } }
 pub fn line_file_invalid() -> &'static str { line_file_invalid_in(lang()) }
+pub fn line_file_link_in(l: Lang) -> &'static str { match l { Lang::En => "I couldn't create a hard link in my work folder. Use a disk that supports hard links or restart the listener with --no-inbox.", Lang::De => "Ich konnte in meinem Arbeitsordner keinen Hardlink erstellen. Verwende ein Laufwerk mit Hardlink-Unterstützung oder starte den Listener mit --no-inbox neu." } }
+pub fn line_file_link() -> &'static str { line_file_link_in(lang()) }
+#[allow(unused_variables)]
+pub fn line_file_missing_in<T0: std::fmt::Display>(l: Lang, v_files: T0) -> String { match l { Lang::En => ["I couldn't send ".to_string(), v_files.to_string(), ".".to_string()].concat(), Lang::De => ["Ich konnte ".to_string(), v_files.to_string(), " nicht senden.".to_string()].concat() } }
+pub fn line_file_missing<T0: std::fmt::Display>(v_files: T0) -> String { line_file_missing_in(lang(), v_files) }
 pub fn line_file_notice_in(l: Lang) -> &'static str { match l { Lang::En => "File attachment. If it is missing, please ask for it again.", Lang::De => "Dateianhang. Falls er fehlt, frag bitte noch einmal danach." } }
 pub fn line_file_notice() -> &'static str { line_file_notice_in(lang()) }
 pub fn line_file_size_in(l: Lang) -> &'static str { match l { Lang::En => "Send up to 10 files, each up to 20 MB.", Lang::De => "Schick bis zu 10 Dateien mit jeweils höchstens 20 MB." } }
@@ -10314,8 +10323,12 @@ pub fn listener_codex_lost_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn listener_codex_lost() -> &'static str { listener_codex_lost_in(lang()) }
 pub fn listener_compacted_in(l: Lang) -> &'static str { match l { Lang::En => "Compacted", Lang::De => "Kontext gekürzt." } }
 pub fn listener_compacted() -> &'static str { listener_compacted_in(lang()) }
+pub fn listener_conversation_gone_in(l: Lang) -> &'static str { match l { Lang::En => "The previous conversation is gone. I started a new one.", Lang::De => "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen." } }
+pub fn listener_conversation_gone() -> &'static str { listener_conversation_gone_in(lang()) }
 pub fn listener_cut_off_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: this message was cut off three times on the computer. Parts may be done already.", Lang::De => "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein." } }
 pub fn listener_cut_off() -> &'static str { listener_cut_off_in(lang()) }
+pub fn listener_folder_gone_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: I cannot use the chosen project folder from here. Send /new to go on in my own folder, then your message again.", Lang::De => "Ich konnte nicht antworten: Den gewählten Projektordner kann ich von hier aus nicht benutzen. Schick /new, dann geht es in meinem eigenen Ordner weiter, und dann deine Nachricht noch einmal." } }
+pub fn listener_folder_gone() -> &'static str { listener_folder_gone_in(lang()) }
 pub fn listener_more_tools_in(l: Lang) -> &'static str { match l { Lang::En => "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.", Lang::De => "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach." } }
 pub fn listener_more_tools() -> &'static str { listener_more_tools_in(lang()) }
 pub fn listener_new_conversation_in(l: Lang) -> &'static str { match l { Lang::En => "New conversation. I no longer know the old one.", Lang::De => "Neues Gespräch. Das alte kenne ich nicht mehr." } }
@@ -10326,14 +10339,20 @@ pub fn listener_not_started_in(l: Lang) -> &'static str { match l { Lang::En => 
 pub fn listener_not_started() -> &'static str { listener_not_started_in(lang()) }
 pub fn listener_nothing_runs_in(l: Lang) -> &'static str { match l { Lang::En => "Nothing is running.", Lang::De => "Es läuft gerade nichts." } }
 pub fn listener_nothing_runs() -> &'static str { listener_nothing_runs_in(lang()) }
+pub fn listener_own_folder_in(l: Lang) -> &'static str { match l { Lang::En => "Agent's own folder", Lang::De => "Eigener Ordner des Agenten" } }
+pub fn listener_own_folder() -> &'static str { listener_own_folder_in(lang()) }
 pub fn listener_program_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not answer: my program ended with an error on the computer. The reason is in the log of zack line.", Lang::De => "Ich konnte nicht antworten: Mein Programm endete auf dem Computer mit einem Fehler. Der Grund steht im Log von zack line." } }
 pub fn listener_program_failed() -> &'static str { listener_program_failed_in(lang()) }
+pub fn listener_read_failed_in(l: Lang) -> &'static str { match l { Lang::En => "I could not read the conversation. Please try again.", Lang::De => "Ich konnte das Gespräch nicht lesen. Bitte versuche es noch einmal." } }
+pub fn listener_read_failed() -> &'static str { listener_read_failed_in(lang()) }
 pub fn listener_stopped_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. Parts may be done already.", Lang::De => "Gestoppt. Teile können schon erledigt sein." } }
 pub fn listener_stopped() -> &'static str { listener_stopped_in(lang()) }
 pub fn listener_stopped_all_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped, and what was waiting will not be done either. Parts may be done already.", Lang::De => "Gestoppt, und was noch gewartet hat, wird auch nicht mehr gemacht. Teile können schon erledigt sein." } }
 pub fn listener_stopped_all() -> &'static str { listener_stopped_all_in(lang()) }
 pub fn listener_stopped_waiting_in(l: Lang) -> &'static str { match l { Lang::En => "Stopped. What was waiting will not be done.", Lang::De => "Gestoppt. Was noch gewartet hat, wird nicht mehr gemacht." } }
 pub fn listener_stopped_waiting() -> &'static str { listener_stopped_waiting_in(lang()) }
+pub fn listener_terminal_unavailable_in(l: Lang) -> &'static str { match l { Lang::En => "I cannot use this terminal conversation here. Send /new to start a conversation in my own folder, then send your message again.", Lang::De => "Ich kann dieses Terminalgespräch hier nicht verwenden. Schick /new für ein neues Gespräch in meinem eigenen Ordner und dann deine Nachricht noch einmal." } }
+pub fn listener_terminal_unavailable() -> &'static str { listener_terminal_unavailable_in(lang()) }
 #[allow(unused_variables)]
 pub fn listener_too_long_in(l: Lang, v_minutes: i64) -> String { match l { Lang::En => ["I stopped after ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " minute".to_string()].concat() } else { [int(l, v_minutes), " minutes".to_string()].concat() } }, " without an answer. Parts may be done already.".to_string()].concat(), Lang::De => ["Ich habe nach ".to_string(), { if v_minutes.abs() == 1 { [int(l, v_minutes), " Minute".to_string()].concat() } else { [int(l, v_minutes), " Minuten".to_string()].concat() } }, " ohne Antwort aufgehört. Teile können schon erledigt sein.".to_string()].concat() } }
 pub fn listener_too_long(v_minutes: i64) -> String { listener_too_long_in(lang(), v_minutes) }

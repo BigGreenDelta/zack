@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   link,
@@ -19,7 +20,13 @@ import { dirname, join } from "node:path";
 import { maxFileSize } from "@zack/core/file-limit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as homeFs from "./home-fs.ts";
-import { type FileTurn, type LineFiles, openLineFiles } from "./line-files.ts";
+import { converterCommand, convertFile } from "./line-convert.ts";
+import {
+  FileProblem,
+  type FileTurn,
+  type LineFiles,
+  openLineFiles,
+} from "./line-files.ts";
 
 let base: string;
 let folder: string;
@@ -127,7 +134,9 @@ it("only an explicit single path can request a snapshot", async () => {
     '{"path":"private-name.txt","p\\u0061th":"private-name.txt"}',
   ]) {
     await writeFile(manifest, text);
-    await expect(turn.snapshot()).rejects.toThrow(new Error(refused));
+    await expect(turn.snapshot()).rejects.toThrow(
+      text === "[]" ? new FileProblem("line.fileCount") : new Error(refused),
+    );
   }
   expect(await readdir(home)).toHaveLength(1);
 });
@@ -278,7 +287,7 @@ it("accepts up to 50 MiB and refuses empty or oversized files", async () => {
   await truncate(path, maxFileSize + 1);
   await expect(turn.snapshot()).rejects.toThrow(refused);
   await truncate(path, maxFileSize);
-  expect((await turn.snapshot())?.size).toBe(maxFileSize);
+  expect((await turn.snapshot())?.files[0].size).toBe(maxFileSize);
 }, 30_000);
 
 it("retries only from private state and sweeps abandoned turns and copies", async () => {
@@ -286,7 +295,7 @@ it("retries only from private state and sweeps abandoned turns and copies", asyn
   const path = join(folder, "reports", "result\u202e.pdf");
   await writeFile(path, one);
   await select("reports/result\u202e.pdf");
-  const copy = (await turn.snapshot()) ?? expect.fail();
+  const copy = (await turn.snapshot())?.files[0] ?? expect.fail();
   expect(copy).toMatchObject({
     name: "result.pdf",
     mime: "application/pdf",
@@ -301,7 +310,7 @@ it("retries only from private state and sweeps abandoned turns and copies", asyn
     join(folder, extra.files.manifest),
     JSON.stringify({ path: "reports/result\u202e.pdf" }),
   );
-  const abandoned = (await extra.snapshot()) ?? expect.fail();
+  const abandoned = (await extra.snapshot())?.files[0] ?? expect.fail();
   const other = `turn-${randomUUID()}`;
   await mkdir(join(folder, other));
   await symlink(
@@ -348,7 +357,7 @@ it("uses the JPEG frame and scan, even for a document with the wrong extension",
   ]);
   expect(turn.files.images[0]).toMatch(/02\.jpg$/);
   await select(turn.files.images[0]);
-  const photo = (await turn.snapshot()) ?? expect.fail();
+  const photo = (await turn.snapshot())?.files[0] ?? expect.fail();
   expect(photo).toMatchObject({ kind: "photo", mime: "image/jpeg" });
   await files.remove(photo.key);
   await expect(files.read(photo)).rejects.toThrow(refused);
@@ -442,7 +451,7 @@ it("reads up to four questions separately from the outgoing file", async () => {
   await select("note.txt");
   await writeFile(join(folder, "note.txt"), one);
   expect(await turn.questions()).toEqual(list);
-  expect(await turn.snapshot()).toMatchObject({ name: "note.txt" });
+  expect((await turn.snapshot())?.files[0]).toMatchObject({ name: "note.txt" });
 });
 
 it("rejects malformed questions without quoting their contents", async () => {
@@ -495,4 +504,259 @@ it("recovers only the original marked turn's question list", async () => {
   await writeFile(path, JSON.stringify([question]));
   await expect(restarted.recover(name)).rejects.toThrow(refused);
   await expect(restarted.recover("../other")).rejects.toThrow(refused);
+});
+
+it("keeps both copies when two listeners publish the same name together", async () => {
+  const second = join(base, "other");
+  await mkdir(second);
+  const other = await (await openLineFiles(folder, second)).start();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2025-02-03T04:05:06Z"));
+  try {
+    const keep = { telegram: "42", save: async () => {} };
+    const file = { ...input, name: "a/notes,1.txt" };
+    await Promise.all([
+      turn.add(file, one, keep),
+      other.add(file, Buffer.from("y"), keep),
+    ]);
+    await Promise.all([turn.close(), other.close()]);
+    const root = join(folder, ".telegram-inbox", "42");
+    expect((await readdir(root)).sort()).toEqual([
+      "20250203-040506-notes_1-2.txt",
+      "20250203-040506-notes_1.txt",
+    ]);
+    expect(
+      await readFile(join(folder, turn.files.inputs[0].path), "utf8"),
+    ).toBe("x");
+    expect(
+      await readFile(join(folder, other.files.inputs[0].path), "utf8"),
+    ).toBe("y");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cuts long names on character boundaries and gives images a separate argument", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await turn.add(
+    { ...input, size: png.length, name: `${"я".repeat(105)}, cat.png` },
+    png,
+    { telegram: "42", save: async () => {} },
+  );
+  const path = turn.files.inputs[0].path;
+  const name = path.split("/").at(-1)?.slice(16) ?? "";
+  expect(name).toMatch(/^я+-[a-f0-9]{12}-я+_ cat.png$/);
+  expect(Buffer.byteLength(name)).toBeLessThanOrEqual(120);
+  expect(turn.files.images[0]).toMatch(/^turn-[\w-]+\/in\/01.png$/);
+  await turn.close();
+  expect(await readFile(join(folder, path))).toEqual(png);
+});
+
+it.each([false, true])(
+  "refuses links on the way to a kept file (inner %s)",
+  async (inner) => {
+    const root = join(folder, ".telegram-inbox");
+    if (inner) await mkdir(root);
+    await symlink(home, inner ? join(root, "42") : root, "junction");
+    await expect(
+      turn.add(input, one, { telegram: "42", save: async () => {} }),
+    ).rejects.toThrow(refused);
+    expect(await readdir(home)).toHaveLength(1);
+  },
+);
+
+it("keeps attachments out of git status and git add", async () => {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: folder, encoding: "utf8" });
+  git("init", "-q");
+  await turn.add(input, one, { telegram: "42", save: async () => {} });
+  await turn.close();
+  expect(git("status", "--porcelain")).toBe("");
+  git("add", "-A");
+  expect(git("ls-files")).toBe("");
+});
+
+it("never follows a linked ignore file or publishes an unprotected attachment", async () => {
+  const root = join(folder, ".telegram-inbox");
+  const outside = join(home, "other");
+  const ignore = join(root, ".gitignore");
+  await mkdir(root);
+  await writeFile(outside, "*\n");
+  await symlink(outside, ignore);
+  await expect(
+    turn.add(input, one, { telegram: "42", save: async () => {} }),
+  ).rejects.toThrow(refused);
+  expect(await readFile(outside, "utf8")).toBe("*\n");
+  expect(await readdir(root)).toEqual([".gitignore"]);
+  await unlink(outside);
+  await expect(stat(ignore)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+  ["*\n!.gitignore\n", true],
+  ["*\n# mine\n", true],
+  ["*\n!.gitignore\n!*.pdf\n", false],
+  ["!.gitignore\n", false],
+])(
+  "accepts an existing ignore file only if it covers attachments: %j",
+  async (rules, ok) => {
+    const root = join(folder, ".telegram-inbox");
+    await mkdir(root);
+    await writeFile(join(root, ".gitignore"), rules);
+    const added = turn.add(input, one, {
+      telegram: "42",
+      save: async () => {},
+    });
+    if (!ok)
+      return expect(added).rejects.toThrow(new FileProblem("line.fileIgnore"));
+    await added;
+    await turn.close();
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: folder, encoding: "utf8" });
+    git("init", "-q");
+    git("add", "-A");
+    expect(git("ls-files")).not.toContain("42/");
+  },
+);
+
+it.each([
+  ["ENOTSUP", "line.fileLink"],
+  ["EPERM", "line.fileLink"],
+  ["EACCES", undefined],
+  ["ENOSPC", undefined],
+])(
+  "blames hard links only when the disk has none: %s",
+  async (code, sentence) => {
+    const keep = { telegram: "42", save: async () => {} };
+    await turn.add(input, one, keep);
+    const fail = vi
+      .spyOn(homeFs, "link")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("private name"), { code }),
+      );
+    const error = await turn.add(input, one, keep).catch((e) => e);
+    fail.mockRestore();
+    expect(error).toBeInstanceOf(Error);
+    expect(error.sentence).toBe(sentence);
+  },
+);
+
+it("clears the turn even if the agent opened the ignore file up", async () => {
+  await turn.add(input, one, { telegram: "42", save: async () => {} });
+  await writeFile(join(folder, ".telegram-inbox", ".gitignore"), "!*\n");
+  await expect(turn.close()).rejects.toThrow(refused);
+  expect(await readdir(folder)).toEqual([".telegram-inbox"]);
+});
+
+it("does not publish a partial file on a full disk or a failed save", async () => {
+  const full = Object.assign(new Error("private name"), { code: "ENOSPC" });
+  const keep = {
+    telegram: "42",
+    save: async () => {
+      throw full;
+    },
+  };
+  await expect(turn.add(input, one, keep)).rejects.toThrow(refused);
+  vi.spyOn(homeFs, "link").mockRejectedValueOnce(full);
+  await expect(
+    turn.add(input, one, { ...keep, save: async () => {} }),
+  ).rejects.toThrow(refused);
+  expect(turn.files.inputs).toEqual([]);
+  expect(await readdir(join(folder, ".telegram-inbox", "42"))).toEqual([]);
+  expect(await readdir(join(dirname(manifest), "in"))).toEqual([]);
+});
+
+it("never overwrites a Markdown file or follows a link beside a kept document", async () => {
+  const files = join(folder, ".telegram-inbox", "42");
+  const log = vi.fn();
+  const target = join(home, "untouched");
+  await writeFile(target, one);
+  await turn.add({ ...input, name: "book.pdf" }, one, {
+    telegram: "42",
+    save: async ({ name }) => {
+      await symlink(target, join(files, `${name}.md`));
+    },
+    convert: {
+      command: "node -e 'console.log(2)'",
+      stop: new AbortController().signal,
+      log,
+    },
+  });
+  expect(await readFile(target)).toEqual(one);
+  expect(log).toHaveBeenCalledExactlyOnceWith("could not convert a document");
+  expect(turn.files.inputs[0].markdown).toBeUndefined();
+});
+
+it("keeps literal converter arguments when resolving a quoted program", async () => {
+  const program = join(base, "reader's program");
+  await symlink(process.execPath, program);
+  const command = await converterCommand(
+    `"${program}" -e 'console.log(JSON.stringify(process.argv.slice(1)))' "" "reader's file" '$HOME; *'`,
+  );
+  const bytes = await convertFile(
+    { command, stop: new AbortController().signal, log: vi.fn() },
+    "input.pdf",
+  );
+  expect(JSON.parse(bytes?.toString() ?? "")).toEqual([
+    "",
+    "reader's file",
+    "$HOME; *",
+    "input.pdf",
+  ]);
+});
+
+it("ends a hung converter and discards its partial output", async () => {
+  await expect(
+    convertFile(
+      {
+        command:
+          "node -e \"console.log('incomplete');setInterval(()=>{},1000)\"",
+        stop: new AbortController().signal,
+        log: vi.fn(),
+      },
+      "input.pdf",
+      200,
+    ),
+  ).rejects.toMatchObject({ name: "TimeoutError" });
+});
+
+it("limits the list and its byte total and still copies later small files", async () => {
+  const large = "large.bin";
+  await writeFile(join(folder, large), one);
+  await truncate(join(folder, large), maxFileSize);
+  await writeFile(join(folder, "small"), one);
+  const list = Array.from({ length: 11 }, () => ({ path: large }));
+  await writeFile(manifest, JSON.stringify(list));
+  await expect(turn.snapshot()).rejects.toThrow(refused);
+  // Reserve one byte, leaving just under 50 MiB after three large files.
+  await writeFile(
+    manifest,
+    JSON.stringify([{ path: "small" }, ...list.slice(0, 4), { path: "small" }]),
+  );
+  const result = await turn.snapshot();
+  expect(result?.files.map((file) => file.size)).toEqual([
+    1,
+    maxFileSize,
+    maxFileSize,
+    maxFileSize,
+    1,
+  ]);
+  expect(result?.missing).toEqual([{ n: 5, name: large }]);
+});
+
+it("only sends an unambiguous valid list entry and keeps original positions on an older server", async () => {
+  await writeFile(join(folder, "safe"), one);
+  await writeFile(
+    manifest,
+    '[{"path":"safe","path":"safe"},{"path":"safe"},null,{"path":"missing"}]',
+  );
+  const current = await turn.snapshot();
+  expect(current?.files).toHaveLength(1);
+  expect(current?.missing.map((m) => m.n)).toEqual([1, 3, 4]);
+  const old = await turn.snapshot(false);
+  expect(old?.files).toHaveLength(0);
+  expect(old?.missing.map((m) => m.n)).toEqual([1, 2, 3, 4]);
 });
