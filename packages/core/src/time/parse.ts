@@ -3,6 +3,7 @@ import {
   type Language,
   languages,
   locales,
+  rangeDash,
   type Translate,
   translator,
 } from "@zack/i18n";
@@ -621,7 +622,7 @@ const parse = defineOp({
       summary: startTimer
         ? `${phrase.start ? t("webTime.startTimerAt", { time: phrase.start }) : t("webTime.timerStarten")} · ${label}`
         : addEntry
-          ? `${length(((endAt as number) - (startAt as number)) / 1000)} · ${dayName(phrase.day, today, language, t)} ${clockOf(startAt as number, zone, language)}–${clockOf(endAt as number, zone, language)} · ${label}`
+          ? `${length(((endAt as number) - (startAt as number)) / 1000)} · ${dayName(phrase.day, today, language, t)} ${clockOf(startAt as number, zone, language)}${rangeDash(language)}${clockOf(endAt as number, zone, language)} · ${label}`
           : t("webTime.phraseMissing", {
               details:
                 language === "de"

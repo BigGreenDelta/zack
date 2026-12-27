@@ -98,7 +98,7 @@
   "webHistory.taskUpdateOptions": "меняет варианты ответа {ref}",
   "webHistory.taskUpdateOther": "меняет {ref}",
   "webHistory.taskAssign": "назначает на {ref}: {who}",
-  "webHistory.taskUnassign": "снимает исполнителя {ref}",
+  "webHistory.taskUnassign": "снимает исполнителя с {ref}",
   "webHistory.todoPlan": "планирует {ref} на {date}",
   "webHistory.todoUnplan": "снимает план на день: {ref}",
   "webHistory.taskBlock": "отмечает препятствие: {ref}",

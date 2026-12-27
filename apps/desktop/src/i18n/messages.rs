@@ -20716,7 +20716,7 @@ pub fn web_wiki_table_left_in(l: Lang) -> &'static str { match l { Lang::En => "
 pub fn web_wiki_table_left() -> &'static str { web_wiki_table_left_in(lang()) }
 pub fn web_wiki_table_right_in(l: Lang) -> &'static str { match l { Lang::En => "+ Right", Lang::De => "+ rechts" } }
 pub fn web_wiki_table_right() -> &'static str { web_wiki_table_right_in(lang()) }
-pub fn web_wiki_tag_in(l: Lang) -> &'static str { match l { Lang::En => "Add tag", Lang::De => "Tag +" } }
+pub fn web_wiki_tag_in(l: Lang) -> &'static str { match l { Lang::En => "Day +", Lang::De => "Tag +" } }
 pub fn web_wiki_tag() -> &'static str { web_wiki_tag_in(lang()) }
 #[allow(unused_variables)]
 pub fn web_wiki_task_item_checkbox_in<T0: std::fmt::Display>(l: Lang, v_label: T0) -> String { match l { Lang::En => ["Done: ".to_string(), v_label.to_string()].concat(), Lang::De => ["Erledigt: ".to_string(), v_label.to_string()].concat() } }

@@ -6,7 +6,7 @@
   "serverAi.jobSourceVoice": "Голосовые заметки - в текст задач",
   "serverAi.jobAgentChat": "Агент в Slack",
   "serverAi.jobAgentAuthorize": "Slack: что сообщение разрешает дословно",
-  "serverAi.jobMemoryStand": "Вики: обновление статуса страницы",
+  "serverAi.jobMemoryStand": "Вики: обновление сводки страницы",
   "serverAi.jobMemoryMerge": "Вики: предложения объединить",
   "serverAi.jobMemoryCheck": "Вики: сверка фактов с источниками",
   "serverAi.jobMemoryPlaybook": "Вики: перенос сценария",

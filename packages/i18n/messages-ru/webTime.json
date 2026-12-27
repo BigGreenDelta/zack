@@ -486,7 +486,7 @@
   "webTime.stateTh": "Тюрингия",
   "webTime.workspaceHolidayRegion": "Пространство ({code} · {name})",
   "webTime.phraseMissingClock": "время, которое есть в этот день ({date})",
-  "webTime.phraseAmbiguousClock": "точное время ({date} время {time} наступает дважды)",
+  "webTime.phraseAmbiguousClock": "однозначное время ({date}: {time} бывает дважды)",
   "webTime.phraseInvalidDay": "правильный день ({text})",
   "webTime.phraseInvalidClock": "правильное время ({text})",
   "webTime.phraseEndAfterStart": "время окончания позже начала",

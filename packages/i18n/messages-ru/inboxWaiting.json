@@ -1,7 +1,7 @@
 {
   "inboxWaiting.line": "{who} ждёт тебя: {title}",
   "inboxWaiting.anAgent": "Агент",
-  "inboxWaiting.forward": "Вперёд",
+  "inboxWaiting.forward": "Показать",
   "inboxWaiting.toInbox": "Во входящих",
   "inboxWaiting.confirmAgain": "Нажми ещё раз для подтверждения",
   "inboxWaiting.answered": "Ответ дан · {at}",
