@@ -183,16 +183,14 @@ it("rechecks access on allow and adds only the requested view rule", async () =>
 it.each(["agent", "project"])(
   "clears only the recipient's card after %s deletion",
   async (target) => {
-    let opened;
+    let opened: Awaited<ReturnType<typeof request>>;
     if (target === "agent") {
-      await database.db
-        .insert(s.actor)
-        .values({
-          kind: "agent",
-          name: "Moon",
-          handle: "moon",
-          ownerId: member.id,
-        });
+      await database.db.insert(s.actor).values({
+        kind: "agent",
+        name: "Moon",
+        handle: "moon",
+        ownerId: member.id,
+      });
       opened = await callOp(as(owner), "ai.chore_request", { agent: "moon" });
       await callOp(as(member), "agent.delete", { handle: "moon" });
     } else {
