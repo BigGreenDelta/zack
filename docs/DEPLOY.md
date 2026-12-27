@@ -250,4 +250,5 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 
 - **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. `/download` offers exactly what the workflow builds: the app for four targets, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.
 - For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
+- On Linux the app needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and, on X11, `libxkbcommon-x11`.
 - The Windows app is not signed, so SmartScreen warns the first time.

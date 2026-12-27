@@ -81,7 +81,7 @@ jobs:
           cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev xvfb mesa-vulkan-drivers
+            sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 xvfb mesa-vulkan-drivers
           fi
       - name: Two versions, signed with a throwaway key
         run: |
