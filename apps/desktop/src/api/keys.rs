@@ -25,6 +25,7 @@ pub struct ExtensionTarget {
     pub handle: String,
     pub id: String,
     pub machine: String,
+    pub named: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -92,6 +93,7 @@ pub struct Grant {
     /// Given by a pre-approval rule, without a request.
     pub automatic: bool,
     pub machine: Option<String>,
+    pub named: bool,
     pub connection_id: Option<String>,
     pub can_extend: bool,
     pub extension_target_ids: Vec<String>,

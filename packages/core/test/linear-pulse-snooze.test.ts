@@ -246,6 +246,7 @@ it("wakes only after the final blocker, attributes completions to the writer, an
     completedByAgents: [
       {
         ref: `Z-${b.num}`,
+        key: `Z-${b.num}`,
         num: b.num,
         title: b.title,
         project: slug,
@@ -257,6 +258,7 @@ it("wakes only after the final blocker, attributes completions to the writer, an
     unblocked: [
       {
         ref: `Z-${task.num}`,
+        key: `Z-${task.num}`,
         num: task.num,
         title: task.title,
         project: null,

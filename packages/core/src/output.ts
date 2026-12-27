@@ -22,9 +22,10 @@ const isRecord = (value: unknown): value is RecordValue =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** " · waits for Z-12, Z-13" for the open tasks linked as blocking this one. */
-const waitsFor = (tasks: unknown) =>
+const taskRef = (row: RecordValue) => row.key ?? `Z-${row.num}`;
+const waitsFor = (tasks: unknown, keys?: unknown) =>
   Array.isArray(tasks) && tasks.length
-    ? ` · waits for ${tasks.map((num) => `Z-${num}`).join(", ")}`
+    ? ` · waits for ${(Array.isArray(keys) ? keys : tasks.map((num) => `Z-${num}`)).join(", ")}`
     : "";
 
 function render(value: unknown, compact: boolean, depth = 0): string {
@@ -41,7 +42,7 @@ function render(value: unknown, compact: boolean, depth = 0): string {
     return `${render(row, compact, depth)}\n  ${draftNotice}`;
   }
   if (depth && typeof value.num === "number")
-    return `${"stage" in value ? "I" : "Z"}-${value.num} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}${waitsFor(value.blockedBy)}`;
+    return `${"stage" in value ? `I-${value.num}` : taskRef(value)} ${value.stage || value.status ? `[${value.stage ?? value.status}] ` : ""}${value.title ?? ""}${value.project ? ` · ${value.project}` : ""}${value.assignee ? ` · @${value.assignee}` : ""}${value.decision ? ` · ${decisionLine(value.decision)}` : ""}${value.blocker ? ` · blocked: ${value.blocker}` : ""}${waitsFor(value.blockedBy, value.blockedByKeys)}`;
   if (
     depth &&
     typeof value.id === "string" &&
@@ -61,7 +62,16 @@ function render(value: unknown, compact: boolean, depth = 0): string {
     Object.entries(value)
       .filter(
         ([key, item]) =>
-          item != null && (!compact || !key.endsWith("Id") || key === "fileId"),
+          !(key === "num" && typeof value.key === "string") &&
+          !(key === "taskRefs" && Array.isArray(item)) &&
+          !(key === "taskNum" && value.taskKey) &&
+          !(key === "task" && value.taskKey) &&
+          !(key === "from" && value.fromKey) &&
+          !(key === "to" && value.toKey) &&
+          !(key === "blockedBy" && value.blockedByKeys) &&
+          !(key === "tasks" && value.taskKeys) &&
+          item != null &&
+          (!compact || !key.endsWith("Id") || key === "fileId"),
       )
       .map(([key, item]) => {
         const text = render(item, compact, depth + 1);
@@ -96,7 +106,7 @@ function requestRow(row: RecordValue) {
     `${row.id} [${row.state}] ${question.question ?? ""}`,
     row.from ? `@${row.from}` : "",
     row.to ? `→ @${row.to}` : "",
-    row.task ? `Z-${row.task}` : "",
+    row.task ? (row.taskKey ?? `Z-${row.task}`) : "",
     row.createdAt ? `since ${row.createdAt}` : "",
     row.decision,
     row.autonomy ? `owner preset: ${row.autonomy}` : "",
@@ -147,7 +157,7 @@ function timeText(name: string, data: RecordValue) {
             id,
             isRecord(person) ? `@${person.handle}` : "",
             isRecord(project) ? project.slug : "",
-            isRecord(task) ? `Z-${task.num}` : "",
+            isRecord(task) ? `${taskRef(task)}` : "",
             `${startedAt} → ${endedAt ?? "running"}`,
             `${seconds}s`,
             billable === false ? "not billable" : billable ? "billable" : "",
@@ -169,23 +179,38 @@ function timeText(name: string, data: RecordValue) {
     const rows = recordRows(data.findings);
     return [
       `Audit ${data.from} to ${data.to} · ${rows.length} findings`,
-      ...rows.map(({ kind, severity, people, date, entries, tasks, numbers }) =>
-        [
-          `[${severity}] ${kind}`,
+      ...rows.map(
+        ({
+          kind,
+          severity,
+          people,
           date,
-          Array.isArray(people)
-            ? people.map((handle) => `@${handle}`).join(", ")
-            : "",
-          Array.isArray(tasks) ? tasks.map((num) => `Z-${num}`).join(", ") : "",
-          Array.isArray(entries) ? entries.join(", ") : "",
-          isRecord(numbers)
-            ? Object.entries(numbers)
-                .map(([key, value]) => `${key}=${value}`)
-                .join(", ")
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
+          entries,
+          tasks,
+          taskKeys: keys,
+          numbers,
+        }) =>
+          [
+            `[${severity}] ${kind}`,
+            date,
+            Array.isArray(people)
+              ? people.map((handle) => `@${handle}`).join(", ")
+              : "",
+            Array.isArray(tasks)
+              ? (Array.isArray(keys)
+                  ? keys
+                  : tasks.map((num) => `Z-${num}`)
+                ).join(", ")
+              : "",
+            Array.isArray(entries) ? entries.join(", ") : "",
+            isRecord(numbers)
+              ? Object.entries(numbers)
+                  .map(([key, value]) => `${key}=${value}`)
+                  .join(", ")
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
       ),
     ].join("\n");
   }
@@ -197,7 +222,7 @@ function timeText(name: string, data: RecordValue) {
       ...rows.map(({ project, task, seconds }) =>
         [
           isRecord(project) ? project.slug : "no project",
-          isRecord(task) ? `Z-${task.num} ${task.title}` : "",
+          isRecord(task) ? `${taskRef(task)} ${task.title}` : "",
           Array.isArray(seconds) ? seconds.join(", ") : "",
         ]
           .filter(Boolean)
@@ -480,7 +505,7 @@ export function formatResult(
       (name === "task.get" || name === "task.block") &&
       typeof data.num === "number"
     ) {
-      const heading = `Z-${data.num} [${data.status}] ${data.title}`;
+      const heading = `${taskRef(data)} [${data.status}] ${data.title}`;
       if (name === "task.block") {
         const mentions = isRecord(data.mentions) ? data.mentions : {};
         return [
@@ -515,7 +540,7 @@ export function formatResult(
         decisionLine(data.decision),
         data.answer && `Answer: ${data.answer}`,
         data.blocker && `Blocker: ${data.blocker}`,
-        waitsFor(data.blockedBy).replace(" · w", "W"),
+        waitsFor(data.blockedBy, data.blockedByKeys).replace(" · w", "W"),
         standText(data.stand),
         ...recordRows(data.clarifications).map(
           (entry) => `Human choice: ${entry.question} → ${entry.answer}`,
@@ -610,7 +635,7 @@ export function formatResult(
           (entry) => `${entry.question} → ${entry.answer}`,
         );
         return stand || choices.length
-          ? [`Z-${task.num} ${[stand, ...choices].join(" · ")}`]
+          ? [`${taskRef(task)} ${[stand, ...choices].join(" · ")}`]
           : [];
       });
       // An agent's manual already holds its tasks, Inbox, projects and the
@@ -725,7 +750,7 @@ function keyText(name: string, data: Record<string, unknown>) {
     ? ` Change ${rotate} at the provider${typeof data.rotationUrl === "string" ? ` (${data.rotationUrl})` : ""}: a value that was read keeps working until then.`
     : " Nothing was fetched, so nothing needs changing.";
   if (name === "key.extend")
-    return `Extended ${data.originId} to @${data.agent} on ${connectionName(String(data.machine), "en")} until ${data.expiresAt}. Release: ${data.id}.`;
+    return `Extended ${data.originId} to @${data.agent} on ${connectionName(String(data.machine), "en", data.named === true)} until ${data.expiresAt}. Release: ${data.id}.`;
   if (name === "key.end" || (name === "request.stop" && "rotate" in data))
     return `Grant ended.${provider}`;
   if (name === "key.revoke") {

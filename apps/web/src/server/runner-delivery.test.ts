@@ -1,7 +1,12 @@
 import { createHmac } from "node:crypto";
+import { callOp, schema } from "@zack/core";
 import { expect, it, vi } from "vitest";
-import { createTestDb } from "../../../../packages/core/src/db/testing.ts";
+import {
+  createTestDb,
+  hideProjects,
+} from "../../../../packages/core/src/db/testing.ts";
 import { workNotifier } from "./runner-delivery.server";
+import { forAudience } from "./slack/audience";
 import { startFakeSlack } from "./slack/fake-slack";
 
 it("signs a notification containing a link and a stable delivery ID", async () => {
@@ -75,16 +80,73 @@ it("finds the original Slack mention after an ambiguous reply", async () => {
       fetch,
       database.db,
     );
+    const [actor] = await database.db
+      .insert(schema.actor)
+      .values({
+        kind: "human",
+        role: "owner",
+        handle: "sam",
+        name: "Sam",
+      })
+      .returning();
+    const ctx = {
+      actor,
+      db: database.db,
+      now: new Date(),
+      via: "api" as const,
+    };
+    await callOp(ctx, "project.create", {
+      slug: "workshop",
+      name: "Workshop",
+      prefix: "SHOP",
+    });
+    const task = await callOp(ctx, "task.create", {
+      title: "Sort tools",
+      project: "workshop",
+    });
     const notice = {
       id: "fixture-slack-notice",
-      task: 54,
+      task: task.num,
       delivery: { mode: "slack", destination: "C001", slackUser: "U002" },
     } as const;
     slack.loseReplyOnce("chat.postMessage");
     await expect(send(notice)).rejects.toThrow();
     await send(notice);
     expect(slack.called("chat.postMessage")).toHaveLength(1);
-    expect(slack.messages("C001")).toHaveLength(1);
+    expect(slack.messages("C001")[0].text).toContain("SHOP-1");
+    expect(slack.messages("C001")[0].text).toContain(`?t=${task.num}`);
+    await hideProjects(database.db);
+    const answer = `SHOP-1 Z-${task.num} COVID-19`;
+    const card = {
+      kind: "action",
+      mode: "confirm",
+      action: "approve",
+      label: "Approve SHOP-1",
+    } as const;
+    const shared = await forAudience(database.db, actor.id, false, answer, [
+      card,
+    ]);
+    expect(shared.redact(answer)).toBe("… … COVID-19");
+    expect(shared.refs.size).toBe(0);
+    expect(shared.cards).toEqual([]);
+    expect(shared.reply("en")).toBe(
+      "… … COVID-19\nContinue in a direct message.",
+    );
+    expect(shared.reply("de")).toBe(
+      "… … COVID-19\nFahre in einer Direktnachricht fort.",
+    );
+    const dm = await forAudience(database.db, actor.id, true, answer, [card]);
+    expect(dm.cards).toEqual([card]);
+    expect(dm.reply("en")).toBe(answer);
+    expect(dm.refs.get(`Z-${task.num}`)?.key).toBe("SHOP-1");
+    await send({ ...notice, id: "hidden-notice" });
+    const messages = slack.messages("C001");
+    expect(messages).toHaveLength(2);
+    expect(messages[1].text).toContain(`Z-${task.num}`);
+    expect(messages[1].text).toContain(
+      `https://zack.example.test/?t=${task.num}`,
+    );
+    expect(messages[1].text).not.toContain("SHOP");
   } finally {
     await slack.close();
     await database.close();

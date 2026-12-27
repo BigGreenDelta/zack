@@ -31,6 +31,8 @@ import { useNavTarget } from "../shell/start";
 import { openTranscript } from "../sources/TranscriptDrop";
 import { useTaskActions } from "../tasks/actions";
 import { requestBlocker } from "../tasks/blocker-request";
+import { useTaskKeyLookup } from "../tasks/key-index";
+import { exactTaskHit, taskSearchText } from "../tasks/key-search";
 import { statusKey, tierKey } from "../tasks/labels";
 import { addDays, isoDate, type TaskCard, taskId } from "../tasks/model";
 import { finishTask } from "../tasks/panel/finish";
@@ -192,10 +194,11 @@ export function Palette({ close }: { close: () => void }) {
   const openTask = useOpenTask();
   const actions = useTaskActions();
   const { t: openTaskNum } = useSearch({ strict: false });
-  const panelNum = openTaskNum ?? taskPageNumber(pathname);
-  const panelTask = useTask(panelNum).data;
+  const panelTask = useTask(openTaskNum ?? taskPageNumber(pathname)).data;
+  const panelNum = openTaskNum ?? panelTask?.num;
   const recents = useRecents(me.handle);
 
+  const keyFor = useTaskKeyLookup(recents.some((item) => item.kind === "task"));
   const [query, setQuery] = useState(typedEarly);
   const [includeArchived, setIncludeArchived] = useState(false);
   const trimmed = query.trim();
@@ -203,7 +206,7 @@ export function Palette({ close }: { close: () => void }) {
 
   const searchQuery = useQuery({
     ...opQuery("search", {
-      query: deferred,
+      query: taskSearchText(deferred),
       limit: 6,
       ...(includeArchived ? { includeArchived: true } : {}),
     }),
@@ -310,7 +313,7 @@ export function Palette({ close }: { close: () => void }) {
     // 2. Contextual verbs for the focused or open task
     if (task && mayEdit(task.project)) {
       const groupId = "task-context";
-      const groupLabel = `${taskId(task.num)} · ${task.title}`;
+      const groupLabel = `${taskId(task)} · ${task.title}`;
       const pushVerb = (
         item: Omit<
           PaletteEntry,
@@ -592,6 +595,7 @@ export function Palette({ close }: { close: () => void }) {
           target,
           openTask,
           run,
+          keyFor,
         );
         if (entry) entries.push(entry);
       }
@@ -680,13 +684,14 @@ export function Palette({ close }: { close: () => void }) {
           ),
         });
         for (const openTaskItem of (enriched?.openTasks ?? []).slice(0, 3)) {
+          if (exactTaskHit(openTaskItem, trimmed)) continue;
           shownPersonTaskNums.add(openTaskItem.num);
           entries.push({
             id: `person-task:${actor.handle}:${openTaskItem.num}`,
             groupId: "people",
             groupLabel: t("webKeyboard.peopleGroup"),
             label: openTaskItem.title,
-            keywords: [actor.handle, actor.name, taskId(openTaskItem.num)],
+            keywords: [actor.handle, actor.name, taskId(openTaskItem)],
             category: "person-task",
             serverMatched: true,
             indent: true,
@@ -696,7 +701,7 @@ export function Palette({ close }: { close: () => void }) {
               <>
                 <span className="truncate">{openTaskItem.title}</span>
                 <span className="ml-2 shrink-0 font-mono text-[12px] font-normal whitespace-nowrap text-text-3">
-                  {taskId(openTaskItem.num)}
+                  {taskId(openTaskItem)}
                 </span>
               </>
             ),
@@ -936,7 +941,7 @@ export function Palette({ close }: { close: () => void }) {
         category: "action",
         icon: <IconClock size={14} />,
         onSelect: run(() =>
-          timer.openLine(task ? `Z-${task.num} ` : undefined),
+          timer.openLine(task ? `${taskId(task)} ` : undefined),
         ),
       });
     }
@@ -1155,18 +1160,17 @@ export function Palette({ close }: { close: () => void }) {
 
     // 10. Server search hits (only when query is non-empty)
     if (trimmed && results) {
-      const exactTaskNum = /^(?:z-)?(\d{1,10})$/i.exec(trimmed)?.[1];
       const exactIdeaNum = /^(?:i-)?(\d{1,10})$/i.exec(trimmed)?.[1];
 
       for (const hit of results.tasks) {
         if (shownPersonTaskNums.has(hit.num)) continue;
-        const isIdMatch = exactTaskNum && Number(exactTaskNum) === hit.num;
+        const isIdMatch = exactTaskHit(hit, trimmed);
         entries.push({
           id: `task:${hit.num}`,
           groupId: "tasks",
           groupLabel: t("webKeyboard.tasksGroup"),
           label: hit.title,
-          keywords: [taskId(hit.num), String(hit.num)],
+          keywords: [taskId(hit), String(hit.num)],
           category: isIdMatch ? "id-match" : "result",
           serverMatched: true,
           icon: <StateRing state={ringState(hit)} size={16} />,
@@ -1175,7 +1179,7 @@ export function Palette({ close }: { close: () => void }) {
             <>
               <span className="truncate">{hit.title}</span>
               <span className="ml-2 shrink-0 font-mono text-[12px] font-normal whitespace-nowrap text-text-3">
-                {taskId(hit.num)}
+                {taskId(hit)}
               </span>
             </>
           ),
@@ -1378,6 +1382,7 @@ export function Palette({ close }: { close: () => void }) {
     task,
     card,
     panelNum,
+    keyFor,
     t,
     language,
     recents,
@@ -1541,6 +1546,7 @@ function recentToEntry(
   target: ReturnType<typeof useNavTarget>,
   openTask: ReturnType<typeof useOpenTask>,
   run: (fn: () => void) => () => void,
+  keyFor: (num: number) => string,
 ): PaletteEntry | null {
   const recentLabel = t("webKeyboard.recentGroup");
   switch (recent.kind) {
@@ -1586,7 +1592,7 @@ function recentToEntry(
         label: recent.label,
         category: "result",
         icon: <IconClock size={14} />,
-        hint: taskId(recent.num),
+        hint: keyFor(recent.num),
         onSelect: run(() => openTask(recent.num)),
       };
     case "doc":

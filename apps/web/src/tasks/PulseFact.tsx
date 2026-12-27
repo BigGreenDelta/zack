@@ -6,6 +6,7 @@ import { useOpenTask } from "../shell/shell-state";
 import { cx } from "../ui/cx";
 import { Popover } from "../ui/Menu";
 import { metaLink } from "../ui/MetaLine";
+import { useTaskKeyLookup } from "./key-index";
 import { taskId } from "./model";
 
 type Pulse = OpOutput<"prime">["pulse"];
@@ -39,6 +40,7 @@ export function PulseFact() {
   const { data } = useQuery(pulseQuery);
   const [open, setOpen] = useState(false);
 
+  const keyFor = useTaskKeyLookup(open);
   if (!data) return null;
   const people = data.completedByPeople ?? [];
   const done = [...people, ...data.completedByAgents];
@@ -80,6 +82,7 @@ export function PulseFact() {
           label={t("webTasks.pulseDoneGroup")}
           tasks={done.map((task) => ({
             num: task.num,
+            key: keyFor(task.num),
             title: task.title,
             by: task.byHandle,
           }))}
@@ -91,6 +94,7 @@ export function PulseFact() {
           label={t("webTasks.pulseUnblockedGroup")}
           tasks={unblocked.map((task) => ({
             num: task.num,
+            key: keyFor(task.num),
             title: task.title,
             by: task.byHandle,
           }))}
@@ -107,7 +111,7 @@ function PulseGroup({
   onOpen,
 }: {
   label: string;
-  tasks: { num: number; title: string; by?: string }[];
+  tasks: { num: number; key: string; title: string; by?: string }[];
   onOpen: (num: number) => void;
 }) {
   return (
@@ -124,7 +128,7 @@ function PulseGroup({
               className="press flex min-h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-meta outline-none hover-fine:bg-fill-1 focus-visible:outline-2 focus-visible:outline-strom pointer-coarse:min-h-11"
             >
               <span className="tabular shrink-0 font-mono text-[12.5px] text-text-3">
-                {taskId(task.num)}
+                {taskId(task)}
               </span>
               <span className="min-w-0 flex-1 truncate text-text">
                 {task.title}

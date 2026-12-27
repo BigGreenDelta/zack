@@ -1,5 +1,5 @@
 {
-  "id": "b0e3f3e0-13a6-461c-a765-10b8a884688c",
+  "id": "20f11c12-c4b4-46c3-80d1-9ccea11ef350",
   "prevId": "80acd3a5-c87f-42e3-9a41-91aeab3c90c7",
   "version": "7",
   "dialect": "postgresql",
@@ -242,18 +242,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "reason": {
-          "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "retry_of": {
-          "name": "retry_of",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
         },
         "finished_at": {
           "name": "finished_at",
@@ -594,45 +582,6 @@
           "tableTo": "project",
           "columnsFrom": [
             "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.ours_connection_cli": {
-      "name": "ours_connection_cli",
-      "schema": "",
-      "columns": {
-        "connection_id": {
-          "name": "connection_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "version": {
-          "name": "version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "ours_connection_cli_connection_id_agent_connection_id_fk": {
-          "name": "ours_connection_cli_connection_id_agent_connection_id_fk",
-          "tableFrom": "ours_connection_cli",
-          "tableTo": "agent_connection",
-          "columnsFrom": [
-            "connection_id"
           ],
           "columnsTo": [
             "id"
@@ -2145,6 +2094,45 @@
           "tableTo": "api_token",
           "columnsFrom": [
             "token_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ours_connection_cli": {
+      "name": "ours_connection_cli",
+      "schema": "",
+      "columns": {
+        "connection_id": {
+          "name": "connection_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ours_connection_cli_connection_id_agent_connection_id_fk": {
+          "name": "ours_connection_cli_connection_id_agent_connection_id_fk",
+          "tableFrom": "ours_connection_cli",
+          "tableTo": "agent_connection",
+          "columnsFrom": [
+            "connection_id"
           ],
           "columnsTo": [
             "id"

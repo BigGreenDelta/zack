@@ -268,6 +268,7 @@ type Session = {
   ownerLanguage: Language;
   run: string;
   task: number;
+  taskKey?: string;
   cwd: string;
   folder: string;
   prompt: string;
@@ -322,7 +323,7 @@ export async function executeHarness(
   });
   const substitutions: Record<string, string> = {
     run: session.run,
-    task: `Z-${session.task}`,
+    task: `${session.taskKey ?? `Z-${session.task}`}`,
     cwd: session.cwd,
     schema: JSON.stringify(resultSchema),
     schemaFile,

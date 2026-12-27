@@ -13,12 +13,14 @@ import {
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
 import { type ChoreProgram, runChores } from "./line-chores.ts";
+import { lineEvents } from "./line-events.ts";
 import {
   clearLineSpool,
   type FileTurn,
   openLineFiles,
   type SpoolFile,
 } from "./line-files.ts";
+import { splitMarkdown } from "./line-markdown.ts";
 import {
   type LineMessage,
   type LineScope,
@@ -33,6 +35,7 @@ import {
   oldPrompt,
   pieceLength,
   plainPrompt,
+  sameConversation,
   splitAnswer,
 } from "./line-text.ts";
 import {
@@ -60,6 +63,8 @@ export const lineTimings = {
   steady: 5_000,
   slowDown: 60_000,
   fileWait: lineFileWaitMs,
+  /** Connected time for one outgoing file, including waits between tries. */
+  uploadLimit: 15 * 60_000,
   /** Time for further old messages, or the rest of a long text, to arrive. */
   gather: 1_000,
   /** The pieces of one text reach Zack at most this far apart. */
@@ -74,6 +79,7 @@ export type LineOptions = {
   agent: LineAgent;
   chores?: ChoreProgram;
   minutes: number;
+  parallel?: number;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
   /** After a refused sign-in: is it still worth using? */
@@ -123,6 +129,28 @@ const finals: Record<string, () => RemoteError> = {
     ),
 };
 
+// A server can send arbitrary text in place of a line reason.
+const knownReasons = new Set([
+  ...Object.keys(finals),
+  "credential",
+  "not_linked",
+  "not_yours",
+  "refused",
+  "code",
+  "unknown",
+  "no_agent",
+  "files_unavailable",
+  "files_off",
+  "file_size",
+  "file_expired",
+  "slow_down",
+  "settled",
+  "input",
+  "internal",
+]);
+const reasonForLog = (reason: string) =>
+  knownReasons.has(reason) ? ` (${reason})` : "";
+
 async function refusal(response: Response): Promise<Error> {
   const body = await lineJson(response);
   if (response.status >= 500 || response.status === 429)
@@ -166,11 +194,11 @@ async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal | null) {
 
 /**
  * Listens for the messages of this agent's person, has the agent answer them
- * one after the other, and sends the answers. Four loops share the store:
+ * in order in each thread, and sends the answers. Four loops share the store:
  *
  *   stream   message -> disk            (`/stop` acts here, at once)
  *   confirm  tells Zack that it is on disk
- *   work     runs the oldest message; its answer goes to disk
+ *   work     runs the oldest available threads; answers go to disk
  *   send     disk -> Zack
  *
  * Every step is on disk before the next one, so each can be repeated: Zack
@@ -179,6 +207,7 @@ async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal | null) {
 export async function runLine(options: LineOptions) {
   const { store, agent, log } = options;
   const { data } = store;
+  await store.useProgram(agent.name);
   const workspace = options.folder
     ? await openLineFiles(options.folder, options.home)
     : undefined;
@@ -192,6 +221,11 @@ export async function runLine(options: LineOptions) {
     ),
   );
   let ready = false;
+  // The stream can go away during an upload or its retry delay.
+  let readyAt = 0;
+  let connectedMs = 0;
+  const connectedTime = () =>
+    connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
@@ -328,6 +362,9 @@ export async function runLine(options: LineOptions) {
       }
       const final =
         Object.hasOwn(finals, error.reason) && finals[error.reason]();
+      // An optional route can disappear during a server update.
+      if (path === "event" && ["no_door", "listening"].includes(error.reason))
+        throw error;
       if (final) fail(final);
       throw error;
     }
@@ -368,7 +405,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         // Zack does not know this message (any more): it cannot come again.
-        log(`could not confirm a message (${error.reason})`);
+        log("could not confirm a message");
       }
       failures = 0;
       if (toConfirm === id) toConfirm = undefined;
@@ -382,15 +419,54 @@ export async function runLine(options: LineOptions) {
 
   // work ---------------------------------------------------------------------
 
-  let current: { ids: string[]; abort: AbortController } | undefined;
+  type Run = {
+    id: string;
+    startedAt: string;
+    messages: Queued[];
+    abort: AbortController;
+    said: string[];
+  };
+  const running = new Map<string, Run>();
+  let events: ReturnType<typeof lineEvents> | undefined;
+  function openEvents() {
+    return lineEvents({
+      instance: data.instance,
+      program: agent.name === "Codex" ? "codex" : "claude",
+      runs: () =>
+        Array.from(running.values(), ({ id, startedAt }) => ({
+          id,
+          startedAt,
+        })),
+      backoff,
+      async post(body, stop) {
+        const response = await lineJson(await post("event", body, stop));
+        if (response?.ok !== true || typeof response.data?.sent !== "boolean")
+          throw new NetworkError("Zack did not confirm the event.");
+      },
+    });
+  }
+  function ended(run: Run) {
+    const key = run.messages[0].thread ?? "";
+    if (running.get(key) !== run) return;
+    running.delete(key);
+    events?.changed();
+  }
   const own = (key: PlainKey) => t(data.language, key);
   const isOld = (message: LineMessage) =>
     Date.now() - Date.parse(message.at) > day;
 
-  function parts(parent: LineMessage, answer: string, scoped = false): Part[] {
+  function parts(
+    parent: LineMessage,
+    answer: string,
+    scoped = false,
+    markdown = "",
+  ): Part[] {
     const { id, linkId } = parent;
-    return splitAnswer(answer).map((text, index) => ({
+    const formatted = splitMarkdown(markdown);
+    return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
+      ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
+      thread: parent.thread,
       replyTo: id,
       linkId,
       ...(scoped
@@ -403,19 +479,31 @@ export async function runLine(options: LineOptions) {
   async function finish(
     messages: Queued[],
     answer: string,
-    file?: SpoolFile,
-    refused = false,
+    {
+      file,
+      unsafe,
+      resume,
+      markdown,
+    }: {
+      file?: SpoolFile;
+      unsafe?: boolean;
+      resume?: boolean;
+      markdown?: string;
+    } = {},
   ) {
     const parent = messages[messages.length - 1];
     const outgoing = parts(
       parent,
       answer,
-      hasFiles(parent) || !!file || refused,
+      hasFiles(parent) || !!file || unsafe,
+      markdown,
     );
+    if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (file) {
       expire(file);
       outgoing.push({
         ref: `${parent.id}.file`,
+        thread: parent.thread,
         replyTo: parent.id,
         linkId: parent.linkId,
         text: own("line.fileNotice"),
@@ -485,9 +573,16 @@ export async function runLine(options: LineOptions) {
 
   async function answer(messages: Queued[], summary?: string) {
     const [head] = messages;
-    const ids = messages.map((m) => m.id);
     const abort = new AbortController();
-    current = { ids, abort };
+    const current: Run = {
+      id: messages[messages.length - 1].id,
+      startedAt: new Date().toISOString(),
+      messages,
+      abort,
+      said: [],
+    };
+    running.set(head.thread ?? "", current);
+    events?.changed();
     const limit = AbortSignal.timeout(options.minutes * 60_000);
     const expires = hasFiles(head)
       ? Math.min(Date.parse(head.at) + day, Date.parse(head.expiresAt ?? ""))
@@ -506,6 +601,7 @@ export async function runLine(options: LineOptions) {
     let turn: FileTurn | undefined;
     let file: SpoolFile | undefined;
     let unsafe = false;
+    let markdown = "";
 
     async function run() {
       if (hasFiles(head)) {
@@ -514,15 +610,18 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
       }
       if (hasFiles(head) && !enabled) return own("line.filesOff");
-      if (workspace && enabled && head.linkId && !summary) {
+      if (workspace) {
         turn = await workspace.start();
         await fetchInputs(turn, head, stop);
       }
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       const text = messages.map((m) => m.text).join("\n");
-      const prompt = summary ?? plainPrompt({ ...head, text }, turn?.files);
+      const files =
+        enabled && head.linkId && !summary ? turn?.files : undefined;
+      const prompt = summary ?? plainPrompt({ ...head, text }, files);
       const interrupted = head.runs > 0;
+      const session = store.session(head.thread);
       await store
         .change(() => {
           for (const message of messages) message.runs += 1;
@@ -533,94 +632,118 @@ export async function runLine(options: LineOptions) {
         });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      const session = data.session;
+      const formatted = !!events;
       const result = await agent.run({
+        markdown: formatted,
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
-        files: turn?.files,
+        files,
         session: { ...session },
+        onSaid: (text) => {
+          if (!stop.aborted && workspace) current.said.push(text);
+        },
+        onStep: (step) => {
+          if (stop.aborted || !events) return;
+          // A summary can quote the name or caption of an attachment.
+          if (!hasFiles(head)) events.step(current.id, step);
+          else if (!step.said)
+            events.step(current.id, { name: step.name, text: "" });
+        },
         onSession: async (id) => {
-          if (!stop.aborted && data.session === session)
-            await store.change((state) => {
-              state.session = { id, started: true };
+          if (!stop.aborted && store.session(head.thread) === session)
+            await store.change(() => {
+              session.id = id;
+              session.started = true;
             });
         },
         signal: stop,
         env: {
           ZACK_LINE_SESSION: session.id,
-          ZACK_LINE_MESSAGE: ids[ids.length - 1],
+          ZACK_LINE_MESSAGE: current.id,
         },
       });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      if (turn) {
+      if (formatted) markdown = result;
+      if (turn && files) {
         try {
           file = await turn.snapshot();
         } catch {
           unsafe = true;
+          if (formatted) return own("line.fileUnsafe");
           return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
         }
       }
       log(
         `answered after ${Math.round((Date.now() - started) / 1000)} s, ${result.length} characters`,
       );
-      return file || result.trim() ? result : own("listener.noWords");
+      if (!file && !result.trim()) return own("listener.noWords");
+      return formatted ? "" : result;
     }
 
     let text: string;
+    let resume = false;
     try {
       text = await run();
     } catch (error) {
       if (error instanceof Refused) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
-      } else if (error instanceof AgentFailed) {
-        text = own(error.sentence);
-        log(hasFiles(head) ? "failed" : `failed: ${error.detail}`);
       } else {
-        text = own(
-          hasFiles(head) && !head.runs
-            ? "line.fileInvalid"
-            : "listener.notStarted",
-        );
-        if (!stop.aborted)
-          log(
-            hasFiles(head)
-              ? "failed"
-              : `failed: ${error instanceof Error ? error.message : error}`,
-          );
+        const sentence =
+          error instanceof AgentFailed
+            ? error.sentence
+            : hasFiles(head) && !head.runs
+              ? "line.fileInvalid"
+              : "listener.notStarted";
+        text = own(sentence);
+        resume = sentence === "listener.cutOff";
+        // Program diagnostics can quote a prompt or a step.
+        if (!stop.aborted) {
+          const detail = error instanceof AgentFailed ? error.logDetail : "";
+          log(`failed (${sentence})${detail}`);
+        }
       }
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
       await turn?.close().catch(() => log("could not clear a turn folder"));
-      current = undefined;
     }
     // A stop has its own answer. A shutdown leaves the turn on disk.
     if (stop.aborted || (hasFiles(head) && !head.fileError && expired())) {
       if (file) await workspace?.remove(file.key);
-      if (signal.aborted || abort.signal.aborted) return;
+      if (signal.aborted || abort.signal.aborted) {
+        await store.saved();
+        ended(current);
+        return;
+      }
       file = undefined;
-      text =
-        expired() || deadline?.aborted
-          ? own("line.fileExpired")
-          : t(data.language, "listener.tooLong", { minutes: options.minutes });
+      markdown = "";
+      resume = !expired() && !deadline?.aborted;
+      text = resume
+        ? t(data.language, "listener.tooLong", { minutes: options.minutes })
+        : own("line.fileExpired");
     }
-    await finish(messages, text, file, unsafe);
+    if (resume && events) markdown = current.said.join("\n\n");
+    await finish(messages, text, { file, unsafe, resume, markdown });
+    ended(current);
   }
+
+  const inThread = (head: Queued) =>
+    data.queue.filter((message) => message.thread === head.thread);
 
   /** The rest of a long text that was cut on its way here, waited for. */
   async function withPieces(head: Queued) {
     const pieces = [head];
     if (head.text.length <= pieceLength) return pieces;
-    for (let seen = 0; seen !== data.queue.length && !signal.aborted; ) {
-      seen = data.queue.length;
+    for (let seen = 0; seen !== inThread(head).length && !signal.aborted; ) {
+      seen = inThread(head).length;
       await pause(timings.gather);
     }
-    for (const next of data.queue.slice(1)) {
+    for (const next of inThread(head).slice(1)) {
       const gap =
         Date.parse(next.at) - Date.parse(pieces[pieces.length - 1].at);
       if (
         !next.confirmed ||
         hasFiles(next) ||
-        next.linkId !== head.linkId ||
+        !sameConversation(head, next) ||
         lineCommandIn(next.text) ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
@@ -631,66 +754,124 @@ export async function runLine(options: LineOptions) {
     return pieces;
   }
 
+  const cutOff = (messages: Queued[]) =>
+    finish(messages, own("listener.cutOff"), { resume: true });
+
+  async function reset(head: Queued) {
+    await store.freshSession(head.thread);
+    if (data.queue.includes(head))
+      await finish([head], own("listener.newConversation"));
+  }
+
+  async function work(head: Queued) {
+    if (hasFiles(head)) {
+      if (head.runs >= 3) await cutOff([head]);
+      else await answer([head]);
+      return;
+    }
+    if (isOld(head)) {
+      await pause(timings.gather);
+      const queue = inThread(head);
+      if (signal.aborted || !ready || queue[0] !== head) return;
+      const next = queue.findIndex(
+        (m) =>
+          !m.confirmed ||
+          hasFiles(m) ||
+          !sameConversation(head, m) ||
+          !isOld(m),
+      );
+      const old = queue.slice(0, next < 0 ? undefined : next);
+      const asked = old.filter((m) => !lineCommandIn(m.text));
+      const spent = asked.filter((m) => m.runs >= 3);
+      if (spent.length) await cutOff(spent);
+      else if (asked.length) await answer(old, oldPrompt(asked));
+      else
+        await store.change((state) => {
+          state.queue = state.queue.filter((m) => !old.includes(m));
+          state.done.push(...old.map((m) => m.id));
+        });
+    } else {
+      const pieces = await withPieces(head);
+      // Stopped, by the person or the computer, while this waited.
+      if (!ready || signal.aborted || !data.queue.includes(head)) return;
+      if (head.runs >= 3) await cutOff(pieces);
+      else await answer(pieces);
+    }
+  }
+
   async function workLoop() {
-    while (!signal.aborted) {
-      const [head] = data.queue;
-      if (!ready || !head?.confirmed) {
-        await bells.work.promise;
-        continue;
-      }
-      if (hasFiles(head)) {
-        if (head.runs >= 3) await finish([head], own("listener.cutOff"));
-        else await answer([head]);
-        continue;
-      }
-      const command = lineCommandIn(head.text);
-      if (isOld(head)) {
-        await pause(timings.gather);
-        if (signal.aborted) return;
-        if (!ready || data.queue[0] !== head) continue;
-        const next = data.queue.findIndex(
-          (m) =>
-            !m.confirmed ||
-            hasFiles(m) ||
-            m.linkId !== head.linkId ||
-            !isOld(m),
-        );
-        const old = data.queue.slice(0, next < 0 ? undefined : next);
-        const asked = old.filter((m) => !lineCommandIn(m.text));
-        const spent = asked.filter((m) => m.runs >= 3);
-        if (spent.length) await finish(spent, own("listener.cutOff"));
-        else if (asked.length) await answer(old, oldPrompt(asked));
-        else
-          await store.change((state) => {
-            state.queue = state.queue.filter((m) => !old.includes(m));
-            state.done.push(...old.map((m) => m.id));
-          });
-      } else if (command === "new") {
-        await store.freshSession();
-        if (data.queue[0] !== head) continue;
-        await finish([head], own("listener.newConversation"));
-      } else {
-        const pieces = await withPieces(head);
-        // Stopped, by the person or the computer, while this waited.
-        if (!ready || signal.aborted || data.queue[0] !== head) continue;
-        if (head.runs >= 3) {
-          await finish(pieces, own("listener.cutOff"));
-          continue;
+    // Keep the slot through gathering and child cleanup, even after Stop.
+    const busy = new Map<string, Promise<void>>();
+    const parallel = workspace ? (options.parallel ?? 3) : 1;
+    let occupied = 0;
+    try {
+      while (!signal.aborted) {
+        if (ready) {
+          const seen = new Set(busy.keys());
+          const waiting: Queued[] = [];
+          for (const head of data.queue) {
+            const key = head.thread ?? "";
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (!head.confirmed) continue;
+            const fresh =
+              !hasFiles(head) &&
+              !isOld(head) &&
+              lineCommandIn(head.text) === "new";
+            if (fresh || occupied < parallel) {
+              if (!fresh) occupied++;
+              const task = (fresh ? reset(head) : work(head))
+                .catch(fail)
+                .finally(() => {
+                  if (!fresh) occupied--;
+                  busy.delete(key);
+                  ring("work");
+                });
+              busy.set(key, task);
+            } else if (
+              !head.notified &&
+              !isOld(head) &&
+              (hasFiles(head) || !lineCommandIn(head.text))
+            ) {
+              waiting.push(head);
+            }
+          }
+          if (waiting.length) {
+            await store.change((state) => {
+              for (const head of waiting) {
+                head.notified = true;
+                state.outbox.push({
+                  ref: `${head.id}.waiting`,
+                  replyTo: head.id,
+                  linkId: head.linkId,
+                  thread: head.thread,
+                  text: own("listener.waiting"),
+                });
+              }
+            });
+            ring("send");
+            continue;
+          }
         }
-        await answer(pieces);
+        await bells.work.promise;
       }
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error("Could not queue work."));
+    } finally {
+      await Promise.all(busy.values());
     }
   }
 
   // send ---------------------------------------------------------------------
 
-  async function deliver(part: Part) {
+  async function deliver(part: Part, uploadUntil: number) {
     const { linkId, replyTo, ref, file, scopedText, text } = part;
+    const metadata = events ? { resume: part.resume, format: part.format } : {};
     if (!file && scopedText === undefined) {
       await receipt(
         await post(
           "answer",
-          { replyTo, ref, text },
+          { replyTo, ref, text, ...metadata },
           linkId ? link.signal : signal,
         ),
       );
@@ -702,7 +883,7 @@ export async function runLine(options: LineOptions) {
       await receipt(
         await post(
           "files/text",
-          { linkId, replyTo, ref, text: scopedText },
+          { linkId, replyTo, ref, text: scopedText, ...metadata },
           stop,
         ),
       );
@@ -711,7 +892,9 @@ export async function runLine(options: LineOptions) {
     if (!enabled) throw new Refused("files_off");
     const remaining = Date.parse(file.expiresAt) - Date.now();
     if (!(remaining > 0)) throw new Refused("file_expired");
-    const expiry = AbortSignal.timeout(Math.min(day, remaining));
+    const left = Math.ceil(uploadUntil - connectedTime());
+    if (left <= 0) throw new Refused("files_unavailable");
+    const expiry = AbortSignal.timeout(Math.min(day, remaining, left));
     const body = await workspace.read(file).catch(() => {
       throw new Refused("input");
     });
@@ -730,37 +913,66 @@ export async function runLine(options: LineOptions) {
   }
 
   async function sendLoop() {
-    let sending: Part | undefined;
-    let waitUntil: number | undefined;
-    let failures = 0;
+    const busy = new Map<string | undefined, Promise<void>>();
+    let uploads = 0;
     while (!signal.aborted) {
-      const [part] = data.outbox;
-      if (!ready || !part) {
+      if (ready) {
+        const seen = new Set(busy.keys());
+        for (const part of data.outbox) {
+          const { thread, file } = part;
+          if (seen.has(thread)) continue;
+          seen.add(thread);
+          // Only the first part in a thread may send. Files load into memory.
+          if (file && uploads >= 2) continue;
+          if (file) uploads++;
+          const task = sendPart(part)
+            .catch(fail)
+            .finally(() => {
+              if (file) uploads--;
+              busy.delete(thread);
+              ring("send");
+            });
+          busy.set(thread, task);
+        }
+      }
+      await bells.send.promise;
+    }
+    await Promise.all(busy.values());
+  }
+
+  async function sendPart(part: Part) {
+    let waitUntil: number | undefined;
+    const uploadUntil = part.file
+      ? connectedTime() + timings.uploadLimit
+      : Infinity;
+    let failures = 0;
+    while (!signal.aborted && data.outbox.includes(part)) {
+      if (!ready) {
         await bells.send.promise;
         continue;
       }
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
-      if (!ready || signal.aborted || data.outbox[0] !== part) continue;
-      if (sending !== part) {
-        sending = part;
-        waitUntil = undefined;
-        failures = 0;
-      }
+      if (!ready || signal.aborted || !data.outbox.includes(part)) continue;
       let notice: Part | undefined;
       try {
-        await deliver(part);
+        await deliver(part, uploadUntil);
       } catch (error) {
         if (signal.aborted) return;
-        if (data.outbox[0] !== part) continue;
+        if (!data.outbox.includes(part)) continue;
         let reason: string;
         if (error instanceof Refused) {
           reason = error.reason;
           if (reason === "slow_down") {
             // A server restart can renew its window. Bound our own wait too.
-            if (part.file) waitUntil ??= Date.now() + timings.fileWait;
+            if (part.file) waitUntil ??= connectedTime() + timings.fileWait;
             const left =
-              waitUntil === undefined ? Infinity : waitUntil - Date.now();
+              waitUntil === undefined
+                ? Infinity
+                : Math.min(
+                    waitUntil - connectedTime(),
+                    uploadUntil - connectedTime(),
+                  );
             if (left > 0) {
               await pause(Math.min(left, timings.slowDown));
               continue;
@@ -770,9 +982,10 @@ export async function runLine(options: LineOptions) {
         } else {
           if (!ready) continue;
           failures += 1;
-          if (!part.file || failures < 10) {
+          const left = uploadUntil - connectedTime();
+          if (!part.file || (failures < 10 && left > 0)) {
             held("send an answer", failures, part.linkId ? undefined : error);
-            await pause(backoff(failures));
+            await pause(Math.min(left, backoff(failures)));
             continue;
           }
           // A proxy may refuse this file forever. Let later answers through.
@@ -781,24 +994,25 @@ export async function runLine(options: LineOptions) {
         if (part.file && !stale(reason)) {
           notice = {
             ref: `${part.replyTo}.${part.noticeNumber ?? 1}`,
+            thread: part.thread,
             text: own("line.fileNotice"),
             scopedText: own(fileNotice(reason, true)),
             linkId: part.linkId,
             replyTo: part.replyTo,
           };
-        } else if (!part.linkId && part.replyTo) {
+        } else if (!part.thread && !part.linkId && part.replyTo) {
           // An ordinary answer still counts if the parent is gone.
           await store.change(() => {
             part.replyTo = undefined;
           });
           continue;
         } else if (!part.file)
-          log(`Zack refused a part of an answer (${reason})`);
+          log(`Zack refused a part of an answer${reasonForLog(reason)}`);
       }
-      if (data.outbox[0] !== part) continue;
+      const index = data.outbox.indexOf(part);
+      if (index < 0) continue;
       await store.change((state) => {
-        state.outbox.shift();
-        if (notice) state.outbox.unshift(notice);
+        state.outbox.splice(index, 1, ...(notice ? [notice] : []));
       });
       if (part.file) await remove(part.file);
     }
@@ -811,6 +1025,7 @@ export async function runLine(options: LineOptions) {
     agent?: { id?: string };
     person?: { id?: string; language?: string };
     files?: number;
+    events?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -853,8 +1068,12 @@ export async function runLine(options: LineOptions) {
     if (changed) {
       link.abort();
       link = new AbortController();
-      if (current?.ids.some((id) => dropped.some((m) => m.id === id)))
-        current.abort.abort();
+      for (const run of running.values()) {
+        if (run.messages.some((message) => dropped.includes(message))) {
+          run.abort.abort();
+          ended(run);
+        }
+      }
     }
     enabled = !!workspace && row.files === 1;
     linkId = next;
@@ -867,7 +1086,10 @@ export async function runLine(options: LineOptions) {
       (isLanguage(language) && language !== data.language)
     ) {
       await store.change((state) => {
-        if (changed) state.session = newSession();
+        if (changed) {
+          state.session = newSession();
+          state.sessions = {};
+        }
         if (isLanguage(language)) state.language = language;
         state.scope = scope;
         state.queue = state.queue.filter((m) => !dropped.includes(m));
@@ -878,10 +1100,36 @@ export async function runLine(options: LineOptions) {
       if (dropped.length)
         toConfirm = data.queue.findLast((m) => !m.confirmed)?.id;
     }
+    if (workspace && row.events === 1) {
+      events ??= openEvents();
+      events.now();
+    } else {
+      events?.close();
+      events = undefined;
+    }
+    if (!ready) readyAt = performance.now();
     ready = true;
     ring("confirm");
     ring("work");
     ring("send");
+  }
+
+  // finish takes the messages out of the queue synchronously, before its
+  // first await. A Stop during that write cannot claim the same run again.
+  const active = (run?: Run) =>
+    run && data.queue.includes(run.messages[0]) ? run : undefined;
+
+  async function stopRun(id: string) {
+    if (!events) return;
+    const run = active(Array.from(running.values()).find((r) => r.id === id));
+    if (run) {
+      run.abort.abort();
+      await finish(run.messages, own("listener.stopped"), {
+        markdown: run.said.join("\n\n"),
+      });
+      ended(run);
+    }
+    events.now();
   }
 
   async function take(message: LineMessage) {
@@ -902,31 +1150,39 @@ export async function runLine(options: LineOptions) {
       lineCommandIn(message.text) === "stop" &&
       !isOld(message)
     ) {
-      const running = current;
-      running?.abort.abort();
+      const current = active(running.get(message.thread ?? ""));
+      current?.abort.abort();
       // All that waits came before this. A /new among it still counts.
       const waiting = data.queue.filter(
         (m) =>
-          !running?.ids.includes(m.id) &&
+          m.thread === message.thread &&
+          !current?.messages.includes(m) &&
           (hasFiles(m) || lineCommandIn(m.text) !== "new"),
       );
       const said = waiting.length
-        ? running || waiting.some((m) => m.runs)
+        ? current || waiting.some((m) => m.runs)
           ? "listener.stoppedAll"
           : "listener.stoppedWaiting"
-        : running
+        : current
           ? "listener.stopped"
           : "listener.nothingRuns";
       await store.change((state) => {
         const ids = [
-          ...(running?.ids ?? []),
+          ...(current?.messages.map((m) => m.id) ?? []),
           ...waiting.map((m) => m.id),
           message.id,
         ];
         state.queue = state.queue.filter((m) => !ids.includes(m.id));
         state.done.push(...ids);
+        if (events && current?.said.length) {
+          const parent = current.messages[current.messages.length - 1];
+          state.outbox.push(
+            ...parts(parent, "", hasFiles(parent), current.said.join("\n\n")),
+          );
+        }
         state.outbox.push(...parts(message, own(said)));
       });
+      if (current) ended(current);
       ring("send");
     } else
       await store.change((state) => {
@@ -959,7 +1215,11 @@ export async function runLine(options: LineOptions) {
       let since: number | undefined;
       try {
         const query = new URLSearchParams({ instance: data.instance });
-        if (workspace) query.set("files", "1");
+        if (workspace) {
+          query.set("files", "1");
+          query.set("events", "1");
+          query.set("threads", "1");
+        }
         if (options.take && first) query.set("take", "1");
         const response = await call(
           `stream?${query}`,
@@ -973,13 +1233,22 @@ export async function runLine(options: LineOptions) {
           throw new NetworkError("Zack returned an empty event stream.");
         const feed = sseFrames((frame) => {
           if (frame.event === "replaced") return fail(finals.replaced());
+          if (frame.event === "event") {
+            if (!since || !workspace) return;
+            const row = JSON.parse(frame.data);
+            if (row?.kind === "stop" && typeof row.run === "string") {
+              taking = taking.then(() => stopRun(row.run));
+              taking.catch(fail);
+            }
+            return;
+          }
           if (frame.event !== "ready" && frame.event !== "message") return;
           const row = JSON.parse(frame.data);
           if (frame.event === "ready") {
             if (streamProfile)
               void rememberHandle(streamProfile, row.agent?.handle);
             log(
-              `${since ? "renamed" : first ? "listening" : "connected again"} as @${row.agent?.handle} for @${row.person?.handle}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
+              `${since ? "renamed" : first ? "listening" : "connected again"}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
             );
             first = false;
             taking = taking.then(() => bind(row));
@@ -1006,6 +1275,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            thread: row.thread ?? undefined,
             linkId: row.linkId ?? undefined,
             files: row.files,
             expiresAt: row.expiresAt,
@@ -1034,12 +1304,15 @@ export async function runLine(options: LineOptions) {
         }
       } catch (error) {
         if (!signal.aborted && error instanceof Refused)
-          log(`Zack refused the connection (${error.reason})`);
+          log(`Zack refused the connection${reasonForLog(error.reason)}`);
         if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
         clearInterval(watchdog);
         await taking.catch(() => undefined);
+        connectedMs = connectedTime();
         ready = false;
+        events?.close();
+        events = undefined;
       }
       if (signal.aborted) break;
       // At once after a good connection: its sign-in ran out, or Zack restarts.

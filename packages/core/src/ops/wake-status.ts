@@ -6,7 +6,7 @@ import {
   oauthClient,
   worker as w,
 } from "../db/schema.ts";
-import { connectionCli } from "../db/schema-ours.ts";
+import { connectionCli, signInName } from "../db/schema-ours.ts";
 import type { OpContext } from "./define.ts";
 import { workerTtl } from "./handoff-work.ts";
 import { connectionAudience, liveConnection } from "./key-destinations.ts";
@@ -18,6 +18,7 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       id: c.id,
       worker: { state: w.state, version: w.version },
       client: oauthClient.name,
+      signInName: signInName.name,
       software: oauthClient.softwareId,
       version: oauthClient.softwareVersion,
       reported: connectionCli.version,
@@ -25,6 +26,7 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
       enabled: sql<boolean>`${c.wakeEnabled} and ${actor.wakeEnabled}`,
     })
     .from(c)
+    .leftJoin(signInName, eq(signInName.connectionId, c.id))
     .leftJoin(connectionCli, eq(connectionCli.connectionId, c.id))
     .innerJoin(actor, eq(actor.id, c.agentId))
     .innerJoin(oauthClient, eq(oauthClient.clientId, c.clientId))
@@ -78,7 +80,10 @@ export async function connectionWakeStatus(ctx: OpContext, id?: string) {
         else if (!ready) reason = "hooks_missing";
         else if (wakeCheck?.daemon === false && !otherReady)
           reason = "codex_daemon_stopped";
-        return [row.id, { client: row.client, reason }] as const;
+        return [
+          row.id,
+          { client: row.client, signInName: row.signInName, reason },
+        ] as const;
       }),
   );
 }

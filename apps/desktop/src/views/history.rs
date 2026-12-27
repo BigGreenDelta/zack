@@ -112,7 +112,8 @@ fn describe(
         use crate::i18n::messages;
         let field = |key| keys.get(key).and_then(Value::as_str);
         if let (Some(agent), Some(end)) = (field("handle"), field("until")) {
-            let machine = match field("machine").map(super::connection_name) {
+            let named = keys.get("named").and_then(Value::as_bool) == Some(true);
+            let machine = match field("machine").map(|name| if named { name.to_owned() } else { super::connection_name(name) }) {
                 Some(machine) if keys.get("installation").and_then(Value::as_bool) == Some(false) => messages::key_extensions_reported_machine(machine),
                 Some(machine) => machine,
                 None => messages::key_extensions_any_machine().into(),
@@ -217,6 +218,11 @@ fn describe(
         } else {
             messages::desktop_history_disabled_area(name)
         });
+    }
+    if event.entity == "agent_connection" {
+        if let Some(name) = after("signInName") {
+            return plain(messages::web_history_sign_in_renamed(name));
+        }
     }
     let r = &reference;
     let mut description = match event.op.as_str() {
@@ -379,6 +385,7 @@ fn describe(
         "source.ingest" => plain(messages::desktop_history_filed_source(quoted)),
         "source.retry" => plain(messages::desktop_history_retried_source(quoted)),
         "actor.provision" => plain(messages::desktop_history_joined().into()),
+        "actor.mentions" => plain(messages::web_agents_mentions_history(get("handle").unwrap_or_default())),
         "actor.update" => plain(messages::desktop_history_updated_profile(get("name").or_else(|| get("handle")).unwrap_or_default())),
         "agent.create" => plain(messages::desktop_history_created_agent(get("handle").unwrap_or_default())),
         "token.create" => plain(match actor_name(get("actorId")) {

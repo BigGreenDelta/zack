@@ -13,6 +13,7 @@ import {
   taskRef,
 } from "../ops/fields.ts";
 import { transition } from "../ops/tasks.ts";
+import { taskLabels } from "../task-keys.ts";
 import {
   checkEditable,
   isTimeOwner,
@@ -383,6 +384,10 @@ const add = defineOp({
       config,
       await isTimeOwner(ctx),
     );
+    const taskKey = await taskLabels(
+      ctx.db,
+      overlaps.map((row) => row.task?.num),
+    );
     return {
       ...saved,
       ...(overlaps.length
@@ -396,7 +401,7 @@ const add = defineOp({
                   id: other.id,
                   startedAt: other.startedAt,
                   endedAt: other.endedAt,
-                  task: task ? `Z-${task.num}` : null,
+                  task: task ? taskKey(task.num) : null,
                   description: other.description,
                 })),
               },

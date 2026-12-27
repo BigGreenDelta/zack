@@ -7,8 +7,9 @@ import { errorText, op, opKey, opQuery } from "../lib/api";
 import { useAreaOn } from "../shell/areas";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import type { TaskDetail } from "../tasks/model";
-import { taskId, timeAgo } from "../tasks/model";
+import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { field, Input } from "../ui/Input";
 import { IconChevron } from "../ui/icons";
@@ -21,6 +22,7 @@ type Selection = NonNullable<OpInput<"worker.assign">["selection"]>;
 type WorkerState = OpInput<"worker.control">["state"];
 
 export function WorkerList() {
+  const keyFor = useTaskKeyLookup();
   const t = useT();
   const language = useLanguage();
   const dateText = (date: string) => timeAgo(date, undefined, language);
@@ -145,7 +147,7 @@ export function WorkerList() {
                   variant="ghost"
                   onClick={() => open(task)}
                 >
-                  {taskId(task)}
+                  {keyFor(task)}
                 </Button>
               ))}
             </div>

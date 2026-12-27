@@ -1,6 +1,7 @@
 import { formatDate, formatDayMonthYear, type Language, t } from "@zack/i18n";
 import type { Access } from "./access.ts";
 import { connectionName } from "./connection-name.ts";
+import { correctionLabel } from "./correction-label.ts";
 import type {
   MemoryDigestLine,
   MemoryDigestLineData,
@@ -30,6 +31,7 @@ export type KeyEndedData = {
 export type AgentConnectedData =
   | {
       kind: "connected";
+      signInName?: string | null;
       actorName: string;
       harness: string;
       agentHandle: string;
@@ -39,6 +41,7 @@ export type AgentConnectedData =
   | {
       /** The agent asked for new access and its sign-in is gone. */
       kind: "lost";
+      signInName?: string | null;
       connectionId: string;
       /** The connection's own label: "Codex auf werkbank-7". */
       client: string;
@@ -169,9 +172,12 @@ export function formatKeyEnded(data: KeyEndedData, language: Language) {
   return { title, detail };
 }
 
+const stable = (num: number) => `Z-${num}`;
+
 export function formatAgentConnected(
   data: AgentConnectedData,
   language: Language,
+  key = stable,
 ) {
   if (data.kind === "reused_pairing") {
     return data.agentHandle
@@ -182,7 +188,7 @@ export function formatAgentConnected(
   }
   if (data.kind === "lost")
     return t(language, "serverInbox.agentLost", {
-      client: connectionName(data.client, language),
+      client: data.signInName ?? connectionName(data.client, language),
       handle: data.agentHandle,
       since: formatDayMonthYear(language, data.since),
     });
@@ -203,7 +209,7 @@ export function formatAgentConnected(
         ? [
             t(language, "serverInbox.offTasks", {
               list: list(
-                data.tasks.map(({ num, title }) => `Z-${num} ${title}`),
+                data.tasks.map(({ num, title }) => `${key(num)} ${title}`),
               ),
             }),
           ]
@@ -219,7 +225,7 @@ export function formatAgentConnected(
   }
   return t(language, "serverInbox.agentConnected", {
     actor: data.actorName,
-    harness: connectionName(data.harness, language),
+    harness: data.signInName ?? connectionName(data.harness, language),
     handle: data.agentHandle,
     level: t(language, accessTitleKeys[data.level]),
   });
@@ -313,6 +319,7 @@ export function formatDigestTitle(count: number, language: Language) {
 export function formatDigestLineData(
   data: MemoryDigestLineData,
   language: Language,
+  key = stable,
 ) {
   switch (data.kind) {
     case "doc_correction":
@@ -357,7 +364,13 @@ export function formatDigestLineData(
       });
     case "task_duplicates": {
       const pairs = data.pairs
-        .map((pair) => t(language, "serverInbox.digestDuplicatePair", pair))
+        .map((pair) =>
+          t(language, "serverInbox.digestDuplicatePair", {
+            ...pair,
+            a: key(pair.a),
+            b: key(pair.b),
+          }),
+        )
         .join(", ");
       return data.more > 0
         ? t(language, "serverInbox.digestDuplicatesMore", {
@@ -427,18 +440,27 @@ export function localizeInboxRow<
     meta: Record<string, unknown> | null;
     digestLines: MemoryDigestLine[] | null;
     digestSummary: string | null;
+    task?: number | null;
   },
 >(
   row: Row,
   language: Language,
   /** A week card's week and the person whose week it is. */
   week?: { week: string | null; name: string | null },
+  key = stable,
+  signInName?: string | null,
 ): Row & { meetingLate: boolean } {
   const meta = asObject(row.meta);
   const meetingLate =
     row.kind === "meeting" &&
     Boolean(meta?.late === true || row.title?.startsWith("Nachtrag"));
 
+  if (meta?.kind === "text_draft" && row.task)
+    return {
+      ...row,
+      meetingLate,
+      title: t(language, "serverInbox.draftReminder", { title: key(row.task) }),
+    };
   if (row.kind === "meeting" && meetingLate) {
     const baseTitle =
       typeof meta?.meetingTitle === "string"
@@ -507,6 +529,7 @@ export function localizeInboxRow<
         title: formatAgentConnected(
           {
             kind: "connected",
+            signInName,
             actorName: meta.actorName,
             harness: meta.harness,
             agentHandle: meta.agentHandle,
@@ -530,6 +553,7 @@ export function localizeInboxRow<
           {
             kind: "lost",
             connectionId: meta.connectionId,
+            signInName,
             client: meta.client,
             agentHandle: meta.agentHandle,
             since: meta.since,
@@ -545,7 +569,7 @@ export function localizeInboxRow<
       return {
         ...row,
         meetingLate,
-        title: formatAgentConnected(meta as SwitchedOffData, language),
+        title: formatAgentConnected(meta as SwitchedOffData, language, key),
       };
     if (meta.kind === "reused_pairing") {
       return {
@@ -693,11 +717,23 @@ export function localizeInboxRow<
     row.digestLines &&
     row.digestLines.some((line) => line.data)
   ) {
-    const digestLines = row.digestLines.map((line) =>
-      line.data
-        ? { ...line, label: formatDigestLineData(line.data, language) }
-        : line,
-    );
+    const digestLines = row.digestLines.map((line) => {
+      const { data } = line;
+      if (!data) return line;
+      if (data.kind === "doc_correction") {
+        const source = correctionLabel(data.source, key);
+        const current = { ...data, source };
+        return {
+          ...line,
+          data: current,
+          label: formatDigestLineData(current, language, key),
+          ...(line.correction && {
+            correction: { ...line.correction, label: source },
+          }),
+        };
+      }
+      return { ...line, label: formatDigestLineData(data, language, key) };
+    });
     const shownCount = digestLines.filter(
       (line) => line.kind !== "more",
     ).length;

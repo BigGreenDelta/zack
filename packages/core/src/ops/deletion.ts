@@ -6,6 +6,7 @@ import { requireRecordChange } from "../db/record-areas.ts";
 import { isOurEntity } from "../db/schema-ours.ts";
 import { OpError } from "../errors.ts";
 import type { Entity, Row } from "../events.ts";
+import { taskLabels } from "../task-keys.ts";
 import type { approvalPayload } from "./approval-action.ts";
 import type { RunContext } from "./define.ts";
 import { authorizeActionDispatch } from "./requests.ts";
@@ -161,6 +162,21 @@ export class Deletion {
         primary ??= this.removalPrimary;
       }
     }
+    const groups = [
+      ...this.result.deleted,
+      ...this.result.moved,
+      ...this.result.kept,
+    ].filter((group) => /^tasks?\b/.test(group.kind));
+    const key = await taskLabels(
+      this.ctx.db,
+      groups.flatMap((group) =>
+        group.examples.map((ref) => Number(ref.slice(2))),
+      ),
+    );
+    for (const group of groups)
+      group.examples = group.examples.map((ref) =>
+        /^Z-\d+$/.test(ref) ? key(Number(ref.slice(2))) : ref,
+      );
     if (!this.result.dryRun) {
       for (const step of this.steps) await step();
       const event = await this.ctx.audit.flush(summary, undefined, primary);

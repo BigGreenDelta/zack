@@ -39,7 +39,9 @@ const reading: Record<string, PlainKey> = {
 const ref = (value: unknown) =>
   value === undefined || value === null
     ? ""
-    : `Z-${String(value).replace(/^z-/i, "")}`;
+    : /^[a-z][a-z0-9]{1,9}-\d+$/i.test(String(value))
+      ? String(value).toUpperCase()
+      : `Z-${String(value).replace(/^z-/i, "")}`;
 const clip = (value: unknown, max = 60) => {
   const text = String(value ?? "")
     .replace(/\s+/g, " ")
@@ -82,24 +84,24 @@ export function actionLabel(
   },
   language: Language,
   builtInDone = false,
+  key = (num: number) => `Z-${num}`,
 ) {
   const { kind, op, input, label } = action;
   if (kind === "propose" || kind === "confirm")
-    return describeOp(op, input, language);
+    return describeOp(op, keyedInput(op, input, key), language);
   // Slack's inbox buttons and the agent's suggestion cards carry Zack's
   // labels; an assignment's start button carries only the task's number.
-  if (
-    !["inbox", "suggestion"].includes(kind) ||
-    action.declineOp === "task.decline"
-  )
-    return label;
+  if (kind === "draft" || action.declineOp === "task.decline")
+    return label.replace(/^Z-(\d+)\b/, (_, num) => key(Number(num)));
+  if (!["inbox", "suggestion"].includes(kind)) return label;
   // A suggestion's input names the suggestion; its label keeps the number.
-  const num = String(
+  const stable = String(
     op === "suggestion.apply" ? /Z-(\d+)/.exec(label)?.[1] : input.id,
   );
+  const num = key(Number(stable));
   if (
     op === "task.approve" &&
-    label === t("de", "serverSlack.acceptedLabel", { num })
+    label === t("de", "serverSlack.acceptedLabel", { num: `Z-${stable}` })
   )
     return t(language, "serverSlack.acceptedLabel", { num });
   if (Object.hasOwn(numbered, op))
@@ -129,14 +131,30 @@ export function actionLabel(
 export function actionFailure(
   action: { result: string | null; meta: Record<string, unknown> | null },
   language: Language,
+  key = (num: number) => `Z-${num}`,
 ) {
   const num = (action.meta?.expect as { num?: unknown } | undefined)?.num;
   if (
     typeof num === "number" &&
-    action.result === t("de", "serverSlack.changedMeanwhile", { num })
+    action.result ===
+      t("de", "serverSlack.changedMeanwhile", { num: `Z-${num}` })
   )
-    return t(language, "serverSlack.changedMeanwhile", { num });
+    return t(language, "serverSlack.changedMeanwhile", { num: key(num) });
   return action.result ?? t(language, "serverSlack.outcomeFailed");
+}
+
+export function keyedInput(
+  name: string,
+  input: Record<string, unknown>,
+  key: (num: number) => string,
+) {
+  if (!/^(task\.|comment\.|todo\.plan)/.test(name)) return input;
+  const copy = { ...input };
+  for (const field of ["id", "to"]) {
+    const match = /^(?:z-)?(\d+)$/i.exec(String(input[field]));
+    if (match) copy[field] = key(Number(match[1]));
+  }
+  return copy;
 }
 
 export function describeOp(
@@ -304,6 +322,7 @@ export function describeChanges(
   name: string,
   input: Record<string, unknown>,
   language: Language,
+  stable = input,
 ) {
   const lines: string[] = [];
   let full = false;
@@ -318,7 +337,7 @@ export function describeChanges(
   const large = viewBlocks > 99;
   const target =
     name.startsWith("task.") && input.id !== undefined
-      ? `task:${String(input.id).replace(/^z-/i, "")}`
+      ? `task:${String(stable.id).replace(/^z-/i, "")}`
       : name.startsWith("doc.") && typeof input.slug === "string"
         ? `doc:${input.slug}`
         : undefined;

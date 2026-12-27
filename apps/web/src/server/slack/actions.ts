@@ -3,13 +3,21 @@ import {
   type Actor,
   disabledAreaMessage,
   invokeOpWithEvents,
+  keyOf,
   type Language,
+  nobody,
   normalizeOpError,
   OpError,
   readFor,
   schema,
+  taskLabels,
 } from "@zack/core";
-import { actionFailure, actionLabel, decideAction } from "@zack/core/agent";
+import {
+  actionFailure,
+  actionLabel,
+  decideAction,
+  keyedInput,
+} from "@zack/core/agent";
 import { type PlainKey, t } from "@zack/i18n";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { cardLanguage, context, isThreadHelp, mrkdwnTask } from "./blocks";
@@ -100,6 +108,21 @@ function shownLabel(blocks: Block[], id: string) {
   return text?.replace(/^✓ /, "") || undefined;
 }
 
+function actionKeys(db: Runtime["db"], action: ActionRow) {
+  const nums = [
+    action.input.id,
+    action.input.to,
+    (action.meta?.expect as { num?: number })?.num,
+    action.op === "suggestion.apply"
+      ? /Z-(\d+)/.exec(action.label)?.[1]
+      : undefined,
+  ];
+  return taskLabels(
+    db,
+    nums.map((num) => Number(String(num).replace(/^z-/i, ""))),
+  );
+}
+
 /**
  * The recorded outcome of a decided action on `card`: what happened, and who
  * decided, in the card's language. An undo's label is the one its card shows.
@@ -109,9 +132,15 @@ async function outcomeLine(
   action: ActionRow,
   fallback: string,
   card: Block[],
+  shared: boolean,
 ) {
   const language = cardLanguage(card);
   const who = await decider(db, action.decidedBy, fallback);
+  const key = await readFor(
+    db,
+    shared ? nobody : (action.actorId ?? action.decidedBy ?? nobody),
+    (db) => actionKeys(db, action),
+  );
   // "Erledigt" is Zack's own choice only on a request for an action.
   const [request] =
     action.op === "request.answer" &&
@@ -124,13 +153,13 @@ async function outcomeLine(
   const label = escapeSlack(
     action.kind === "undo"
       ? (shownLabel(card, action.id) ?? action.label)
-      : actionLabel(action, language, !!request?.action),
+      : actionLabel(action, language, !!request?.action, key),
   );
   return action.status === "done"
     ? `✓ ${label} · ${who}`
     : action.status === "declined"
       ? t(language, "serverSlack.outcomeDeclined", { label, who })
-      : `⚠ ${escapeSlack(actionFailure(action, language))}`;
+      : `⚠ ${escapeSlack(actionFailure(action, language, key))}`;
 }
 
 /**
@@ -142,6 +171,7 @@ export async function renderCard(
   db: Runtime["db"],
   blocks: Block[],
   fallback: string,
+  shared = false,
 ) {
   const rows: Block[] = [];
   for (const block of blocks) {
@@ -173,7 +203,9 @@ export async function renderCard(
     rows.push(
       decided
         ? {
-            ...context(await outcomeLine(db, decided, fallback, blocks)),
+            ...context(
+              await outcomeLine(db, decided, fallback, blocks, shared),
+            ),
             block_id: id,
           }
         : block,
@@ -277,7 +309,8 @@ export async function handleAction(
           )
             return;
         }
-        const rendered = await renderCard(tx, card, payload.user);
+        const shared = !payload.ephemeral && !payload.channel?.startsWith("D");
+        const rendered = await renderCard(tx, card, payload.user, shared);
         const blocks = rendered.some((block) => block.type === "actions")
           ? rendered
           : rendered.filter((block) => !isThreadHelp(block));
@@ -291,7 +324,7 @@ export async function handleAction(
             channel: payload.channel,
             ts: payload.messageTs,
             text: ["done", "declined", "failed"].includes(action.status)
-              ? await outcomeLine(tx, action, payload.user, card)
+              ? await outcomeLine(tx, action, payload.user, card, shared)
               : pending,
             blocks,
           });
@@ -593,8 +626,12 @@ export async function handleSubmit(
     .select({ num: schema.task.num, title: schema.task.title })
     .from(schema.task)
     .where(eq(schema.task.num, num));
+  const key = task && (await readFor(db, actor.id, (db) => keyOf(db, task)));
+  if (!key) return true;
   await tell(
-    t(language, "serverSlack.taskCreated", { task: mrkdwnTask(config, task) }),
+    t(language, "serverSlack.taskCreated", {
+      task: mrkdwnTask(config, { ...task, key }),
+    }),
   );
   return true;
 }
@@ -755,7 +792,12 @@ export async function actionView(
   action: typeof schema.agentAction.$inferSelect,
   language: Language,
 ) {
-  let values: Record<string, unknown> = action.input;
+  const taskKey = await actionKeys(db, action);
+  let values: Record<string, unknown> = keyedInput(
+    action.op,
+    action.input,
+    taskKey,
+  );
   if (action.op === "suggestion.apply") {
     // What a click applies is the stored suggestion itself.
     const [comment] = await db
@@ -771,7 +813,10 @@ export async function actionView(
     // The label carries values too: plain text, never mrkdwn.
     {
       type: "section",
-      text: { type: "plain_text", text: actionLabel(action, language) },
+      text: {
+        type: "plain_text",
+        text: actionLabel(action, language, false, taskKey),
+      },
     },
   ];
   for (const [key, value] of Object.entries(values)) {

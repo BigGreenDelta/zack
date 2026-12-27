@@ -121,13 +121,16 @@ export async function notifyDesktop(
   language: Language,
   root: string,
   signal: AbortSignal,
+  key?: string,
 ) {
+  const stable = `Z-${task}`;
+  const label = key && /^[A-Z][A-Z0-9]{1,9}-\d{1,10}$/.test(key) ? key : stable;
+  const message = t(language, "connect.macNotification", {
+    task: String(task),
+  }).replace(stable, label);
   await command(
     "/usr/bin/osascript",
-    [
-      "-e",
-      `display notification "${t(language, "connect.macNotification", { task: String(task) })}" with title "Zack"`,
-    ],
+    ["-e", `display notification "${message}" with title "Zack"`],
     root,
     AbortSignal.any([signal, AbortSignal.timeout(2000)]),
   ).catch(() => undefined);

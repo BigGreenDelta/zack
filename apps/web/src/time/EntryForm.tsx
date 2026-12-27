@@ -75,7 +75,8 @@ export function EntryForm({
       ? {
           task: num,
           project: entry?.project?.slug ?? seed?.project,
-          label: entry?.task?.title ?? seed?.taskTitle ?? `Z-${num}`,
+          key: entry?.task?.key,
+          label: entry?.task?.title ?? seed?.taskTitle ?? "",
         }
       : undefined;
   });

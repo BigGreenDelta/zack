@@ -8,6 +8,7 @@ import { listNames, until } from "../keys/model";
 import { op } from "../lib/api";
 import { useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
+import { taskId } from "../tasks/model";
 import { toast } from "../ui/Toast";
 import type { CardOption, Card as InboxCard } from "./contract";
 
@@ -220,13 +221,14 @@ const machineLabel = (
   language: Language,
   machine: string | null,
   installation?: boolean,
+  named?: boolean,
 ) =>
   machine
     ? t(
         installation
           ? "keyExtensions.verifiedInstallation"
           : "keyExtensions.reportedMachine",
-        { machine: connectionName(machine, language) },
+        { machine: connectionName(machine, language, named) },
       )
     : t("keyExtensions.anyMachine");
 
@@ -241,6 +243,7 @@ function keyFacts(
   t: Translate,
   language: Language,
   showKeys: boolean,
+  keyFor: (num: number) => string,
 ) {
   const facts: { name: string; value: string }[] = [];
   if (card.vouched)
@@ -262,10 +265,16 @@ function keyFacts(
       });
   facts.push({
     name: t("keyExtensions.machine"),
-    value: machineLabel(t, language, card.machine, card.installation),
+    value: machineLabel(
+      t,
+      language,
+      card.machine,
+      card.installation,
+      card.named,
+    ),
   });
   if (card.task !== null)
-    facts.push({ name: t("webInbox.task"), value: `Z-${card.task}` });
+    facts.push({ name: t("webInbox.task"), value: keyFor(card.task) });
   return facts;
 }
 
@@ -302,6 +311,7 @@ export function keyGroups(card: Card, offered: string[], language: Language) {
  * the agent reads with a refusal. Nothing here can be undone from history.
  */
 export function keyReviewCard({
+  keyFor = taskId,
   base,
   review,
   card,
@@ -312,6 +322,7 @@ export function keyReviewCard({
   t,
   language,
 }: {
+  keyFor?: (num: number) => string;
   base: Omit<InboxCard, "title" | "options" | "eyebrow">;
   review: Review;
   card: Card;
@@ -339,6 +350,7 @@ export function keyReviewCard({
     language,
     card.machine,
     card.installation,
+    card.named,
   );
   const priorLines = card.items.flatMap(({ bundle, prior }) =>
     prior
@@ -351,6 +363,7 @@ export function keyReviewCard({
               language,
               prior.machine,
               prior.installation,
+              prior.named,
             ),
             until: until(prior.until, undefined, language),
           }),
@@ -443,7 +456,7 @@ export function keyReviewCard({
     title: keySentence(card, review.stage, me, language, true),
     why: t("webInbox.purpose", { reason: card.reason }),
     ask: [...priorLines, timing].join("\n"),
-    facts: keyFacts(card, t, language, !!extension),
+    facts: keyFacts(card, t, language, !!extension, keyFor),
     selection: extension
       ? undefined
       : {
@@ -504,6 +517,8 @@ export function useKeyReviewCard() {
     if (!review?.card) return undefined;
     const off = unticked[row.id] ?? [];
     return keyReviewCard({
+      keyFor: (num) =>
+        (num === row.task ? row.taskKey : undefined) ?? taskId(num),
       base,
       review,
       t,

@@ -59,3 +59,8 @@ it.each(["BÜROPC1", "Сервер٢"])(
     expect(connectionName(english, "de")).toBe(german);
   },
 );
+
+it("preserves personal names that look like program labels", () => {
+  expect(connectionName("Codex on maple", "de", true)).toBe("Codex on maple");
+  expect(connectionName("Codex auf maple", "en", true)).toBe("Codex auf maple");
+});
