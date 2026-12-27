@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::Cell,
+    borrow::Cow,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     os::unix::fs::PermissionsExt,
@@ -238,17 +239,45 @@ fn read_text(path: &Path) -> Result<Option<String>> {
         Err(e) => Err(e).at("cannot read"),
     }
 }
-/// Edits a config in place of its final target, so dotfile links survive.
+/// A file that its owner protected, or a link whose file is missing, is not ours to replace.
+fn may_replace(path: &Path) -> Result<()> {
+    let link = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+    match fs::metadata(path) {
+        Err(_) if link => Err(Error::invalid("it is a link to a file that is missing")),
+        Err(_) => Ok(()),
+        Ok(meta) => {
+            let refused = |e: io::Error| {
+                use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+                matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem)
+            };
+            // Opening changes nothing. It also sees other owners and access lists.
+            let opened = fs::OpenOptions::new().write(true).open(path);
+            if meta.permissions().readonly() || opened.err().is_some_and(refused) {
+                return Err(Error::invalid("the file is read-only"));
+            }
+            Ok(())
+        }
+    }
+}
+/// Edits a config in place of its final target, so dotfile links survive. `edit` sees plain line
+/// feeds. A file with Windows line endings keeps them.
 pub fn edit_file(path: &Path, edit: impl Fn(&str) -> Result<Edit, String>) -> Result<Outcome> {
-    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let path = &real(path);
     for _ in 0..3 {
         let before = read_text(path)?;
         let text = before.as_deref().unwrap_or_default();
-        let (after, outcome) = match edit(text).map_err(Error::Invalid)? {
+        let windows = text.contains('\n') && !text.replace("\r\n", "").contains('\n');
+        let plain = match windows {
+            true => Cow::Owned(text.replace("\r\n", "\n")),
+            false => Cow::Borrowed(text),
+        };
+        let (after, outcome) = match edit(&plain).map_err(Error::Invalid)? {
             Edit::Collision(what) => return Ok(Outcome::Collision(what)),
-            Edit::Write(after, _) if after == text => return Ok(Outcome::Unchanged),
+            Edit::Write(after, _) if after == plain => return Ok(Outcome::Unchanged),
+            Edit::Write(after, outcome) if windows => (after.replace('\n', "\r\n"), outcome),
             Edit::Write(after, outcome) => (after, outcome),
         };
+        may_replace(path)?;
         let mode = match fs::metadata(path) {
             Ok(meta) => meta.permissions().mode() & 0o777,
             Err(_) => 0o600,
@@ -304,7 +333,7 @@ fn targets(homes: &Homes) -> Vec<Target> {
     let opencode_file = ["opencode.jsonc", "opencode.json"]
         .map(|name| opencode.join(name))
         .into_iter()
-        .find(|p| p.exists())
+        .find(|p| p.exists() || p.is_symlink())
         .unwrap_or_else(|| opencode.join("opencode.json"));
     let gemini = homes.home.join(".gemini");
     let antigravity = gemini.join("antigravity");
@@ -345,7 +374,50 @@ fn targets(homes: &Homes) -> Vec<Target> {
 }
 const CLIENTS: &str = "installed-clients.json";
 const SKILLS: &str = "installed-skills.json";
-type Record = BTreeMap<PathBuf, Launch>;
+type Record = BTreeMap<PathBuf, Installed>;
+/// What we wrote into one file.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Installed {
+    #[serde(flatten)]
+    launch: Launch,
+    /// Takes the entry out again byte for byte. Without it the entry goes by its structure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<Undo>,
+    /// The file was not there before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    created: bool,
+}
+/// One edit as the text that it put in and the text that stood there.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Undo {
+    wrote: String,
+    was: String,
+}
+impl Undo {
+    fn between(before: &str, after: &str) -> Self {
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum()
+        };
+        let head = same(&mut before.chars().zip(after.chars()));
+        let (was, wrote) = (&before[head..], &after[head..]);
+        let tail = same(&mut was.chars().rev().zip(wrote.chars().rev()));
+        Self {
+            wrote: wrote[..wrote.len() - tail].into(),
+            was: was[..was.len() - tail].into(),
+        }
+    }
+    /// The text without the edit, as long as the edit is still there as it was.
+    fn apply(&self, text: &str) -> Option<String> {
+        let mut found = text.match_indices(&self.wrote);
+        let (at, _) = found.next().filter(|_| !self.wrote.is_empty())?;
+        found.next().is_none().then(|| {
+            let end = at + self.wrote.len();
+            [&text[..at], &self.was, &text[end..]].concat()
+        })
+    }
+}
 /// Without a readable record, only an entry equal to the new one counts as ours.
 fn load_record<T: Default + serde::de::DeserializeOwned>(store: &Store, name: &str) -> T {
     let bytes = store.home().read_private(name).ok();
@@ -361,6 +433,7 @@ fn real(path: &Path) -> PathBuf {
 pub fn uses_code(store: &Store, profile: &str) -> bool {
     load_record::<Record>(store, CLIENTS)
         .values()
+        .map(|i| &i.launch)
         .any(|l| l.args.iter().any(|a| a == "--code") && l.args.iter().any(|a| a == profile))
 }
 
@@ -371,25 +444,51 @@ pub fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<Rep
     let mut reports: Vec<Report> = targets(homes)
         .into_iter()
         .map(|Target { name, path, form }| {
-            let owned = record.get(&real(&path)).cloned();
-            let owned = owned.as_ref();
+            let place = real(&path);
+            let known = record.get(&place).cloned();
+            let owned = known.as_ref().map(|k| &k.launch);
+            let created = known.as_ref().map_or(!place.exists(), |k| k.created);
             let removed = Cell::new(0);
-            let result = edit_file(&path, |text| match form {
+            let undo = RefCell::new(None);
+            let result = edit_file(&path, |text| {
                 // One edit, so that the backup is the file as it was.
-                Form::Json(section) => {
-                    let (text, n) = jsonc::prune(text, &legacy::old_hooks)?;
-                    removed.set(n);
-                    json_edit(&text, section, launch, owned, false)
+                let (text, edit) = match form {
+                    Form::Json(section) => {
+                        let (text, n) = jsonc::prune(text, &legacy::old_hooks)?;
+                        removed.set(n);
+                        let edit = json_edit(&text, section, launch, owned, false)?;
+                        (Cow::Owned(text), edit)
+                    }
+                    Form::Argv(section) => {
+                        (text.into(), json_edit(text, section, launch, owned, true)?)
+                    }
+                    Form::Toml => (text.into(), toml_edit(text, launch, owned)?),
+                    Form::Yaml => (text.into(), yaml_edit(text, launch, owned)?),
+                };
+                if let Edit::Write(after, outcome) = &edit {
+                    let clean = match (outcome, &known) {
+                        (Outcome::Installed, _) => Some(text),
+                        (_, Some(k)) => {
+                            let undo = k.undo.as_ref();
+                            undo.and_then(|u| u.apply(&text)).map(Cow::Owned)
+                        }
+                        _ => None,
+                    };
+                    undo.replace(clean.map(|clean| Undo::between(&clean, after)));
                 }
-                Form::Argv(section) => json_edit(text, section, launch, owned, true),
-                Form::Toml => toml_edit(text, launch, owned),
-                Form::Yaml => yaml_edit(text, launch, owned),
+                Ok(edit)
             });
             if matches!(
                 result,
                 Ok(Outcome::Installed | Outcome::Updated | Outcome::Unchanged)
             ) {
-                record.insert(real(&path), launch.clone());
+                let installed = Installed {
+                    launch: launch.clone(),
+                    undo: undo.take(),
+                    created,
+                };
+                // The place of a new file has its final name only now.
+                record.insert(real(&path), installed);
             }
             Report {
                 name,
@@ -462,6 +561,7 @@ pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
                 Some(_) => return Ok(Some((path, Outcome::Collision("zack skill".into())))),
             };
             if outcome != Outcome::Unchanged {
+                may_replace(&path)?;
                 atomic_write(&path, skill, 0o644)?;
             }
             manifest.insert(path.clone(), digest(skill));
@@ -494,23 +594,30 @@ pub fn install_skills(homes: &Homes, store: &Store) -> Vec<Report> {
 /// that someone changed since stays. Callers hold the `lock_clients` lock.
 pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Report> {
     let record: Record = load_record(store, CLIENTS);
+    let mut left = Record::new();
     let mut reports = vec![];
     let mut edited = legacy::files(homes);
     for Target { name, path, form } in targets(homes) {
-        let owned = record.get(&real(&path)).cloned();
+        let place = real(&path);
+        let owned = record.get(&place).cloned();
         let result = edit_file(&path, |text| {
-            let Some(launch) = &owned else {
+            let Some(Installed { launch, undo, .. }) = &owned else {
                 return Ok(Edit::Write(text.into(), Outcome::Unchanged));
             };
-            let old = Some(launch);
-            let mine = match form {
-                Form::Json(section) => json_edit(text, section, launch, old, false)?,
-                Form::Argv(section) => json_edit(text, section, launch, old, true)?,
-                Form::Toml => toml_edit(text, launch, old)?,
-                Form::Yaml => yaml_edit(text, launch, old)?,
+            let look = |text: &str| match form {
+                Form::Json(section) => json_edit(text, section, launch, Some(launch), false),
+                Form::Argv(section) => json_edit(text, section, launch, Some(launch), true),
+                Form::Toml => toml_edit(text, launch, Some(launch)),
+                Form::Yaml => yaml_edit(text, launch, Some(launch)),
             };
-            if !matches!(mine, Edit::Write(_, Outcome::Updated)) {
+            if !matches!(look(text)?, Edit::Write(_, Outcome::Updated)) {
                 return Ok(Edit::Write(text.into(), Outcome::Unchanged));
+            }
+            // Exactly as before, if what is left is a sound file without the entry.
+            if let Some(before) = undo.as_ref().and_then(|u| u.apply(text))
+                && matches!(look(&before), Ok(Edit::Write(_, Outcome::Installed)))
+            {
+                return Ok(Edit::Write(before, Outcome::Updated));
             }
             let text = match form {
                 Form::Json(s) | Form::Argv(s) => {
@@ -525,13 +632,20 @@ pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Report> {
         });
         match result {
             Ok(Outcome::Unchanged) => {}
-            Ok(outcome) => reports.push(Report {
-                name,
-                path: path.clone(),
-                outcome,
-                removed: 0,
-            }),
+            Ok(outcome) => {
+                let empty = |p: &Path| fs::read(p).is_ok_and(|bytes| bytes.is_empty());
+                if owned.is_some_and(|o| o.created) && empty(&place) {
+                    let _ = fs::remove_file(&place);
+                }
+                reports.push(Report {
+                    name,
+                    path: path.clone(),
+                    outcome,
+                    removed: 0,
+                });
+            }
             Err(e) => {
+                left.extend(owned.map(|owned| (place, owned)));
                 reports.push(Report {
                     name,
                     path,
@@ -554,8 +668,11 @@ pub fn remove_clients(homes: &Homes, store: &Store) -> Vec<Report> {
             let _ = path.parent().map(fs::remove_dir);
         }
     }
-    for name in [CLIENTS, SKILLS] {
-        let _ = store.home().remove(name);
-    }
+    let _ = store.home().remove(SKILLS);
+    // What could not be edited stays known, so that the next try takes it back.
+    let _ = match serde_json::to_vec(&left) {
+        Ok(bytes) if !left.is_empty() => store.home().write(CLIENTS, &bytes, 0o600),
+        _ => store.home().remove(CLIENTS).at("cannot remove"),
+    };
     reports
 }

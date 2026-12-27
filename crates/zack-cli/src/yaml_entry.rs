@@ -57,13 +57,59 @@ fn opens(text: &str, key: &str) -> bool {
             rest.is_empty() || rest.trim_start().starts_with('#') && rest.starts_with(' ')
         })
 }
+/// Whether the line gives this key a value, in any way of writing it.
+fn names(text: &str, key: &str) -> bool {
+    let text = text.trim();
+    // An anchor, a tag or the mark of a long key may stand in front.
+    let marked = text.starts_with(['&', '!', '?']);
+    let text = match text.split_once(' ') {
+        Some((_, rest)) if marked => rest.trim_start(),
+        _ => text,
+    };
+    let bare = ['"', '\'']
+        .iter()
+        .find_map(|q| text.strip_prefix(*q)?.split_once(*q));
+    let (name, rest) = bare.unwrap_or_else(|| {
+        let end = text.find(": ").unwrap_or(text.trim_end_matches(':').len());
+        text.split_at(end)
+    });
+    name.trim_end() == key && (marked || rest.trim_start().starts_with(':'))
+}
+/// The value at the start of `text`, without a comment behind it.
+fn value(text: &str) -> &str {
+    let (mut quote, mut escaped, mut before) = (None, false, ' ');
+    for (at, c) in text.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            // `''` inside single quotes closes and opens again.
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '#' && before.is_whitespace() => return text[..at].trim_end(),
+            None if matches!(c, '"' | '\'') && " [,'".contains(before) => quote = Some(c),
+            None => {}
+        }
+        before = c;
+    }
+    text.trim_end()
+}
 fn find(lines: &[Line]) -> Parsed<Option<Found>> {
     let tabbed = |l: &Line| l.text.trim_start_matches(' ').starts_with('\t');
     if lines.iter().any(|l| !l.silent() && tabbed(l)) {
         return Err("tabs in the indentation".into());
     }
     let top: Vec<usize> = (0..lines.len())
-        .filter(|&i| !lines[i].silent() && lines[i].indent() == 0 && lines[i].text.contains(KEY))
+        .filter(|&i| !lines[i].silent() && lines[i].indent() == 0)
+        .collect();
+    if top
+        .iter()
+        .any(|&i| lines[i].text.starts_with(['{', '[']) || lines[i].text.starts_with("- "))
+    {
+        return Err("the file is not written as plain lines".into());
+    }
+    let top: Vec<usize> = top
+        .into_iter()
+        .filter(|&i| names(lines[i].text, KEY))
         .collect();
     let header = match top[..] {
         [] => return Ok(None),
@@ -80,14 +126,12 @@ fn find(lines: &[Line]) -> Parsed<Option<Found>> {
         .copied()
         .filter(|&i| lines[i].indent() <= indent)
         .collect();
-    let named = |i: usize| {
-        let name = lines[i].text.trim_start();
-        ["zack:", "\"zack\":", "'zack':"]
-            .iter()
-            .any(|k| name.starts_with(k))
-    };
     let mut entry = None;
-    for (n, &i) in children.iter().enumerate().filter(|(_, i)| named(**i)) {
+    for (n, &i) in children
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| names(lines[**i].text, "zack"))
+    {
         if entry.is_some() || !opens(lines[i].text, "zack") {
             return Err(format!("{KEY}.zack is not written as a plain block"));
         }
@@ -102,25 +146,19 @@ fn find(lines: &[Line]) -> Parsed<Option<Found>> {
         entry,
     }))
 }
-/// The line with this field directly below the entry, and its value.
+/// Where the value of this field directly below the entry starts, and the value.
 fn field<'a>(
     lines: &[Line<'a>],
     (from, to): (usize, usize),
     name: &str,
 ) -> Option<(usize, &'a str)> {
     let indent = lines[from + 1..to].iter().find(|l| !l.silent())?.indent();
-    (from + 1..to)
-        .filter(|&i| lines[i].indent() == indent)
-        .find_map(|i| {
-            Some((
-                i,
-                lines[i]
-                    .text
-                    .trim()
-                    .strip_prefix(name)?
-                    .strip_prefix(": ")?,
-            ))
-        })
+    let mut own = lines[from + 1..to].iter().filter(|l| l.indent() == indent);
+    own.find_map(|line| {
+        let rest = line.text[indent..].strip_prefix(name)?.strip_prefix(": ")?;
+        let rest = rest.trim_start();
+        Some((line.end() - rest.len(), value(rest)))
+    })
 }
 
 pub fn read(text: &str) -> Parsed<Entry> {
@@ -173,10 +211,7 @@ pub fn write(text: &str, launch: &Launch) -> Parsed<String> {
             entry: Some(entry), ..
         }) => {
             let mut at = [("command", command), ("args", args)].map(|(name, new)| {
-                field(&lines, entry, name).map(|(i, old)| {
-                    let start = lines[i].start + lines[i].text.find(old).unwrap_or_default();
-                    (start..start + old.len(), new)
-                })
+                field(&lines, entry, name).map(|(start, old)| (start..start + old.len(), new))
             });
             at.sort_by_key(|e| std::cmp::Reverse(e.as_ref().map(|e| e.0.start)));
             for edit in at {
@@ -262,10 +297,56 @@ mod tests {
             "mcp_servers:\n  zack: {command: z}\n",
             "mcp_servers:\n\tzack:\n",
             "a: 1\n---\nb: 2\n",
+            "mcp_servers : \n  a: 1\n",
+            "? mcp_servers\n: a: 1\n",
+            "&x mcp_servers:\n  a: 1\n",
+            "mcp_servers:\n  \"zack\":\n    url: u\n",
+            "{mcp_servers: {}}\n",
+            "- a\n",
         ] {
             assert!(write(text, &launch("/z")).is_err(), "{text}");
         }
         let foreign = "mcp_servers:\n  zack:\n    url: https://x\n";
         assert_eq!(read(foreign), Ok(Entry::Found(None)));
+    }
+    #[test]
+    fn a_line_that_only_mentions_the_key_is_no_section() {
+        for text in [
+            "disabled_mcp_servers: []\n",
+            "mcp_servers_timeout: 5\n",
+            "note: see mcp_servers below\n",
+            "\"my mcp_servers: x\": 1\n",
+            "tools: [mcp_servers] # mcp_servers: none\n",
+        ] {
+            let added = write(text, &launch("/z")).unwrap();
+            assert!(
+                added.starts_with(&format!("{text}mcp_servers:\n")),
+                "{added}"
+            );
+            assert_eq!(remove(&added).unwrap(), text);
+            // Next to a real section it changes nothing either.
+            let both = format!("{text}mcp_servers:\n  other:\n    url: https://x\n");
+            let added = write(&both, &launch("/z")).unwrap();
+            assert_eq!(read(&added), Ok(Entry::Found(Some(launch("/z")))));
+            assert_eq!(remove(&added).unwrap(), both);
+        }
+    }
+    #[test]
+    fn comments_behind_our_values_stay_and_do_not_hide_them() {
+        let entry = |command: &str, args: &str| {
+            format!(
+                "mcp_servers:\n  zack: # ours\n    command:  {command}   # my # note\n    args: {args} # \"two\"\n"
+            )
+        };
+        for quoted in ["\"/a #b/z\"", "'/a #b/z'"] {
+            let text = entry(quoted, "[\"mcp\"]");
+            assert_eq!(read(&text), Ok(Entry::Found(Some(launch("/a #b/z")))));
+            let moved = write(&text, &launch("/new")).unwrap();
+            assert_eq!(moved, entry("\"/new\"", "[\"mcp\"]"));
+        }
+        // The value repeats the name of its field.
+        let text = "mcp_servers:\n  zack:\n    command: 'command'\n    args: ['mcp']\n";
+        let moved = write(text, &launch("/new")).unwrap();
+        assert!(moved.contains("command: \"/new\"\n"), "{moved}");
     }
 }

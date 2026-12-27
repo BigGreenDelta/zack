@@ -390,7 +390,9 @@ pub fn remove(text: &str, table: &[&str], note: &str) -> Parsed<String> {
                 break;
             }
         }
-        let above = text[..*start].strip_suffix('\n').unwrap_or(&text[..*start]);
+        let above = &text[..*start];
+        let above = above.strip_suffix('\n').unwrap_or(above);
+        let above = above.strip_suffix('\r').unwrap_or(above);
         let from = match above.strip_suffix(note) {
             Some(rest) if !note.is_empty() && (rest.is_empty() || rest.ends_with('\n')) => {
                 rest.len()
