@@ -1,5 +1,5 @@
 {
-  "keyExtensions.alsoFor": "Также для …",
+  "keyExtensions.alsoFor": "Также для…",
   "keyExtensions.agentOnMachine": "@{agent} на {machine}",
   "keyExtensions.anyMachine": "Любая установка этого агента",
   "keyExtensions.verifiedInstallation": "{machine} (проверенная установка)",

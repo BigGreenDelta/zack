@@ -37,7 +37,7 @@
   "runner.t3WaitTimeout": "{target}: результата нет, время ожидания вышло.",
   "runner.t3NoReceipt": "{target}: исходный процесс ожидания не подтвердил результат.",
   "runner.t3WaiterLost": "{target}: после перезапуска раннера на компьютере больше нет процесса ожидания.",
-  "runner.reportEvidence": "Подтверждение: {evidence}",
+  "runner.reportEvidence": "Доказательство: {evidence}",
   "runner.cancelledEvidence": "Запуск остановлен. {evidence}",
   "runner.permission": "Нужно одобрение в терминале{suffix}",
   "runner.claudeQuestion": "Claude задаёт вопрос в терминале",

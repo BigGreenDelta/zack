@@ -1,7 +1,7 @@
 {
   "connect.already": "Подключение к Zack уже есть (@{handle}).",
   "connect.read": "только чтение",
-  "connect.work": "участие",
+  "connect.work": "совместная работа",
   "connect.admin": "полный доступ, включая удаление",
   "connect.connected": "Подключение к Zack готово: @{handle}{access}.{added, select, yes { Инструменты Zack появятся в новых сессиях, а пока я пользуюсь командой zack.} other {}} Отключить или изменить права можно в Zack на странице «Агенты».",
   "connect.trustHooks": "Codex запустит хуки Zack только с твоего разрешения. Когда Codex спросит о хуках, выбери «Trust all and continue» или введи /hooks и нажми t.",
