@@ -108,6 +108,7 @@ const rights = [
   "ours_line",
   "ours_line_agent",
   "ours_line_file",
+  "ours_line_work",
   "ours_telegram_link",
   "ours_telegram_code",
 ];

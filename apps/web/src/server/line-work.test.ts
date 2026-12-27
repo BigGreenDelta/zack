@@ -8,7 +8,10 @@ import {
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { telegramLink } from "../../../../packages/core/src/db/schema-ours";
+import {
+  lineWork,
+  telegramLink,
+} from "../../../../packages/core/src/db/schema-ours";
 import { lineOpen, unlink } from "../../../../packages/core/src/line";
 import { chat, doorOf } from "./line-test";
 
@@ -146,4 +149,37 @@ it("never treats a group alone as a private link", async () => {
     ref: "1",
   });
   expect(answer.data.linked).toBe(false);
+});
+
+const runs = () => database.db.select().from(lineWork);
+
+it("stores one receipt per group and ref, and drops work with either link", async () => {
+  const { db } = database;
+  await connect(owner, home);
+  const { linkId: fromLinkId } = await connect(member, peer);
+  await seedGroups();
+  const [a, b] = (await links()).filter((row) => row.kind === "group");
+  const turn = {
+    kind: "group" as const,
+    agentId,
+    linkId: a.id,
+    fromLinkId,
+    ref: "42",
+    key: "m.42",
+    input: { text: "test" },
+  };
+  const [row] = await db.insert(lineWork).values(turn).returning();
+  expect(Date.parse(row.expiresAt) - Date.parse(row.createdAt)).toBeCloseTo(
+    86400000,
+    -2,
+  );
+  await expect(db.insert(lineWork).values(turn)).rejects.toThrow();
+  await expect(
+    db.update(lineWork).set({ doneAt: new Date().toISOString() }),
+  ).rejects.toThrow();
+  await db.insert(lineWork).values({ ...turn, linkId: b.id });
+  await db.delete(telegramLink).where(eq(telegramLink.id, a.id));
+  expect(await runs()).toMatchObject([{ linkId: b.id }]);
+  await connect(member, peer);
+  expect(await runs()).toEqual([]);
 });
