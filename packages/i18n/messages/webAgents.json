@@ -1,4 +1,52 @@
 {
+  "webAgents.oldHandles": {
+    "en": "Old handles: {names}.",
+    "de": "Frühere Kürzel: {names}."
+  },
+  "webAgents.mentionCount": {
+    "en": "{count, plural, one {# mention} other {# mentions}} in {places, plural, one {# place} other {# places}}",
+    "de": "{count, plural, one {# Erwähnung} other {# Erwähnungen}} an {places, plural, one {# Stelle} other {# Stellen}}"
+  },
+  "webAgents.replaceDrop": {
+    "en": "Replace and drop",
+    "de": "Ersetzen und freigeben"
+  },
+  "webAgents.mentionsDone": {
+    "en": "Old handles released.",
+    "de": "Frühere Kürzel freigegeben."
+  },
+  "webAgents.mentionsLeft": {
+    "en": "{count} left.",
+    "de": "{count} übrig."
+  },
+  "webAgents.mentionsOthers": {
+    "en": "{count, plural, one {# is in someone else's comment.} other {# are in comments by others.}}",
+    "de": "{count, plural, one {# steht in einem fremden Kommentar.} other {# stehen in fremden Kommentaren.}}"
+  },
+  "webAgents.mentionsOwner": {
+    "en": "A workspace owner can replace mentions in those comments.",
+    "de": "Wer den Arbeitsbereich besitzt, kann Erwähnungen in diesen Kommentaren ersetzen."
+  },
+  "webAgents.mentionsDenied": {
+    "en": "{count, plural, one {# is in a record you cannot edit.} other {# are in records you cannot edit.}}",
+    "de": "{count, plural, one {# steht in einem Eintrag, den du nicht bearbeiten kannst.} other {# stehen in Einträgen, die du nicht bearbeiten kannst.}}"
+  },
+  "webAgents.mentionsTyping": {
+    "en": "{count, plural, one {# is being edited.} other {# are being edited.}}",
+    "de": "{count, plural, one {# wird gerade bearbeitet.} other {# werden gerade bearbeitet.}}"
+  },
+  "webAgents.mentionsUncertain": {
+    "en": "{count, plural, one {# possible mention needs a manual check.} other {# possible mentions need a manual check.}}",
+    "de": "{count, plural, one {# mögliche Erwähnung muss von Hand geprüft werden.} other {# mögliche Erwähnungen müssen von Hand geprüft werden.}}"
+  },
+  "webAgents.mentionsLong": {
+    "en": "{count, plural, one {# would exceed the text limit.} other {# would exceed the text limit.}}",
+    "de": "{count, plural, one {# würde die Textlänge überschreiten.} other {# würden die Textlänge überschreiten.}}"
+  },
+  "webAgents.mentionsHistory": {
+    "en": "cleaned up old mentions of @{handle}",
+    "de": "hat alte Erwähnungen von @{handle} bereinigt"
+  },
   "webAgents.signIns": {
     "en": "Sign-ins",
     "de": "Anmeldungen"

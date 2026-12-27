@@ -5,6 +5,7 @@ import type * as s from "../db/schema.ts";
 import * as ours from "../db/schema-ours.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
 import type { Actor, OpContext } from "../ops/define.ts";
+import { taskNum } from "../task-keys.ts";
 import { asServer, readAs } from "./identity.ts";
 
 /**
@@ -135,9 +136,11 @@ async function inInbox(
   suggested = false,
 ) {
   const num =
-    /^(?:z-)?(\d{1,10})$/i.exec(
-      typeof task === "number" ? String(task) : plain(task),
-    )?.[1] ?? null;
+    task == null
+      ? null
+      : await readAs(ctx, (db) =>
+          taskNum(db, typeof task === "number" ? String(task) : plain(task)),
+        );
   const slug = plain(page) || null;
   const [row] = resultRows<{ open: boolean }>(
     await readAs(ctx, (db) =>

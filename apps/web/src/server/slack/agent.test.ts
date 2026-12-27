@@ -27,7 +27,7 @@ import {
   vi,
 } from "vitest";
 import { handleAction, renderCard } from "./actions";
-import { cardBlocks, cardLanguage, retryBlocks } from "./blocks";
+import { cardBlocks, cardLanguage, linkTasks, retryBlocks } from "./blocks";
 import type { Block } from "./client";
 import { slackConfig } from "./config";
 import { runTurn } from "./conversation";
@@ -3634,4 +3634,23 @@ describe("language", () => {
       });
     }
   });
+});
+
+it("links only resolved keys and keeps task URLs numeric", () => {
+  const settings = config();
+  const ref = { num: 42, key: "HOME-1" };
+  const url = new URL("/?t=42", settings.appUrl);
+  const link = `[HOME-1](${url})`;
+  expect(
+    linkTasks(
+      "HOME-1 Z-42 [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1 foo.HOME-1 HOME-1@x.test https://x.test/?q=HOME-1",
+      settings,
+      new Map([
+        ["HOME-1", ref],
+        ["Z-42", ref],
+      ]),
+    ),
+  ).toBe(
+    `${link} ${link} [home](https://example.test/HOME-1) COVID-19 HIDDEN-1 @HOME-1 foo.HOME-1 HOME-1@x.test https://x.test/?q=HOME-1`,
+  );
 });

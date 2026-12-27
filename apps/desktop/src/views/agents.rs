@@ -1,4 +1,5 @@
 mod handle;
+pub(super) mod mentions;
 
 use super::*;
 use crate::i18n::messages;
@@ -81,6 +82,7 @@ impl PolicyForm {
 
 #[derive(Default)]
 pub struct Agents {
+    mentions: Vec<Mentions>,
     pub(super) prompt: Option<(crate::i18n::Lang, String)>,
     setup: Option<Result<String>>,
     recent: Option<Result<Vec<HistoryEvent>>>,
@@ -173,6 +175,7 @@ impl State {
     }
 
     pub fn load_agents(&mut self) {
+        self.load_mentions();
         for page in [AgentsPage::Prompt(crate::i18n::lang()), AgentsPage::Setup, AgentsPage::Recent] {
             self.load(Page::Agents(page));
         }
@@ -198,6 +201,7 @@ impl State {
 
     pub fn agent_loaded(&mut self, page: AgentsPage, result: Result<Loaded>) {
         match (page, result) {
+            (_, Ok(Loaded::Agents(AgentsData::Mentions(rows)))) => self.agents.mentions = rows,
             (AgentsPage::Prompt(language), Ok(Loaded::Agents(AgentsData::Prompt(prompt)))) => {
                 if language == crate::i18n::lang() {
                     self.agents.prompt = Some((language, prompt));
@@ -1173,6 +1177,7 @@ pub fn view(state: &State, look: Look) -> El {
                                 .child(label(byline, META, text_2()).wrap()),
                         ),
                 )
+            .children(mentions::line(state, agent))
             .child(tokens(state, Some(agent.handle.clone())))
             .children(super::agents_runner::delivery(state, &agent.handle))
             .children((agent.owner_id.as_deref() == Some(data.me.id.as_str())).then(|| capabilities(state, agent, preset)));

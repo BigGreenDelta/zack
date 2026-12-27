@@ -3,6 +3,7 @@ import { refuseHiddenValues } from "../acl/fields.ts";
 import * as s from "../db/schema.ts";
 import { taskField, taskFieldValue } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
+import { taskNames } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 
 /**
@@ -46,7 +47,7 @@ export async function checkChoicesAfterUndo(
       .orderBy(s.task.num);
     if (!lost.length) continue;
     const values = [...new Set(lost.map(({ value }) => value))].join(", ");
-    const tasks = lost.slice(0, 5).map(({ num }) => `Z-${num}`);
+    const tasks = await taskNames(ctx.db, lost.slice(0, 5));
     conflict(
       `After this undo, tasks would hold a value that is not a choice of ${name} (${values}): ${tasks.join(", ")}${lost.length > 5 ? " and more" : ""}.`,
       "Add the choice again with field.update, or set another value on these tasks. Then undo again.",

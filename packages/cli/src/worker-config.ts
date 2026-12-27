@@ -58,7 +58,11 @@ export async function runnerConfig() {
     "projects",
     /^[a-z0-9][a-z0-9-]{0,79}$/,
   );
-  const tasks = mappings(config.tasks ?? {}, "tasks", /^Z-[1-9][0-9]*$/);
+  const tasks = mappings(
+    config.tasks ?? {},
+    "tasks",
+    /^(?:Z|[A-Z][A-Z0-9]{1,9})-[1-9][0-9]*$/,
+  );
   const desktop = config.desktop as Partial<DesktopConfig> | undefined;
   if (
     desktop !== undefined &&
@@ -150,7 +154,7 @@ function mappings(
     )
   )
     throw new Usage(
-      `${key} must map ${key === "tasks" ? "Z-n task refs" : "project slugs"} to absolute paths.`,
+      `${key} must map ${key === "tasks" ? "task keys" : "project slugs"} to absolute paths.`,
     );
   return Object.assign(Object.create(null), value);
 }
@@ -161,8 +165,10 @@ export async function taskDirectory(
   config: Config,
   task: number,
   project: string | null,
+  key?: string,
 ) {
   const mapped =
+    (key ? config.tasks?.[key] : undefined) ??
     config.tasks?.[`Z-${task}`] ??
     (project ? config.projects[project] : undefined);
   const root = workerHome();

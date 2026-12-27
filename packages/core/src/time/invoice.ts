@@ -7,6 +7,7 @@ import { resolvedWorkspaceLanguage } from "../language.ts";
 import { defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date, getActor, recordId } from "../ops/fields.ts";
 import { createTask } from "../ops/tasks.ts";
+import { taskName } from "../task-keys.ts";
 import {
   type Client,
   entryActor,
@@ -265,7 +266,9 @@ const draft = defineOp({
         input: set.claim
           ? {
               ref: "<Rechnungsnummer>",
-              claim: set.claim.task ? `Z-${set.claim.task.num}` : set.claim.id,
+              claim: set.claim.task
+                ? await taskName(ctx.db, set.claim.task)
+                : set.claim.id,
               revision: set.revision,
             }
           : {

@@ -3,22 +3,33 @@ import { useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useT } from "../i18n";
 import { useScope } from "../keyboard/registry";
+import { taskId } from "./model";
 import { taskGone, taskQuery, useTask } from "./queries";
 import { FullPage } from "./TaskDisplay";
 import { PanelBody } from "./TaskPanel";
-import { taskNumber } from "./task-link";
+import { taskAddress } from "./task-link";
 import "./task-page.css";
 
 export function TaskPage({ taskRef }: { taskRef: string }) {
-  const num = taskNumber(taskRef);
-  return <TaskPageBody key={num} num={num} />;
+  const address = taskAddress(taskRef);
+  return <TaskPageBody key={address} address={address} />;
 }
 
-function TaskPageBody({ num }: { num: number | undefined }) {
+function TaskPageBody({
+  address,
+}: {
+  address: ReturnType<typeof taskAddress>;
+}) {
   const t = useT();
   const { t: panel } = useSearch({ strict: false });
+  const { data, error, isFetching, isFetchedAfterMount } = useTask(address);
+  const num =
+    typeof address === "number"
+      ? address
+      : !taskGone(error)
+        ? data?.num
+        : undefined;
   useScope("panel", !!num && !panel);
-  const { data, error, isFetching, isFetchedAfterMount } = useTask(num);
   // Guard typing only while the request already in flight on entry settles.
   const [refreshingOnEntry] = useState(isFetching);
   useScope(
@@ -45,19 +56,29 @@ function TaskPageBody({ num }: { num: number | undefined }) {
 }
 
 function titleFor(
-  task: { num: number; title: string } | null | undefined,
+  task: { num: number; key?: string; title: string } | null | undefined,
   error: unknown,
 ) {
-  return task && !taskGone(error) ? `Z-${task.num} ${task.title}` : "Zack";
+  return task && !taskGone(error) ? `${taskId(task)} ${task.title}` : "Zack";
 }
 
 export async function taskPageTitle(client: QueryClient, ref: string) {
-  const num = taskNumber(ref);
-  if (!num) return "Zack";
+  const address = taskAddress(ref);
+  if (!address) return "Zack";
   // Open from a panel immediately. The page refreshes stale data in place.
-  const query = taskQuery(num);
+  const query = taskQuery(address);
   const task = await client
-    .query({ ...query, staleTime: "static" })
+    .query({
+      ...query,
+      staleTime: typeof address === "number" ? "static" : 30_000,
+    })
     .catch(() => null);
-  return titleFor(task, client.getQueryState(query.queryKey)?.error);
+  const state = client.getQueryState(query.queryKey);
+  if (task && typeof address === "string" && !taskGone(state?.error)) {
+    const key = taskQuery(task.num).queryKey;
+    const updatedAt = state?.dataUpdatedAt ?? 0;
+    if (updatedAt > (client.getQueryState(key)?.dataUpdatedAt ?? 0))
+      client.setQueryData(key, task, { updatedAt });
+  }
+  return titleFor(task, state?.error);
 }

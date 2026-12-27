@@ -31,6 +31,7 @@ import { AgentProfile } from "./AgentProfile";
 import { PersonalChores } from "./ChoreActivity";
 import { ChoreSwitch } from "./ChoreSwitch";
 import { Connections, DisconnectAll } from "./Connections";
+import { OldHandles } from "./OldHandles";
 import { allAgentsQuery } from "./queries";
 import { agentHash, useSignInJump } from "./sign-in-links";
 import { Tokens } from "./Tokens";
@@ -192,6 +193,7 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
+            <OldHandles id={agent.id} agent />
             {connections && (
               <Connections
                 rows={connections.filter((row) => row.agent === agent.handle)}

@@ -39,6 +39,17 @@ Never add files to `packages/core/src/db/migrations`: that numbering is the auth
 
 At startup the author's migrations run first and ours right after, under the same lock. A new database gets all of the author's migrations before our first one; an existing one gets them interleaved over time. Write ours so that both orders work: add our own tables, and avoid altering the author's. The production build copies both folders. If you set `ZACK_MIGRATIONS_DIR`, our folder must sit beside it, with `-ours` added to its name.
 
+## Project task keys
+
+A task has one permanent number (`num`) and a display key (`key`). Keep the number for links such as `?t=294`, integrations and stored references. Show the key when available. A task without a visible prefix uses `Z-294`. The number, `Z-294`, the current key and previous keys all work in task reference fields, in either case.
+
+- Call `project.prefix` with `name` for a free suggestion. For example, "Home and life" gives `HOME` if it is free. With an existing project's `slug` and a proposed `prefix`, it reports `available` and `changes`, the count of visible tasks that would change keys. A preview reserves nothing.
+- Set `prefix` on `project.create` or `project.update` with the usual settings rights. Use 2 to 10 ASCII letters and digits starting with a letter. Storage is uppercase. Omit it to leave a setting alone. Pass `null` to remove one. The project returns its own `prefix` and the nearest visible `effectivePrefix`.
+- Each prefix owner has a separate counter. A subproject without a setting follows its nearest ancestor with one. First assignment numbers existing tasks by creation time, breaking ties by `num`. Renaming a prefix keeps the numbers. Moving back to a project recovers its original number. All spellings claimed by a project stay reserved to it, including after a deletion or undo.
+- Migration `0020_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
+- Before moving tasks or projects with manual SQL, run `SELECT pg_advisory_xact_lock(60217002)` in the same transaction to take locks in the same order as Zack.
+- Use `keyOf(db, task)` or `keyOf(db, tasks)` in `packages/core/src/task-keys.ts` under the reader's rights. Hidden or missing tasks return `undefined`. For operations use `taskRef` and `getTask` from `ops/fields.ts`. Register new nested task results in `ops/task-replies.ts`. The operation wrapper adds keys in one query and keeps them out of the stored task snapshots.
+
 ## Hidden projects
 
 PostgreSQL itself hides projects from people and agents who may not see them. A new project is hidden: only the workspace owner sees it until a group gets a level in it, or Everyone does. The answer to creating a project says who sees it. The workspace owner sets up groups in the browser: Settings, Groups, or the button "Groups" on the Projects page.
@@ -359,11 +370,19 @@ In Agents, open the menu on an agent's card and choose Rename. Change the displa
 
 New agent handles end in their person's handle. The editable part follows the display name until you type your own. Clear it to follow the name again. If a suggestion is taken, the number goes before the ending, as in `home-helper-2-anna`. Older agents keep their handles until renamed.
 
-Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. The old personal handle becomes available again.
+Changing your own handle in Settings also changes that ending on all your agents that have it, including disabled ones. Undo in History restores the person and the agents together. New personal renames reserve the previous handle until you release it. Earlier personal renames have no reservation.
 
-Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Zack leaves the words in comments, rules and history alone. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
+Old mentions, saved filters and links still find the same agent. Suggestions use its current handle. Renaming alone leaves the words in place. The person who owns the agent can reuse an old handle for themselves or another of their agents. From then on that handle points to the new holder. Another person's agent cannot claim it.
 
-The table `ours_agent_alias` records the old handle, agent ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
+Choose `Replace and drop` on your agent's card or in Settings under your own profile. The workspace owner can do this for any agent. Each old handle becomes available when no matching mention remains. The count includes texts you cannot edit, without identifying them. Try again once a writer has finished or access has changed.
+
+- The signed-in apps read counts with `actor.mentions_preview`. The write `actor.mentions` scans again under the write lock. The list of current texts is in `ops/mention-places.ts`. A task and its shared draft count separately. The editor's typing lock protects the whole text and its publication together.
+- Code, addresses, delivered messages, history and old page versions stay as written. Ambiguous spellings count as remaining mentions and keep the handle reserved. A page gets a new version and keeps its fade and review dates.
+- The workspace owner can replace mentions in anyone's ordinary comments. Other people can change their own comments and their agents' comments. This includes resolved comments and tasks in the trash. The author, timestamps and delivery stay the same.
+- Undo in History restores the spellings and released handles together. It checks access again and refuses if a text changed or somebody took a released handle. The undo data holds offsets and spellings, never the surrounding draft.
+- Migration `0019_personal_handles` extends the same trigger to personal renames. Only the same person can reclaim their personal reservation.
+
+The table `ours_agent_alias` records the old handle, actor ID and owner ID. Migration `0013_agent_alias` installs a trigger on actor writes so undo and automatic account creation respect reservations too. Removing an agent keeps its handles reserved.
 
 Sign-ins, tokens and queued messages stay with the agent ID. Keep the same CLI profile and line service. An open listener learns the new handle over its stream. The next successful `zack me`, `zack prime` or session start also refreshes the saved connection's hook identity and the instruction blocks Zack manages.
 

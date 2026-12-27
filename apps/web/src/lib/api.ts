@@ -56,16 +56,20 @@ class TransportError extends ApiError {
 
 const transport = createIsomorphicFn()
   .server(
-    (name: string, input: unknown): Promise<Envelope<unknown>> =>
-      serverOp(name, input),
+    (
+      name: string,
+      input: unknown,
+      _signal?: AbortSignal,
+    ): Promise<Envelope<unknown>> => serverOp(name, input),
   )
-  .client(async (name: string, input: unknown) => {
+  .client(async (name: string, input: unknown, signal?: AbortSignal) => {
     let operation = encodeURIComponent(name);
     if (name === "inbox.list") operation += `?lang=${documentLanguage()}`;
     const response = await fetch(`/api/v1/op/${operation}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
+      signal,
     }).catch(() => null);
     if (!response)
       throw new TransportError(
@@ -89,17 +93,19 @@ const transport = createIsomorphicFn()
 export async function op<N extends OpName>(
   name: N,
   input: OpInput<N>,
+  signal?: AbortSignal,
 ): Promise<OpOutput<N>> {
-  return (await opWithEvents(name, input)).data;
+  return (await opWithEvents(name, input, signal)).data;
 }
 
 export async function opWithEvents<N extends OpName>(
   name: N,
   input: OpInput<N>,
+  signal?: AbortSignal,
 ) {
-  let result = await transport(name, input);
+  let result = await transport(name, input, signal);
   if (!result.ok && (await secondYes(result.error)))
-    result = await transport(name, { ...input, openToEveryone: true });
+    result = await transport(name, { ...input, openToEveryone: true }, signal);
   if (!result.ok)
     throw new ApiError(
       result.error.code,

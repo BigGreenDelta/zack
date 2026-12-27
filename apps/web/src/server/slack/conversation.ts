@@ -6,7 +6,9 @@ import {
   isAreaOn,
   type Language,
   languageOfActor,
+  nobody,
   OpError,
+  readFor,
   schema,
 } from "@zack/core";
 import {
@@ -26,6 +28,7 @@ import {
 } from "@zack/core/agent";
 import { t } from "@zack/i18n";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { forAudience } from "./audience";
 import {
   answerBlocks,
   cardBlocks,
@@ -496,6 +499,7 @@ export async function runTurn(
       user: payload.user,
       team: payload.team,
     });
+    const direct = payload.channelType === "im";
     const result = await runAgentTurn({
       runtime: { ...runtime, extractor: deps.extractor },
       model: deps.model,
@@ -510,7 +514,20 @@ export async function runTurn(
       appUrl: config.appUrl,
       attachments,
       signal: controller.signal,
-      onProgress: (update) => writer.progress(update),
+      onProgress: async (update) => {
+        if (direct) return writer.progress(update);
+        const { redact } = await forAudience(
+          db,
+          requester.id,
+          false,
+          `${update.title}\n${update.output ?? ""}`,
+        );
+        return writer.progress({
+          ...update,
+          title: redact(update.title),
+          output: update.output && redact(update.output),
+        });
+      },
     }).catch(async (error: unknown) => {
       // A newer run of this session took over: it answers, this one stops.
       if (error instanceof Superseded) throw new RetryLater(30);
@@ -543,11 +560,23 @@ export async function runTurn(
         )
         .onConflictDoNothing();
     await requireSlackDelivery(db);
-    const answer = linkTasks(result.answer, config);
+    const {
+      refs,
+      reply: answerFor,
+      cards,
+    } = await forAudience(
+      db,
+      requester.id,
+      direct,
+      result.answer,
+      result.cards,
+    );
+    const reply = answerFor(language);
+    const answer = linkTasks(reply, config, refs);
     const final = {
       channel: payload.channel,
       text: plainText(answer),
-      blocks: answerBlocks(result.answer, result.cards, config, language),
+      blocks: answerBlocks(reply, cards, config, language, refs),
     };
     const finishReply = async (ts: string) => {
       await requireSlackDelivery(db);
@@ -694,7 +723,7 @@ async function requestText(lookup: Lookup, payload: TurnPayload) {
       .replace(/<@[A-Z0-9]+(?:\|[^>]*)?>/g, apart)
       // A link names a task by where it leads, never by its label.
       .replace(
-        /<(https?:[^>|]+)\|[^>]*z-\d[^>]*>/gi,
+        /<(https?:[^>|]+)\|[^>]*(?:z|[a-z][a-z0-9]{1,9})-\d[^>]*>/gi,
         (token, url: string, at: number, whole: string) =>
           apart(token, at, whole).replace(token, () => `<${url}>`),
       ),
@@ -1027,7 +1056,11 @@ export async function runExtracted(
     await failExtracted(runtime, config, payload, "failed");
     return true;
   }
-  const cards = await sourceCards(db, payload, language);
+  const cards = await readFor(
+    db,
+    payload.channel.startsWith("D") ? payload.requesterId : nobody,
+    (db) => sourceCards(db, payload, language),
+  );
   const text = t(
     language,
     cards.length ? "serverSlack.analysisDone" : "serverSlack.analysisNone",

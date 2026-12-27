@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { ApiError, opKey } from "../lib/api";
 import type { TaskDetail } from "./model";
-import { TaskCheck } from "./row";
+import { RowTitle, TaskCheck } from "./row";
 import { FullPage } from "./TaskDisplay";
 import { PanelBody } from "./TaskPanel";
 import { ViewTask } from "./ViewTask";
@@ -94,6 +94,17 @@ it("makes the ring a button only where the task may be completed", () => {
   expect(ring()).not.toContain("<button");
 });
 
+it("shows one current key in list rows and their links", () => {
+  const row = {
+    task: { num: 299, key: "HOME-12", title: "Garden" },
+    href: "/tasks/HOME-12",
+  } as Parameters<typeof RowTitle>[0]["row"];
+  const html = renderToStaticMarkup(<RowTitle row={row} className="" />);
+  expect(html).toContain('href="/tasks/HOME-12"');
+  expect(html).toContain(">HOME-12<");
+  expect(html).not.toContain("299");
+});
+
 it.each([
   ["not_found", true],
   ["forbidden", true],
@@ -117,4 +128,43 @@ it.each([
   );
   expect(html.includes("This task was not found.")).toBe(gone);
   expect(html.includes(task.title)).toBe(!gone);
+});
+
+it("renders both link directions and blockers without subscribing to the task index", () => {
+  const client = new QueryClient();
+  const linked: TaskDetail = {
+    ...task,
+    blockedBy: [23],
+    blockedByKeys: ["HOME-1"],
+    links: [
+      {
+        id: "incoming",
+        kind: "blocks",
+        from: 23,
+        fromKey: "HOME-1",
+        to: task.num,
+        fromStatus: "todo",
+        toStatus: "todo",
+      },
+      {
+        id: "outgoing",
+        kind: "blocks",
+        from: task.num,
+        to: 24,
+        toKey: "HOME-2",
+        fromStatus: "todo",
+        toStatus: "todo",
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <LanguageProvider language="en">
+        <ViewTask task={linked} header={null} />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+  expect(html.match(/HOME-1/g)).toHaveLength(2);
+  expect(html).toContain(">HOME-2<");
+  expect(client.getQueryState(["op", "task.index"])).toBeUndefined();
 });

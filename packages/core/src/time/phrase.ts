@@ -168,9 +168,10 @@ export const phraseWords = {
 
 export type PhraseLanguage = keyof typeof phraseWords;
 
-const clock = String.raw`(\d{1,2})(?:[:.](\d{2}))?`;
+const clock = String.raw`(?<!z-)(\d{1,2})(?:[:.](\d{2}))?`;
 const B = String.raw`(?<![\p{L}\d])`;
 const E = String.raw`(?![\p{L}\d])`;
+export const phraseTask = new RegExp(`${B}z-?(\\d{1,7})(?!-\\d)${E}`, "iu");
 const any = (words: string[]) => `(?:${words.join("|")})`;
 /** Multi-word phrases may be typed with any spacing. */
 const loose = (words: string[]) =>
@@ -227,7 +228,7 @@ function read(input: string, today: string, language: PhraseLanguage) {
     text: "",
   };
 
-  const task = cut(state, new RegExp(`${B}z-?(\\d{1,7})${E}`, "iu"));
+  const task = cut(state, phraseTask);
   if (task) result.task = Number(task[1]);
   const project = cut(state, /(?:^|\s)#([a-z0-9][a-z0-9-]*)/i);
   if (project) result.project = project[1].toLowerCase();

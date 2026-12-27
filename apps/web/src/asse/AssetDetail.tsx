@@ -282,7 +282,7 @@ function Detail({
                         >
                           <span>{task.title}</span>
                           <small>
-                            {taskId(task.num)} · {t(statusKey[task.status])}
+                            {taskId(task)} · {t(statusKey[task.status])}
                           </small>
                           <IconChevron size={14} />
                         </button>

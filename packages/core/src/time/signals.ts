@@ -11,6 +11,7 @@ import { forbidden } from "../errors.ts";
 import { workspaceLanguage } from "../language.ts";
 import { type Actor, defineOp, type RunContext } from "../ops/define.ts";
 import { actorRef, date } from "../ops/fields.ts";
+import { taskLabels } from "../task-keys.ts";
 import { humanActor, isTimeOwner, subject } from "./access.ts";
 import {
   dayAt,
@@ -695,6 +696,10 @@ const suggestDay = defineOp({
     const projectMap = new Map(projects.map((p) => [p.id, p]));
     const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
+    const taskKey = await taskLabels(
+      ctx.db,
+      tasks.map((t) => t.num),
+    );
     const suggestions = [];
     for (const sig of merged) {
       const startMs = Date.parse(sig.startedAt);
@@ -715,7 +720,10 @@ const suggestDay = defineOp({
       suggestions.push({
         fingerprint: sig.fingerprint,
         sourceKind: sig.sourceKind,
-        title: sig.title,
+        title:
+          task && sig.title === `Z-${task.num} ${task.title}`
+            ? `${taskKey(task.num)} ${task.title}`
+            : sig.title,
         evidence: sig.evidence,
         startedAt: sig.startedAt,
         endedAt: sig.endedAt,

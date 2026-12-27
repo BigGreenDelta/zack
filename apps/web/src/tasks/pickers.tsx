@@ -34,6 +34,7 @@ import {
   type Priority,
   type Side,
   type TaskCard,
+  taskId,
   tiers,
   type Weight,
 } from "./model";
@@ -509,7 +510,7 @@ export function QuickPicker() {
         <>
           <div className="flex items-center gap-2 pt-3.5 pr-3 pl-[18px] text-meta text-text-2">
             <span className="shrink-0 font-mono whitespace-nowrap text-text-3">
-              Z-{task.num}
+              {taskId(task)}
             </span>
             <span className="truncate">{task.title}</span>
             <button

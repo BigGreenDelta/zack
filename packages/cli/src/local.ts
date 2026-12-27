@@ -16,6 +16,7 @@ import {
   currentToken,
   directory,
   fetchApi,
+  getCredentials,
   installedCli,
   invoke,
   NetworkError,
@@ -443,9 +444,17 @@ export function completions(
   throw new Usage("Use zack completions bash|zsh|fish|pwsh.");
 }
 
-export function taskUrl(origin: string, ref?: string) {
+export async function taskUrl(origin: string, ref?: string) {
   const url = new URL(origin);
   if (ref) {
+    if (/^[a-z][a-z0-9]{1,9}-\d{1,10}$/i.test(ref)) {
+      const credentials = await getCredentials();
+      if (!credentials) throw new Usage("Sign in to look up a project task.");
+      const task = (await invoke(credentials, "task.get", { id: ref })) as {
+        num: number;
+      };
+      ref = String(task.num);
+    }
     if (!/^(?:Z-)?[1-9]\d{0,9}$/i.test(ref))
       throw new Usage("Supply a task number such as Z-12.");
     url.searchParams.set("t", ref.replace(/^Z-/i, ""));

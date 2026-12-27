@@ -8,6 +8,7 @@ afterAll(() => w.database.close());
 const unrelated = [
   "area.list",
   "me",
+  "actor.mentions_preview", // Only totals per actor, even for an owner.
   "token.list",
   "invite.list",
   "connection.request",

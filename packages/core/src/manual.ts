@@ -32,6 +32,7 @@ export const manualBytes = 6144;
 
 export type ManualTask = {
   num: number;
+  key?: string;
   title: string;
   status: string;
   project: string | null;
@@ -363,7 +364,7 @@ function now(input: ManualInput, room: number) {
   const projects = input.projects.map(({ slug }) => slug);
   const more = input.moreTasks ? " (more: `zack ls`)" : "";
   const full = (t: ManualTask) =>
-    `- Z-${t.num} [${t.status}] ${flat(t.title, 100)}${t.project ? ` · ${t.project}` : ""}${t.decision ? ` · ${decisionText(t.decision)}` : ""}${t.blocker ? ` · blocked: ${flat(t.blocker, 80)}` : ""}${t.stand?.next ? ` · next: ${flat(t.stand.next, 80)}` : ""}${t.stand?.open ? ` · open: ${flat(t.stand.open, 80)}` : ""}`;
+    `- ${t.key ?? `Z-${t.num}`} [${t.status}] ${flat(t.title, 100)}${t.project ? ` · ${t.project}` : ""}${t.decision ? ` · ${decisionText(t.decision)}` : ""}${t.blocker ? ` · blocked: ${flat(t.blocker, 80)}` : ""}${t.stand?.next ? ` · next: ${flat(t.stand.next, 80)}` : ""}${t.stand?.open ? ` · open: ${flat(t.stand.open, 80)}` : ""}`;
   // From the fullest form down to counts, the first that fits.
   const forms = [
     (shown: number) => [
@@ -375,7 +376,7 @@ function now(input: ManualInput, room: number) {
     ],
     () => [
       input.tasks.length
-        ? `Your tasks: ${input.tasks.map((t) => `Z-${t.num} [${t.status}]`).join(", ")}${more}.`
+        ? `Your tasks: ${input.tasks.map((t) => `${t.key ?? `Z-${t.num}`} [${t.status}]`).join(", ")}${more}.`
         : "Your tasks: none open.",
     ],
     () => [

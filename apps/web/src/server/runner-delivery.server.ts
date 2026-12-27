@@ -1,6 +1,9 @@
 import { createHmac } from "node:crypto";
 import {
   type Db,
+  keyOf,
+  nobody,
+  readFor,
   resolvedWorkspaceLanguage,
   type WorkNotice,
 } from "@zack/core";
@@ -26,12 +29,13 @@ export function workNotifier(
         throw new Error("Slack delivery unavailable.");
       // Posted into a channel: the workspace language.
       const language = await resolvedWorkspaceLanguage(db);
+      const ref = await readFor(db, nobody, (db) => keyOf(db, { num: task }));
       await postOnce(db, slackClient(slack), `worker-assignment:${id}`, {
         channel: delivery.destination,
         text: t(language, "serverSlack.workerTask", {
           user: delivery.slackUser,
           link,
-          task,
+          task: ref ?? `Z-${task}`,
         }),
       });
       return;

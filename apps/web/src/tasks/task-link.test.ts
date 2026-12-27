@@ -21,6 +21,15 @@ describe("task links", () => {
     (ref) => expect(taskNumber(ref)).toBeUndefined(),
   );
 
+  it.each(["/alle/Home-12", "/tasks/home-12", "/t/HOME-12/"])(
+    "preserves the prefix in %s",
+    (path) => expect(taskPageNumber(path)).toBe("HOME-12"),
+  );
+  it.each(["/tasks/H-1", "/tasks/HOME-0", "/t/Home-2147483648"])(
+    "rejects invalid task addresses %s",
+    (path) => expect(taskPageNumber(path)).toBeUndefined(),
+  );
+
   it("handles only a plain left click", () => {
     const click = (props: Partial<MouseEvent>) =>
       plainClick({ button: 0, ...props } as MouseEvent);

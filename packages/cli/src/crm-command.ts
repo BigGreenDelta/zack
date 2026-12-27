@@ -103,6 +103,7 @@ type Contact = {
   nextStep: string | null;
   nextStepOn: string | null;
   nextStepTask?: number | null;
+  nextStepKey?: string;
   valueCents: number | null;
   role: string | null;
   phone: string | null;
@@ -117,6 +118,7 @@ type Entry = {
   summary: string | null;
   occurredAt: string;
   taskNum?: number | null;
+  taskKey?: string;
 };
 // Normalize eight-bit OSC for Node's VT parser. Retain tabs and line breaks
 // in notes, but never let stored values move the terminal cursor.
@@ -137,7 +139,7 @@ const line = (row: Contact) =>
     row.valueCents === null ? null : `${(row.valueCents / 100).toFixed(2)} EUR`,
     row.nextStep,
     row.nextStepOn,
-    row.nextStepTask && `Z-${row.nextStepTask}`,
+    row.nextStepTask && (row.nextStepKey ?? `Z-${row.nextStepTask}`),
   ]
     .filter(Boolean)
     .join(" · ") + (row.draftNotice ? `\n  ${row.draftNotice}` : "");
@@ -212,7 +214,7 @@ async function crmCommand([action, ...args]: string[]) {
       ...data.interactions.map((e) =>
         [
           `${e.occurredAt} · ${e.kind} · ${e.title}`,
-          e.taskNum && `Z-${e.taskNum}`,
+          e.taskNum && (e.taskKey ?? `Z-${e.taskNum}`),
           e.summary,
         ]
           .filter(Boolean)
@@ -226,20 +228,19 @@ async function crmCommand([action, ...args]: string[]) {
   if (action === "log") {
     if (!fields.title) throw new Usage(crmUsage);
     const { title, kind, summary, "follow-up": follow } = fields;
-    const data = await api<{ interaction: Entry; task?: { num: number } }>(
-      "interaction",
-      {
-        contactId: id,
-        title,
-        kind,
-        summary,
-        nextStep: fields.next,
-        nextStepOn: fields["next-on"],
-        createFollowUpTask:
-          follow === undefined ? undefined : { title: follow },
-      },
-    );
-    const text = `${data.interaction.kind} · ${data.interaction.title}${data.task ? ` · Z-${data.task.num}` : ""}`;
+    const data = await api<{
+      interaction: Entry;
+      task?: { num: number; key?: string };
+    }>("interaction", {
+      contactId: id,
+      title,
+      kind,
+      summary,
+      nextStep: fields.next,
+      nextStepOn: fields["next-on"],
+      createFollowUpTask: follow === undefined ? undefined : { title: follow },
+    });
+    const text = `${data.interaction.kind} · ${data.interaction.title}${data.task ? ` · ${data.task.key ?? `Z-${data.task.num}`}` : ""}`;
     return { data, summary: text, text };
   }
   if (action === "add" && (!fields.name || !fields.project))
