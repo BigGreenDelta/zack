@@ -132,12 +132,13 @@ async function outcomeLine(
   action: ActionRow,
   fallback: string,
   card: Block[],
+  shared: boolean,
 ) {
   const language = cardLanguage(card);
   const who = await decider(db, action.decidedBy, fallback);
   const key = await readFor(
     db,
-    action.actorId ?? action.decidedBy ?? nobody,
+    shared ? nobody : (action.actorId ?? action.decidedBy ?? nobody),
     (db) => actionKeys(db, action),
   );
   // "Erledigt" is Zack's own choice only on a request for an action.
@@ -170,6 +171,7 @@ export async function renderCard(
   db: Runtime["db"],
   blocks: Block[],
   fallback: string,
+  shared = false,
 ) {
   const rows: Block[] = [];
   for (const block of blocks) {
@@ -201,7 +203,9 @@ export async function renderCard(
     rows.push(
       decided
         ? {
-            ...context(await outcomeLine(db, decided, fallback, blocks)),
+            ...context(
+              await outcomeLine(db, decided, fallback, blocks, shared),
+            ),
             block_id: id,
           }
         : block,
@@ -305,7 +309,8 @@ export async function handleAction(
           )
             return;
         }
-        const rendered = await renderCard(tx, card, payload.user);
+        const shared = !payload.ephemeral && !payload.channel?.startsWith("D");
+        const rendered = await renderCard(tx, card, payload.user, shared);
         const blocks = rendered.some((block) => block.type === "actions")
           ? rendered
           : rendered.filter((block) => !isThreadHelp(block));
@@ -319,7 +324,7 @@ export async function handleAction(
             channel: payload.channel,
             ts: payload.messageTs,
             text: ["done", "declined", "failed"].includes(action.status)
-              ? await outcomeLine(tx, action, payload.user, card)
+              ? await outcomeLine(tx, action, payload.user, card, shared)
               : pending,
             blocks,
           });

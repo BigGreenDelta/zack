@@ -1,7 +1,12 @@
 import { createHmac } from "node:crypto";
+import { callOp, schema } from "@zack/core";
 import { expect, it, vi } from "vitest";
-import { createTestDb } from "../../../../packages/core/src/db/testing.ts";
+import {
+  createTestDb,
+  hideProjects,
+} from "../../../../packages/core/src/db/testing.ts";
 import { workNotifier } from "./runner-delivery.server";
+import { forAudience } from "./slack/audience";
 import { startFakeSlack } from "./slack/fake-slack";
 
 it("signs a notification containing a link and a stable delivery ID", async () => {
@@ -75,15 +80,49 @@ it("finds the original Slack mention after an ambiguous reply", async () => {
       fetch,
       database.db,
     );
+    const [actor] = await database.db
+      .insert(schema.actor)
+      .values({
+        kind: "human",
+        role: "owner",
+        handle: "sam",
+        name: "Sam",
+      })
+      .returning();
+    const ctx = {
+      actor,
+      db: database.db,
+      now: new Date(),
+      via: "api" as const,
+    };
+    await callOp(ctx, "project.create", {
+      slug: "workshop",
+      name: "Workshop",
+      prefix: "SHOP",
+    });
+    const task = await callOp(ctx, "task.create", {
+      title: "Sort tools",
+      project: "workshop",
+    });
     const notice = {
       id: "fixture-slack-notice",
-      task: 54,
+      task: task.num,
       delivery: { mode: "slack", destination: "C001", slackUser: "U002" },
     } as const;
     slack.loseReplyOnce("chat.postMessage");
     await expect(send(notice)).rejects.toThrow();
     await send(notice);
     expect(slack.called("chat.postMessage")).toHaveLength(1);
+    expect(slack.messages("C001")[0].text).toContain("SHOP-1");
+    expect(slack.messages("C001")[0].text).toContain(`?t=${task.num}`);
+    await hideProjects(database.db);
+    const answer = `SHOP-1 Z-${task.num} COVID-19`;
+    const shared = await forAudience(database.db, actor.id, false, answer);
+    expect(shared.redact(answer)).toBe("… … COVID-19");
+    expect(shared.refs.size).toBe(0);
+    const dm = await forAudience(database.db, actor.id, true, answer);
+    expect(dm.refs.get(`Z-${task.num}`)?.key).toBe("SHOP-1");
+    await send({ ...notice, id: "hidden-notice" });
     expect(slack.messages("C001")).toHaveLength(1);
   } finally {
     await slack.close();

@@ -6,9 +6,9 @@ import {
   isAreaOn,
   type Language,
   languageOfActor,
+  nobody,
   OpError,
   readFor,
-  referencesIn,
   schema,
 } from "@zack/core";
 import {
@@ -28,6 +28,7 @@ import {
 } from "@zack/core/agent";
 import { t } from "@zack/i18n";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { forAudience } from "./audience";
 import {
   answerBlocks,
   cardBlocks,
@@ -498,6 +499,7 @@ export async function runTurn(
       user: payload.user,
       team: payload.team,
     });
+    const direct = payload.channelType === "im";
     const result = await runAgentTurn({
       runtime: { ...runtime, extractor: deps.extractor },
       model: deps.model,
@@ -512,7 +514,20 @@ export async function runTurn(
       appUrl: config.appUrl,
       attachments,
       signal: controller.signal,
-      onProgress: (update) => writer.progress(update),
+      onProgress: async (update) => {
+        if (direct) return writer.progress(update);
+        const { redact } = await forAudience(
+          db,
+          requester.id,
+          false,
+          `${update.title}\n${update.output ?? ""}`,
+        );
+        return writer.progress({
+          ...update,
+          title: redact(update.title),
+          output: update.output && redact(update.output),
+        });
+      },
     }).catch(async (error: unknown) => {
       // A newer run of this session took over: it answers, this one stops.
       if (error instanceof Superseded) throw new RetryLater(30);
@@ -545,14 +560,19 @@ export async function runTurn(
         )
         .onConflictDoNothing();
     await requireSlackDelivery(db);
-    const refs = await readFor(db, requester.id, (db) =>
-      referencesIn(db, result.answer),
+    const { refs, redact, cards } = await forAudience(
+      db,
+      requester.id,
+      direct,
+      result.answer,
+      result.cards,
     );
-    const answer = linkTasks(result.answer, config, refs);
+    const reply = redact(result.answer);
+    const answer = linkTasks(reply, config, refs);
     const final = {
       channel: payload.channel,
       text: plainText(answer),
-      blocks: answerBlocks(result.answer, result.cards, config, language, refs),
+      blocks: answerBlocks(reply, cards, config, language, refs),
     };
     const finishReply = async (ts: string) => {
       await requireSlackDelivery(db);
@@ -1032,8 +1052,10 @@ export async function runExtracted(
     await failExtracted(runtime, config, payload, "failed");
     return true;
   }
-  const cards = await readFor(db, payload.requesterId, (db) =>
-    sourceCards(db, payload, language),
+  const cards = await readFor(
+    db,
+    payload.channel.startsWith("D") ? payload.requesterId : nobody,
+    (db) => sourceCards(db, payload, language),
   );
   const text = t(
     language,
