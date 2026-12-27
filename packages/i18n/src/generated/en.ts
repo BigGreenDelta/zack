@@ -861,6 +861,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.stoppedWaiting": "Stopped. What was waiting will not be done.",
   "listener.tooLong": (p: { minutes: number }) => `I stopped after ${h.plural(p.minutes, { "one": `${h.num(p.minutes)} minute`, "other": `${h.num(p.minutes)} minutes` })} without an answer. Parts may be done already.`,
   "listener.tooMuchText": "I could not answer: the program wrote more text than a chat can take.",
+  "listener.waiting": "I am busy in other threads. I will start here as soon as a place is free.",
   "login.busy": "One moment …",
   "login.codeLabel": "Sign-in code",
   "login.codePlaceholder": "Six-digit code",

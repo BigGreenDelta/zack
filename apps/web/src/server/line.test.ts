@@ -1346,6 +1346,16 @@ it("takes the thread from the original DM even with storage off", async () => {
   await stream.until(() => stream.texts().length === 2);
   expect(stream.of("message")[0]).toMatchObject({ thread: "37", resume: true });
   expect(stream.of("message")[1].thread).toBeNull();
+  await post(tokens.desk, "agent/answer", {
+    ref: `${id}.waiting`,
+    replyTo: id,
+    text: "Waiting",
+  });
+  await stream.until(() => stream.texts().length === 3);
+  expect(stream.of("message")[2]).toMatchObject({
+    thread: "37",
+    waiting: true,
+  });
   expect(stream.of("message")[1]).not.toHaveProperty("resume");
   const rows = await database.db.select().from(schema.relayMessage);
   expect(rows.find((r) => r.body === "Interrupted")?.metadata).toMatchObject({

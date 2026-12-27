@@ -44,10 +44,9 @@ export const lineUsage = `Usage:
   zack line install <the same flags>     (starts it with your computer)
   zack line uninstall | zack line status [--json]
 
-Waits for messages of this agent's person, has the program answer them one
-after the other, and sends the answers. Messages sent while it was off are
-answered at its start; those older than 24 hours are listed, not carried out.
-In the chat, /new starts a new conversation and /stop ends the running answer.
+Waits for messages of this agent's person and answers in order in each thread.
+It answers missed messages at startup and lists those older than 24 hours.
+In each thread, /new starts a new conversation and /stop ends its running answer.
 
   --agent claude   Claude Code, with its own sign-in on this computer. It may
                    use everything in Zack that this agent may, read the web,
@@ -65,6 +64,7 @@ In the chat, /new starts a new conversation and /stop ends the running answer.
   --folder <path>  The agent's own folder. Default: ~/zack-line/<profile>
                    For --agent: a new or an empty one, or the one it had.
   --minutes <n>    Longest time for one answer. Default: 15
+  --parallel <n>   Threads to run at once with --agent. Default: 3, maximum: 8
   --web <name>=<url>  An MCP server for reading web pages, instead of the
                    agent's own page reader. All its tools are allowed. The
                    address shows in the process list: no password in it.
@@ -78,6 +78,7 @@ const valued = [
   "exec",
   "folder",
   "minutes",
+  "parallel",
   "model",
   "web",
   "program",
@@ -126,6 +127,9 @@ function checked({ flags, switches }: Parsed) {
   const minutes = Number(flags.minutes ?? 15);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)
     throw new Usage("--minutes is a whole number from 1 to 240.");
+  const parallel = Number(flags.parallel ?? 3);
+  if (!Number.isInteger(parallel) || parallel < 1 || parallel > 8)
+    throw new Usage("--parallel is a whole number from 1 to 8.");
   let web: { name: string; url: string } | undefined;
   if (flags.web) {
     const [, name, url] = /^([a-z][a-z0-9-]{0,30})=(.+)$/.exec(flags.web) ?? [];
@@ -143,17 +147,22 @@ function checked({ flags, switches }: Parsed) {
       );
     web = { name, url };
   }
-  return { minutes, web, folder: resolve(flags.folder ?? defaultFolder()) };
+  return {
+    minutes,
+    parallel,
+    web,
+    folder: resolve(flags.folder ?? defaultFolder()),
+  };
 }
 
 async function prepare(parsed: Parsed) {
   const { flags } = parsed;
-  const { minutes, web, folder: wanted } = checked(parsed);
+  const { minutes, parallel, web, folder: wanted } = checked(parsed);
   if (flags.exec) {
     await mkdir(wanted, { recursive: true, mode: 0o700 });
     const folder = await realpath(wanted);
     const agent: LineAgent = execAgent(flags.exec, folder);
-    return { agent, minutes, folder, program: undefined };
+    return { agent, minutes, parallel: 1, folder, program: undefined };
   }
   await requireSavedSignIn();
   const folder = await agentFolder(wanted, lineHome());
@@ -162,7 +171,7 @@ async function prepare(parsed: Parsed) {
   if (name === "claude") await requireClaudeLimits(program);
   const make = name === "claude" ? claudeAgent : codexAgent;
   const agent = await make({ folder, program, model: flags.model, web });
-  return { agent, minutes, folder, program };
+  return { agent, minutes, parallel, folder, program };
 }
 
 /** The flags again, with the paths as they were found. */
@@ -257,7 +266,7 @@ export async function runLineCommand(
     );
   const log = (line: string) => console.error(`zack line: ${line}`);
   try {
-    const { agent, minutes, folder, program } = await prepare(parsed);
+    const { agent, minutes, parallel, folder, program } = await prepare(parsed);
     const store = await LineStore.open(home);
     log(`the agent's folder is ${folder}`);
     await untilStopped((signal) =>
@@ -267,6 +276,7 @@ export async function runLineCommand(
         folder: parsed.flags.exec ? undefined : folder,
         agent,
         minutes,
+        parallel,
         chores:
           parsed.flags.agent === "claude" &&
           program &&

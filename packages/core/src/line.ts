@@ -718,6 +718,9 @@ export async function forMember(
           ...extra,
           ...(options?.events && {
             thread: telegramThread(parent),
+            ...(parent &&
+              row.metadata.via === fromListener &&
+              row.metadata.ref === `${parent.id}.waiting` && { waiting: true }),
             ...(row.metadata.via === fromListener &&
               row.metadata.resume === "1" && { resume: true }),
           }),

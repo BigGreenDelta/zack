@@ -46,6 +46,8 @@ export type Queued = LineMessage & {
   confirmed: boolean;
   /** How often a run began. More than none after a start: it was cut off. */
   runs: number;
+  /** A notice has already been queued for this wait, even after a restart. */
+  notified?: boolean;
 };
 /** One part of an answer, on its way to Zack. */
 export type Part = {

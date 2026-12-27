@@ -78,6 +78,7 @@ export type LineOptions = {
   agent: LineAgent;
   chores?: ChoreProgram;
   minutes: number;
+  parallel?: number;
   take?: boolean;
   credentials: () => Promise<Credentials | null>;
   /** After a refused sign-in: is it still worth using? */
@@ -192,11 +193,11 @@ async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal | null) {
 
 /**
  * Listens for the messages of this agent's person, has the agent answer them
- * one after the other, and sends the answers. Four loops share the store:
+ * in order in each thread, and sends the answers. Four loops share the store:
  *
  *   stream   message -> disk            (`/stop` acts here, at once)
  *   confirm  tells Zack that it is on disk
- *   work     runs the oldest message; its answer goes to disk
+ *   work     runs the oldest available threads; answers go to disk
  *   send     disk -> Zack
  *
  * Every step is on disk before the next one, so each can be repeated: Zack
@@ -597,14 +598,16 @@ export async function runLine(options: LineOptions) {
         if (expired()) return own("line.fileExpired");
       }
       if (hasFiles(head) && !enabled) return own("line.filesOff");
-      if (workspace && enabled && head.linkId && !summary) {
+      if (workspace) {
         turn = await workspace.start();
         await fetchInputs(turn, head, stop);
       }
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       const text = messages.map((m) => m.text).join("\n");
-      const prompt = summary ?? plainPrompt({ ...head, text }, turn?.files);
+      const files =
+        enabled && head.linkId && !summary ? turn?.files : undefined;
+      const prompt = summary ?? plainPrompt({ ...head, text }, files);
       const interrupted = head.runs > 0;
       const session = store.session(head.thread);
       await store
@@ -619,7 +622,7 @@ export async function runLine(options: LineOptions) {
       if (expired()) return own("line.fileExpired");
       const result = await agent.run({
         prompt: interrupted && !summary ? `${cutOffNote}\n\n${prompt}` : prompt,
-        files: turn?.files,
+        files,
         session: { ...session },
         onSaid: (text) => {
           if (!stop.aborted && workspace) current.said.push(text);
@@ -646,7 +649,7 @@ export async function runLine(options: LineOptions) {
       });
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
-      if (turn) {
+      if (turn && files) {
         try {
           file = await turn.snapshot();
         } catch {
@@ -701,15 +704,18 @@ export async function runLine(options: LineOptions) {
     ended(current);
   }
 
+  const inThread = (head: Queued) =>
+    data.queue.filter((message) => message.thread === head.thread);
+
   /** The rest of a long text that was cut on its way here, waited for. */
   async function withPieces(head: Queued) {
     const pieces = [head];
     if (head.text.length <= pieceLength) return pieces;
-    for (let seen = 0; seen !== data.queue.length && !signal.aborted; ) {
-      seen = data.queue.length;
+    for (let seen = 0; seen !== inThread(head).length && !signal.aborted; ) {
+      seen = inThread(head).length;
       await pause(timings.gather);
     }
-    for (const next of data.queue.slice(1)) {
+    for (const next of inThread(head).slice(1)) {
       const gap =
         Date.parse(next.at) - Date.parse(pieces[pieces.length - 1].at);
       if (
@@ -729,54 +735,100 @@ export async function runLine(options: LineOptions) {
   const cutOff = (messages: Queued[]) =>
     finish(messages, own("listener.cutOff"), { resume: true });
 
+  async function work(head: Queued) {
+    if (hasFiles(head)) {
+      if (head.runs >= 3) await cutOff([head]);
+      else await answer([head]);
+      return;
+    }
+    const command = lineCommandIn(head.text);
+    if (isOld(head)) {
+      await pause(timings.gather);
+      const queue = inThread(head);
+      if (signal.aborted || !ready || queue[0] !== head) return;
+      const next = queue.findIndex(
+        (m) =>
+          !m.confirmed ||
+          hasFiles(m) ||
+          !sameConversation(head, m) ||
+          !isOld(m),
+      );
+      const old = queue.slice(0, next < 0 ? undefined : next);
+      const asked = old.filter((m) => !lineCommandIn(m.text));
+      const spent = asked.filter((m) => m.runs >= 3);
+      if (spent.length) await cutOff(spent);
+      else if (asked.length) await answer(old, oldPrompt(asked));
+      else
+        await store.change((state) => {
+          state.queue = state.queue.filter((m) => !old.includes(m));
+          state.done.push(...old.map((m) => m.id));
+        });
+    } else if (command === "new") {
+      await store.freshSession(head.thread);
+      if (!data.queue.includes(head)) return;
+      await finish([head], own("listener.newConversation"));
+    } else {
+      const pieces = await withPieces(head);
+      // Stopped, by the person or the computer, while this waited.
+      if (!ready || signal.aborted || !data.queue.includes(head)) return;
+      if (head.runs >= 3) await cutOff(pieces);
+      else await answer(pieces);
+    }
+  }
+
   async function workLoop() {
-    while (!signal.aborted) {
-      const [head] = data.queue;
-      if (!ready || !head?.confirmed) {
-        await bells.work.promise;
-        continue;
-      }
-      if (hasFiles(head)) {
-        if (head.runs >= 3) await cutOff([head]);
-        else await answer([head]);
-        continue;
-      }
-      const command = lineCommandIn(head.text);
-      if (isOld(head)) {
-        await pause(timings.gather);
-        if (signal.aborted) return;
-        if (!ready || data.queue[0] !== head) continue;
-        const next = data.queue.findIndex(
-          (m) =>
-            !m.confirmed ||
-            hasFiles(m) ||
-            !sameConversation(head, m) ||
-            !isOld(m),
-        );
-        const old = data.queue.slice(0, next < 0 ? undefined : next);
-        const asked = old.filter((m) => !lineCommandIn(m.text));
-        const spent = asked.filter((m) => m.runs >= 3);
-        if (spent.length) await cutOff(spent);
-        else if (asked.length) await answer(old, oldPrompt(asked));
-        else
-          await store.change((state) => {
-            state.queue = state.queue.filter((m) => !old.includes(m));
-            state.done.push(...old.map((m) => m.id));
-          });
-      } else if (command === "new") {
-        await store.freshSession(head.thread);
-        if (data.queue[0] !== head) continue;
-        await finish([head], own("listener.newConversation"));
-      } else {
-        const pieces = await withPieces(head);
-        // Stopped, by the person or the computer, while this waited.
-        if (!ready || signal.aborted || data.queue[0] !== head) continue;
-        if (head.runs >= 3) {
-          await cutOff(pieces);
-          continue;
+    // Keep the slot through gathering and child cleanup, even after Stop.
+    const busy = new Map<string, Promise<void>>();
+    const parallel = workspace ? (options.parallel ?? 3) : 1;
+    try {
+      while (!signal.aborted) {
+        if (ready) {
+          const seen = new Set(busy.keys());
+          const waiting: Queued[] = [];
+          for (const head of data.queue) {
+            const key = head.thread ?? "";
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (!head.confirmed) continue;
+            if (busy.size < parallel) {
+              const task = work(head)
+                .catch(fail)
+                .finally(() => {
+                  busy.delete(key);
+                  ring("work");
+                });
+              busy.set(key, task);
+            } else if (
+              !head.notified &&
+              !isOld(head) &&
+              (hasFiles(head) || !lineCommandIn(head.text))
+            ) {
+              waiting.push(head);
+            }
+          }
+          if (waiting.length) {
+            await store.change((state) => {
+              for (const head of waiting) {
+                head.notified = true;
+                state.outbox.push({
+                  ref: `${head.id}.waiting`,
+                  replyTo: head.id,
+                  linkId: head.linkId,
+                  thread: head.thread,
+                  text: own("listener.waiting"),
+                });
+              }
+            });
+            ring("send");
+            continue;
+          }
         }
-        await answer(pieces);
+        await bells.work.promise;
       }
+    } catch (error) {
+      fail(error);
+    } finally {
+      await Promise.all(busy.values());
     }
   }
 

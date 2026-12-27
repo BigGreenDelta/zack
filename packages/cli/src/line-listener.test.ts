@@ -55,6 +55,7 @@ async function start(
     folder?: string;
     take?: boolean;
     minutes?: number;
+    parallel?: number;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -77,6 +78,7 @@ async function start(
       },
     },
     minutes: options.minutes ?? 15,
+    parallel: options.parallel,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -1354,21 +1356,25 @@ it("keeps pieces and old messages in their own threads", async () => {
   door.confirmOnly = fifth;
   await start({ folder });
   await until(() => door.answers.length >= 5);
-  expect(door.answers.map((part) => part.replyTo)).toEqual([
+  const parents = door.answers.map((part) => part.replyTo);
+  expect(parents.filter((id) => id === first || id === third)).toEqual([
     first,
-    second,
     third,
+  ]);
+  expect(parents.filter((id) => id === second || id === fourth)).toEqual([
+    second,
     fourth,
-    fifth,
   ]);
-  expect(runs[0].prompt).toContain("Old first");
-  expect(runs[0].prompt).not.toContain("Old second");
-  expect(runs[1].prompt).toMatch(/Old second[\s\S]*More second/);
-  expect(runs.slice(2).map((input) => input.prompt)).toEqual([
-    `${long}\nEnd`,
-    "Separate",
-    "Outside",
-  ]);
+  expect(parents).toContain(fifth);
+  const prompts = new Map(
+    runs.map((run) => [run.env.ZACK_LINE_MESSAGE, run.prompt]),
+  );
+  expect(prompts.get(first)).toContain("Old first");
+  expect(prompts.get(first)).not.toContain("Old second");
+  expect(prompts.get(second)).toMatch(/Old second[\s\S]*More second/);
+  expect(prompts.get(third)).toEqual(`${long}\nEnd`);
+  expect(prompts.get(fourth)).toBe("Separate");
+  expect(prompts.get(fifth)).toBe("Outside");
 });
 
 it.each([true, false])(
@@ -1600,4 +1606,36 @@ it("ends on a final sign-in refusal from the event route", async () => {
   door.event("unknown");
   expect((await ended)?.message).toContain("no longer accepts");
   expect(states().length).toBe(2);
+});
+
+it("fills free places in arrival order and announces each wait once across restart", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  reply = (input) =>
+    input.prompt.endsWith("Second")
+      ? Promise.race([forever(input), release.promise])
+      : forever(input);
+  const first = telegram("First", { thread: "1" });
+  const second = telegram("Second", { thread: "2" });
+  const third = telegram("Third", { thread: "3" });
+  const fourth = telegram("Fourth", { thread: "4" });
+  telegram("Follow up", { thread: "3" });
+  const line = await start({ folder, parallel: 2 });
+  await until(() => runs.length === 2 && door.answers.length === 2);
+  expect((await turns()).length).toBe(2);
+  const refs = () => door.answers.map((part) => part.ref);
+  expect(refs().sort()).toEqual([`${third}.waiting`, `${fourth}.waiting`]);
+  await line.stop();
+  await start({ folder, parallel: 2 });
+  await until(() => runs.length === 4);
+  const ids = () => runs.map((input) => input.env.ZACK_LINE_MESSAGE);
+  expect(ids().slice(2).sort()).toEqual([first, second]);
+  release.resolve("Done");
+  await until(() => runs.length === 5);
+  expect(ids()[4]).toBe(third);
+  door.event(first);
+  await until(() => runs.length === 6);
+  expect(ids()[5]).toBe(fourth);
+  expect(refs().filter((ref) => ref.endsWith(".waiting"))).toHaveLength(2);
 });
