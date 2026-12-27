@@ -917,7 +917,13 @@ it("leaves web push to Telegram only while the bot is there", async () => {
 it("brings the day and the cards of the member, and presses as them", async () => {
   await connect("mia", miasChat);
   const mia = chat(miasChat);
+  await op("mia", "project.create", {
+    name: "House",
+    slug: "house",
+    prefix: "HOUSE",
+  });
   await op("mia", "task.create", {
+    project: "house",
     title: "Call the plumber",
     assignee: "mia",
     status: "todo",
@@ -949,7 +955,15 @@ it("brings the day and the cards of the member, and presses as them", async () =
   const today = await bot("today", { chat: mia });
   expect(today.data).toMatchObject({
     timeZone: "Europe/Berlin",
-    tasks: [{ title: "Call the plumber", status: "todo", overdue: true }],
+    tasks: [
+      {
+        key: "HOUSE-1",
+        num: expect.any(Number),
+        title: "Call the plumber",
+        status: "todo",
+        overdue: true,
+      },
+    ],
     more: 0,
     waiting: 1,
   });

@@ -79,7 +79,7 @@ export function oldPrompt(messages: LineMessage[]) {
  * only there for an agent limited to some projects, and holds no others.
  */
 export const personTasks =
-  'const me = await zack.me(); const person = (await zack.actor.list({})).find((a) => a.id === me.ownerId)?.handle; const tasks = await zack.task.list({ assignee: person, limit: 101 }); return { person, limitedTo: me.projects?.map((p) => p.project), moreThan100: tasks.length > 100, tasks: tasks.slice(0, 100).map((t) => [t.num, t.title, t.status, t.priority, t.plannedOn, t.dueOn, t.blocker].join(" | ")) };';
+  'const me = await zack.me(); const person = (await zack.actor.list({})).find((a) => a.id === me.ownerId)?.handle; const tasks = await zack.task.list({ assignee: person, limit: 101 }); return { person, limitedTo: me.projects?.map((p) => p.project), moreThan100: tasks.length > 100, tasks: tasks.slice(0, 100).map((t) => [t.key ?? "Z-" + t.num, t.title, t.status, t.priority, t.plannedOn, t.dueOn, t.blocker].join(" | ")) };';
 
 /** What the built-in agents are told about where they are. */
 export const lineInstruction = [
