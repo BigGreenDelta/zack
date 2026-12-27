@@ -106,16 +106,17 @@ export function formatMoney(
   return formatNumber(language, cents / 100, { style: "currency", currency });
 }
 
-/** A length of work held in minutes: 1 h 30 min in both languages. */
+/** A length of work held in minutes: 1 h 30 min · 1 ч 30 мин. */
 export function formatDuration(language: Language, minutes: number) {
   const rounded = Math.round(minutes);
   const sign = rounded < 0 ? "-" : "";
   const abs = Math.abs(rounded);
   const hours = Math.floor(abs / 60);
   const rest = abs % 60;
-  if (!hours) return `${sign}${rest} min`;
-  if (!rest) return `${sign}${formatNumber(language, hours)} h`;
-  return `${sign}${formatNumber(language, hours)} h ${rest} min`;
+  const [h, min] = language === "ru" ? ["ч", "мин"] : ["h", "min"];
+  if (!hours) return `${sign}${rest} ${min}`;
+  if (!rest) return `${sign}${formatNumber(language, hours)} ${h}`;
+  return `${sign}${formatNumber(language, hours)} ${h} ${rest} ${min}`;
 }
 
 /** Sorting that follows the language's alphabet. */

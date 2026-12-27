@@ -4,6 +4,7 @@ import {
   formatClock,
   formatDate,
   formatDayMonth,
+  formatDuration,
   formatMoney,
   formatNumber,
   formatRelative,
@@ -176,4 +177,10 @@ describe("a Russian reader", () => {
     expect(formatMoney("ru", 123450)).toBe("1\u00a0234,50\u00a0€");
     expect(formatRelative("ru", -5, "minute")).toBe("5 минут назад");
   });
+});
+
+it("writes a length of work with Russian units", () => {
+  expect(formatDuration("ru", 90)).toBe("1 ч 30 мин");
+  expect(formatDuration("ru", 45)).toBe("45 мин");
+  expect(formatDuration("ru", 120)).toBe("2 ч");
 });

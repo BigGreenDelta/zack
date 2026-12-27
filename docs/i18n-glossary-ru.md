@@ -165,7 +165,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Discard (own edits) | Отбросить | |
 | Delete | Удалить | Only when it is gone for good. |
 | Snooze | Отложить | |
-| Pause | На паузу; state: На паузе | |
+| Pause | Button: Пауза; with a place to say more: На паузу; state: На паузе | |
 
 ### Projects, ideas, aces
 

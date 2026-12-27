@@ -39,14 +39,14 @@ export function TaskTime({ task }: { task: TaskDetail }) {
 
   const label = mine
     ? tracked
-      ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
+      ? `${humanDuration(task.time.seconds, language)} ${t("webTime.runningSuffix")}`
       : t("webTime.timerLaeuft")
     : running
       ? tracked
-        ? `${humanDuration(task.time.seconds)} ${t("webTime.runningSuffix")}`
+        ? `${humanDuration(task.time.seconds, language)} ${t("webTime.runningSuffix")}`
         : t("webTime.laeuft2")
       : tracked
-        ? humanDuration(task.time.seconds)
+        ? humanDuration(task.time.seconds, language)
         : t("nav.time");
 
   return (
@@ -61,7 +61,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
           aria-label={
             tracked
               ? t("webTime.taskTimeTooltip", {
-                  duration: humanDuration(task.time.seconds),
+                  duration: humanDuration(task.time.seconds, language),
                 })
               : t("nav.time")
           }
@@ -90,7 +90,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
           <h3 className="text-body font-semibold text-text">
             {t("nav.time")}{" "}
             <span className="tabular ml-1 font-mono text-meta font-normal text-text-2">
-              {humanDuration(task.time.seconds)}
+              {humanDuration(task.time.seconds, language)}
             </span>
           </h3>
           <TaskTimerButton task={task} />
@@ -104,7 +104,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
               >
                 {actors.byHandle.get(handle)?.name ?? handle}{" "}
                 <span className="tabular font-mono text-text">
-                  {humanDuration(seconds)}
+                  {humanDuration(seconds, language)}
                 </span>
               </span>
             ))}
@@ -132,7 +132,7 @@ export function TaskTime({ task }: { task: TaskDetail }) {
                 </div>
                 <span className="tabular shrink-0 font-mono text-text-2">
                   {entry.endedAt
-                    ? humanDuration(entry.seconds)
+                    ? humanDuration(entry.seconds, language)
                     : t("webTime.laeuft2")}
                 </span>
               </li>
