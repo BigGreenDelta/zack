@@ -10,6 +10,7 @@ import {
 import {
   type Actor,
   callOp,
+  EventBus,
   type OpContext,
   schema as s,
 } from "../src/index.ts";
@@ -224,6 +225,23 @@ it("validates prefixes, suggests a free spelling, and previews only inheriting t
   );
   await set("house", "HOME");
   expect(await keyOf(ctx().db, a)).toBe("HOME-1");
+});
+
+it("signals key changes for moves and prefix changes but not title edits", async () => {
+  await project("river", "RIV");
+  await project("bank", undefined, "river");
+  const item = await task("river", "Check water");
+  const bus = new EventBus();
+  const c = { ...ctx(), bus };
+  const changes: string[] = [];
+  bus.subscribe((event) => {
+    if (event.taskKeysChanged) changes.push(event.op);
+  });
+  await callOp(c, "task.update", { id: item.num, title: "Check level" });
+  await callOp(c, "project.update", { slug: "river", prefix: "RIVER" });
+  await callOp(c, "task.update", { id: item.num, project: "bank" });
+  await callOp(c, "project.update", { slug: "bank", parent: null });
+  expect(changes).toEqual(["project.update", "task.update", "project.update"]);
 });
 
 it("restores old keys on moves, including a whole subproject and undo of a rename", async () => {
@@ -481,8 +499,16 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
   for (const change of [
     { disabledAt: c.now.toISOString() },
     { disabledAt: null, removedAt: c.now.toISOString() },
+    { removedAt: null, handle: "maxim" },
   ]) {
     await c.db.update(s.actor).set(change).where(eq(s.actor.id, max.id));
+    if (change.handle) {
+      // A renamed person still owns the old handle until they release it.
+      await check("max-2");
+      await callOp(ctx({ ...max, handle: change.handle }), "actor.mentions", {
+        replace: { id: max.id, handle: change.handle },
+      });
+    }
     for (const to of ["max-2", "@max-2"]) {
       await expect(
         sendRelayMessage(c, { to, body: "Private words" }),
@@ -498,13 +524,6 @@ it("keeps numbered handles private and unresolved channels in rooms", async () =
       .from(s.relayMessage)
       .where(eq(s.relayMessage.body, "Private words")),
   ).toHaveLength(0);
-  // A renamed person keeps the old handle, so it still reaches them.
-  await c.db
-    .update(s.actor)
-    .set({ removedAt: null, handle: "maxim" })
-    .where(eq(s.actor.id, max.id));
-  await check("max-2");
-  await check("@max-2");
 });
 
 it("keeps keys after deletion only for readers of the moved task", async () => {
