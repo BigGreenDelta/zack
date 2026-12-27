@@ -28,6 +28,7 @@ A job names a tier, never a model. Tiers follow a model line:
 | Job | Tier | Why |
 | --- | --- | --- |
 | source.extract (transcripts, threads) | balanced | Finds the same tasks as Haiku, but many more decisions for the timeline, and is faster on long input. |
+| source.file (saved conversations into the wiki) | balanced | Tells settled decisions from thinking aloud, like timeline decisions. Not measured yet. Only a connected agent runs it ([OURS.md](OURS.md#filing-saved-conversations)). |
 | source.voice | fast | Same result as Sonnet and Opus. |
 | agent.chat (Slack agent) | balanced | Writes on the board over several tool steps; the eval only checks the first step. |
 | agent.authorize | fast | Same result as Sonnet and Opus. |

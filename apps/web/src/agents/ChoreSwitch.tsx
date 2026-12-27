@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { OpInput } from "@zack/core";
 import { useT } from "../i18n";
 import { errorText, op } from "../lib/api";
 import { Toggle } from "../settings/Toggle";
 import { useMe } from "../shell/data";
-import { FieldMessage } from "../ui/Input";
+import { FieldMessage, field } from "../ui/Input";
 import { choresQuery } from "./chores";
 
 export function ChoreSwitch({ id }: { id: string }) {
@@ -13,7 +14,7 @@ export function ChoreSwitch({ id }: { id: string }) {
   const { data } = useQuery(choresQuery);
   const who = data?.agents.find((a) => a.id === id && a.personId === me.id);
   const save = useMutation({
-    mutationFn: (input: { agent: string; enabled: boolean }) =>
+    mutationFn: (input: OpInput<"ai.chore_switch">) =>
       op("ai.chore_switch", input),
     onSettled: () =>
       client.invalidateQueries({ queryKey: choresQuery.queryKey }),
@@ -36,6 +37,31 @@ export function ChoreSwitch({ id }: { id: string }) {
         checked={who.enabled}
         busy={save.isPending}
         onChange={(enabled) => save.mutate({ agent: who.agent, enabled })}
+        after={
+          who.enabled && (
+            <label className="flex items-center gap-4 text-body text-text">
+              <span className="min-w-0 flex-1">
+                {t("webAgents.choreAtOnce")}
+              </span>
+              <select
+                className={`${field} select-field h-11 w-20 pr-9`}
+                value={who.atOnce}
+                disabled={save.isPending}
+                onChange={(event) =>
+                  save.mutate({
+                    agent: who.agent,
+                    enabled: true,
+                    atOnce: Number(event.target.value),
+                  })
+                }
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => (
+                  <option key={count}>{count}</option>
+                ))}
+              </select>
+            </label>
+          )
+        }
       />
       <FieldMessage>{save.isError ? errorText(save.error) : null}</FieldMessage>
     </div>

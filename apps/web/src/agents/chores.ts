@@ -54,6 +54,7 @@ export function activity(work: Dashboard["work"]) {
       r.attempts,
       r.retried,
       r.retryId,
+      r.source?.id,
     ]),
   );
   return Array.from(rows, ([key, items]) => ({

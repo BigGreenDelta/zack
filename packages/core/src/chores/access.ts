@@ -15,12 +15,19 @@ type Personal = Extract<Subject, { kind: "personal" }>;
 export const active = sql`a.kind = 'agent' and a.disabled_at is null and a.removed_at is null
   and p.kind = 'human' and p.disabled_at is null and p.removed_at is null`;
 
-const busy = (now: Date) =>
-  sql`exists (select 1 from ours_chore busy where busy.agent_id=a.id and busy.state='leased' and busy.lease_end>${now.toISOString()})`;
+/** The chores an agent is working on now. */
+const running = (now: Date) =>
+  sql`(select count(*) from ours_chore busy where busy.agent_id=a.id and busy.state='leased' and busy.lease_end>${now.toISOString()})`;
 
 export function present(now: Date) {
-  return sql`(c.seen_at > ${new Date(+now - 120_000).toISOString()} or ${busy(now)})`;
+  return sql`(c.seen_at > ${new Date(+now - 120_000).toISOString()} or ${running(now)}>0)`;
 }
+
+/** Filing goes to the agents their person switched on for chores; to any of
+ * their agents only while none is switched on. */
+export const chosen = sql`(c.enabled or not exists (
+  select 1 from ours_chore_agent o join actor b on b.id=o.agent_id
+  where b.owner_id=p.id and o.enabled and b.disabled_at is null and b.removed_at is null))`;
 
 export function online(now: Date) {
   return sql`${present(now)} and
@@ -107,7 +114,11 @@ export async function wikiProjects(
     : [...projects].filter((x): x is string => !!x).sort();
 }
 
-export async function sourceOwner(db: Db, id: string) {
+export async function sourceOwner(
+  db: Db,
+  id: string,
+  status: "processing" | "ready" = "processing",
+) {
   const [row] = resultRows<{
     person: string;
     project: string | null;
@@ -117,9 +128,30 @@ export async function sourceOwner(db: Db, id: string) {
     await db.execute(sql`select coalesce(m.owner_id,case when a.kind='human' then a.id else a.owner_id end) person,
       coalesce(m.project_id,x.project_id) project, x.meta->>'processingAttempt' attempt, m.id meeting
       from source x join actor a on a.id=x.created_by left join meeting m on m.source_id=x.id
-      where x.id=${id} and x.status='processing' and m.meta->>'deletedAt' is null`),
+      where x.id=${id} and x.status=${status} and m.meta->>'deletedAt' is null`),
   );
   return row;
+}
+
+/** Whether what this agent makes of the source could not stay in its project. */
+async function outOfProject(db: Db, id: string, project: string | null) {
+  if (project) return !(await mayEdit(db, id, "project", project));
+  return (
+    process.env.ZACK_ACL !== "off" &&
+    resultRows(await db.execute(sql`select 1 where acl.own_set(${id})`))
+      .length > 0
+  );
+}
+
+async function filingProblem(
+  db: Db,
+  id: string,
+  subject: Extract<Subject, { kind: "file" }>,
+): Promise<"changed" | "access" | null> {
+  if (!(await isAreaOn(db, "wiki"))) return "changed";
+  const owner = await sourceOwner(db, subject.source, "ready");
+  if (owner?.person !== subject.person) return "access";
+  return (await outOfProject(db, id, owner.project)) ? "access" : null;
 }
 
 async function personalProblem(
@@ -133,14 +165,7 @@ async function personalProblem(
   if (!owner || owner.person !== subject.person) return "access";
   if (owner.attempt !== subject.attempt) return "changed";
   if (owner.meeting && !(await isAreaOn(db, "meetings"))) return "changed";
-  if (owner.project && !(await mayEdit(db, id, "project", owner.project)))
-    return "access";
-  if (
-    !owner.project &&
-    process.env.ZACK_ACL !== "off" &&
-    resultRows(await db.execute(sql`select 1 where acl.own_set(${id})`)).length
-  )
-    return "access";
+  if (await outOfProject(db, id, owner.project)) return "access";
   const input: Input = JSON.parse(data);
   const tasks = [
     ...input.recentDoneTasks,
@@ -224,6 +249,8 @@ async function readProblem(
   answering = false,
 ): Promise<"changed" | "access" | null> {
   const { subject, request } = row;
+  if (subject.kind === "file")
+    return readFor(db, id, (tx) => filingProblem(tx, id, subject));
   if (!request) return "changed";
   return readFor(db, id, async (tx) => {
     if (subject.kind === "personal")
@@ -250,7 +277,10 @@ export async function selectAgent(
   now: Date,
   { holder, free, paused }: Choice = {},
 ) {
-  const personal = row.subject.kind === "personal";
+  const personal = row.subject.kind !== "wiki";
+  // The facts kept so far may come from pages another agent cannot see.
+  const reading =
+    row.subject.kind === "file" && row.subject.part > 0 ? row.agentId : null;
   const scope = row.projects.length === 1 ? row.projects[0] : null;
   const candidates = resultRows<{ id: string }>(
     await db.execute(sql`
@@ -262,9 +292,11 @@ export async function selectAgent(
        left join ${process.env.ZACK_ACL === "off" ? sql`(with recursive parents(at,depth) as (select ${scope}::uuid,0 union all select p.parent_id,depth+1 from project p join parents on parents.at=p.id where depth<10) select * from parents)` : sql`(select at,depth from acl.chain() where project_id=${scope}::uuid)`} path on path.at=pick.project_id`
     }
     where ${active}
-      and ${row.subject.kind === "personal" ? sql`p.id=${row.subject.person}` : sql`c.enabled and (pick.project_id is null or path.at is not null)`}
+      and ${row.subject.kind !== "wiki" ? sql`p.id=${row.subject.person}` : sql`c.enabled and (pick.project_id is null or path.at is not null)`}
       and ${holder ? sql`a.id=${holder}` : paused ? sql`c.pause_until > ${now.toISOString()}` : online(now)}
-      ${free ? sql`and not ${busy(now)}` : sql``}
+      ${row.subject.kind === "file" && !holder ? sql`and ${chosen}` : sql``}
+      ${reading ? sql`and a.id=${reading}` : sql``}
+      ${free ? sql`and ${running(now)}<c.at_once` : sql``}
     order by ${holder ? sql`` : sql`(a.id is not distinct from ${row.agentId}::uuid),`}
     ${personal ? sql`c.seen_at desc` : sql`path.depth nulls last,pick.position`},a.id
   `),

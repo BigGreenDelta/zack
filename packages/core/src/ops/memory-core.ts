@@ -215,7 +215,7 @@ const secretHint =
  * write-back. Refusals name what matched and how to continue.
  */
 export function guardMemoryText(
-  ctx: OpContext,
+  ctx: Pick<OpContext, "actor">,
   fields: Record<string, string | null | undefined>,
 ) {
   if (ctx.actor.kind !== "agent") return;
@@ -463,6 +463,12 @@ export async function agentAllowanceToday(
   ]);
   const left = (cap: number, used: number) => Math.max(cap - used, 0);
   return `Heute noch: ${left(settings.agentMaxPagesPerDay, pages)} Seiten, ${left(settings.agentMaxSuggestionsPerDay, suggestions)} Vorschläge`;
+}
+
+/** How many pages this agent may still create today. */
+export async function agentPagesLeft(ctx: OpContext, settings: MemoryConfig) {
+  const made = await agentDailyCount(ctx, "page");
+  return Math.max(settings.agentMaxPagesPerDay - made, 0);
 }
 
 export async function checkAgentDailyLimit(

@@ -44,13 +44,17 @@ export async function release(
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
         ? closed(reason === "changed" ? "obsolete" : "failed", now, reason)
-        : {
-            state: "waiting",
-            attempts: row.attempts,
-            leaseId: null,
-            leaseEnd: null,
-            retried: false,
-          },
+        : row.attempts >= 3 && row.subject.kind === "file"
+          ? // What was read stays, so trying again goes on from here.
+            { ...closed("failed", now, reason), answer: row.answer }
+          : {
+              state: "waiting",
+              ...(row.subject.kind === "file" && { request: null }),
+              attempts: row.attempts,
+              leaseId: null,
+              leaseEnd: null,
+              retried: false,
+            },
     )
     .where(eq(chore.id, row.id));
 }

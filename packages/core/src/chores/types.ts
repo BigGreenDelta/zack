@@ -23,6 +23,14 @@ export type Subject =
       attempt: string;
       person: string;
       part: number;
+    }
+  | {
+      kind: "file";
+      source: string;
+      person: string;
+      /** How many parts are read, and where in the text the next one begins. */
+      part: number;
+      at: number;
     };
 export type Delegate = (
   job: AiJob,

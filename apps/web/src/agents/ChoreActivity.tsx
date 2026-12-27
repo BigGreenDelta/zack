@@ -43,6 +43,7 @@ const outcomes = {
   timeout: "webAgents.choreTimeout",
   access: "webAgents.choreAccessLost",
   changed: "webAgents.choreChanged",
+  cap: "webAgents.choreCap",
 } as const;
 
 export function ChoreActivity({
@@ -80,11 +81,13 @@ export function ChoreActivity({
               ? row.reason
                 ? outcomes[row.reason]
                 : "webAgents.choreFailed"
-              : row.state === "done"
-                ? row.retried
-                  ? "webAgents.choreRetried"
-                  : "webAgents.choreDone"
-                : "webAgents.choreWorking";
+              : row.state === "answered" && row.reason
+                ? outcomes[row.reason]
+                : row.state === "done"
+                  ? row.retried
+                    ? "webAgents.choreRetried"
+                    : "webAgents.choreDone"
+                  : "webAgents.choreWorking";
         const by = waiting
           ? null
           : row.agent
@@ -100,6 +103,13 @@ export function ChoreActivity({
             <span className="text-text">
               {row.count > 1 && <span className="tabular">{row.count} × </span>}
               {jobLabelKey[row.job] ? t(jobLabelKey[row.job]) : row.job}
+              {row.source && <>: {row.source.title}</>}
+              {row.urgent && (
+                <span className="text-bernstein">
+                  {" "}
+                  · {t("webAgents.choreUrgent")}
+                </span>
+              )}
             </span>
             <span className={waiting ? "text-bernstein" : "text-text-2"}>
               {by && <>{by} · </>}
@@ -116,7 +126,7 @@ export function ChoreActivity({
                   </>
                 )}
             </span>
-            {!own && row.retryId && <Retry id={row.retryId} />}
+            {row.retryId && <Retry id={row.retryId} />}
           </div>
         );
       })}
@@ -126,6 +136,7 @@ export function ChoreActivity({
 export const jobLabelKey: Record<string, PlainKey> = {
   "source.extract": "serverAi.jobSourceExtract",
   "source.voice": "serverAi.jobSourceVoice",
+  "source.file": "serverAi.jobSourceFile",
   "agent.chat": "serverAi.jobAgentChat",
   "agent.authorize": "serverAi.jobAgentAuthorize",
   "memory.stand": "serverAi.jobMemoryStand",
