@@ -416,6 +416,14 @@ A member chats with their own agent from Telegram and answers their inbox there.
 - Whoever has access to the server can read the messages in the database and its backups. A workspace owner can get to them without that: they may make a token for any agent, also for one of another member, and a new credential for the bot. Other members cannot. The settings page says so.
 - The log gets the name of an error, never a text, a code or the credential.
 
+### Progress and Stop on the Telegram line
+
+The bot asks for `events=1` on its stream. A listener with a workspace asks for both `events=1` and `files=1`, even with file storage off. Each side checks `ready` for `events: 1`. Set `ZACK_LINE_EVENTS=off` to disable this on the next connection.
+
+`packages/core/src/line-events.ts` checks each run against the last direct message of its turn. The server keeps the latest list from `POST agent/event` only while that listener is connected. A returning bot gets the list after `ready`. Steps may be lost. Stop goes through `POST event` to the connected listener and is never queued for a reconnect.
+
+The direct message keeps the thread for text and files. Answers take their thread from the parent. An interrupted answer can carry `resume: true`.
+
 ### Photos and files on the Telegram line
 
 A member can send up to 10 photos or documents of 20 MiB each. An album reaches the program in one turn with each caption beside its file. An agent can return one file of up to 50 MiB and a separate text answer. A reply to the file goes to the agent that sent it.

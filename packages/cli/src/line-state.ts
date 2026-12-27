@@ -35,6 +35,7 @@ export type LineMessage = {
   at: string;
   replyTo: { id: string; text: string } | null;
   from?: "telegram" | "zack";
+  thread?: string;
   linkId?: string;
   files?: LineAttachment[];
   expiresAt?: string;
@@ -52,6 +53,7 @@ export type Part = {
   /** Older listeners only know this field. Keep scoped answers out of it. */
   text: string;
   replyTo?: string;
+  resume?: boolean;
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;

@@ -48,6 +48,10 @@ export function lineCommandIn(text: string) {
  */
 export const pieceLength = 2_000;
 
+/** Both pieces of one text and old messages can share a prompt. */
+export const sameConversation = (a: LineMessage, b: LineMessage) =>
+  a.linkId === b.linkId && a.thread === b.thread;
+
 const quote = (text: string) =>
   text
     .split("\n")

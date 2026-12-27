@@ -36,12 +36,12 @@ import {
 } from "./line-files.ts";
 import { dmChannel, scrubSecrets } from "./relay.ts";
 
-type Turn = { linkId: string; ref: string };
+type Turn = { linkId: string; ref: string; thread?: string | null };
 type Prepare = Turn & { parts: string[]; replyTo?: string; replyPart?: string };
 type Upload = Pick<LineUpload, "name" | "mime" | "kind" | "data">;
 type Put = Turn & Upload & { agentId: string; part: string };
 type Send = Turn & { agentId: string; replyTo?: string; items: LineFileItem[] };
-type Answer = Turn & { replyTo: string };
+type Answer = { linkId: string; ref: string; replyTo: string };
 type Route = { agentId: string; replyTo?: string };
 type Receipt = Awaited<ReturnType<typeof lineReceipt>> & { parts: string[] };
 
@@ -240,6 +240,7 @@ async function incoming(
           ref,
           link: linkId,
           parts: parts.join(","),
+          thread: input.thread,
           replyTo,
         });
         const { redacted } = await bindLineFiles(
@@ -283,7 +284,7 @@ export async function answerLineFile(
 export async function answerLineText(
   ctx: LineContext,
   listener: Listener,
-  input: Answer & { text: string },
+  input: Answer & { text: string; resume?: boolean },
 ): Promise<{ id: string; linked: true }> {
   const prefix = `${input.replyTo}.`;
   if (
@@ -299,7 +300,7 @@ export async function answerLineText(
 async function answer(
   ctx: LineContext,
   { agent, person }: Listener,
-  input: Answer & (Upload | { text: string }),
+  input: Answer & (Upload | { text: string; resume?: boolean }),
 ) {
   const { ref, linkId, replyTo } = input;
   const link = { id: linkId, actorId: person.id };
@@ -387,6 +388,7 @@ async function answer(
             ref,
             replyTo,
             parts: file ? "1" : undefined,
+            resume: file ? undefined : input.resume,
           },
         );
         if (staged)
