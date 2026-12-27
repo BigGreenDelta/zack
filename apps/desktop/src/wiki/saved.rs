@@ -61,6 +61,8 @@ impl Row {
 pub struct PageRef {
     pub slug: String,
     pub title: String,
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// `source.get` without its text.

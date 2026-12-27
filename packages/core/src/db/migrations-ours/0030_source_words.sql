@@ -35,6 +35,6 @@ BEGIN
     UNION ALL
     SELECT s.id, w.word FROM source s CROSS JOIN unnest(words) w(word)
       WHERE ours_source_words(s.title, s.text) @@ '''!'''::tsquery
-        AND strpos(lower(s.title || ' ' || s.text), w.word) > 0
+        AND lower(s.title || ' ' || s.text) ~ ('(^|[^[:alnum:]])' || w.word)
   ) found GROUP BY found.id;
 END $$;

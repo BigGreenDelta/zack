@@ -205,18 +205,26 @@ export function Palette({ close }: { close: () => void }) {
   const trimmed = query.trim();
   const deferred = useDeferredValue(trimmed);
 
+  const searchInput = {
+    query: taskSearchText(deferred),
+    limit: 6,
+    ...(includeArchived ? { includeArchived: true } : {}),
+  };
   const searchQuery = useQuery({
-    ...opQuery("search", {
-      query: taskSearchText(deferred),
-      limit: 6,
-      ...(includeArchived ? { includeArchived: true } : {}),
-    }),
+    ...opQuery("search", { ...searchInput, part: "records" }),
     enabled: deferred.length > 0,
     placeholderData: (previous) => previous,
   });
   const results =
     deferred.length > 0 && searchQuery.data ? searchQuery.data : undefined;
-  const seeking = searchQuery.isFetching;
+  // Ours: saved chats come on their own, so nothing above them waits.
+  const savedQuery = useQuery({
+    ...opQuery("search", { ...searchInput, part: "saved" }),
+    enabled: deferred.length > 0,
+    placeholderData: (previous) => previous,
+  });
+  const savedHits = deferred.length > 0 ? savedQuery.data?.saved : undefined;
+  const seeking = searchQuery.isFetching || savedQuery.isFetching;
 
   // Date actions always use the current input, even while search is deferred.
   const parsedDate = useParsedDate(trimmed.length >= 2 ? trimmed : "");
@@ -1300,9 +1308,11 @@ export function Palette({ close }: { close: () => void }) {
           ),
         });
       }
+    }
 
-      // Ours: saved chats below the pages, or the one named by its id.
-      for (const { id, title, at } of wiki ? results.saved : [])
+    // Ours: saved chats below the pages, or the one named by its id.
+    if (trimmed && wiki)
+      for (const { id, title, at } of savedHits ?? [])
         entries.push({
           id: `saved:${id}`,
           groupId: "saved",
@@ -1316,7 +1326,6 @@ export function Palette({ close }: { close: () => void }) {
             () => void navigate({ to: "/wiki/saved/$id", params: { id } }),
           ),
         });
-    }
 
     // Empty query: preserve our curated contextual group order!
     if (!trimmed) {
@@ -1406,6 +1415,7 @@ export function Palette({ close }: { close: () => void }) {
     pathname,
     parsedDate,
     results,
+    savedHits,
     actors.list,
     me.id,
     projects,

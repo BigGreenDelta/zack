@@ -78,7 +78,7 @@ export function SavedPage({
               {t(pages.length ? "saved.pages" : "saved.noPages")}
             </h2>
             <ul className="flex flex-col">
-              {pages.map(({ slug, title }) => (
+              {pages.map(({ slug, title, draft }) => (
                 <li key={slug}>
                   <Link
                     to="/wiki/$slug"
@@ -91,6 +91,11 @@ export function SavedPage({
                       className="shrink-0 text-text-3"
                     />
                     <span className="truncate">{title}</span>
+                    {draft && (
+                      <span className="shrink-0 text-meta text-text-3">
+                        {t("publish.draft")}
+                      </span>
+                    )}
                   </Link>
                 </li>
               ))}

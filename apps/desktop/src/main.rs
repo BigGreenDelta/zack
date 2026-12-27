@@ -768,10 +768,18 @@ impl State {
                     .as_mut()
                     .filter(|p| p.query.text.trim() == query)
                 {
-                    palette.hits = Some((query, hits));
+                    palette.hits = Some((query.clone(), hits));
                     palette.selected = 0;
+                    self.load(Page::SearchSaved(query));
                 }
             }
+            (Page::SearchSaved(query), Ok(Loaded::SearchSaved(saved))) => {
+                if let Some((_, hits)) = self.palette.as_mut().and_then(|p| p.hits.as_mut()).filter(|(of, _)| *of == query) {
+                    hits.saved = saved;
+                }
+            }
+            (Page::SearchSaved(_), Err(error)) => self.error = Some(error.one_line()),
+            (Page::SearchSaved(_), _) | (_, Ok(Loaded::SearchSaved(_))) => {},
             (Page::History(query), Err(error)) => {
                 if !self.lately_loaded(&query, &Err(error.clone())) {
                     self.history_loaded(query, Err(error));
