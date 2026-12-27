@@ -1,0 +1,10 @@
+{
+  "taskSelection.noChange": "Задачи не изменились",
+  "taskSelection.count": "Выбрано: {count}",
+  "taskSelection.clear": "Снять выделение",
+  "taskSelection.all": "Выбрать все задачи",
+  "taskSelection.extendDown": "Расширить выделение вниз",
+  "taskSelection.extendUp": "Расширить выделение вверх",
+  "taskSelection.applied": "Изменено задач: {count}",
+  "taskSelection.failed": "Изменено: {changed}, не получилось: {failed} ({reason})"
+}

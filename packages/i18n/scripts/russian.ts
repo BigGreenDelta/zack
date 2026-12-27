@@ -5,10 +5,9 @@ import type { Entry } from "../src/compile.ts";
 import type { Translation } from "../src/translation.ts";
 import { generate, loadAreas, root } from "./tools.ts";
 
-export const russianDir = join(root, "packages/i18n/messages-ru");
-
 export function loadRussian(): Translation {
   const areas: Translation = {};
+  const russianDir = join(root, "packages/i18n/messages-ru");
   if (!existsSync(russianDir)) return areas;
   for (const file of readdirSync(russianDir).sort())
     if (file.endsWith(".json"))

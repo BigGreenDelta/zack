@@ -702,6 +702,18 @@ it("words Zack's own sentences on a card in the member's language", async () => 
   ]);
 });
 
+it("tells the bot and a listener that a member reads Russian, and an older listener English", async () => {
+  await op("mia", "language.set", { language: "ru" });
+  expect(await connect("mia", miasChat)).toMatchObject({
+    member: { language: "ru" },
+    settings: { language: "ru" },
+  });
+  const old = await agentStream("desk");
+  expect(old.of("ready")[0].person.language).toBe("en");
+  const laptop = await agentStream("laptop", `instance=${instance}&ru=1`);
+  expect(laptop.of("ready")[0].person.language).toBe("ru");
+});
+
 it("ends for a member who is switched off, for good", async () => {
   await connect("mia", miasChat);
   const desk = await agentStream("desk");

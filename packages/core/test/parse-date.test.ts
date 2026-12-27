@@ -240,7 +240,7 @@ describe("parseNaturalDate", () => {
   });
 
   it("formats labels per locale and shares vocabulary with datesInText", () => {
-    expect(Object.keys(dateVocabulary).sort()).toEqual(["de", "en"]);
+    expect(Object.keys(dateVocabulary).sort()).toEqual(["de", "en", "ru"]);
     expect(
       parseNaturalDate("Call tomorrow 2:30pm", { now: NOW, locale: "en" }),
     ).toMatchObject({

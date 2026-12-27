@@ -949,8 +949,9 @@ export function requestOptionLabel(
   language: Language,
 ) {
   return recoveryRunId &&
-    (option === t("de", "serverInbox.recoveryTakeOverSelf") ||
-      option === t("en", "serverInbox.recoveryTakeOverSelf"))
+    languages.some(
+      (stored) => option === t(stored, "serverInbox.recoveryTakeOverSelf"),
+    )
     ? t(language, "serverInbox.recoveryTakeOverSelf")
     : option;
 }

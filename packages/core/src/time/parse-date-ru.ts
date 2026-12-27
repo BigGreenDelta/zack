@@ -237,9 +237,13 @@ const rules: Rule[] = [
     "(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|вт|чт|пт|сб|вс)\\.?)",
     ([name]) => find(weekdays, name),
   ],
-  // Times
+  // Times. "3 дня" and "2 ночи" alone are lengths, "в 3 дня" is a time.
   [
-    "(?:(?:в|к|на)\\s+)?([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(?:час(?:а|ов)?\\s+)?(утра|дня|вечера|ночи)",
+    "(?:в|к|на)\\s+([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(?:час(?:а|ов)?\\s+)?(утра|дня|вечера|ночи)",
+    ([h, m, part]) => time(hour(Number(h), part), m),
+  ],
+  [
+    "([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(?:час(?:а|ов)?\\s+)?(утра|вечера)",
     ([h, m, part]) => time(hour(Number(h), part), m),
   ],
   [
@@ -301,10 +305,10 @@ export function readRussianDate(
   }
   if (locale === "ru")
     for (const match of text.matchAll(shortDate))
-      if (!/^\.\d/.test(text.slice(match.index + match[0].length)))
+      if (text[match.index + match[0].length] !== ".")
         add(
           match.index,
-          match.index + match[0].replace(/\.$/, "").length,
+          match.index + match[0].length,
           `bis ${match[1]}.${match[2]}.`,
         );
   if (!pieces.length) return undefined;
