@@ -674,14 +674,15 @@ pub(crate) async fn start_login(
 ) -> Result<Id, ErrorCode> {
     let email = address(email)?;
     throttle(app, parts, "email", 30)?;
-    let again = once.is_some_and(|id| {
-        app.limiter
-            .hit(format!("tap/{id}"), 1, Duration::from_secs(SAME_TAP))
-            .is_err()
-    });
-    if !again {
+    let tap = once.map(|id| format!("tap/{id}"));
+    if !tap.as_ref().is_some_and(|tap| app.limiter.knows(tap)) {
         app.limiter
             .hit(format!("email/{email}"), 5, Duration::from_secs(600))?;
+        // Only now. A press that the limit refused must not open the way for the next one.
+        if let Some(tap) = tap {
+            // Both of two simultaneous taps get here. The insert below tells them apart.
+            let _ = app.limiter.hit(tap, 1, Duration::from_secs(SAME_TAP));
+        }
     }
     let console = app.core.dev_mode && is_loopback(&app.core.public_origin);
     let mailer = app

@@ -1727,6 +1727,30 @@ async fn a_double_tap_mails_one_code() {
     let later = lab.submit("/", &pre, &mail).await.is(200);
     assert_ne!(later.hidden("challenge"), a.hidden("challenge"));
     assert_eq!(lab.count(codes).await, 3);
+
+    // A form that the limit refused stays refused, however often it is sent.
+    let mut csrf = later.hidden("csrf");
+    let refused = loop {
+        let mail = [
+            ("csrf", csrf.as_str()),
+            ("action", "email"),
+            ("email", &email),
+        ];
+        let page = lab.submit("/", &pre, &mail).await;
+        if page.status == 429 {
+            break csrf;
+        }
+        csrf = page.is(200).hidden("csrf");
+    };
+    let sent = lab.count(codes).await;
+    assert!(sent <= 6, "{sent}");
+    let mail = [
+        ("csrf", refused.as_str()),
+        ("action", "email"),
+        ("email", &email),
+    ];
+    lab.submit("/", &pre, &mail).await.is(429);
+    assert_eq!(lab.count(codes).await, sent);
 }
 
 #[tokio::test]

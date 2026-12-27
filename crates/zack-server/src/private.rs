@@ -99,6 +99,12 @@ impl<T> Store<T> {
 #[derive(Default)]
 pub struct Limiter(Mutex<HashMap<String, (Instant, u32)>>);
 impl Limiter {
+    /// Whether a key was hit in its current window.
+    pub fn knows(&self, key: &str) -> bool {
+        let map = self.0.lock().expect("limiter");
+        map.get(key)
+            .is_some_and(|(until, _)| *until > Instant::now())
+    }
     pub fn hit(&self, key: String, max: u32, window: Duration) -> Result<(), ErrorCode> {
         let mut map = self.0.lock().expect("limiter");
         let now = Instant::now();
