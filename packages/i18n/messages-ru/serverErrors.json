@@ -105,7 +105,7 @@
   "serverErrors.invoiceBodyIntro": "Выставить счёт. Клиент: {client}, период работ: {period}, {count, plural, one {# запись} few {# записи} many {# записей} other {# записи}}. Они закреплены за этой задачей.",
   "serverErrors.invoiceBodyDraft": "Адрес, позиции и суммы даёт `time.invoice_draft` с `client` {clientJson}, отчёт о работе - `time.export` с `export.input` оттуда.",
   "serverErrors.invoiceBodyAfter": "Потом впиши номер счёта, как показывает `afterwards` в черновике, вместе с его `revision`. Если что-то не сходится, `time.uninvoice` с `claim` снова освободит записи.",
-  "serverErrors.sourceIntakeTitle": "Разнести источник: {title}",
+  "serverErrors.sourceIntakeTitle": "Разобрать источник: {title}",
   "serverErrors.sourceIntakeBody": "- Прочитать источник `{id}`: `source.get {id} --text true`.\n- Записи хронологии, предложения к сводкам и предложенные задачи отправить вместе: `doc.import --source-id {id}`.",
   "serverErrors.auditRunT3StopConfirm": "T3 должен подтвердить остановку.",
   "serverErrors.auditRunScopeChanged": "Запуск завершён: задача изменилась.",

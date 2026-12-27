@@ -18,5 +18,5 @@
   "serverAi.auditTierResolved": "Модель ИИ · {tier}: {model}.",
   "serverAi.noticeTierChanged": "{tier}: теперь Zack использует {model}, раньше - {previous}.",
   "serverAi.auditSettingsChanged": "Настройки ИИ изменены.",
-  "serverAi.jobSourceFile": "Вики: разнести сохранённые разговоры"
+  "serverAi.jobSourceFile": "Вики: разобрать сохранённые чаты"
 }

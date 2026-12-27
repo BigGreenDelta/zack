@@ -106,6 +106,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | All | Все; on its own Все задачи | |
 | Team | Команда | |
 | Knowledge / Wiki | Знания / Вики | *Вики* is not declined, feminine. |
+| Saved (section of the wiki) | Сохранённое; one of them is *сохранённый чат* | A chat with an agent that somebody saved. The state after a save is *Сохранено*. |
 | History | История | |
 | Time | Время | |
 | Ideas | Идеи | |
@@ -245,6 +246,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | --- | --- | --- |
 | Run | Запуск | |
 | Runner | Раннер | |
+| Limit per agent and day | *Новых страниц на агента в день* | A number stands beside it, so the genitive. |
 | Session | Сессия | |
 | Machine | Компьютер | *Машина* is a car first. A server is *сервер*. |
 | Terminal | Терминал | |
@@ -257,6 +259,7 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Memory | Память | |
 | Keep (what an agent noted), Pin / Unpin | Закрепить / Открепить | |
 | Analyse / Analysis (of a source) | Разобрать / Разбор | |
+| Sort, file (a saved chat, a source into the wiki) | Разобрать: *Разбирается*, *Разобрано* | The same word as Analyse: the text is read and its facts go where they belong. |
 | Source | Источник | |
 | Transcript, Dictate | Расшифровка, диктовать | |
 | Voice memo | Голосовая заметка | |

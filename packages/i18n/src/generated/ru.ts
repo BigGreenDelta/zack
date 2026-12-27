@@ -2,6 +2,8 @@
 import { type Helpers, helpers } from "../runtime.ts";
 
 export const translated = (h: Helpers) => ({
+  "agentLimits.changes": "Изменений на агента в день",
+  "agentLimits.pages": "Новых страниц на агента в день",
   "agentRules.budgetHint": "Месячный бюджет и модели для собственной работы Zack.",
   "agentRules.changedEmpty": "Правила удалены.",
   "agentRules.changedHint": "Этот текст появился, пока ты пишешь свой. Если сохранить твой, он заменит этот.",
@@ -1145,6 +1147,15 @@ export const translated = (h: Helpers) => ({
   "runner.takeover": "Сохрани незаконченные изменения в потерянной ветке и сделай её доступной в репозитории нового раннера.",
   "runner.unreadable": "Не получилось прочитать файл сессии.",
   "runner.waitingEnded": "T3 подтверждает, что ожидавший запуск завершён.",
+  "saved.empty": "Сохранённых чатов пока нет.",
+  "saved.failed": "Не закончено",
+  "saved.missing": "Такого сохранённого чата нет, или у тебя нет к нему доступа.",
+  "saved.noPages": "На страницы отсюда ничего не попало.",
+  "saved.pages": "Попало на страницы",
+  "saved.sorted": "Разобрано",
+  "saved.sorting": "Разбирается",
+  "saved.title": "Сохранённое",
+  "saved.waiting": "Ждёт",
   "serverAgentLabels.analysing": "Разбор",
   "serverAgentLabels.asDraft": (p: { title: string | number }) => `${p.title} · как предложение`,
   "serverAgentLabels.awaitingClick": (p: { title: string | number }) => `${p.title} · ждёт нажатия`,
@@ -1233,7 +1244,7 @@ export const translated = (h: Helpers) => ({
   "serverAi.jobMemoryPlaybook": "Вики: перенос сценария",
   "serverAi.jobMemoryStand": "Вики: обновление статуса страницы",
   "serverAi.jobSourceExtract": "Расшифровки и обсуждения - в предложения",
-  "serverAi.jobSourceFile": "Вики: разнести сохранённые разговоры",
+  "serverAi.jobSourceFile": "Вики: разобрать сохранённые чаты",
   "serverAi.jobSourceVoice": "Голосовые заметки - в текст задач",
   "serverAi.noticeTierChanged": (p: { model: string | number; previous: string | number; tier: string | number }) => `${p.tier}: теперь Zack использует ${p.model}, раньше - ${p.previous}.`,
   "serverAi.tierBalanced": "Средние задания",
@@ -1360,7 +1371,7 @@ export const translated = (h: Helpers) => ({
   "serverErrors.sourceFurtherMentions": (p: { count: number; titles: string | number }) => `Ещё ${h.plural(p.count, { "one": `${h.num(p.count)} возможная задача`, "few": `${h.num(p.count)} возможные задачи`, "many": `${h.num(p.count)} возможных задач`, "other": `${h.num(p.count)} возможной задачи` })}: ${p.titles}`,
   "serverErrors.sourceIntakeBody": (p: { id: string | number }) => `- Прочитать источник \`${p.id}\`: \`source.get ${p.id} --text true\`.
 - Записи хронологии, предложения к сводкам и предложенные задачи отправить вместе: \`doc.import --source-id ${p.id}\`.`,
-  "serverErrors.sourceIntakeTitle": (p: { title: string | number }) => `Разнести источник: ${p.title}`,
+  "serverErrors.sourceIntakeTitle": (p: { title: string | number }) => `Разобрать источник: ${p.title}`,
   "serverErrors.taskDeclined": "Возвращено.",
   "serverErrors.taskDeclinedNote": (p: { note: string | number }) => `Возвращено: ${p.note}`,
   "serverErrors.voiceFailed": "Расшифровка не получилась. Попробуй ещё раз.",
@@ -4180,7 +4191,7 @@ export const translated = (h: Helpers) => ({
   "webShell.helpJump": "Перейти на страницу",
   "webShell.helpJumpLetter": "а затем её буква",
   "webShell.ideaViewArchive": "Идеи на паузе и отклонённые, с причинами.",
-  "webShell.ideaViewExperiments": "Идущие проверки предположений. Считаются только дела (деньги, даты, реальные данные), а не мнения.",
+  "webShell.ideaViewExperiments": "Идущие проверки предположений. Считается только вклад (деньги, даты, реальные данные), а не мнения.",
   "webShell.ideaViewMatrix": "Польза и усилия по оценкам команды.",
   "webShell.ideaViewPipeline": "Идеи по этапам: искра, отбор, проверка, разработка.",
   "webShell.ideaViewPlaybooks": "Готовые сценарии экспериментов: задачи создаются сами.",
@@ -4344,7 +4355,7 @@ export const translated = (h: Helpers) => ({
   "webTasks.historyCommented": "комментирует",
   "webTasks.historyCreated": "создаёт задачу",
   "webTasks.historyDeclined": "возвращает задачу",
-  "webTasks.historyDetailsChanged": "меняет детали",
+  "webTasks.historyDetailsChanged": "меняет подробности",
   "webTasks.historyDue": (p: { date: string | number }) => `Срок: ${p.date}`,
   "webTasks.historyDueCleared": "снимает срок",
   "webTasks.historyEmpty": "Пока ничего не было.",
@@ -5123,7 +5134,7 @@ export const translated = (h: Helpers) => ({
   "webViews.tag": "Тег",
   "webViews.toToday": "На сегодня",
   "webViews.trashEmpty": "Корзина пуста.",
-  "webViews.trashEmptyHint": "Сюда попадают убранные задачи и те, у которых вышел срок хранения. Их можно восстановить одним нажатием.",
+  "webViews.trashEmptyHint": "Сюда попадают отклонённые и убранные задачи и те, у которых вышел срок хранения. Их можно восстановить одним нажатием.",
   "webViews.trashed": "В корзине",
   "webViews.trashedAgo": (p: { ago: string | number }) => `В корзине: ${p.ago}`,
   "webViews.unassigned": "Без исполнителя",
@@ -5398,7 +5409,7 @@ export const translated = (h: Helpers) => ({
   "webWiki.taskItemCheckbox": (p: { label: string | number }) => `Готово: ${p.label}`,
   "webWiki.tasksGroup": "Задачи",
   "webWiki.tastaturAusblenden": "Скрыть клавиатуру",
-  "webWiki.technischerKontext": "(технические детали ·",
+  "webWiki.technischerKontext": "(технические подробности ·",
   "webWiki.text": "Текст",
   "webWiki.textDerSeite": "Текст страницы",
   "webWiki.tippeFuerBloecke": "Нажми / для блоков",
@@ -5467,17 +5478,6 @@ export const translated = (h: Helpers) => ({
 
 // No Russian yet: the English text, with English plurals and numbers.
 export const english = (h: Helpers) => ({
-  "agentLimits.changes": "Changes per agent and day",
-  "agentLimits.pages": "New pages per agent and day",
-  "saved.empty": "No saved chats yet.",
-  "saved.failed": "Could not finish",
-  "saved.missing": "This saved chat does not exist, or you may not see it.",
-  "saved.noPages": "Nothing from it went into a page.",
-  "saved.pages": "Went into",
-  "saved.sorted": "Sorted",
-  "saved.sorting": "Being sorted",
-  "saved.title": "Saved",
-  "saved.waiting": "Waiting",
 });
 
 export const ru = (h: Helpers) => ({

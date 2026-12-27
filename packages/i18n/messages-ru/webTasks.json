@@ -203,7 +203,7 @@
   "webTasks.historyDue": "Срок: {date}",
   "webTasks.historyDueCleared": "снимает срок",
   "webTasks.historyOptionsChanged": "меняет варианты ответа",
-  "webTasks.historyDetailsChanged": "меняет детали",
+  "webTasks.historyDetailsChanged": "меняет подробности",
   "webTasks.historyBlocked": "отмечает препятствие",
   "webTasks.historyUnblocked": "снимает препятствие",
   "webTasks.historyAnswered": "отвечает",
