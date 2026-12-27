@@ -115,7 +115,9 @@ it("answers once across a kill in the middle of a run", async () => {
   second.child.kill("SIGTERM");
   expect(await second.ended).toBe(0);
   const third = zack("line", "--exec", program);
-  await until(() => third.output().includes("listening as @desk"));
+  await until(() => third.output().includes("listening"));
+  expect(door.requestedEvents).toBe(false);
+  expect(door.requestedFiles).toBe(false);
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(door.answers).toHaveLength(1);
   expect((await readFile(runs, "utf8")).trim().split("\n")).toHaveLength(2);
@@ -324,3 +326,68 @@ exit 1
   },
   10_000,
 );
+
+it("recovers across kills before Stop and after the server took its answer", async () => {
+  door.events = true;
+  door.files = "on";
+  const linkId = door.linkId ?? undefined;
+  const id = door.say("Attachment", {
+    from: "telegram",
+    linkId,
+    thread: "5",
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    files: [
+      {
+        id: "00000000-0000-4000-8000-000000000200",
+        kind: "document",
+        name: "private.pdf",
+        mime: "application/pdf",
+        forwarded: false,
+        caption: "private caption",
+        part: "1",
+        size: 4,
+      },
+    ],
+  });
+  const calls = (path: string) =>
+    door.calls.filter((call) => call.path === path);
+  const launch = () => zack("line", "--agent", "claude");
+  door.broken.push(
+    { path: "files/get", how: "hang" },
+    { path: "files/get", how: "hang" },
+    { path: "files/text", how: "holdReceipt" },
+  );
+  const first = launch();
+  await until(() => calls("files/get").length === 1);
+  first.child.kill("SIGKILL");
+  await first.ended;
+  expect(door.answers).toHaveLength(0);
+
+  const second = launch();
+  await until(() => calls("files/get").length === 2);
+  door.event(id);
+  await until(() => door.answers.length === 1);
+  second.child.kill("SIGKILL");
+  await second.ended;
+  const kept = join(home, ".local/state/zack/line/default/state.json");
+  const saved = async () => JSON.parse(await readFile(kept, "utf8"));
+  expect(await saved()).toMatchObject({
+    done: [id],
+    queue: [],
+    outbox: [{ ref: `${id}.1`, replyTo: id }],
+  });
+  expect(JSON.stringify(await saved())).not.toContain("private");
+
+  const following = door.say("Next", { from: "telegram", linkId });
+  launch();
+  await until(() => door.answers.length >= 2);
+  await vi.waitFor(async () => expect((await saved()).outbox).toEqual([]), {
+    timeout: 20_000,
+  });
+  expect(calls("files/get")).toHaveLength(2);
+  expect(calls("files/text")).toHaveLength(2);
+  expect(door.answers.map(({ replyTo, text }) => [replyTo, text])).toEqual([
+    [id, "Stopped. Parts may be done already."],
+    [following, "Message 1"],
+  ]);
+}, 60_000);

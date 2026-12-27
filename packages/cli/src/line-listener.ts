@@ -363,7 +363,7 @@ export async function runLine(options: LineOptions) {
           continue;
         }
         // Zack does not know this message (any more): it cannot come again.
-        log(`could not confirm a message (${error.reason})`);
+        log("could not confirm a message");
       }
       failures = 0;
       if (toConfirm === id) toConfirm = undefined;
@@ -627,19 +627,15 @@ export async function runLine(options: LineOptions) {
       } else if (error instanceof AgentFailed) {
         text = own(error.sentence);
         resume = error.sentence === "listener.cutOff";
-        log(hasFiles(head) ? "failed" : `failed: ${error.detail}`);
+        // Program diagnostics can quote a prompt or a step.
+        if (!stop.aborted) log("failed");
       } else {
         text = own(
           hasFiles(head) && !head.runs
             ? "line.fileInvalid"
             : "listener.notStarted",
         );
-        if (!stop.aborted)
-          log(
-            hasFiles(head)
-              ? "failed"
-              : `failed: ${error instanceof Error ? error.message : error}`,
-          );
+        if (!stop.aborted) log("failed");
       }
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
@@ -853,8 +849,7 @@ export async function runLine(options: LineOptions) {
             part.replyTo = undefined;
           });
           continue;
-        } else if (!part.file)
-          log(`Zack refused a part of an answer (${reason})`);
+        } else if (!part.file) log("Zack refused a part of an answer");
       }
       if (data.outbox[0] !== part) continue;
       await store.change((state) => {
@@ -1088,7 +1083,7 @@ export async function runLine(options: LineOptions) {
             if (streamProfile)
               void rememberHandle(streamProfile, row.agent?.handle);
             log(
-              `${since ? "renamed" : first ? "listening" : "connected again"} as @${row.agent?.handle} for @${row.person?.handle}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
+              `${since ? "renamed" : first ? "listening" : "connected again"}${row.linked === false ? ". No Telegram is connected yet: your person does that in Zack" : ""}`,
             );
             first = false;
             taking = taking.then(() => bind(row));
@@ -1144,7 +1139,7 @@ export async function runLine(options: LineOptions) {
         }
       } catch (error) {
         if (!signal.aborted && error instanceof Refused)
-          log(`Zack refused the connection (${error.reason})`);
+          log("Zack refused the connection");
         if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
         clearInterval(watchdog);
