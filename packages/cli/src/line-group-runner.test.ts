@@ -1,6 +1,8 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rename,
@@ -322,4 +324,64 @@ it("holds cleanup across restart while a saved child lives", async () => {
   await again?.settled();
   await expect(stat(parent)).rejects.toMatchObject({ code: "ENOENT" });
   expect(store.data.groups).toEqual({});
+});
+
+it.skipIf(process.platform === "win32")(
+  "tries a failed removal again and stops once the folder is gone",
+  async () => {
+    const runner = await open();
+    runner?.enqueue(job());
+    await runner?.settled();
+    const parent = join(`${folder}-groups`, link);
+    const locked = join(parent, "5", "locked");
+    await mkdir(locked);
+    await writeFile(join(locked, "message"), "inside");
+    await chmod(locked, 0o500);
+    runner?.links([]);
+    await runner?.settled();
+    await chmod(locked, 0o700);
+    expect(Object.keys(store.data.groupFolders)).toEqual([link]);
+    expect(store.data.groups).toEqual({});
+    runner?.links([]);
+    await runner?.settled();
+    await expect(stat(parent)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(store.data.groupFolders).toEqual({});
+    expect(log).toHaveBeenCalledTimes(1);
+    // Removed by hand: nothing to try again.
+    program = async () => "answer";
+    runner?.links([link]);
+    runner?.enqueue(job());
+    await runner?.settled();
+    await rename(parent, `${parent}.old`);
+    runner?.links([]);
+    await runner?.settled();
+    expect(store.data.groupFolders).toEqual({});
+    expect(log).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("starts no turn for a removed link and leaves a parent it did not make", async () => {
+  const parent = join(`${folder}-groups`, link);
+  const runner = await open();
+  await mkdir(parent);
+  runner?.enqueue(job());
+  await runner?.settled();
+  runner?.links([]);
+  const late = job();
+  runner?.enqueue(late);
+  await runner?.settled();
+  expect(runs).toHaveLength(1);
+  expect(late.reply).not.toHaveBeenCalled();
+  expect(await readdir(parent)).toEqual([]);
+});
+
+it("remembers a new conversation asked for before the program has started", async () => {
+  const runner = await open();
+  runner?.enqueue(job());
+  // The first turn has no saved session yet.
+  await runner?.fresh(link, "5");
+  runner?.enqueue(job());
+  await runner?.settled();
+  expect(runs).toHaveLength(2);
+  expect(runs[1].session.id).not.toBe(runs[0].session.id);
 });
