@@ -2080,3 +2080,28 @@ it.each([
   await agent.until(() => agent.of("workStop").length === 1);
   expect(agent.of("workStop")).toEqual([{ run: next }]);
 });
+
+const draftFlags = "events=1&work=1&workDrafts=1";
+const draftBot = () => botStream(`?${draftFlags}`);
+const draftAgent = (who = token) => agentStream(who, `&${draftFlags}`);
+
+it("negotiates drafts separately on each work stream", async () => {
+  for (const flags of [
+    "events=1&work=1&workJobs=1",
+    "events=1&workDrafts=1",
+    "work=1&workDrafts=1",
+    draftFlags,
+  ]) {
+    const bot = await botStream(`?${flags}`);
+    const agent = await agentStream(token, `&${flags}`);
+    for (const stream of [bot, agent]) {
+      expect(stream.of("ready")[0].workDrafts).toBe(
+        flags === draftFlags ? 1 : undefined,
+      );
+      await stream.close();
+    }
+  }
+  vi.stubEnv("ZACK_LINE_WORK", "off");
+  for (const side of [await draftBot(), await draftAgent()])
+    expect(side.of("ready")[0].workDrafts).toBeUndefined();
+});

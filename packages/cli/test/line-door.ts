@@ -47,6 +47,8 @@ export async function startDoor() {
     workFiles: false,
     workQuestions: false,
     workStopCard: false,
+    workDrafts: false,
+    requestedWorkDrafts: false,
     workJobs: false,
     requestedWorkJobs: false,
     requestedWorkQuestions: false,
@@ -121,6 +123,9 @@ export async function startDoor() {
               ...(door.work &&
                 door.workQuestions &&
                 door.requestedWorkQuestions && { workQuestions: 1 }),
+              ...(door.work &&
+                door.workDrafts &&
+                door.requestedWorkDrafts && { workDrafts: 1 }),
               ...(door.work &&
                 door.workJobs &&
                 door.requestedWorkJobs && { workJobs: 1 }),
@@ -262,6 +267,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkDrafts = url.searchParams.get("workDrafts") === "1";
       door.requestedWorkJobs = url.searchParams.get("workJobs") === "1";
       door.requestedWorkQuestions =
         url.searchParams.get("workQuestions") === "1";

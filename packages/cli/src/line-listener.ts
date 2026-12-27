@@ -112,6 +112,7 @@ export type LineOptions = {
   ownSessions?: boolean;
   agent: LineAgent;
   chores?: ChoreProgram;
+  draftProgram?: string;
   groups?: (config: string) => GroupProgram;
   minutes: number;
   parallel?: number;
@@ -1884,6 +1885,7 @@ export async function runLine(options: LineOptions) {
     workQuestions?: number;
     workStopCard?: number;
     workJobs?: number;
+    workDrafts?: number;
     linkId?: string | null;
   }) {
     const old = data.scope;
@@ -2182,6 +2184,7 @@ export async function runLine(options: LineOptions) {
             query.set("workQuestions", "1");
             query.set("workStopCard", "1");
             query.set("workJobs", "1");
+            if (options.draftProgram) query.set("workDrafts", "1");
           }
         }
         if (options.take && first) query.set("take", "1");

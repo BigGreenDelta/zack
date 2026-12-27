@@ -268,7 +268,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         username,
         ...(filesEnabled() && { files: 1 }),
         ...(eventsEnabled() && { events: 1 }),
-        ...(workEnabled() && { work: 1, workJobs: 1 }),
+        ...(workEnabled() && { work: 1, workJobs: 1, workDrafts: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -590,6 +590,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const query = new URL(request.url).searchParams;
   const workQuestions = work && query.get("workQuestions") === "1";
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
+  const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
@@ -753,8 +754,14 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workDrafts && { workDrafts: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
+      if (workDrafts)
+        mine.drafts = {
+          valid: (db) => stillValid(db).catch(() => false),
+          send: stream.event,
+        };
       if (work)
         await startWork(
           ctx,
@@ -814,6 +821,7 @@ async function agentStream(
   const workEvents = work && query.get("workEvents") === "1";
   const workQuestions = work && query.get("workQuestions") === "1";
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
+  const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
@@ -912,6 +920,7 @@ async function agentStream(
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workDrafts && { workDrafts: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -1016,6 +1025,11 @@ async function agentStream(
     stream.next(async () => {
       if (!(await stillValid())) return stream.close();
       await refresh();
+      if (workDrafts)
+        mine.drafts = {
+          valid: (db) => stillValid(db).catch(() => false),
+          send: stream.event,
+        };
       if (work)
         await startWork(
           ctx,

@@ -187,7 +187,13 @@ export async function lineSeen(
 
 // ----------------------------------------------------- who is connected now
 
+export type DraftStream = {
+  valid: (db: Db) => Promise<boolean>;
+  send: (name: "work" | "workStop" | "workAnswer", data: unknown) => void;
+};
+
 type Open = {
+  drafts?: DraftStream;
   prompts?: boolean;
   live?: boolean;
   workFiles?: boolean;
