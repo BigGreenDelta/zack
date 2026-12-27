@@ -243,6 +243,25 @@ export const pages: Page[] = [
     stand: "Vermieterin ist Gerda Pohl. Die Miete beträgt 640 Euro im Monat.",
     body: "Kündigungsfrist sechs Monate. Untervermieten nur mit Erlaubnis.\n\nDie Kaution von 1.920 Euro liegt auf einem Sparbuch.",
   },
+  // ---- File names, links and addresses ----
+  {
+    slug: "photo-server",
+    title: "Photo Server",
+    stand: "Runs on the small computer in the hall.",
+    body: "Everything is set in docker-compose.yml, next to backup_photos.sh.\n\nThe maker's page is https://github.com/lumenshed/photo-frame/issues. If the log says null pointer, restart it.",
+  },
+  {
+    slug: "fotoarchiv",
+    title: "Фотоархив",
+    stand: "Старые снимки семьи, отсканированы в 2022 году.",
+    body: "Список лежит в файле опись-снимков.xlsx. Вопросы: archive@lumenshed.example.\n\nПустые строки в списке помечены словом null.",
+  },
+  {
+    slug: "drucker",
+    title: "Drucker im Büro",
+    stand: "Druckt beidseitig, Papier liegt im Schrank.",
+    body: "Der Treiber heißt papierfuchs-treiber_v3.zip. Hilfe gibt es bei hilfe@papierfuchs.example.\n\nSteht null auf der Anzeige, ist das Papier leer.",
+  },
 ];
 
 /** A question as somebody would type it, the same as keywords, and the page that answers. */
@@ -488,6 +507,52 @@ export const cases: Case[] = [
     question: "Was hilft gegen Schnecken im Garten?",
     keywords: "Schnecken",
     page: "garten-tomaten",
+    aside: true,
+  },
+  // ---- File names, links and addresses ----
+  {
+    language: "en",
+    question: "Which compose file starts the photos?",
+    keywords: "docker compose",
+    page: "photo-server",
+  },
+  {
+    language: "en",
+    question: "What do I do about a null pointer?",
+    keywords: "null pointer",
+    page: "photo-server",
+    aside: true,
+  },
+  {
+    language: "en",
+    question: "Where on github is the photo frame?",
+    keywords: "github lumenshed",
+    page: "photo-server",
+  },
+  {
+    language: "ru",
+    question: "Где лежит опись снимков?",
+    keywords: "опись xlsx",
+    page: "fotoarchiv",
+  },
+  {
+    language: "ru",
+    question: "Что значит null в списке снимков?",
+    keywords: "null снимки",
+    page: "fotoarchiv",
+    aside: true,
+  },
+  {
+    language: "de",
+    question: "Wie heißt der Treiber von papierfuchs?",
+    keywords: "papierfuchs treiber",
+    page: "drucker",
+  },
+  {
+    language: "de",
+    question: "Warum zeigt der Drucker null an?",
+    keywords: "null Anzeige",
+    page: "drucker",
     aside: true,
   },
 ];

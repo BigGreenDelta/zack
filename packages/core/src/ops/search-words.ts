@@ -68,7 +68,7 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
         select distinct stem from unnest(tsvector_to_array(german || russian)) base,
           lateral unnest(base || ours_other_stems(base)) stem) as stems
       from jsonb_array_elements_text(${JSON.stringify(all)}::text::jsonb) with ordinality w(word, n),
-        lateral (select to_tsvector('german', word) german, to_tsvector('russian', word) russian) v
+        lateral (select to_tsvector('german', ours_plain(word)) german, to_tsvector('russian', ours_plain(word)) russian) v
       order by n`),
   );
   const terms = rows

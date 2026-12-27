@@ -1,9 +1,16 @@
+-- A text as search reads it: ё as е, and every sign as a space. Postgres would keep a file
+-- name, a link or a mail address as one word, but people search for a part of it.
+CREATE FUNCTION ours_plain(body text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT translate(body, 'ёЁ!"#$%&()*+,-./:;<=>?@[\]^_`{|}~', 'еЕ                               ') $$;
+--> statement-breakpoint
 -- The words of a text for search, in German, English and Russian at once: the stem of
 -- each word in every language, and the word as written. ('russian' takes Latin letters
 -- as English.) Without positions, and read in pieces, because one tsvector of a long
 -- text can pass its 1 MB limit. The pieces overlap, so no word is cut. Where even the
 -- words alone are too many, the result is only '!', and ours_hits reads a source like
 -- that itself.
+-- "public" is named because Postgres runs it without a search path in ANALYZE and a restore.
 -- The cost tells Postgres to use an index and never to work this out for each row.
 CREATE FUNCTION ours_words(body text) RETURNS tsvector
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE COST 1000000 AS $$
@@ -12,7 +19,7 @@ DECLARE
   words tsvector := '';
 BEGIN
   FOR n IN 0..length(body) / 100000 LOOP
-    piece := translate(substr(body, n * 100000 + 1, 102100), 'ёЁ', 'еЕ');
+    piece := public.ours_plain(substr(body, n * 100000 + 1, 102100));
     words := words || strip(to_tsvector('pg_catalog.german', piece))
       || strip(to_tsvector('pg_catalog.russian', piece))
       || strip(to_tsvector('pg_catalog.simple', piece));
@@ -39,7 +46,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 CREATE FUNCTION ours_word_query(word text) RETURNS tsquery
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  plain text := lower(translate(word, 'ёЁ', 'еЕ'));
+  plain text := lower(public.ours_plain(word));
   found tsquery;
   stems text[];
   parts text;
@@ -58,7 +65,7 @@ BEGIN
   END IF;
   IF cardinality(stems) = 1 THEN
     SELECT coalesce(found || string_agg(quote_literal(other), ' | ')::tsquery, found)
-      INTO found FROM unnest(ours_other_stems(stems[1])) other;
+      INTO found FROM unnest(public.ours_other_stems(stems[1])) other;
   END IF;
   RETURN found;
 END $$;

@@ -56,7 +56,13 @@ const fold = (value: string) =>
 const letter = /[\p{L}\p{N}]/u;
 
 /** Ours: one word of the query as a paragraph may have it. */
-type Needle = { word: string; stems: string[]; weight: number };
+type Needle = {
+  word: string;
+  stems: string[];
+  /** What a file name or an address is made of, where it is not found whole. */
+  parts: string[];
+  weight: number;
+};
 const needleOf = (term: Term, weight: number): Needle => {
   const word = fold(term.word);
   // "happi" is the stem of "happy".
@@ -66,6 +72,7 @@ const needleOf = (term: Term, weight: number): Needle => {
   return {
     word,
     stems: [...new Set(stems)].filter((stem) => stem !== word),
+    parts: word.split(/[^\p{L}\p{N}]+/u),
     weight,
   };
 };
@@ -75,7 +82,10 @@ const needleOf = (term: Term, weight: number): Needle => {
  * a short ending. "cat" is in "cats" and "Katzen" in "Katze", but "eat" is not
  * in "weather".
  */
-function locate(text: string, { word, stems }: Needle) {
+function locate(
+  text: string,
+  { word, stems, parts }: Pick<Needle, "word" | "stems" | "parts">,
+): number {
   let first = -1;
   const look = (part: string, ending: number) => {
     for (
@@ -93,7 +103,11 @@ function locate(text: string, { word, stems }: Needle) {
   // One letter or digit stands for itself only.
   look(word, word.length > 1 ? Number.POSITIVE_INFINITY : 0);
   for (const stem of stems) if (stem.length > 1) look(stem, 3);
-  return first;
+  if (first >= 0 || parts.length < 2) return first;
+  const each = parts.map((part) =>
+    locate(text, { word: part, stems: [], parts: [] }),
+  );
+  return Math.min(...each);
 }
 
 /** Prefer the paragraph covering most terms, then the first for title-only hits. */

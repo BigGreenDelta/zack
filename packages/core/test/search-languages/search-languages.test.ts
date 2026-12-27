@@ -147,3 +147,41 @@ it("puts a stale page with the answer above fresh ones with a part of it", async
   expect((await pagesFor("Can my cats eat cheese?"))[0]).toBe("cheese-cats");
   await stale(null);
 });
+
+it("finds a saved chat by null and by a part of a name or an address", async () => {
+  const texts = [
+    "The logs name docker-compose.yml and kiln_shelf.ts. NULL again.",
+    "Отчёт лежит в папке глазурь-печь.xlsx, пишите на mail@glazeshop.example. Там null.",
+    "Siehe https://github.com/potter/ofen-regler/issues, der Wert war null.",
+  ];
+  await database.db.insert(s.source).values(
+    texts.map((text, index) => ({
+      kind: "transcript" as const,
+      title: `Names ${index}`,
+      text,
+      status: "ready" as const,
+      occurredAt: `2026-08-0${index + 1}T08:00:00Z`,
+      createdBy: ada.id,
+      meta: { origin: "fast-save" },
+    })),
+  );
+  for (const [query, index] of [
+    ["docker compose logs", 0],
+    ["compose", 0],
+    ["docker-compose.yml", 0],
+    ["kiln_shelf.ts", 0],
+    ["shelf null", 0],
+    ["печи глазури", 1],
+    ["glazeshop mail", 1],
+    ["mail@glazeshop.example", 1],
+    ["null отчет", 1],
+    ["github potter", 2],
+    ["Regler null Wert", 2],
+  ] as const) {
+    const { saved, passages } = await search(query);
+    const title = `Names ${index}`;
+    expect([query, ...saved.map((one) => one.title)]).toEqual([query, title]);
+    expect(passages.map((one) => one.title)).toContain(title);
+  }
+  expect((await search("null")).saved).toHaveLength(3);
+});
