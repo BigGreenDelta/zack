@@ -4,7 +4,7 @@ mod delivery;
 mod settings;
 
 use crate::{App, db, keys::sha256, sync::advance};
-pub(crate) use delivery::{health, run, verify_answer};
+pub(crate) use delivery::{enabled_for, health, run, verify_answer};
 use reqwest::Client;
 use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};
@@ -397,10 +397,15 @@ pub(crate) async fn confirm(
     uid: &str,
 ) -> Result<String, ErrorCode> {
     let mut tx = app.scoped(ws, Id::nil()).await?;
-    let row=sqlx::query("SELECT c.* FROM connectors c JOIN notification_outbox o ON c.workspace_id=o.workspace_id AND c.id=o.connector_id
+    let row=sqlx::query("SELECT c.*,o.recipient FROM connectors c JOIN notification_outbox o ON c.workspace_id=o.workspace_id AND c.id=o.connector_id
+        JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
+           AND (cardinality(w.slack_people)=0 OR o.recipient=ANY(w.slack_people))
         WHERE c.workspace_id=$1 AND o.id=$2 AND c.enabled AND c.slack_bot IS NOT NULL AND c.external_account_id=$3")
         .bind(ws).bind(outbox).bind(team).fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
     drop(tx);
+    if !enabled_for(app, row.get("recipient")) {
+        return Err(Forbidden);
+    }
     if row
         .get::<Option<chrono::DateTime<chrono::Utc>>, _>("slack_retry_at")
         .is_some_and(|at| at > chrono::Utc::now())

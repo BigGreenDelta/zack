@@ -885,7 +885,7 @@ async fn announce(
     after: &Issue,
 ) -> Result<(), ErrorCode> {
     if before.is_some_and(|b| b.scope != after.scope) && after.scope == Some(Scope::Private) {
-        index::redact_questions(tx, workspace, event, after.id).await?;
+        index::redact_cards(tx, workspace, event, after.id).await?;
     }
     if before.and_then(|b| b.assignee) != after.assignee {
         index::announce_issue(tx, workspace, event, "issue.assigned", after).await?;

@@ -69,7 +69,7 @@ pub async fn announce_issue(
     if name == "issue.done" {
         // A prerequisite can unblock several issues owned by the same person.
         // Include agents working on the dependent issue even with Slack off.
-        let waiting:Vec<Id>=sqlx::query_scalar(
+        let mut waiting:Vec<Id>=sqlx::query_scalar(
             "WITH dependents AS (
                SELECT i.id,coalesce(i.assignee_id,i.creator_id) AS who FROM issue_relations r
                JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.to_id
@@ -77,7 +77,7 @@ pub async fn announce_issue(
                AND i.archived_at IS NULL AND i.status NOT IN ('done','canceled')),
              assignment AS (
                SELECT e.actor_id AS who,i.assignee_id FROM issues i JOIN audit_events e ON e.workspace_id=i.workspace_id
-                 AND e.subjects[1]='issue:'||i.id::text
+                 AND e.subjects[1]='issue:'||$2::text
                  AND e.safe_changes @> '[{\"field\":\"assignee\"}]'::jsonb
                WHERE i.workspace_id=$1 AND i.id=$2 AND i.assignee_id IS NOT NULL
                  AND e.safe_changes @> jsonb_build_array(jsonb_build_object('field','assignee','after',i.assignee_id))
@@ -97,6 +97,7 @@ pub async fn announce_issue(
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
+            waiting.retain(|person| *person != actor);
             let mut frame = crate::sync::Frame::default();
             frame.signal(
                 event,
@@ -118,12 +119,11 @@ pub async fn announce_issue(
                 .await?;
             if issue.scope == Some(Scope::Workspace) {
                 let people = sqlx::query_scalar(
-                    "SELECT id FROM actors WHERE workspace_id=$1 AND id=ANY($2) AND id<>$3
+                    "SELECT id FROM actors WHERE workspace_id=$1 AND id=ANY($2)
                      AND kind='human' AND enabled AND archived_at IS NULL",
                 )
                 .bind(workspace)
                 .bind(&waiting)
-                .bind(actor)
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(db)?;
@@ -131,7 +131,10 @@ pub async fn announce_issue(
             }
         }
     }
-    enqueue(tx, workspace, event, item, "edit", &[]).await
+    if issue.scope == Some(Scope::Workspace) {
+        enqueue(tx, workspace, event, item, "edit", &[]).await?;
+    }
+    Ok(())
 }
 
 /// Use the same approval signals that address the inbox. Opening a handoff
@@ -191,26 +194,32 @@ pub(crate) async fn announce_request(
     enqueue(tx, workspace, event, item, "edit", &[]).await
 }
 
-pub(crate) async fn redact_questions(
+/// One silent edit per original message, including any send still in flight.
+/// The source row supplies the exact DM and timestamp even after a remap.
+/// Each edit has its own lease, so a failed update can be retried on its own.
+pub(crate) async fn redact_cards(
     tx: &mut Tx<'_>,
     workspace: Id,
     event: Id,
     issue: Id,
 ) -> Result<(), ErrorCode> {
-    let requests:Vec<Id>=sqlx::query_scalar("SELECT id FROM requests r WHERE workspace_id=$1 AND issue_id=$2
-        AND EXISTS(SELECT FROM notification_outbox o WHERE o.workspace_id=$1 AND o.item='request:'||r.id::text
-         AND o.status IN ('sent','pending','claimed'))")
-        .bind(workspace).bind(issue).fetch_all(&mut **tx).await.map_err(db)?;
-    for request in requests {
-        enqueue(
-            tx,
-            workspace,
-            event,
-            format!("request:{request}"),
-            "edit",
-            &[],
-        )
-        .await?;
-    }
+    sqlx::query(
+        "WITH items AS (
+            SELECT 'issue:'||$3::uuid::text AS item UNION ALL
+            SELECT 'request:'||id::text FROM requests WHERE workspace_id=$1 AND issue_id=$3
+         )
+         INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,
+                                        recipient,item,commit_seq)
+         SELECT o.workspace_id,e.id,c.id,'redact:'||o.id::text,
+                jsonb_build_object('event','edit','redact',o.id),o.recipient,o.item,e.sync_seq
+         FROM items JOIN notification_outbox o USING(item)
+         JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
+         JOIN connectors c ON c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
+         JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
+         WHERE w.id=$1 AND c.slack_bot IS NOT NULL AND o.template_args->>'event'<>'edit'
+           AND (o.status IN ('sent','claimed') OR (o.status='pending' AND o.uncertain))
+           AND (cardinality(w.slack_people)=0 OR o.recipient=ANY(w.slack_people))
+         ON CONFLICT DO NOTHING"
+    ).bind(workspace).bind(event).bind(issue).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }

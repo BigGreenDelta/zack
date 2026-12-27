@@ -2,11 +2,15 @@ use super::{Failure::*, *};
 use std::sync::{Arc, atomic::Ordering};
 use tokio::sync::watch;
 
-pub(super) fn audience(app: &App) -> Option<Vec<Id>> {
+fn audience(app: &App) -> Option<Vec<Id>> {
     match app.config.slack_delivery.as_deref()? {
         "all" => Some(vec![]),
         list => list.split(',').map(|s| s.trim().parse().ok()).collect(),
     }
+}
+
+pub(crate) fn enabled_for(app: &App, person: Id) -> bool {
+    audience(app).is_some_and(|ids| ids.is_empty() || ids.contains(&person))
 }
 
 // Serialize activation with domain commits and other server starts. During
@@ -164,6 +168,8 @@ struct Job {
     item: String,
     event: String,
     attempt: i32,
+    expired: bool,
+    redaction: bool,
     uncertain: bool,
     post_outcome: Option<String>,
     oldest: String,
@@ -179,11 +185,16 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
            ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
            AND NOT EXISTS (SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
              AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
-             AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id))
+             AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
+             AND NOT (o.template_args ? 'redact' AND p.status='pending' AND NOT p.uncertain))
            ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
          UPDATE notification_outbox o SET status='claimed',lease=gen_random_uuid(),
          claim_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c
-         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*, (extract(epoch from coalesce(post_started_at,o.created_at))-5)::text AS oldest")
+         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
+            o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
+            AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND 'request:'||r.id::text=o.item
+              AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
+                 AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
         .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(row.map(|r| Job {
@@ -198,6 +209,8 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
             .unwrap_or_default()
             .into(),
         attempt: r.get("attempts"),
+        expired: r.get("expired"),
+        redaction: r.get::<Value, _>("template_args").get("redact").is_some(),
         uncertain: r.get("uncertain"),
         post_outcome: r.get("post_outcome"),
         oldest: r.get("oldest"),
@@ -209,12 +222,11 @@ fn disposition(failure: Failure, attempt: i32, jitter: u8) -> (&'static str, &'s
     match failure {
         Skip(reason) => ("skipped", reason, 0),
         Quiet(delay) => ("pending", "quiet_hours", delay),
-        Retry(reason, after) if attempt < 8 => (
-            "pending",
-            reason,
-            after.max((1_i64 << attempt) + i64::from(jitter % 4)),
-        ),
-        Retry(reason, _) | Permanent(reason) => ("parked", reason, 0),
+        Retry(reason, after) => {
+            let backoff = (1_i64 << attempt.min(10)) + i64::from(jitter % 4);
+            ("pending", reason, after.max(backoff.min(900)))
+        }
+        Permanent(reason) => ("parked", reason, 0),
         Storage => disposition(Retry("unavailable", 0), attempt, jitter),
         Revoked => ("parked", "reconnect", 0),
     }
@@ -270,6 +282,12 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     if j.person.is_nil() {
         return Err(Permanent("invalid_recipient"));
     }
+    if !enabled_for(app, j.person) {
+        return Err(Skip("not_enabled"));
+    }
+    if j.expired && !j.uncertain {
+        return Err(Skip("expired"));
+    }
     let mut tx = app.scoped(j.ws, j.person).await?;
     let row = sqlx::query(
         "SELECT * FROM connectors WHERE workspace_id=$1 AND id=$2 AND enabled
@@ -282,11 +300,64 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     .ok_or(Skip("disconnected"))?;
     drop(tx);
     let bot = token(app.core.root.as_ref().ok_or(Storage)?, &row)?;
-    let result = send(app, j, &row, &bot).await;
+    let result = if j.redaction {
+        redact(app, j, row.get("rev"), &bot).await
+    } else {
+        send(app, j, &row, &bot).await
+    };
     if matches!(result, Err(Revoked)) {
         disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect").await?;
     }
     result
+}
+
+async fn reserve(
+    tx: &mut Tx<'_>,
+    j: &Job,
+    rev: i64,
+    channel: &str,
+    post: bool,
+) -> Result<(), Failure> {
+    let count=sqlx::query("UPDATE notification_outbox o SET dm=$4,uncertain=$5,reason=NULL,
+        post_outcome=NULL,post_started_at=clock_timestamp()
+        FROM connectors c,workspaces w WHERE o.workspace_id=$1 AND o.id=$2 AND o.lease=$3 AND o.status='claimed'
+        AND o.claim_until>now()+interval '10 seconds' AND w.id=$1 AND w.slack_active
+        AND c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled AND c.rev=$6 AND c.archived_at IS NULL AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())")
+      .bind(j.ws).bind(j.id).bind(j.lease).bind(channel).bind(post).bind(rev)
+      .execute(&mut **tx).await?.rows_affected();
+    if count != 1 {
+        return Err(Retry("lease_changed", 0));
+    }
+
+    Ok(())
+}
+
+// The source row identifies the original DM even after a remap. A static
+// replacement discloses nothing and cannot post a new message.
+async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Failure> {
+    let mut tx = app.scoped(j.ws, j.person).await?;
+    let (dm, ts): (String, String) = sqlx::query_as(
+        "SELECT src.dm,src.provider_receipt FROM notification_outbox o JOIN notification_outbox src
+          ON src.workspace_id=o.workspace_id AND src.id=(o.template_args->>'redact')::uuid
+          AND src.connector_id=o.connector_id AND src.recipient=o.recipient AND src.item=o.item
+          WHERE o.workspace_id=$1 AND o.id=$2 AND src.status='sent'
+          AND src.dm IS NOT NULL AND src.provider_receipt IS NOT NULL",
+    )
+    .bind(j.ws)
+    .bind(j.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Skip("no_message"))?;
+    reserve(&mut tx, j, rev, &dm, false).await?;
+    tx.commit().await?;
+    app.slack
+        .call(
+            bot,
+            "chat.update",
+            json!({"channel":dm,"ts":ts,"text":"This item is now private.","blocks":[]}),
+        )
+        .await?;
+    Ok(ts)
 }
 
 const PERSON:&str="SELECT a.*,local_time::time AS t,
@@ -319,9 +390,6 @@ async fn recipient(
     bot: &Secret,
     team: &str,
 ) -> Result<(String, String), Failure> {
-    if !audience(app).is_some_and(|ids| ids.is_empty() || ids.contains(&j.person)) {
-        return Err(Skip("not_enabled"));
-    }
     let mut tx = app.scoped(j.ws, j.person).await?;
     let row = sqlx::query(PERSON)
         .bind(j.ws)
@@ -366,18 +434,38 @@ async fn recipient(
     Ok((uid, email))
 }
 
+async fn verified_recipient(
+    app: &App,
+    j: &Job,
+    bot: &Secret,
+    team: &str,
+) -> Result<(String, String), Failure> {
+    for _ in 0..2 {
+        let (uid, email) = recipient(app, j, bot, team).await?;
+        let user = app
+            .slack
+            .call(bot, "users.info", json!({"user":uid}))
+            .await?;
+        let (_, mail) = member(&user["user"], team)
+            .filter(|(id, _)| *id == uid)
+            .ok_or(Permanent("user_unavailable"))?;
+        if mail.eq_ignore_ascii_case(&email) {
+            return Ok((uid, email));
+        }
+        // A directory refresh or reconnect can race the lookup. Only discard
+        // the binding we actually checked, then match the verified email once.
+        let mut tx = app.scoped(j.ws, j.person).await?;
+        sqlx::query("UPDATE actors SET slack_user_id=NULL WHERE workspace_id=$1 AND id=$2 AND slack_user_id=$3 AND verified_email=$4
+            AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND id=$5 AND enabled AND external_account_id=$6)")
+            .bind(j.ws).bind(j.person).bind(uid).bind(email).bind(j.connector).bind(team).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    Err(Permanent("unmatched"))
+}
+
 async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<String, Failure> {
     let team = installation.get::<&str, _>("external_account_id");
-    let (uid, email) = recipient(app, j, bot, team).await?;
-    let user = app
-        .slack
-        .call(bot, "users.info", json!({"user":uid}))
-        .await?;
-    if !member(&user["user"], team)
-        .is_some_and(|(id, e)| id == uid && e.eq_ignore_ascii_case(&email))
-    {
-        return Err(Permanent("user_unavailable"));
-    }
+    let (uid, email) = verified_recipient(app, j, bot, team).await?;
     let opened = app
         .slack
         .call(bot, "conversations.open", json!({"users":uid}))
@@ -431,6 +519,10 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
             cursor = next.into();
         }
     }
+    // Resolve a possible prior post before suppressing an obsolete retry.
+    if j.expired {
+        return Err(Skip("expired"));
+    }
     if recipient(app, j, bot, team).await? != (uid, email) {
         return Err(Skip("membership_changed"));
     }
@@ -442,19 +534,27 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
             .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
             .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
     } else {
+        let newer:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
+             ON n.workspace_id=o.workspace_id AND n.connector_id=o.connector_id AND n.recipient=o.recipient
+               AND n.item=o.item AND n.template_args->>'event'=o.template_args->>'event'
+               AND n.commit_seq>o.commit_seq AND n.status IN ('pending','claimed')
+             WHERE o.workspace_id=$1 AND o.id=$2)")
+            .bind(j.ws).bind(j.id).fetch_one(&mut *tx).await?;
+        if newer {
+            return Err(Skip("superseded"));
+        }
         None
     };
     let mut message = render(app, &mut tx, j, previous.is_some()).await?;
-    let count=sqlx::query("UPDATE notification_outbox o SET dm=$4,uncertain=$5,reason=NULL,
-        post_outcome=NULL,post_started_at=clock_timestamp()
-        FROM connectors c,workspaces w WHERE o.workspace_id=$1 AND o.id=$2 AND o.lease=$3 AND o.status='claimed'
-        AND o.claim_until>now()+interval '10 seconds' AND w.id=$1 AND w.slack_active
-        AND c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled AND c.rev=$6 AND c.archived_at IS NULL AND (c.slack_retry_at IS NULL OR c.slack_retry_at<=now())")
-      .bind(j.ws).bind(j.id).bind(j.lease).bind(channel).bind(previous.is_none()).bind(installation.get::<i64,_>("rev"))
-      .execute(&mut *tx).await?.rows_affected();
-    if count != 1 {
-        return Err(Retry("lease_changed", 0));
-    }
+    reserve(
+        &mut tx,
+        j,
+        installation.get("rev"),
+        channel,
+        previous.is_none(),
+    )
+    .await?;
     tx.commit().await?;
     message["channel"] = json!(channel);
     let method = if let Some(ts) = previous {
@@ -687,10 +787,10 @@ fn retry_budget_and_terminal_states() {
                 };
                 let (state, _, wait) = disposition(failure, attempt, delay);
                 match failure {
-                    Retry(_, minimum) if attempt < 8 => {
+                    Retry(_, minimum) => {
                         assert_eq!(state, "pending");
                         assert!(
-                            wait >= minimum && wait >= 1 << attempt,
+                            wait >= minimum && wait >= (1_i64 << attempt).min(900) && wait <= 900,
                             "retry after and backoff"
                         );
                     }

@@ -27,18 +27,17 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         .as_i64()
         .map(|age| format!("{age} s"))
         .unwrap_or_else(|| "none".into());
-    let status =
-        if !delivery::audience(&app).is_some_and(|ids| ids.is_empty() || ids.contains(&p.actor)) {
-            "Delivery is off for you."
-        } else if row.get("slack_muted") {
-            "Slack notifications are muted."
-        } else if health["running"] != true {
-            "Delivery is waiting for the Slack worker or installation."
-        } else if row.get("matched") {
-            "Direct messages are enabled."
-        } else {
-            "No Slack account matches your verified email."
-        };
+    let status = if !enabled_for(&app, p.actor) {
+        "Delivery is off for you."
+    } else if row.get("slack_muted") {
+        "Slack notifications are muted."
+    } else if health["running"] != true {
+        "Delivery is waiting for the Slack worker or installation."
+    } else if row.get("matched") {
+        "Direct messages are enabled."
+    } else {
+        "No Slack account matches your verified email."
+    };
     let mut body = format!(
         r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
