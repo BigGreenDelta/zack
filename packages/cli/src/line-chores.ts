@@ -120,8 +120,11 @@ export function claudeChores(program: string): ChoreProgram {
             } else if (row.type === "result") {
               if (row.is_error)
                 error += ` ${row.result || row.errors || row.subtype}`;
-              else if (began && row.is_error === false)
-                text = JSON.stringify(row.structured_output) ?? row.result;
+              else if (began && row.is_error === false) {
+                const answer = row.structured_output ?? row.result;
+                text =
+                  typeof answer === "string" ? answer : JSON.stringify(answer);
+              }
             }
           }),
       );

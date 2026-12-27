@@ -79,14 +79,17 @@ export async function chore(args, flag, text) {
     say({ type: "result", is_error: true, result: "Not signed in" });
     return;
   }
+  const answer = {
+    model: flag("--model"),
+    corrected: text.endsWith("private note"),
+  };
   say({
     type: "result",
     is_error: false,
     num_turns: 2,
     result: "ignored",
-    structured_output: {
-      model: flag("--model"),
-      corrected: text.endsWith("private note"),
-    },
+    structured_output: text.includes("string")
+      ? JSON.stringify(answer)
+      : answer,
   });
 }

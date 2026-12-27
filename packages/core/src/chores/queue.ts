@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { extractionResultSchema } from "../ai/index.ts";
 import { aiJobs } from "../ai/jobs.ts";
-import { type MemoryJobInput, output } from "../ai/memory.ts";
 import { wrap } from "../ai/run.ts";
 import { type Db, resultRows } from "../db/index.ts";
 import { chore, choreAgent } from "../db/schema-ours.ts";
@@ -10,11 +8,10 @@ import type { Actor } from "../ops/define.ts";
 import { active, choose, seen } from "./access.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
+import { validate } from "./validate.ts";
 import { currentWiki, finishWiki } from "./wiki.ts";
 
 const leaseSeconds = 300;
-const retryNote =
-  "The last answer failed validation. Return one complete object matching the schema. Use only supplied references and literal quotes.";
 const done = { state: "done" } as const;
 type Failure = {
   reason: "limit" | "signed_out" | "program" | "timeout";
@@ -120,56 +117,6 @@ export async function nextChore(
   };
 }
 
-function validate(row: Chore, text: string) {
-  if (!row.request) return null;
-  try {
-    const raw = JSON.parse(text);
-    if (JSON.stringify(raw).includes("\\u0000")) return null;
-    if (row.subject.kind === "wiki") {
-      const data = JSON.parse(row.request.data);
-      const value = output[row.subject.job].parse(raw);
-      if (
-        "standMd" in value &&
-        value.standMd &&
-        Array.from(value.standMd).length > data.standMaxChars
-      )
-        return null;
-      if (
-        "standSources" in value &&
-        !output.stand_refresh
-          .parse(value)
-          .standSources.every((id) =>
-            (data as MemoryJobInput["stand_refresh"]).entries.some(
-              (e) => e.id === id,
-            ),
-          )
-      )
-        return null;
-      if ("ref" in value) {
-        const source = (data as MemoryJobInput["fact_check"]).sources.find(
-          (s) => s.ref === value.ref,
-        );
-        if (value.ref !== null && !source) return null;
-        if (value.quote !== null && !source?.content.includes(value.quote))
-          return null;
-        if (
-          value.verdict === "corrected" &&
-          (!value.quote ||
-            !value.passage ||
-            !data.standMd?.includes(value.passage))
-        )
-          return null;
-      }
-      return { kind: "wiki" as const, value };
-    }
-    // The source writers check evidence and destinations per item.
-    const value = extractionResultSchema.parse(raw);
-    return { kind: "personal" as const, value };
-  } catch {
-    return null;
-  }
-}
-
 export async function answerChore(
   db: Db,
   actor: Actor,
@@ -216,11 +163,19 @@ export async function answerChore(
     await retry(db, row, now);
     return done;
   }
-  const reply = validate(row, input.text);
-  if (!reply) {
+  if (!row.request) return null;
+  const reply = validate(
+    row.subject.kind === "wiki" ? row.subject.job : "personal",
+    row.request,
+    input.text,
+  );
+  if (typeof reply === "string") {
     if (!row.retried) {
       await db.update(chore).set({ retried: true }).where(eq(chore.id, row.id));
-      return { state: "again", note: retryNote } as const;
+      return {
+        state: "again",
+        note: `${reply} Return one complete object matching the schema.`,
+      } as const;
     }
     if (row.subject.kind === "wiki") await retry(db, row, now);
     else

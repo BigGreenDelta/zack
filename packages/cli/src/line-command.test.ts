@@ -352,7 +352,7 @@ it("does one chore at a time without Telegram and corrects an answer once", asyn
     done,
     chore("balanced", "empty"),
     { status: 409 },
-    chore("deep"),
+    chore("deep", "string"),
     done,
     { status: 200, body: { idle: true, again: 600 } },
   );
