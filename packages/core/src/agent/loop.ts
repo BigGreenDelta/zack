@@ -246,7 +246,7 @@ export function fence(text: string) {
 
 export function composeUserMessage(input: {
   requester: Actor;
-  language?: "en" | "de";
+  language?: Language;
   now: Date;
   tz?: string;
   place?: string;

@@ -63,11 +63,11 @@ describe("mails", async () => {
   it.each(mails)(
     "%s has a preheader, a plain text part and no stray English",
     (name, mail) => {
-      const lang = name.endsWith(".de") ? "de" : "en";
+      const lang = name.split(".").at(-1);
       expect(mail.html).toContain(`lang="${lang}"`);
       expect(mail.text).toContain("zack.example.test");
       expect(mail.text).not.toMatch(/<[a-z]/);
-      if (lang === "de") expect(mail.text).not.toMatch(/\b(the|you|your)\b/i);
+      if (lang !== "en") expect(mail.text).not.toMatch(/\b(the|you|your)\b/i);
     },
   );
 

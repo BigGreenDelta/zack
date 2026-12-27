@@ -69,7 +69,7 @@ function QuickIdeaForm({ close }: { close: () => void }) {
           summary: summary.trim() || undefined,
           notesMd: notes.value,
         },
-        t("webIdeas.ideeGespeichert", { replace: ideaId(0).replace("0", "") }),
+        t("webIdeas.ideeGespeichert", { replace: "" }),
         true,
       );
       if (openAfter) {

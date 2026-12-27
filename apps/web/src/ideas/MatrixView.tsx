@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { MarkedTitle } from "../drafts/NoteText";
-import { useT } from "../i18n";
+import { useFormat, useT } from "../i18n";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
@@ -24,6 +24,7 @@ export function MatrixView({
   onNewIdea: () => void;
 }) {
   const t = useT();
+  const format = useFormat();
   const navigate = useNavigate();
   const { run } = useIdeaMutations();
   const [includeDecided, setIncludeDecided] = useState(false);
@@ -61,9 +62,10 @@ export function MatrixView({
     badge: ideaId(item.num),
     label: item.title,
     sublabel: t("webIdeas.wertAufwandSicherheitEinsatz", {
-      avgWert: item.avgWert ?? "",
-      avgAufwand: item.avgAufwand ?? "",
-      value: item.avgSicherheit ?? "–",
+      avgWert: format.number(item.avgWert ?? 0),
+      avgAufwand: format.number(item.avgAufwand ?? 0),
+      value:
+        item.avgSicherheit === null ? "–" : format.number(item.avgSicherheit),
       einsatz: item.evidence.einsatz,
     }),
     x: item.avgAufwand as number,

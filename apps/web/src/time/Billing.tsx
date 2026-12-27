@@ -375,11 +375,10 @@ export function BillingView({ today }: { today: string }) {
                   {(cursors.length > 1 || query.data?.before) && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-meta">
                       <span>
-                        {t("webTime.seite", { length: cursors.length })}{" "}
-                        {pending.length}{" "}
-                        {pending.length === 1
-                          ? t("webTime.leistung")
-                          : t("webTime.leistungen")}
+                        {t("desktopTime.billingPageSummary", {
+                          pages: cursors.length,
+                          count: pending.length,
+                        })}
                       </span>
                       <div className="flex gap-1">
                         <Button
@@ -491,10 +490,9 @@ export function BillingView({ today }: { today: string }) {
                 {confirmation && (
                   <div className="space-y-3 p-5">
                     <p className="text-body text-text-2">
-                      {confirmation.ids.length}{" "}
-                      {confirmation.ids.length === 1
-                        ? t("webTime.leistung")
-                        : t("webTime.leistungen")}{" "}
+                      {t("webTime.leistungenAnzahl", {
+                        count: confirmation.ids.length,
+                      })}{" "}
                       {t("webTime.rechnung", {
                         money: money(confirmation.total, currency, language),
                       })}{" "}

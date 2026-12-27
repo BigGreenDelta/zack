@@ -976,7 +976,11 @@ async function agentStream(
           ...(events && telegram && { telegram }),
           handle: person.handle,
           name: person.name,
-          language: start.language,
+          // An older listener would keep the language it had before.
+          language:
+            start.language === "ru" && query.get("ru") !== "1"
+              ? "en"
+              : start.language,
         },
         linked: !!linkId,
       });

@@ -2,6 +2,7 @@ import {
   type MeetingHealth,
   meetingHealthText,
 } from "@zack/core/meeting-health-copy";
+import { languages, t } from "@zack/i18n";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
@@ -48,6 +49,17 @@ it("localizes English meeting.status protocol problems into German and English",
   ).toBe(
     "Kein KI-Schlüssel hinterlegt: Setze ZACK_AI_API_KEY (oder ANTHROPIC_API_KEY oder OPENROUTER_API_KEY) auf dem Zack-Server.",
   );
+});
+
+it("words a stored Google error for its reader, whatever language it was stored in", () => {
+  for (const stored of languages)
+    for (const reader of languages)
+      expect(
+        meetingReason(
+          t(stored, "serverErrors.googleStatus", { status: "503" }),
+          reader,
+        ),
+      ).toBe(t(reader, "webMeetings.googleError", { status: "503" }));
 });
 
 it("shows the full meeting health advice in both languages", () => {

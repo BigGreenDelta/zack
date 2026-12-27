@@ -182,7 +182,7 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               )
             }
           >
-            {doc.fixed ? t("webWiki.loesen") : t("webWiki.festhalten")}
+            {doc.fixed ? t("webWiki.entsperren") : t("webWiki.festhalten")}
           </button>
         )}
       </div>
@@ -308,10 +308,9 @@ export function DocMemoryTop({ doc }: { doc: DocDetail }) {
               )}
               {standSources.length > 0 && (
                 <span className="text-[12.5px] text-text-3">
-                  · {standSources.length}{" "}
-                  {standSources.length === 1
-                    ? t("webWiki.quelle")
-                    : t("webWiki.quellen")}
+                  {t("desktopWikiMemory.sourceCount", {
+                    count: standSources.length,
+                  })}
                 </span>
               )}
             </div>

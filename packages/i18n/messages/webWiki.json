@@ -73,6 +73,10 @@
   },
   "webWiki.loesen": {
     "de": "Lösen",
+    "en": "Unpin"
+  },
+  "webWiki.entsperren": {
+    "de": "Lösen",
     "en": "Unlock"
   },
   "webWiki.festhalten": {
@@ -225,7 +229,7 @@
   },
   "webWiki.tag": {
     "de": "Tag +",
-    "en": "Add tag"
+    "en": "Day +"
   },
   "webWiki.imVerlaufFestgehalten": {
     "de": "Im Verlauf festgehalten.",

@@ -1,0 +1,13 @@
+{
+  "taskPrefix.depends": "Ждёт {key}",
+  "taskPrefix.label": "Префикс задач",
+  "taskPrefix.use": "Использовать {prefix}",
+  "taskPrefix.remove": "Убрать",
+  "taskPrefix.inherited": "Префикс {prefix} - от родительского проекта.",
+  "taskPrefix.default": "Оставь пустым, чтобы были номера Z.",
+  "taskPrefix.short": "Нужно хотя бы 2 знака.",
+  "taskPrefix.invalid": "От 2 до 10 латинских букв или цифр, первая - буква.",
+  "taskPrefix.taken": "Этот префикс уже занят.",
+  "taskPrefix.change": "{count, plural, one {Префикс {prefix} получит # задача.} few {Префикс {prefix} получат # задачи.} many {Префикс {prefix} получат # задач.} other {Префикс {prefix} получат # задачи.}}",
+  "taskPrefix.example": "Например: {key}"
+}

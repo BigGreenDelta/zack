@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { type Language, languages, t } from "@zack/i18n";
 import {
   type AiProblem,
   aiProblemText,
@@ -39,8 +39,9 @@ export function voiceFailureFor(source: {
   // Older failures stored only the localized diagnostic.
   for (const reason of ["transcription_failed", "summary_failed"] as const) {
     if (
-      source.error === voiceFailureText(reason, "en") ||
-      source.error === voiceFailureText(reason, "de")
+      languages.some(
+        (stored) => source.error === voiceFailureText(reason, stored),
+      )
     )
       return reason;
   }

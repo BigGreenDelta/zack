@@ -1,0 +1,20 @@
+{
+  "common.close": "Закрыть",
+  "common.quoted": "«{text}»",
+  "common.decisionWaiting": "Ждёт ответа: {people}",
+  "common.decisionOpen": "Решения пока нет",
+  "common.decisionAnswered": "Есть ответ · агент его ещё не получил",
+  "common.roadmap": "План",
+  "common.knowledge": "Знания агентов",
+  "common.noBrief": "Опубликованных заметок о проекте пока нет.",
+  "common.briefScope": "Знания о проекте, которые тебе видны",
+  "common.deadline": "Крайний срок",
+  "common.nextStep": "Следующий шаг",
+  "common.decisionStale": "Проверить обновления",
+  "common.briefMore": "Отрывок · остальное в вики",
+  "common.milestone": "Веха",
+  "common.depends": "Ждёт Z-{num}",
+  "common.roadmapMore": "Остальные задачи - в списке",
+  "common.roadmapNone": "Нет ближайших вех и задач в работе.",
+  "common.decisionReceipt": "Агент получил ответ"
+}

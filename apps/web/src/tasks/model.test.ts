@@ -17,6 +17,7 @@ describe("task model helpers", () => {
     expect(humanDuration(2 * 3600)).toBe("2h");
     expect(humanDuration(8 * 3600 + 15 * 60)).toBe("8h 15m");
     expect(humanDuration(8 * 3600 + 15 * 60)).not.toContain(":");
+    expect(humanDuration(8 * 3600 + 15 * 60, "ru")).toBe("8 ч 15 мин");
   });
 
   it("keeps tasks planned for a later day out of today", () => {

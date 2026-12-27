@@ -1,0 +1,15 @@
+{
+  "inboxWaiting.line": "{who} ждёт тебя: {title}",
+  "inboxWaiting.anAgent": "Агент",
+  "inboxWaiting.forward": "Показать",
+  "inboxWaiting.toInbox": "Во входящих",
+  "inboxWaiting.confirmAgain": "Нажми ещё раз для подтверждения",
+  "inboxWaiting.answered": "Ответ дан · {at}",
+  "inboxWaiting.answeredBy": "@{who} отвечает · {at}",
+  "inboxWaiting.denied": "Отклонено · {at}",
+  "inboxWaiting.deniedBy": "@{who} отклоняет · {at}",
+  "inboxWaiting.door": "{door, select, ui {в веб-версии} desktop {в приложении} slack {в Slack} cli {через CLI} mcp {через MCP} system {сам Zack} other {через API}}",
+  "inboxWaiting.keys": "Ключи · {keys}",
+  "inboxWaiting.noAnswer": "Без ответа до {at} · {fallback}",
+  "inboxWaiting.keysWaiting": "Ждём @{handle} · {keys}"
+}

@@ -1,0 +1,5 @@
+{
+  "upkeepChecks.comment": "Комментарий к {task}",
+  "upkeepChecks.entry": "{source} (в «{slug}»)",
+  "upkeepChecks.reason": "Источник - {source}: «{quote}»"
+}

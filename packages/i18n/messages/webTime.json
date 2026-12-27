@@ -103,6 +103,10 @@
     "de": "Leistungen",
     "en": "entries"
   },
+  "webTime.leistungenAnzahl": {
+    "de": "{count, plural, one {# Leistung} other {# Leistungen}}",
+    "en": "{count, plural, one {# entry} other {# entries}}"
+  },
   "webTime.zurueck": {
     "de": "Zurück",
     "en": "Back"

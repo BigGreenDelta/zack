@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { formatNumber } from "@zack/i18n";
 import { useMemo, useState } from "react";
 import { TextMark } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
@@ -287,7 +288,9 @@ export function ArchiveView({
                       </td>
                       <td className="tabular px-3 py-3 text-right align-top font-mono text-[12.5px] whitespace-nowrap text-text-2">
                         {item.avgWert !== null
-                          ? `${item.avgWert} / ${item.avgAufwand} / ${item.avgSicherheit}`
+                          ? [item.avgWert, item.avgAufwand, item.avgSicherheit]
+                              .map((avg) => formatNumber(language, avg ?? 0))
+                              .join(" / ")
                           : "–"}
                       </td>
                       <td className="tabular px-3 py-3 text-right align-top font-mono text-[12.5px] text-text-2">
@@ -371,10 +374,13 @@ export function ArchiveView({
                   {item.avgWert !== null && (
                     <span className="ml-auto tabular">
                       {t("webIdeas.wertAufwandSicherheit", {
-                        avgWert: item.avgWert,
-                        avgAufwand: item.avgAufwand ?? "",
+                        avgWert: formatNumber(language, item.avgWert),
+                        avgAufwand: formatNumber(
+                          language,
+                          item.avgAufwand ?? 0,
+                        ),
                       })}{" "}
-                      {item.avgSicherheit}
+                      {formatNumber(language, item.avgSicherheit ?? 0)}
                     </span>
                   )}
                 </div>
