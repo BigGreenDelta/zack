@@ -303,6 +303,12 @@ impl Store {
             .exists([MAIN, installation])
     }
 
+    pub fn has_collections(&self) -> Result<bool> {
+        self.db
+            .prepare_cached("SELECT 1 FROM replica WHERE kind='key_collection'")?
+            .exists([])
+    }
+
     pub fn rows(&self) -> Result<Vec<Row>> {
         let mut q = self
             .db

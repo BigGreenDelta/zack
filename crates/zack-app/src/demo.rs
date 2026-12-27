@@ -795,6 +795,7 @@ fn issues() -> Vec<Issue> {
 fn inbox() -> Vec<Ask> {
     vec![
         Ask {
+            minutes: None,
             id: s("i1"),
             issue: s("Z-42"),
             kind: AskKind::Handoff,
@@ -825,6 +826,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i2"),
             issue: s("Z-38"),
             kind: AskKind::Single,
@@ -857,6 +859,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i3"),
             issue: s("Z-49"),
             kind: AskKind::Keys,
@@ -891,6 +894,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            minutes: None,
             id: s("i4"),
             issue: s("Z-61"),
             kind: AskKind::Multi,

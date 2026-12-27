@@ -33,68 +33,70 @@ fn row(kind: &str, id: &str, rev: &str, data: Value) -> Row {
 fn wire(r: &Row) -> Value {
     json!({"kind": r.kind, "id": r.id, "rev": r.rev, "data": r.data})
 }
+const AT: &str = "2026-12-27T09:00:00Z";
 fn rows() -> Vec<Row> {
     vec![
         row(
             "actor",
             U1,
             "1",
-            json!({"kind": "human", "name": "Leo", "handle": "leo"}),
+            json!({"id":U1,"rev":"1","enabled":true,"capabilities":[],"targets":[],"sessions":[],"keys":[], "kind": "human", "name": "Leo", "handle": "leo"}),
         ),
         row(
             "actor",
             A1,
             "1",
-            json!({"kind": "agent", "name": "codex-hetzner", "handle": "codex-hetzner",
-            "capabilities": ["issues"], "targets": [{"connection": "c1", "label": "hetzner-01"}]}),
+            json!({"id":A1,"rev":"1","enabled":true,"sessions":[],"keys":[], "kind": "agent", "name": "codex-hetzner", "handle": "codex-hetzner",
+            "capabilities": ["issues"], "targets": [{"connection": S1, "actor":A1,"enabled":true, "device_label": "hetzner-01"}]}),
         ),
         row(
             "project",
             P1,
             "1",
-            json!({"slug": "checkout", "name": "Checkout", "health": "at_risk",
+            json!({"id":P1,"rev":"1","archived":false,"slug": "checkout", "name": "Checkout", "health": "at_risk",
             "tier": "produkt", "target_date": "2027-01-30", "lead_id": U1}),
         ),
         row(
             "issue",
             I1,
             "4",
-            json!({"number": 42, "title": "Verify webhooks", "status": "in_progress",
+            json!({"id":I1,"rev":"4","creator":U1,"updated_at":AT,"number": 42, "title": "Verify webhooks", "status": "in_progress",
             "priority": "urgent", "project": P1, "assignee": A1, "body": "Check them."}),
         ),
         row(
             "issue",
             I2,
             "2",
-            json!({"number": 44, "title": "Retry payments", "status": "todo",
+            json!({"id":I2,"rev":"2","creator":U1,"updated_at":AT,"number": 44, "title": "Retry payments", "status": "todo",
             "priority": "high", "project": P1, "assignee": U1}),
         ),
         row(
             "issue_relation",
             R1,
             "1",
-            json!({"from": I1, "to": I2, "relation": "blocks"}),
+            json!({"removed":false,"from": I1, "to": I2, "relation": "blocks"}),
         ),
         row(
             "agent_session",
             S1,
             "1",
-            json!({"actor": A1, "connection": "c1", "state": "waiting_for_human",
+            json!({"id":S1,"rev":"1","last_seen":AT,"acked":"0","actor": A1, "connection": S1, "state": "waiting_for_human",
             "issue": I1, "listener": true}),
         ),
         row(
             "request",
             Q1,
             "3",
-            json!({"kind": "ask", "state": "pending", "issue": I1, "from": A1,
-            "card": {"recipient": U1},
-            "body": {"question": "Which region?", "options": ["Austria", "Germany"], "recommended": "Germany"}}),
+            json!({"id":Q1,"rev":"3","url":"/request","kind": "ask", "state": "pending", "issue": I1, "from": A1,
+            "card": {"id":Q1,"rev":"3","kind":"question","requester":A1,"subject":format!("request:{Q1}"),
+            "summary":"Region","changes":[],"url":"/request","recipient": U1},
+            "body": {"type":"ask","question": "Which region?", "options": ["Austria", "Germany"], "recommended": "Germany"}}),
         ),
         row(
             "page",
             G1,
             "1",
-            json!({"slug": "payments", "title": "Payments", "author": A1,
+            json!({"id":G1,"rev":"1","purpose":"knowledge","scope":"workspace","updated_at":AT,"links":[],"backlinks":[],"slug": "payments", "title": "Payments", "author": A1,
             "markdown": "Intro **bold**.\n\n## Open\n\n- one\n- two\n\n```mermaid\nflowchart LR\n A --> B\n```"}),
         ),
     ]
@@ -180,10 +182,13 @@ fn queued_writes_lie_over_the_replica() {
             "issue.update",
             json!({"id": I1, "expected": "4", "patch": {"title": "New title"}}),
         ),
-        p("request.answer", json!({"id": Q1, "expected": "3"})),
+        p(
+            "request.answer",
+            json!({"id": Q1, "expected": "3","reply":{"type":"answer","text":"Germany"}}),
+        ),
         p(
             "issue.create",
-            json!({"id": I9, "mode": "create", "fields": {"title": "Fresh"}}),
+            json!({"id": I9, "mode": zack_proto::Mode::Commit, "fields": {"title": "Fresh"}}),
         ),
     ];
     let db = project(overlay(rows(), &queue), today());
@@ -295,12 +300,13 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let mut r = rows().remove(3);
         r.data["title"] = json!(f.title);
         r.rev = f.rev.to_string();
+        r.data["rev"] = json!(r.rev);
         wire(&r)
     };
     let (status, reply) = if let Some((status, code)) = refusal {
         (
             status,
-            json!({"error": {"code": code, "message": "This credential is refused."}}),
+            json!({"error": {"code": code, "message": "This credential is refused.","next_step":"Reconnect"}}),
         )
     } else if line == "GET /api/v1/whoami" {
         let via = if token.starts_with("zk_") {
@@ -348,7 +354,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.refuse = false;
         (
             409,
-            json!({"error": {"code": "stale_revision", "message": "stale", "current_rev": f.rev.to_string()}}),
+            json!({"error": {"code": "stale_revision", "message": "stale","next_step":"Refresh", "current_rev": f.rev.to_string()}}),
         )
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
@@ -358,9 +364,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.rev += 1;
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
+        let data = if line.ends_with("/key.set") {
+            json!({"ref": input["ref"],"version":"1"})
+        } else {
+            json!({"type":"issue","value":issue(&f)["data"]})
+        };
         (
             200,
-            json!({"data": {"id": input["id"], "rev": f.rev.to_string()}, "event_id": "e1"}),
+            json!({"data":data,"event_id":I9,"seq":f.rev.to_string()}),
         )
     };
     f.seen.push(Seen {
@@ -416,82 +427,6 @@ fn until(h: &mut Handle, rest: &mut VecDeque<News>, mut f: impl FnMut(&News) -> 
 }
 fn titled(n: &News, title: &str) -> bool {
     matches!(n, News::Db(db) if db.issue("Z-42").is_some_and(|i| i.title == title))
-}
-
-#[test]
-fn hydrates_writes_and_recovers_from_a_stale_revision() {
-    let (origin, fake) = serve();
-    let login = Login {
-        origin,
-        token: "secret-token".into(),
-        key: Some(SigningKey::from_bytes(&[7; 32])),
-        profile: None,
-    };
-    let mut h = start(login, None, || {}).unwrap();
-    let mut rest = VecDeque::new();
-    until(&mut h, &mut rest, |n| titled(n, "Verify webhooks"));
-
-    // A write shows up at once and reaches the server exactly once.
-    let edit = |t: &str| json!({"id": I1, "expected": "4", "patch": {"title": t}});
-    h.send("issue.update", "4".into(), edit("Mine"));
-    until(&mut h, &mut rest, |n| titled(n, "Mine"));
-    until(&mut h, &mut rest, |n| {
-        matches!(
-            n,
-            News::Link {
-                offline: false,
-                queued: 0
-            }
-        )
-    });
-    {
-        let f = fake.lock().unwrap();
-        let posts: Vec<&Seen> = f
-            .seen
-            .iter()
-            .filter(|s| s.line == "POST /api/v1/op/issue.update")
-            .collect();
-        assert_eq!(posts.len(), 1);
-        assert!(posts[0].head["idempotency-key"].len() >= 16);
-        assert_eq!(posts[0].head["authorization"], "Bearer secret-token");
-        assert!(posts[0].head.contains_key("x-zack-proof"));
-        assert_eq!(f.title, "Mine");
-    }
-
-    // Somebody else was faster: the edit is taken back and offered again.
-    {
-        let mut f = fake.lock().unwrap();
-        f.refuse = true;
-        f.title = "Theirs".into();
-        f.rev = 9;
-    }
-    h.send("issue.update", "5".into(), edit("Mine again"));
-    let mut key = None;
-    let mut reverted = false;
-    until(&mut h, &mut rest, |n| {
-        if let News::Rejected { key: k, text } = n {
-            assert!(text.contains("taken back"));
-            key = Some(k.clone());
-        }
-        reverted |= key.is_some() && titled(n, "Theirs");
-        reverted
-    });
-    h.retry(key.unwrap());
-    until(&mut h, &mut rest, |n| titled(n, "Mine again"));
-    let end = Instant::now() + Wait::from_secs(10);
-    while fake.lock().unwrap().title != "Mine again" {
-        assert!(Instant::now() < end, "the retry never arrived");
-        std::thread::sleep(Wait::from_millis(5));
-    }
-    let f = fake.lock().unwrap();
-    assert_eq!(
-        f.seen
-            .iter()
-            .rfind(|s| s.line.starts_with("POST"))
-            .unwrap()
-            .body["expected"],
-        "9"
-    );
 }
 
 /// A profile file and a replica in a folder of their own, removed at the end.
@@ -1927,7 +1862,12 @@ fn frames(through: u32, high_water: u32, next: Option<usize>, frames: &[(u32, Va
 }
 /// A change of issue 44.
 fn retitled(title: &str) -> Value {
-    let r = row("issue", I2, "3", json!({"number": 44, "title": title}));
+    let r = row(
+        "issue",
+        I2,
+        "3",
+        json!({"id":I2,"rev":"3","creator":U1,"status":"todo","updated_at":AT,"number": 44, "title": title}),
+    );
     json!([{"type": "upsert", "row": wire(&r)}])
 }
 /// Rows, checkpoint and proof as they are on disk.
@@ -1965,7 +1905,7 @@ fn an_older_cache_stays_closed_until_a_whole_snapshot_replaced_it() {
     let whole = || part(&all, None);
     let ok = |pages: Vec<Value>| pages.into_iter().map(|p| (200, p)).collect::<Vec<_>>();
     let bad_row = with(wire(&all[3]), "id", Some(json!("i1")));
-    let expired = json!({"error": {"code": "cursor_expired", "message": "Start over."}});
+    let expired = json!({"error": {"code": "cursor_expired", "message": "Start over.","next_step":"Refresh"}});
     let cases = [
         ("an empty object", ok(vec![json!({})])),
         ("no mode", ok(vec![with(whole(), "mode", None)])),
@@ -2179,7 +2119,12 @@ fn a_whole_snapshot_of_several_pages_replaces_an_older_cache_and_opens_it() {
 #[test]
 fn an_invalid_answer_changes_nothing_in_an_open_window() {
     let all = rows();
-    let changed = row("issue", I2, "3", json!({"number": 44, "title": "Half"}));
+    let changed = row(
+        "issue",
+        I2,
+        "3",
+        json!({"id":I2,"rev":"3","creator":U1,"status":"todo","updated_at":AT,"number": 44, "title": "Half"}),
+    );
     let upsert = json!({"type": "upsert", "row": wire(&changed)});
     let half = || json!([upsert]);
     let bad_row = with(wire(&changed), "id", Some(json!("i2")));
@@ -2243,7 +2188,12 @@ fn an_invalid_answer_changes_nothing_in_an_open_window() {
 #[test]
 fn a_page_taken_before_an_invalid_one_reaches_the_window_later() {
     let (fake, _device, mut ui) = open_window();
-    let changed = row("issue", I2, "3", json!({"number": 44, "title": "Page one"}));
+    let changed = row(
+        "issue",
+        I2,
+        "3",
+        json!({"id":I2,"rev":"3","creator":U1,"status":"todo","updated_at":AT,"number": 44, "title": "Page one"}),
+    );
     let mut first = delta(json!([{"type": "upsert", "row": wire(&changed)}]));
     first["high_water"] = json!("9");
     first["more"] = json!(true);

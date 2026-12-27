@@ -328,6 +328,7 @@ pub struct Ask {
     pub collection: String,
     pub opts: Vec<Opt>,
     pub keys: Vec<KeyAsk>,
+    pub minutes: Option<u16>,
     pub remote: Option<Remote>,
     /// Exact connection or actor a key grant is bound to.
     pub target: Option<serde_json::Value>,

@@ -9,6 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Url;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc;
@@ -296,7 +297,7 @@ impl Login {
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
         }
-        reply(r.body(body)).await
+        response(r.body(body), Some(op)).await
     }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
@@ -399,6 +400,8 @@ struct Worker {
     seen: u64,
     /// Events of our own writes, newest last, for Undo.
     done: Vec<String>,
+    // Live metadata from key.list. Never persisted in the replica.
+    leases: HashMap<String, Value>,
     offline: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
@@ -459,6 +462,7 @@ impl Worker {
             wake,
             seen: 0,
             done: vec![],
+            leases: HashMap::new(),
             offline: false,
             proven: false,
             shown: false,
@@ -568,8 +572,17 @@ impl Worker {
             return;
         }
         self.stale = false;
-        let rows = self.store.rows().unwrap_or_default();
-        let pending = self.store.pending().unwrap_or_default();
+        let (Ok(mut rows), Ok(pending)) = (self.store.rows(), self.store.pending()) else {
+            self.stale = true;
+            return self.tell(News::Say(
+                "Cannot read local changes. Check disk space and restart Zack.".into(),
+            ));
+        };
+        for r in rows.iter_mut().filter(|r| r.kind == "key_collection") {
+            if let Some(leases) = self.leases.get(&r.id) {
+                r.data["leases"] = leases.clone();
+            }
+        }
         self.tell(News::Db(Box::new(project(
             overlay(rows, &pending),
             Local::now().date_naive(),
@@ -635,6 +648,22 @@ impl Worker {
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
+            match self.live_leases().await {
+                Ok(leases) => {
+                    self.stale |= self.leases != leases;
+                    self.leases = leases;
+                }
+                Err(e) => {
+                    self.leases.clear();
+                    self.stale = true;
+                    self.tell(News::Say(
+                        "Access could not be refreshed. Check the Vault when online.".into(),
+                    ));
+                    if matches!(e,Fail::No(ref error) if signed_out(error)) {
+                        return self.failed(e);
+                    }
+                }
+            }
             self.show();
             if changed || self.stale {
                 self.publish();
@@ -811,8 +840,45 @@ impl Worker {
         Ok(())
     }
 
+    async fn live_leases(&self) -> Res<HashMap<String, Value>> {
+        let mut leases = HashMap::new();
+        if !self.store.has_collections().map_err(sql)? {
+            return Ok(leases);
+        }
+        let mut cursor = None;
+        loop {
+            let input = zack_proto::KeyListInput {
+                collection: None,
+                query: None,
+                limit: Some(100),
+                cursor,
+            };
+            let body =
+                serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
+            let reply = self.login.post(&self.http, "key.list", None, body).await?;
+            let data = &reply["data"];
+            for item in data["items"].as_array().into_iter().flatten() {
+                if let Some(id) = item["id"].as_str() {
+                    leases.insert(id.to_owned(), item["leases"].clone());
+                }
+            }
+            cursor = data["cursor"].as_str().map(String::from);
+            if cursor.is_none() {
+                return Ok(leases);
+            }
+        }
+    }
+
     async fn call(&self, p: &Pending, input: &Value) -> Res<Value> {
-        self.post(&p.op, &p.key, input.to_string().into()).await
+        let body = input.to_string().into_bytes();
+        // Check the final bytes after completion and rebasing, including old offline edits.
+        // Private key.set has its own typed, memory-only path.
+        if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
+            return Err(Fail::No(
+                json!({"code":"invalid_input","message":"Check the fields and submit again."}),
+            ));
+        }
+        self.post(&p.op, &p.key, body).await
     }
 
     /// One try, held in memory only. Returns what to tell the person, as an error when the server
@@ -956,8 +1022,7 @@ impl Worker {
     }
 }
 
-/// One answer of `GET /api/v1/sync`, checked as a whole before any of it is used. The fields are those
-/// of `zack_proto::SyncPage`. Others are ignored, so a newer server can add some.
+/// One typed sync page, with its pagination and commit boundaries checked.
 struct SyncPage {
     epoch: Seq,
     through: Seq,
@@ -973,36 +1038,61 @@ enum Body {
 impl SyncPage {
     /// `since` is what was asked for. A delta has to continue from exactly there.
     fn parse(v: &Value, since: Seq) -> Option<Self> {
-        let seq = |v: &Value, k: &str| v.get(k)?.as_str()?.parse::<Seq>().ok();
-        let list = |v: &Value, k: &str| v.get(k)?.as_array().cloned();
-        let given = |k: &str| v.get(k).filter(|x| !x.is_null());
-        let (through, high_water) = (seq(v, "through")?, seq(v, "high_water")?);
-        let body = match v.get("mode")?.as_str()? {
-            // A page with the content of both modes would lose one of them.
-            "snapshot" if given("frames").is_none() => {
-                let rows = list(v, "objects")?;
-                Body::Snapshot(rows.iter().map(Row::parse).collect::<Option<_>>()?)
+        use zack_proto::{ReplicaRow, SyncMode};
+        // Older servers used an explicit null on the last page.
+        let mut wire = v.clone();
+        if wire.get("cursor") == Some(&Value::Null) {
+            wire.as_object_mut()?.remove("cursor");
+        }
+        let zack_proto::SyncPage {
+            mode,
+            epoch,
+            through,
+            high_water,
+            objects,
+            frames,
+            more,
+            cursor,
+        } = serde_json::from_value(wire).ok()?;
+        let row = |r: ReplicaRow| {
+            Some(Row {
+                kind: r.kind,
+                id: r.id.to_string(),
+                rev: r.rev.to_string(),
+                data: serde_json::to_value(r.data).ok()?,
+            })
+        };
+        let body = match (mode, objects, frames) {
+            (SyncMode::Snapshot, Some(rows), None) => {
+                Body::Snapshot(rows.into_iter().map(row).collect::<Option<_>>()?)
             }
-            "delta" if given("objects").is_none() => {
+            (SyncMode::Delta, None, Some(frames)) => {
                 let mut deltas = vec![];
-                // Whole commits in order. Gaps are commits this login may not see.
                 let mut last = since;
-                for frame in list(v, "frames")? {
-                    let at = seq(&frame, "seq")?;
-                    if at <= last || at > through {
+                for frame in frames {
+                    if frame.seq <= last || frame.seq > through {
                         return None;
                     }
-                    last = at;
-                    for change in list(&frame, "changes")? {
-                        deltas.push(Delta::parse(&change)?);
+                    last = frame.seq;
+                    for change in frame.changes {
+                        deltas.push(match change {
+                            zack_proto::Delta::Upsert { row: r } => Delta::Upsert(row(r)?),
+                            zack_proto::Delta::Remove { kind, id, .. } if !kind.is_empty() => {
+                                Delta::Remove {
+                                    kind,
+                                    id: id.to_string(),
+                                }
+                            }
+                            _ => return None,
+                        });
                     }
                 }
                 Body::Delta(deltas)
             }
             _ => return None,
         };
-        let next = match (v.get("more")?.as_bool()?, given("cursor")) {
-            (true, Some(c)) => Some(c.as_str().filter(|c| !c.is_empty())?.into()),
+        let next = match (more, cursor) {
+            (true, Some(c)) if !c.is_empty() => Some(c),
             (false, None) => None,
             _ => return None,
         };
@@ -1015,7 +1105,7 @@ impl SyncPage {
             (Body::Delta(_), Some(_)) => since < through && through < high_water,
         };
         let page = Self {
-            epoch: seq(v, "epoch")?,
+            epoch,
             through,
             high_water,
             next,
@@ -1027,6 +1117,9 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
+    response(r, None).await
+}
+async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
     let res = r
         .send()
         .await
@@ -1040,8 +1133,23 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
     if !status.is_client_error() {
         let v = body.map_err(|e| Fail::Later(format!("{status}: {}", e.without_url())))?;
         return match v.get("error") {
-            None if status.is_success() => Ok(v),
-            Some(e) => Err(Fail::No(e.clone())),
+            None if status.is_success() => {
+                if let Some(name) = op {
+                    let valid = if status == reqwest::StatusCode::ACCEPTED {
+                        matches!(
+                            zack_proto::ApiReply::<zack_proto::Card>::deserialize(&v),
+                            Ok(zack_proto::ApiReply::Success { .. })
+                        )
+                    } else {
+                        zack_proto::operation(name).is_some_and(|op| (op.accepts_reply)(&v))
+                    };
+                    if !valid {
+                        return Err(Fail::Later(format!("invalid {name} reply")));
+                    }
+                }
+                Ok(v)
+            }
+            Some(_) => Err(Fail::No(refused(status, Some(v)))),
             None => Err(Fail::No(refused(status, None))),
         };
     }
@@ -1050,7 +1158,10 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 /// The error of a refusal, with or without a readable one in its body. For 401 and 403 the status
 /// has the last word on the code.
 fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
-    let told = body.and_then(|mut v| v.get_mut("error").map(Value::take));
+    let told = body.and_then(|mut v| {
+        zack_proto::ApiError::deserialize(v.get("error")?).ok()?;
+        v.get_mut("error").map(Value::take)
+    });
     let mut e = told
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({ "message": format!("server answered {status}") }));
@@ -1630,7 +1741,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
-            .and_then(|t| t["label"].as_str());
+            .and_then(|t| t["device_label"].as_str());
         db.agents.push(Agent {
             id,
             state,
@@ -1685,6 +1796,19 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             note: note.into(),
             on: false,
         };
+        let access = card["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["field"] == "access")
+            .map_or(&Value::Null, |c| &c["after"]);
+        let refs = || {
+            access["refs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["ref"].as_str())
+        };
         let (q, cx, opts, keys) = match kind {
             AskKind::Handoff => (
                 s(&card["summary"]),
@@ -1697,18 +1821,10 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
                 vec![],
             ),
             AskKind::Keys => {
-                let keys = card["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|c| match &c["after"] {
-                        Value::Array(l) => l.clone(),
-                        v => vec![v.clone()],
-                    })
-                    .filter_map(|v| v["ref"].as_str().or(v.as_str()).map(str::to_string))
+                let keys = refs()
                     .map(|k| KeyAsk {
-                        name: k.rsplit('/').next().unwrap_or(&k).into(),
-                        right: k,
+                        name: k.rsplit('/').next().unwrap_or(k).into(),
+                        right: k.into(),
                         on: true,
                     })
                     .collect();
@@ -1755,7 +1871,10 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             at: String::new(),
             q,
             cx,
-            key: b["capability"].as_str().unwrap_or_default().into(),
+            key: refs().collect::<Vec<_>>().join(", "),
+            minutes: access["minutes"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok()),
             collection: s(&b["domain"]),
             opts,
             keys,
@@ -1774,6 +1893,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
         }
     }
 
+    let mut seen_leases = HashSet::new();
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]
             .as_array()
@@ -1793,7 +1913,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|l| l["state"] == "active")
+            .filter(|l| l["state"] == "active" && seen_leases.insert(s(&l["id"])))
         {
             let end = l["expires_at"]
                 .as_str()
@@ -1970,6 +2090,9 @@ pub fn blocks(md: &str) -> Vec<Block> {
                 .collect();
             out.push(ids.map_or_else(|| Block::P(p.join(" ")), Block::Issues));
         }
+    }
+    if out.is_empty() {
+        out.push(Block::P(String::new()));
     }
     out
 }

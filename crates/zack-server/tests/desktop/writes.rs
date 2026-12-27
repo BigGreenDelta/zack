@@ -1,0 +1,247 @@
+use super::*;
+use zack_app::{
+    state::{Act, Screen, State, ToastAct},
+    sync, views,
+};
+
+type Window = rune::Runtime<State>;
+
+fn window(login: &sync::Login, file: &Path) -> Window {
+    let handle = sync::start(login.clone(), Some(file.into()), || {}).unwrap();
+    Window::new(
+        State::live(handle),
+        views::view,
+        (1440., 900.),
+        rune::Env::new(true, 1.),
+    )
+}
+
+async fn until(ui: &mut Window, what: &str, ready: impl Fn(&State) -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        ui.update(|s, tx| {
+            s.poll(0., tx);
+        });
+        if ready(&ui.state) {
+            return;
+        }
+        let toast = ui.state.toast.as_ref();
+        assert!(
+            Instant::now() < end && !toast.is_some_and(|t| matches!(t.act, ToastAct::Retry(_))),
+            "{what}: {toast:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_writes() {
+    let stack = Stack::new().await;
+    let (key, tokens) = stack.desktop().await;
+    let login = sync::Login {
+        origin: stack.origin.clone(),
+        token: text(&tokens["access_token"]).into(),
+        key: Some(key),
+        profile: None,
+    };
+    let home = Temp::new();
+    let file = home.0.join("replica.sqlite3");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "sign-in", |s| !s.db.me.is_empty()).await;
+    ui.state.apply(Act::Go(Screen::Issues));
+    ui.state.apply(Act::New(String::new()));
+    ui.state.draft.title.text = "Check the invoice".into();
+    macro_rules! act {
+        ($a:expr) => {{
+            let action = $a;
+            write(&stack, &mut ui, &file, action).await
+        }};
+    }
+    act!(Act::Create);
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Check the invoice"))
+    );
+    let issue = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(issue["title"], ui.state.db.issue("Z-1").unwrap().title);
+    let id = String::from("Z-1");
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.title_edit.text = "Review invoice".into();
+    ui.state.desc_edit.text = "Check tax".into();
+    act!(Act::Close);
+    assert_eq!(ui.state.db.issue(&id).unwrap().desc, "Check tax");
+    let original = ui.state.db.issue(&id).unwrap().prio;
+    act!(Act::Priority(vec![id.clone()], 4));
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, 4);
+    act!(Act::Undo { sure: false });
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
+    act!(Act::Assign(vec![id.clone()], String::new()));
+    assert!(ui.state.db.issue(&id).unwrap().who.is_empty());
+    act!(Act::Status(vec![id.clone()], St::Working));
+    assert_eq!(ui.state.db.issue(&id).unwrap().st, St::Working);
+    ui.state.apply(Act::Open(id.clone()));
+    ui.state.comment.text = "Looks good".into();
+    act!(Act::Comment);
+    assert_eq!(ui.state.db.issue(&id).unwrap().act[0].text, "Looks good");
+    ui.state.apply(Act::Close);
+
+    ui.state.apply(Act::NewProject);
+    ui.state.draft.title.text = "Billing".into();
+    act!(Act::CreateProject);
+    ui.state.apply(Act::OpenProject("billing".into()));
+    act!(Act::Health(Health::Risk));
+    assert_eq!(ui.state.db.project("billing").unwrap().health, Health::Risk);
+    act!(Act::Move(vec![id.clone()], "billing".into()));
+    assert_eq!(ui.state.db.issue(&id).unwrap().project, "billing");
+    ui.state.filter.high = true;
+    act!(Act::SaveView);
+    assert!(ui.state.db.views[0].filter.high);
+
+    ui.state.apply(Act::NewPage);
+    ui.state.apply(Act::Edit(usize::MAX));
+    ui.state.block_edit.text = "Notes".into();
+    act!(Act::EndEdit);
+    ui.state.apply(Act::OpenPage("notes".into()));
+    ui.state.apply(Act::Edit(0));
+    ui.state.block_edit.text = "Check tax".into();
+    act!(Act::EndEdit);
+    assert_eq!(
+        ui.state.db.page("notes").unwrap().body[0].source(),
+        "Check tax"
+    );
+
+    ui.state.question.text = "Which invoice?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    act!(Act::Snooze(q.clone(), Snooze::Hour));
+    assert_eq!(ui.state.db.snoozed[0].id, q);
+    ui.state.question.text = "Which month?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    ui.state
+        .reply
+        .insert(q.clone(), rune::TextEdit::new("July"));
+    act!(Act::Reply(q.clone()));
+    assert!(ui.state.ask(&q).is_none());
+    ui.state.question.text = "Still needed?".into();
+    act!(Act::Ask(id.clone()));
+    let q = ui.state.db.inbox[0].id.clone();
+    act!(Act::Dismiss(q.clone()));
+    assert!(ui.state.ask(&q).is_none());
+    // Review two drafts. Only the accepted one gets a number.
+    let (a, b) = tokio::join!(stack.cli("Writer"), stack.cli("Runner"));
+    let owner = &tokens["actor_id"];
+    for approve in [false, true] {
+        let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Follow up"},
+            "evidence":{"note":"Review","source_ref":format!("actor:{}",text(owner))}});
+        let card = a.data(&["op", "issue.create"], &draft.to_string()).await;
+        let draft_id = format!("draft-{}", text(&card["id"]));
+        until(&mut ui, "draft", |s| s.db.issue(&draft_id).is_some()).await;
+        act!(if approve {
+            Act::Approve(draft_id)
+        } else {
+            Act::Discard(draft_id)
+        });
+        assert_eq!(ui.state.db.issue("Z-2").is_some(), approve);
+    }
+    act!(Act::Block("Z-2".into(), id.clone()));
+    assert_eq!(ui.state.db.issue("Z-2").unwrap().st, St::Blocked);
+
+    let agents = [a.field("actor_id"), b.field("actor_id")];
+    let collection = json!({"id":Id::new_v4(),"expected":"0","slug":"ci","purpose":"Builds",
+        "visible_to":agents,"writers":[],"approvers":[owner]});
+    stack.op("key.collection", collection).await;
+    let beat = json!({"session_id":Id::new_v4(),"listener":true,"state":"working"});
+    b.data(&["op", "session.beat"], &beat.to_string()).await;
+    until(&mut ui, "collection and destination", |s| {
+        !s.db.vault.is_empty() && !s.db.agents.is_empty()
+    })
+    .await;
+    ui.state.apply(Act::AddKey);
+    ui.state.key_name.text = "BUILD".into();
+    ui.state.key_value.insert(CANARY);
+    act!(Act::SaveKey);
+    assert_eq!(ui.state.db.vault[0].keys[0].0, "BUILD");
+    let key = json!({"ref":"ci/BUILD","version":"1"});
+    let request = json!({"refs":[key],"target":{"actor":agents[0],"connection":a.field("connection_id")},"minutes":30,"reason":"Build"});
+    let batch = a.data(&["op", "key.request"], &request.to_string()).await;
+    let batch = text(&batch["id"]).to_string();
+    until(&mut ui, "approval", |s| s.ask(&batch).is_some()).await;
+    let ask = ui.state.ask(&batch).unwrap();
+    assert_eq!(ask.keys.len(), 1);
+    assert_eq!(ui.state.access_of(ask), 30);
+    act!(Act::Choose(batch, 0));
+    let root = ui.state.db.leases[0].id.clone();
+    let runner = ui
+        .state
+        .db
+        .agents
+        .iter()
+        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
+        .unwrap()
+        .id
+        .clone();
+    act!(Act::ExtendTo(root.clone(), runner.clone()));
+    assert_eq!(ui.state.db.leases.len(), 2);
+    act!(Act::RevokeAgent(runner));
+    assert_eq!(ui.state.db.leases.len(), 1);
+    act!(Act::Revoke(root));
+    assert!(ui.state.db.leases.is_empty());
+}
+use zack_app::{
+    model::{Health, St},
+    state::Snooze,
+    store::{self, Store},
+};
+
+/// Wait for a new committed frame, then compare the desktop's delta projection to
+/// a fresh, independent snapshot. Optimistic changes alone cannot pass this check.
+async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {
+    let seq = stack
+        .count("SELECT sync_seq FROM workspaces WHERE id=$1")
+        .await;
+    let cache = Store::open(Some(file)).unwrap();
+    let what = format!("{act:?}");
+    ui.state.apply(act);
+    until(ui, &what, |_| {
+        cache
+            .checkpoint(store::MAIN)
+            .unwrap()
+            .is_some_and(|(at, _)| at.parse::<i64>().unwrap() > seq)
+            && cache.pending().unwrap().is_empty()
+    })
+    .await;
+    check(stack, ui, &what).await;
+}
+
+async fn check(stack: &Stack, ui: &mut Window, what: &str) {
+    let snapshot = stack
+        .get("/api/v1/sync?since=0&limit=500")
+        .await
+        .is(200)
+        .json();
+    assert_eq!(snapshot["more"], false);
+    let mut rows: Vec<_> = snapshot["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| store::Row::parse(v).unwrap())
+        .collect();
+    rows.sort_by(|a, b| (&a.kind, &a.id).cmp(&(&b.kind, &b.id)));
+    if rows.iter().any(|r| r.kind == "key_collection") {
+        let live = stack.op("key.list", json!({})).await;
+        for r in rows.iter_mut().filter(|r| r.kind == "key_collection") {
+            let item = live["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == r.id)
+                .unwrap();
+            r.data["leases"] = item["leases"].clone();
+        }
+    }
+    let expected = sync::project(rows, chrono::Local::now().date_naive());
+    until(ui, what, |s| s.db == expected).await;
+}

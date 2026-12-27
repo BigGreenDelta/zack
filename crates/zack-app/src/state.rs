@@ -516,6 +516,11 @@ impl State {
     }
     /// Access time picked on a card: 8 h for a handoff, 1 h for a key request.
     pub fn access_of(&self, a: &Ask) -> u16 {
+        if a.kind == AskKind::Keys
+            && let Some(minutes) = a.minutes
+        {
+            return minutes;
+        }
         *self
             .access
             .get(&a.id)
@@ -660,6 +665,7 @@ impl State {
     fn send_answer(&mut self, ask: &Ask, choice: usize, text: Option<&str>, min: u16) {
         let reply = match (text, ask.kind, choice) {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
+            (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
             (_, AskKind::Handoff, 0) => json!({"type": "release_with_key", "minutes": min}),
             (_, AskKind::Handoff, 1) => json!({"type": "release_without_key"}),
             (_, AskKind::Handoff, _) => json!({"type": "reject"}),
@@ -1337,6 +1343,12 @@ impl State {
                 }
             }
             Act::TickKey(id, n) => {
+                if self.live.is_some() {
+                    return self.say(
+                        "Approve all requested keys or decline the request.",
+                        ToastAct::None,
+                    );
+                }
                 if let Some(o) = self
                     .db
                     .inbox
@@ -1348,6 +1360,15 @@ impl State {
                 }
             }
             Act::Access(id, min) => {
+                if self
+                    .ask(&id)
+                    .is_some_and(|a| a.kind == AskKind::Keys && a.minutes.is_some())
+                {
+                    return self.say(
+                        "Only the requested duration can be approved.",
+                        ToastAct::None,
+                    );
+                }
                 self.access.insert(id, min);
             }
             Act::SnoozeMenu(id) => {
@@ -1399,11 +1420,19 @@ impl State {
                             }
                         },
                     );
-                    self.send(
-                        "request.answer",
-                        a.remote,
-                        json!({"reply": {"type": "reject"}}),
-                    );
+                    match a.kind {
+                        AskKind::Single | AskKind::Multi => self.send(
+                            "request.stop",
+                            a.remote,
+                            json!({"reason":"Closed without an answer"}),
+                        ),
+                        AskKind::Keys => self.send_answer(&a, 1, None, self.access_of(&a)),
+                        AskKind::Handoff => self.send(
+                            "request.answer",
+                            a.remote,
+                            json!({"reply":{"type":"reject"}}),
+                        ),
+                    }
                     self.item = next;
                 } else {
                     self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
@@ -1542,6 +1571,7 @@ impl State {
                 }
                 let me = self.db.me.clone();
                 let ask = Ask {
+                    minutes: None,
                     id: self.id("ask"),
                     issue: id.clone(),
                     kind: AskKind::Single,
@@ -2020,10 +2050,13 @@ impl State {
                 };
                 self.change(format!("{id} created"), |db| db.issues.insert(0, issue));
                 self.cur = id;
-                let input = json!({"id": uuid::Uuid::new_v4(), "mode": "create", "fields": {
+                let mut fields = json!({
                     "title": title, "body": desc, "project": self.project_id(&d.project),
                     "priority": PRIORITY_WIRE[d.prio as usize], "assignee": self.person_id(&d.who),
-                }});
+                });
+                // Unlike a patch, absent create fields must be omitted.
+                fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+                let input = json!({"id": uuid::Uuid::new_v4(), "mode": zack_proto::Mode::Commit, "fields": fields});
                 self.send("issue.create", None, input);
             }
             Act::NewProject => {

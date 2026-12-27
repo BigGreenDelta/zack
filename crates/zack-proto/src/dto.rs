@@ -1846,7 +1846,7 @@ pub struct SyncPage {
     #[schemars(with = "Vec<Frame>")]
     pub frames: Option<Vec<Frame>>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplicaRow {
     pub kind: String,
@@ -1854,6 +1854,56 @@ pub struct ReplicaRow {
     pub rev: Rev,
     pub data: PublicDto,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRow {
+    kind: String,
+    id: Id,
+    rev: Rev,
+    data: serde_json::Value,
+}
+impl<'de> Deserialize<'de> for ReplicaRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let row = WireRow::deserialize(d)?;
+        let data = decode_replica_data(&row.kind, row.data)
+            .map_err(|_| serde::de::Error::custom("invalid replica data"))?;
+        Ok(Self {
+            kind: row.kind,
+            id: row.id,
+            rev: row.rev,
+            data,
+        })
+    }
+}
+
+/// The record of a kind. `PublicDto` alone cannot tell two kinds with the same fields apart.
+pub fn decode_replica_data(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
+    fn unjson<T: serde::de::DeserializeOwned>(data: serde_json::Value) -> Result<T, ErrorCode> {
+        serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)
+    }
+    Ok(match kind {
+        "actor" => PublicDto::ActorDetail(unjson(data)?),
+        "agent_session" => PublicDto::AgentSession(unjson(data)?),
+        "label" => PublicDto::Label(unjson(data)?),
+        "project" => PublicDto::Project(unjson(data)?),
+        "milestone" => PublicDto::Milestone(unjson(data)?),
+        "cycle" => PublicDto::Cycle(unjson(data)?),
+        "saved_view" => PublicDto::View(unjson(data)?),
+        "issue" => PublicDto::Issue(unjson(data)?),
+        "issue_relation" => PublicDto::Edge(unjson(data)?),
+        "comment" => PublicDto::Comment(unjson(data)?),
+        "pr_link" => PublicDto::PrLink(unjson(data)?),
+        "proposal" => PublicDto::Proposal(unjson(data)?),
+        "request" => PublicDto::Request(unjson(data)?),
+        "page" => PublicDto::Page(unjson(data)?),
+        "fact" => PublicDto::Fact(unjson(data)?),
+        "memory_edge" => PublicDto::GraphEdge(unjson(data)?),
+        "key_collection" => PublicDto::Collection(unjson(data)?),
+        "connector" => PublicDto::Connector(unjson(data)?),
+        _ => return Err(ErrorCode::Unavailable),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {

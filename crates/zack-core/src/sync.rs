@@ -1441,31 +1441,6 @@ async fn collections(
     .collect()
 }
 
-/// The record of a kind. `PublicDto` alone cannot tell two kinds with the same fields apart.
-fn decoded(kind: &str, data: serde_json::Value) -> Result<PublicDto, ErrorCode> {
-    Ok(match kind {
-        "actor" => PublicDto::ActorDetail(unjson(data)?),
-        "agent_session" => PublicDto::AgentSession(unjson(data)?),
-        "label" => PublicDto::Label(unjson(data)?),
-        "project" => PublicDto::Project(unjson(data)?),
-        "milestone" => PublicDto::Milestone(unjson(data)?),
-        "cycle" => PublicDto::Cycle(unjson(data)?),
-        "saved_view" => PublicDto::View(unjson(data)?),
-        "issue" => PublicDto::Issue(unjson(data)?),
-        "issue_relation" => PublicDto::Edge(unjson(data)?),
-        "comment" => PublicDto::Comment(unjson(data)?),
-        "pr_link" => PublicDto::PrLink(unjson(data)?),
-        "proposal" => PublicDto::Proposal(unjson(data)?),
-        "request" => PublicDto::Request(unjson(data)?),
-        "page" => PublicDto::Page(unjson(data)?),
-        "fact" => PublicDto::Fact(unjson(data)?),
-        "memory_edge" => PublicDto::GraphEdge(unjson(data)?),
-        "key_collection" => PublicDto::Collection(unjson(data)?),
-        "connector" => PublicDto::Connector(unjson(data)?),
-        _ => return Err(Unavailable),
-    })
-}
-
 /// The references around these pages as the running transaction leaves them.
 async fn graphs(
     tx: &mut Tx<'_>,
@@ -1819,7 +1794,7 @@ async fn versions(
         let data = json(&dto)?;
         // A record that could not be read back would block its frame for good. Without it the frame
         // counts as incomplete, and replicas reload past it.
-        if !decoded(kind, data.clone()).is_ok_and(|d| d == dto) {
+        if !decode_replica_data(kind, data.clone()).is_ok_and(|d| d == dto) {
             out.push((id, None));
             continue;
         }
@@ -1864,7 +1839,7 @@ async fn versioned(
             return Ok(None);
         }
     }
-    let mut data = decoded(&kind, version.data)?;
+    let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
         PublicDto::View(_) => {
             let withdrawn: bool = sqlx::query_scalar(
