@@ -45,6 +45,7 @@ import {
 import {
   hasAll,
   hitsOf,
+  plainDigits,
   queryWords,
   saysAll,
   worthShowing,
@@ -1290,9 +1291,9 @@ export function buildSnippet(
     .replace(/\s+/g, " ")
     .trim();
   if (!combined) return "";
-  const lower = combined.toLowerCase();
+  const lower = plainDigits(combined).toLowerCase();
   let hit = -1;
-  for (const word of query.toLowerCase().split(/\s+/)) {
+  for (const word of plainDigits(query).toLowerCase().split(/\s+/)) {
     if (word.length < 2) continue;
     const at = lower.indexOf(word.slice(0, Math.max(3, word.length - 2)));
     if (at >= 0 && (hit < 0 || at < hit)) hit = at;

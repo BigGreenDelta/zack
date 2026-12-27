@@ -3,17 +3,24 @@ import { type Db, resultRows } from "../db/index.ts";
 
 // Ours: what the words of a query are and which records have them. People here
 // write German, English and Russian, often in one sentence, so nothing asks
-// which language a query is in: every word is looked for in all three.
+// which language a query is in: every word is looked for in all three. Only
+// whether the small words of German count depends on the others.
 
 /** Words of a question that Postgres' own lists of small words leave out. */
+const askingGerman = new Set(
+  "wann wer wem wen wessen warum wieso wieviel viel viele gibt unser unsere unserer unserem unseren".split(
+    " ",
+  ),
+);
 const asking = new Set(
   (
-    "much many us please " +
-    "wann wer wem wen wessen warum wieso wieviel viel viele gibt unser unsere unserer unserem unseren " +
+    "much many us please also " +
     "сколько какие какое каком каких каким какую какого наш наша наше наши нашу нашей нашего нашем нашим наших " +
     "мои мое моего моей моих моим моем мою кого кому чей чья чье чьи это эта эту эти этой этих который которая которое которые которых"
   ).split(" "),
 );
+/** Small words of German that are words of English too: they do not make a query German. */
+const shared = new Set("bin den die dies hat man war".split(" "));
 const maxWords = 12;
 
 export type Term = {
@@ -30,15 +37,23 @@ export type Words = {
   without: string[];
 };
 
+/** Raised and lowered digits as plain ones, as `ours_digits` does it. */
+export const plainDigits = (text: string) =>
+  text.replace(/[⁰¹²³⁴-⁹₀-₉]/g, (digit) => digit.normalize("NFKD"));
+
 const trimmed = (token: string) =>
-  token
+  plainDigits(token)
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
     .replace(/['’]s$/u, "")
     .replaceAll("ё", "е");
+/** A fraction like ½ is no word of its own; no index has it. */
+const isWord = (word: string) => /[\p{L}0-9]/u.test(word);
 
 /**
- * The words that count. Small words of any of the languages do not, unless
- * they stand in quotes or alone: "Wann ist das" has none, "will" is one.
+ * The words that count. Small words do not, unless they stand in quotes or
+ * alone: "Wann ist das" has none, "will" is one. People here write English and
+ * Russian, so what is small in German only does count as long as the query does
+ * not look German: "red hat", "die cast", "MIT license".
  */
 export async function queryWords(db: Db, query: string): Promise<Words> {
   const phrases: string[] = [];
@@ -47,7 +62,7 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
   const loose = query
     .toLowerCase()
     .replace(/"([^"]*)"/g, (_, phrase: string) => {
-      const words = phrase.split(/\s+/).map(trimmed).filter(Boolean);
+      const words = phrase.split(/\s+/).map(trimmed).filter(isWord);
       if (words.length) phrases.push(phrase.trim());
       for (const word of words) quoted.add(word);
       return " ";
@@ -55,26 +70,43 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
     .split(/\s+/)
     .flatMap((token) => {
       const word = trimmed(token);
-      if (!word) return [];
+      if (!isWord(word)) return [];
       if (!/^-[\p{L}\p{N}]/u.test(token)) return [word];
       without.push(word);
       return [];
     });
   const all = [...new Set([...quoted, ...loose])];
   if (!all.length) return { terms: [], phrases, without };
-  const rows = resultRows<{ word: string; stems: string[]; small: boolean }>(
+  const rows = resultRows<{
+    word: string;
+    stems: string[];
+    german: boolean;
+    small: boolean;
+  }>(
     await db.execute(sql`
-      select word, german = '' or russian = '' as small, array(
+      select word, german = '' as german, russian = '' as small, array(
         select distinct stem from unnest(tsvector_to_array(german || russian)) base,
           lateral unnest(base || ours_other_stems(base)) stem) as stems
       from jsonb_array_elements_text(${JSON.stringify(all)}::text::jsonb) with ordinality w(word, n),
         lateral (select to_tsvector('german', ours_plain(word)) german, to_tsvector('russian', ours_plain(word)) russian) v
       order by n`),
   );
+  const small = rows.filter((row) => row.small || asking.has(row.word));
+  const german = rows.filter(
+    (row) => (row.german && !row.small) || askingGerman.has(row.word),
+  );
+  // Two of its small words, not only shared ones, and more than of the others.
+  const looksGerman =
+    german.length > 1 &&
+    german.some(({ word }) => !shared.has(word)) &&
+    german.length > small.filter((row) => !row.german).length;
+  const ignored = new Set([
+    ...small,
+    ...german.filter(({ word }) => looksGerman || askingGerman.has(word)),
+  ]);
   const terms = rows
     .filter(
-      ({ word, small }) =>
-        quoted.has(word) || all.length === 1 || !(small || asking.has(word)),
+      (row) => quoted.has(row.word) || all.length === 1 || !ignored.has(row),
     )
     .slice(0, maxWords)
     .map(({ word, stems }) => ({ word, stems }));

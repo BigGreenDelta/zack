@@ -4,7 +4,7 @@ import * as s from "../db/schema.ts";
 import { sourceVisible } from "../meetings/visibility.ts";
 import type { OpContext } from "./define.ts";
 import { discoverableDoc, memoryVisibility } from "./memory-visibility.ts";
-import { hitsOf, queryWords, type Term } from "./search-words.ts";
+import { hitsOf, plainDigits, queryWords, type Term } from "./search-words.ts";
 
 /** How many passages a search returns, and how long each may be. */
 export const passageLimit = 5;
@@ -52,7 +52,7 @@ function plain(text: string) {
 }
 
 const fold = (value: string) =>
-  value.toUpperCase().normalize("NFD").replace(/\p{M}/gu, "");
+  plainDigits(value).toUpperCase().normalize("NFD").replace(/\p{M}/gu, "");
 const letter = /[\p{L}\p{N}]/u;
 
 /** Ours: one word of the query as a paragraph may have it. */

@@ -185,3 +185,151 @@ it("finds a saved chat by null and by a part of a name or an address", async () 
   }
   expect((await search("null")).saved).toHaveLength(3);
 });
+
+/** For each text a page, a fact of another page, a task and a saved chat that say it. */
+async function storeWords(prefix: string, texts: string[]) {
+  for (const [index, text] of texts.entries()) {
+    const slug = `${prefix}-${index}`;
+    const page = { createdBy: ada.id, updatedBy: ada.id };
+    const [, holder] = await database.db
+      .insert(s.doc)
+      .values([
+        { ...page, slug, title: `${prefix} page ${index}`, bodyMd: text },
+        { ...page, slug: `${slug}-fact`, title: `${prefix} fact ${index}` },
+      ])
+      .returning();
+    await database.db.insert(s.docEntry).values({
+      docId: holder.id,
+      at: "2026-09-01T08:00:00Z",
+      text,
+      source: "Kitchen table",
+      actorId: ada.id,
+    });
+    await callOp(ctx(), "task.create", { title: slug, body: text });
+    await database.db.insert(s.source).values({
+      kind: "transcript",
+      title: slug,
+      text,
+      status: "ready",
+      occurredAt: "2026-09-01T08:00:00Z",
+      createdBy: ada.id,
+      meta: { origin: "fast-save" },
+    });
+  }
+}
+/** Which of those a query finds in each of the lists. */
+async function wordsFound(prefix: string, query: string) {
+  const { docs, tasks, saved } = await search(query);
+  const only = (names: string[]) =>
+    names.filter((name) => name.startsWith(`${prefix}-`)).sort();
+  return {
+    pages: only(docs.map(({ slug }) => slug)),
+    tasks: only(tasks.map(({ title }) => title)),
+    saved: only(saved.map(({ title }) => title)),
+  };
+}
+const everywhere = (name: string) => ({
+  pages: [name, `${name}-fact`],
+  tasks: [name],
+  saved: [name],
+});
+
+it("finds words with raised, lowered and fraction digits", async () => {
+  await storeWords("digits", [
+    "The H₂O tank is behind the shed.",
+    "The outer wall loses 0.3 W/m²K in winter.",
+    "Take the 2½zoll pipe, not the thin one.",
+    "A CO₂ sensor hangs in the hall.",
+    "The attic has 25m² under the roof.",
+    "Old notes¹ about the chimneys² sweep.",
+    "Written plainly: H2SO4 and 30m2.",
+  ]);
+  for (const [query, index] of [
+    ["H₂O", 0],
+    ["H2O", 0],
+    ["h2o tank", 0],
+    ["W/m²K", 1],
+    ["W/m2K wall", 1],
+    ["m²K", 1],
+    ["2½zoll", 2],
+    ["2½zoll pipe", 2],
+    ["CO₂", 3],
+    ["co2 sensor", 3],
+    ["25m²", 4],
+    ["25m2", 4],
+    ["25m", 4],
+    ["chimney", 5],
+    ["H₂SO₄", 6],
+    ["30m²", 6],
+    ['"H₂O tank"', 0],
+    ['"H2O tank"', 0],
+    ['"CO₂ sensor"', 3],
+  ] as const)
+    expect([query, await wordsFound("digits", query)]).toEqual([
+      query,
+      everywhere(`digits-${index}`),
+    ]);
+  // The paragraph and the text under a page show where it is.
+  const { docs, passages } = await search("H2O");
+  expect(docs[0].snippet).toContain("H₂O");
+  expect(passages[0].passage).toContain("H₂O");
+  // A fraction alone is no word, and does not stand in the way of the others.
+  expect(await wordsFound("digits", "½ sensor")).toEqual(
+    everywhere("digits-3"),
+  );
+  expect((await search("½")).passages).toEqual([]);
+});
+
+it("counts small words of German where the query is not German", async () => {
+  await storeWords("small", [
+    "She wore a red hat to the market.",
+    "The red lamp is broken.",
+    "These hinges are die cast.",
+    "The cast on the arm comes off in May.",
+    "The hat bin stands under the coats.",
+    "The compost bin is full.",
+    "A man cave with a dartboard.",
+    "The cave near the beach is closed.",
+    "The code has an MIT license.",
+    "The fishing license runs out in June.",
+    "The art print hangs in the hall.",
+    "Купили шапку Red Hat на рынке.",
+  ]);
+  const first = async (query: string) =>
+    (await pagesFor(query))
+      .find((slug) => slug.startsWith("small-"))
+      ?.replace("-fact", "");
+  for (const [query, index] of [
+    ["die cast", 2],
+    ["hat bin", 4],
+    ["man cave", 6],
+    ["MIT license", 8],
+    ["art print", 10],
+    ["шапка red hat", 11],
+  ] as const) {
+    expect([query, await first(query)]).toEqual([query, `small-${index}`]);
+    const { saved } = await search(query);
+    expect([query, saved[0]?.title]).toEqual([query, `small-${index}`]);
+  }
+  expect((await wordsFound("small", "red hat")).saved).toEqual([
+    "small-0",
+    "small-11",
+  ]);
+  expect(["small-0", "small-11"]).toContain(await first("red hat"));
+  // In quotes it is said exactly, in every list.
+  expect(await wordsFound("small", '"red hat"')).toMatchObject({
+    pages: ["small-0", "small-0-fact", "small-11", "small-11-fact"],
+    tasks: ["small-0", "small-11"],
+  });
+  // Alone each is looked for, whatever language it is small in.
+  for (const [query, index] of [
+    ["hat", 0],
+    ["bin", 5],
+    ["man", 6],
+    ["art", 10],
+    ["die", 2],
+  ] as const)
+    expect((await wordsFound("small", query)).saved).toContain(
+      `small-${index}`,
+    );
+});

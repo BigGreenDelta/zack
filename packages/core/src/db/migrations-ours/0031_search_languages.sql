@@ -4,12 +4,18 @@ CREATE FUNCTION ours_plain(body text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT translate(body, 'ёЁ!"#$%&()*+,-./:;<=>?@[\]^_`{|}~', 'еЕ                               ') $$;
 --> statement-breakpoint
+-- Raised and lowered digits as plain ones: H₂O is H2O, 25m² is 25m2.
+CREATE FUNCTION ours_digits(body text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT translate(body, '⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉', '01234567890123456789') $$;
+--> statement-breakpoint
 -- The words of a text for search, in German, English and Russian at once: the stem of
 -- each word in every language, and the word as written. ('russian' takes Latin letters
--- as English.) Without positions, and read in pieces, because one tsvector of a long
--- text can pass its 1 MB limit. The pieces overlap, so no word is cut. Where even the
--- words alone are too many, the result is only '!', and ours_hits reads a source like
--- that itself.
+-- as English.) Postgres ends a word at a raised or lowered digit, so a text with those
+-- gets its words with plain digits as well.
+-- Without positions, and read in pieces, because one tsvector of a long text can pass its
+-- 1 MB limit. The pieces overlap, so no word is cut. Where even the words alone are too
+-- many, the result is only '!', and ours_hits reads a source like that itself.
 -- "public" is named because Postgres runs it without a search path in ANALYZE and a restore.
 -- The cost tells Postgres to use an index and never to work this out for each row.
 CREATE FUNCTION ours_words(body text) RETURNS tsvector
@@ -23,6 +29,9 @@ BEGIN
     words := words || strip(to_tsvector('pg_catalog.german', piece))
       || strip(to_tsvector('pg_catalog.russian', piece))
       || strip(to_tsvector('pg_catalog.simple', piece));
+    IF public.ours_digits(piece) <> piece THEN
+      words := words || strip(to_tsvector('pg_catalog.simple', public.ours_digits(piece)));
+    END IF;
   END LOOP;
   RETURN words;
 EXCEPTION WHEN program_limit_exceeded THEN
@@ -46,7 +55,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 CREATE FUNCTION ours_word_query(word text) RETURNS tsquery
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 DECLARE
-  plain text := lower(public.ours_plain(word));
+  plain text := lower(public.ours_digits(public.ours_plain(word)));
   found tsquery;
   stems text[];
   parts text;
@@ -70,14 +79,20 @@ BEGIN
   RETURN found;
 END $$;
 --> statement-breakpoint
--- Whether a text says exactly this, small words included. It reads the text, so the cost
+-- Whether a text says exactly this. A language takes part only when none of the words is
+-- small in it: German would read "red hat" as "red". It reads the text, so the cost
 -- makes Postgres ask it last, only about records that have the words.
 CREATE FUNCTION ours_says(body text, phrase text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE COST 1000000 AS $$
+DECLARE
+  said text := public.ours_digits(phrase);
+  german tsquery := phraseto_tsquery('pg_catalog.german', said);
+  russian tsquery := phraseto_tsquery('pg_catalog.russian', said);
+  written tsquery := phraseto_tsquery('pg_catalog.simple', said);
 BEGIN
-  RETURN to_tsvector('pg_catalog.german', body) @@ phraseto_tsquery('pg_catalog.german', phrase)
-    OR to_tsvector('pg_catalog.russian', body) @@ phraseto_tsquery('pg_catalog.russian', phrase)
-    OR to_tsvector('pg_catalog.simple', body) @@ phraseto_tsquery('pg_catalog.simple', phrase);
+  RETURN (numnode(german) = numnode(written) AND to_tsvector('pg_catalog.german', body) @@ german)
+    OR (numnode(russian) = numnode(written) AND to_tsvector('pg_catalog.russian', body) @@ russian)
+    OR to_tsvector('pg_catalog.simple', public.ours_digits(body)) @@ written;
 EXCEPTION WHEN program_limit_exceeded THEN
   RETURN position(lower(phrase) in lower(body)) > 0;
 END $$;
@@ -155,7 +170,7 @@ BEGIN
         JOIN source s ON ours_words(s.text) @@ q
       UNION ALL SELECT s.id, n::int, 1 FROM source s CROSS JOIN unnest(words) WITH ORDINALITY u(w, n)
         WHERE ours_words(s.text) @@ '''!'''::tsquery
-          AND lower(s.text) COLLATE pg_c_utf8 ~ ('(^|[^[:alnum:]])' || regexp_replace(lower(w), '([^[:alnum:]])', '\\\1', 'g'))) f;
+          AND lower(ours_digits(s.text)) COLLATE pg_c_utf8 ~ ('(^|[^[:alnum:]])' || regexp_replace(lower(ours_digits(w)), '([^[:alnum:]])', '\\\1', 'g'))) f;
   ELSE
     RAISE EXCEPTION 'ours_hits: no such kind: %', what;
   END IF;
