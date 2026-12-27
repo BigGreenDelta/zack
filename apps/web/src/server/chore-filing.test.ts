@@ -101,6 +101,9 @@ const row = async (source: string) =>
       .from(chore)
       .where(sql`${chore.subject}->>'source'=${source}`)
   )[0];
+/** What the history says about ended chores, newest first. */
+const told = async (actor = ada, input = {}) =>
+  (await callOp(ctx(actor), "history.list", input)).filter((e) => e.chore);
 const expire = () =>
   database.db
     .update(chore)
@@ -208,6 +211,27 @@ it("files an urgent chat before an older one, each fact with its source", async 
     answer: null,
   });
   expect(await next(bob)).toBeNull();
+  const done = { failed: false, reason: null, tries: 1, retryId: null };
+  expect(await told()).toMatchObject([
+    {
+      actor: "bob",
+      undoable: true,
+      reverted: false,
+      chore: {
+        ...done,
+        title: "Glaze talk",
+        pages: [{ slug: "glazes", title: "Glazes" }],
+      },
+    },
+    { chore: { ...done, title: "Kiln talk", pages: [{ slug: "kiln" }] } },
+  ]);
+  expect(await told(ada, { query: "glaze talk" })).toHaveLength(1);
+  // Nothing of the chat itself is kept in the entry.
+  const kept = await database.db
+    .select()
+    .from(s.event)
+    .where(eq(s.event.op, "chore.done"));
+  expect(JSON.stringify(kept)).not.toMatch(/glaze|kiln/i);
   // Nobody is asked to do the same work a second time.
   expect(await database.db.select().from(s.task)).toEqual([]);
 });
@@ -332,6 +356,30 @@ it("stops at the day's page limit, says so and goes on the next day", async () =
   await resumeSources({ db: database.db });
   expect(await pages()).toEqual(["Kiln", "Clay", "Wax"]);
   expect((await row(id)).state).toBe("done");
+  // One entry for the chore, and one undo for both days.
+  const [entry, ...others] = await told();
+  expect(others).toEqual([]);
+  expect(entry.chore?.pages.map((page) => page.title)).toEqual([
+    "Clay",
+    "Kiln",
+    "Wax",
+  ]);
+  await callOp(ctx(ada), "history.revert", { id: entry.id });
+  expect((await entries(id)).map(({ state }) => state)).toEqual([
+    "reverted",
+    "reverted",
+    "reverted",
+  ]);
+  expect(await told()).toMatchObject([
+    {
+      reverted: true,
+      undoable: false,
+      chore: { pages: [{ title: "Kiln" }] },
+    },
+  ]);
+  await expect(
+    callOp(ctx(ada), "history.revert", { id: entry.id }),
+  ).rejects.toMatchObject({ code: "conflict" });
 });
 
 it("keeps a chat for the agent its person chose, however long that takes", async () => {
@@ -418,13 +466,22 @@ it("keeps what was read when a chore fails, and tries again from there", async (
     await post(bob, `${lease?.id}/failed`, { reason: "program" });
   }
   expect(await next(bob)).toBeNull();
-  const { work } = await callOp(ctx(ada), "ai.chores", {});
-  expect(work[0]).toMatchObject({ state: "failed", reason: "program" });
+  expect((await callOp(ctx(ada), "ai.chores", {})).work).toEqual([]);
+  const [failure] = await told();
+  expect(failure).toMatchObject({
+    op: "chore.failed",
+    actor: "bob",
+    undoable: false,
+    chore: { reason: "program", tries: 3, title: "Broken", pages: [] },
+  });
   const [pia] = await database.db
     .select()
     .from(s.actor)
     .where(eq(s.actor.handle, "pia"));
-  const retryId = work[0].retryId ?? "";
+  expect(await told(pia)).toEqual([]);
+  // The person's agent reads it, only the person starts it again.
+  expect((await told(bob))[0].chore?.retryId).toBeNull();
+  const retryId = failure.chore?.retryId ?? "";
   await expect(
     callOp(ctx(pia), "ai.chore_retry", { id: retryId }),
   ).rejects.toThrow();
@@ -438,6 +495,14 @@ it("keeps what was read when a chore fails, and tries again from there", async (
   });
   await answer(bob, lease, []);
   expect(await entries(id)).toHaveLength(1);
+  expect(await told()).toMatchObject([
+    {
+      op: "chore.done",
+      undoable: true,
+      chore: { tries: 4, reason: null, pages: [{ title: "Kiln" }] },
+    },
+    { op: "chore.failed", chore: { tries: 3, retryId: null } },
+  ]);
 });
 
 it("keeps a closed project's chat inside that project", async () => {
@@ -594,4 +659,427 @@ it("takes a leftover secret out of the source, its history and the facts", async
     .from(s.event)
     .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.mask")));
   expect(history).toEqual([{ op: "source.mask", actor: bob.id }]);
+});
+
+it("takes out a short code as a word of its own, and a value that looks like an escape", async () => {
+  const text =
+    "Gate code 4711. Again: 4711! Batch 14711 is 4711a.\nimbus42 is a cloud.\nThe login is nimbus42.\nThe end.";
+  const { id } = await save("Gate 4711", text, {
+    meta: { pin: 4711, lines: 14711 },
+  });
+  const secrets = [
+    { passage: "4711", kind: "other" },
+    { passage: "nimbus42", kind: "password" },
+  ];
+  const lease = await next(bob);
+  const again = await answer(
+    bob,
+    lease,
+    [],
+    [],
+    [...secrets, { passage: "14", kind: "other" }],
+  );
+  expect(again.note).toContain("secrets.2.passage is too short");
+  expect(
+    await answer(bob, lease, [fact("Gate code 4711.")], [], secrets),
+  ).toEqual({ state: "done" });
+  const [stored] = await database.db
+    .select()
+    .from(s.source)
+    .where(eq(s.source.id, id));
+  expect(stored).toMatchObject({
+    title: "Gate [secret removed]",
+    text: "Gate code [secret removed]. Again: [secret removed]! Batch 14711 is 4711a.\nimbus42 is a cloud.\nThe login is [password removed].\nThe end.",
+    meta: { pin: "[secret removed]", lines: 14711 },
+  });
+  expect(await entries(id)).toMatchObject([
+    { text: "Gate code [secret removed]." },
+  ]);
+  const [saved] = await database.db
+    .select()
+    .from(s.event)
+    .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.ingest")));
+  expect(saved.after).toMatchObject({ text: stored.text, title: stored.title });
+  expect(saved.changes[0].after).toMatchObject({ text: stored.text });
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  expect(cards.find((card) => card.action === "source-secrets")?.title).toBe(
+    `Change these: other secret, password. Readable in “Gate [secret removed]” until now, removed there (source:${id}).`,
+  );
+});
+
+/** Files a chat with one fact, on a new page or on one that exists. */
+async function filed(
+  title: string,
+  text: string,
+  where: Record<string, unknown>,
+) {
+  await save(title, text);
+  await answer(bob, await next(bob), [fact(text, where)]);
+}
+const newGlazes = { page: null, newPage: "Glazes" };
+const chatA = () => filed("Chat A", "Tin glaze is white.", newGlazes);
+const chatB = () => filed("Chat B", "Ash is green.", { page: "glazes" });
+/** The page, whether it is in the wiki, and what is on it. */
+const glazes = async () => {
+  const [page] = await database.db
+    .select()
+    .from(s.doc)
+    .where(eq(s.doc.slug, "glazes"));
+  const facts = await database.db
+    .select()
+    .from(s.docEntry)
+    .where(eq(s.docEntry.docId, page.id));
+  return {
+    archived: !!page.archivedAt,
+    text: page.standMd,
+    facts: facts
+      .filter(({ reviewState }) => reviewState !== "reverted")
+      .map((entry) => entry.text)
+      .sort(),
+  };
+};
+const undo = (id: string) => callOp(ctx(ada), "history.revert", { id });
+/** The entry of the chore, or of the import it left behind. */
+const lineOf = async (chat: string, op = "chore.done") => {
+  const { id } = (
+    await database.db.select().from(s.source).where(eq(s.source.title, chat))
+  )[0];
+  const [batch] = await database.db
+    .select()
+    .from(s.memoryImport)
+    .where(eq(s.memoryImport.sourceId, id));
+  const rows = await database.db.select().from(s.event);
+  return rows.find(
+    (event) =>
+      event.op === op && [id, batch.id].includes(String(event.entityId)),
+  )?.id as string;
+};
+const white = "Tin glaze is white.";
+const green = "Ash is green.";
+
+/** Ada lets her agents publish new pages at once. */
+const publishing = () =>
+  database.db
+    .update(s.actor)
+    .set({
+      capabilityProfile: {
+        description: "",
+        tags: [],
+        allowed: [],
+        newPages: "publish",
+      },
+    })
+    .where(eq(s.actor.id, ada.id));
+
+it.each([
+  ["chore.done", "draft"],
+  ["doc.import", "draft"],
+  ["chore.done", "published"],
+])(
+  "takes back only one of two chats on a new page, in both orders (%s, %s)",
+  async (op, mode) => {
+    if (mode === "published") await publishing();
+    await chatA();
+    await chatB();
+    // The chat that made the page first: the page stays for the other one.
+    const a = await undo(await lineOf("Chat A", op));
+    expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+    expect(
+      (await told()).find((e) => e.chore?.title === "Chat B")?.chore?.pages,
+    ).toEqual([{ slug: "glazes", title: "Glazes" }]);
+    // Nothing is left on it after the second one.
+    const b = await undo(await lineOf("Chat B", op));
+    expect(await glazes()).toMatchObject({ archived: true, facts: [] });
+    // Undoing the undo brings the page back with the facts, in any order.
+    await undo(a.id);
+    expect(await glazes()).toMatchObject({ archived: false, facts: [white] });
+    await undo(b.id);
+    expect(await glazes()).toMatchObject({
+      archived: false,
+      facts: [green, white],
+    });
+    // The other order.
+    const again = await undo(await lineOf("Chat B", op));
+    expect(await glazes()).toMatchObject({ archived: false, facts: [white] });
+    const last = await undo(await lineOf("Chat A", op));
+    expect(await glazes()).toMatchObject({ archived: true, facts: [] });
+    await undo(again.id);
+    expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+    await undo(last.id);
+    expect(await glazes()).toMatchObject({
+      archived: false,
+      facts: [green, white],
+    });
+  },
+);
+
+it.each<[string, () => Promise<unknown>]>([
+  [
+    "text",
+    () => callOp(ctx(ada), "doc.update", { slug: "glazes", standMd: "Mine." }),
+  ],
+  [
+    "a fact",
+    () =>
+      callOp(ctx(ada), "doc.remember", {
+        doc: "glazes",
+        text: "Lead is banned.",
+        source: "me",
+      }),
+  ],
+  [
+    "a note of another agent",
+    () =>
+      database.db
+        .update(s.doc)
+        .set({ agentNotes: "Ask Ada first." })
+        .where(eq(s.doc.slug, "glazes")),
+  ],
+  [
+    "a new title",
+    () => callOp(ctx(ada), "doc.update", { slug: "glazes", title: "Glaze" }),
+  ],
+  [
+    "a subpage",
+    () =>
+      callOp(ctx(ada), "doc.create", {
+        slug: "blue",
+        title: "Blue",
+        parent: "glazes",
+      }),
+  ],
+])("keeps a page a chat made when it holds %s since", async (_, change) => {
+  await chatA();
+  await change();
+  const before = await glazes();
+  const undone = await undo(await lineOf("Chat A"));
+  expect(await glazes()).toEqual({
+    ...before,
+    archived: false,
+    facts: before.facts.filter((text) => text !== white),
+  });
+  await undo(undone.id);
+  expect(await glazes()).toEqual(before);
+});
+
+it("archives a page nobody added to, also when a person published it", async () => {
+  await chatA();
+  await callOp(ctx(ada), "doc.verify", { slug: "glazes" });
+  const { id } = await undo(await lineOf("Chat A"));
+  expect(await glazes()).toEqual({ archived: true, text: null, facts: [] });
+  // A page archived by hand since stays where the person put it.
+  await undo(id);
+  expect((await glazes()).archived).toBe(false);
+  await chatB();
+  const second = await undo(await lineOf("Chat A"));
+  await callOp(ctx(ada), "doc.archive", { slug: "glazes" });
+  await undo(second.id);
+  expect((await glazes()).archived).toBe(true);
+});
+
+it("undoes a chat again after an undo of the undo, as the page is by then", async () => {
+  await chatA();
+  const first = await undo(await lineOf("Chat A"));
+  const redo = await undo(first.id);
+  await chatB();
+  // The entry of the redo is one more way to take the chat back.
+  const again = await undo(redo.id);
+  expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+  await undo(again.id);
+  await undo(await lineOf("Chat A"));
+  expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+  await expect(undo(await lineOf("Chat A"))).rejects.toMatchObject({
+    code: "conflict",
+  });
+});
+
+it("rejects a chat's new page in the review without what others put on it", async () => {
+  await chatA();
+  await chatB();
+  const [page] = await database.db
+    .select()
+    .from(s.doc)
+    .where(eq(s.doc.slug, "glazes"));
+  await callOp(ctx(ada), "doc.import_review", {
+    importId: page.importId ?? "",
+    doc: "glazes",
+    decision: "reject_all",
+  });
+  expect((await glazes()).archived).toBe(false);
+});
+
+it("takes a published page back from the Inbox without what others put on it", async () => {
+  await publishing();
+  await chatA();
+  await chatB();
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  const card = cards.find(({ kind }) => kind === "doc_change");
+  const { id } = await undo(String(card?.meta?.eventId));
+  expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+  await undo(id);
+  expect(await glazes()).toMatchObject({
+    archived: false,
+    facts: [green, white],
+  });
+});
+
+it("asks again what is on the page when its return from the Inbox is undone", async () => {
+  await publishing();
+  await chatA();
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  const card = cards.find(({ kind }) => kind === "doc_change");
+  const first = await undo(String(card?.meta?.eventId));
+  expect((await glazes()).archived).toBe(true);
+  const again = await undo((await undo(first.id)).id);
+  expect((await glazes()).archived).toBe(true);
+  const back = await undo(again.id);
+  await chatB();
+  await undo(back.id);
+  expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
+});
+
+/** The latest entry of an operation, as Ada sees it. */
+const lastOf = async (op: string) =>
+  (await callOp(ctx(ada), "history.list", {})).find((e) => e.op === op)
+    ?.id as string;
+const wiki = async () => ({
+  glazes: await glazes(),
+  others: await database.db
+    .select({
+      slug: s.doc.slug,
+      text: s.doc.standMd,
+      aliases: s.doc.aliases,
+      archived: sql<boolean>`${s.doc.archivedAt} is not null`,
+    })
+    .from(s.doc)
+    .where(sql`${s.doc.slug} in ('blue', 'main-glaze')`)
+    .orderBy(s.doc.slug),
+});
+const remember = () =>
+  callOp(ctx(ada), "doc.remember", {
+    doc: "glazes",
+    text: "Lead is banned.",
+    source: "me",
+  });
+
+it.each<[string, string, () => Promise<unknown>]>([
+  [
+    "an archive",
+    "doc.archive",
+    () => callOp(ctx(ada), "doc.archive", { slug: "glazes" }),
+  ],
+  [
+    "an archive with subpages",
+    "doc.archive",
+    async () => {
+      await callOp(ctx(ada), "doc.create", {
+        slug: "blue",
+        title: "Blue",
+        parent: "glazes",
+      });
+      await callOp(ctx(ada), "doc.archive", { slug: "glazes", children: true });
+    },
+  ],
+  [
+    "a merge",
+    "suggestion.apply",
+    async () => {
+      await callOp(ctx(ada), "doc.create", {
+        slug: "main-glaze",
+        title: "Main glaze",
+        standMd: "Main.",
+      });
+      const page = async (slug: string) =>
+        (await database.db.select().from(s.doc).where(eq(s.doc.slug, slug)))[0];
+      const [main, double] = [await page("main-glaze"), await page("glazes")];
+      const [{ id }] = await database.db
+        .insert(s.docSuggestion)
+        .values({
+          docId: main.id,
+          authorId: bob.id,
+          recipientId: ada.id,
+          standMd: "Main. Tin is white.",
+          base: { standMd: "Main.", mergeUpdatedAt: double.updatedAt },
+          mergeDocId: double.id,
+        })
+        .returning();
+      await callOp(ctx(ada), "suggestion.apply", { id });
+    },
+  ],
+])(
+  "does %s of a chat's page again when its undo is undone, facts and all",
+  async (_, op, change) => {
+    // Published at once by the agent: what starts the undos is still Ada's.
+    await publishing();
+    await chatA();
+    await remember();
+    await change();
+    const after = await wiki();
+    expect(after.glazes.archived).toBe(true);
+    const undone = await undo(await lastOf(op));
+    const before = await wiki();
+    expect(before.glazes).toMatchObject({
+      archived: false,
+      facts: ["Lead is banned.", white],
+    });
+    const redone = await undo(undone.id);
+    expect(await wiki()).toEqual(after);
+    // And so on, as often as somebody likes.
+    const back = await undo(redone.id);
+    expect(await wiki()).toEqual(before);
+    await undo(back.id);
+    expect(await wiki()).toEqual(after);
+  },
+);
+
+it("leaves days, ids and origins alone when a code looks like a part of them", async () => {
+  const { id } = await save("Codes", "The codes are 2026, fast and ready.", {
+    meta: { origin: "fast-save", day: "2026-05-04" },
+  });
+  const [before] = await database.db
+    .select()
+    .from(s.event)
+    .where(and(eq(s.event.entityId, id), eq(s.event.op, "source.ingest")));
+  await answer(
+    bob,
+    await next(bob),
+    [],
+    [],
+    ["2026", "fast", "ready"].map((passage) => ({ passage, kind: "other" })),
+  );
+  const [stored] = await database.db
+    .select()
+    .from(s.source)
+    .where(eq(s.source.id, id));
+  const text =
+    "The codes are [secret removed], [secret removed] and [secret removed].";
+  const meta = { origin: "fast-save", day: "2026-05-04" };
+  expect(stored).toMatchObject({ text, meta });
+  const [after] = await database.db
+    .select()
+    .from(s.event)
+    .where(eq(s.event.id, before.id));
+  expect(after.after).toEqual({ ...before.after, text });
+});
+
+it("shows a chore that failed before the history told about it, to try again", async () => {
+  const { id } = await save("Old", "The wheel is new.");
+  for (let attempt = 0; attempt < 3; attempt++)
+    await post(bob, `${(await next(bob))?.id}/failed`, { reason: "program" });
+  const [entry] = await told();
+  await database.db.delete(s.event).where(eq(s.event.id, entry.id));
+  expect(await told()).toEqual([]);
+  for (let tick = 0; tick < 2; tick++) await resumeSources(ctx(bob));
+  const found = await told();
+  expect(found).toEqual([{ ...entry, id: expect.any(String) }]);
+  await callOp(ctx(ada), "ai.chore_retry", {
+    id: found[0].chore?.retryId ?? "",
+  });
+  await answer(bob, await next(bob), [fact("The wheel is new.")]);
+  await resumeSources(ctx(bob));
+  expect(await entries(id)).toHaveLength(1);
+  expect((await told()).map((e) => e.op)).toEqual([
+    "chore.done",
+    "chore.failed",
+  ]);
 });

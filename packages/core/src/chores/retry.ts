@@ -8,7 +8,8 @@ import { openDrafts } from "../ops/draft-loss.ts";
 import { factSources, hasOpenSuggestion } from "../ops/memory.ts";
 import { getMemorySettings, workspaceDay } from "../ops/memory-core.ts";
 import { mergeFace, standEntries } from "./inputs.ts";
-import type { Subject } from "./types.ts";
+import { triesOf } from "./log.ts";
+import type { Chore, Subject } from "./types.ts";
 import { scheduleWiki } from "./wiki.ts";
 
 // Shared by the dashboard and the owner write under the workspace lock.
@@ -21,9 +22,11 @@ export const retryable = sql`c.state='failed' and c.subject->>'kind'='wiki'
 
 export async function retryWiki(ctx: RunContext, id: string) {
   const { db } = ctx;
-  const [row] = resultRows<{ subject: Extract<Subject, { kind: "wiki" }> }>(
+  const [row] = resultRows<
+    Pick<Chore, "attempts"> & { subject: Extract<Subject, { kind: "wiki" }> }
+  >(
     await db.execute(
-      sql`select c.subject from ours_chore c where c.id=${id} and ${retryable}`,
+      sql`select c.subject, c.attempts from ours_chore c where c.id=${id} and ${retryable}`,
     ),
   );
   if (!row || !(await isAreaOn(db, "wiki"))) return false;
@@ -64,10 +67,8 @@ export async function retryWiki(ctx: RunContext, id: string) {
       input = { ...page, entries };
     }
   }
-  return scheduleWiki(
-    ctx,
-    { job, doc, duplicate, input },
-    workspaceDay(ctx),
+  return scheduleWiki(ctx, { job, doc, duplicate, input }, workspaceDay(ctx), {
     id,
-  );
+    lost: triesOf(row),
+  });
 }

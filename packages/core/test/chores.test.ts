@@ -220,9 +220,8 @@ it.each(["agent", "project"])(
 it("does not give the workspace owner another person's personal history", async () => {
   await database.db.insert(chore).values({
     job: "source.voice",
-    state: "done",
+    state: "leased",
     agentId: agent.id,
-    finishedAt: new Date().toISOString(),
     projects: [],
     subject: {
       kind: "personal",
@@ -234,7 +233,7 @@ it("does not give the workspace owner another person's personal history", async 
   });
   expect((await show()).work).toEqual([]);
   expect((await show(member)).work).toMatchObject([
-    { agent: "sun", job: "source.voice", state: "done" },
+    { agent: "sun", job: "source.voice", state: "leased" },
   ]);
 });
 
