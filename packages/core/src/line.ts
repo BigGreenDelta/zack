@@ -56,6 +56,7 @@ export const lineReasons = {
   code: ["not_found", 404],
   unknown: ["not_found", 404],
   no_agent: ["conflict", 409],
+  drafts_off: ["conflict", 409],
   listening: ["conflict", 409],
   files_unavailable: ["conflict", 409],
   files_off: ["conflict", 409],
@@ -187,7 +188,13 @@ export async function lineSeen(
 
 // ----------------------------------------------------- who is connected now
 
+export type DraftStream = {
+  valid: (db: Db) => Promise<boolean>;
+  send: (name: "work" | "workStop" | "workAnswer", data: unknown) => void;
+};
+
 type Open = {
+  drafts?: DraftStream;
   prompts?: boolean;
   live?: boolean;
   workFiles?: boolean;

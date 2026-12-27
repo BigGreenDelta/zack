@@ -566,6 +566,17 @@ The owner sets up each source on the bot host with a fixed prompt, destination, 
 - Up to 20 undelivered jobs per owner can wait, including while the listener is offline. Content expires after 24 hours or is cleared on delivery. The same key on the same link returns the original run for 48 hours from acceptance. Only the first answer counts.
 - **A crash before the server saves an answer can repeat the work.** Write prompts that are safe to repeat. With own setup enabled a repeated schedule can run shell commands again. After a hard kill of the listener the old program is not stopped: it finishes its work, then the job runs again. Unlinking or withdrawing a job cannot undo changes it already made.
 
+### Drafts of a reply
+
+The bot can ask the person's own listener to draft a reply for a private Telegram chat. Nothing is sent to that chat. The bot shows the draft to the person, who decides.
+
+- Both streams request `events=1&work=1&workDrafts=1` and check for `workDrafts: 1` in `ready`. The listener asks for it only with `--agent claude`. Codex, `--exec`, `--no-groups`, `ZACK_LINE_WORK=off` and older versions give `drafts_off`. No listener gives `no_agent`. A draft never becomes a message, a group turn or a job.
+- On `work/send`, `kind: "draft"` takes the private link, its current agent, a new `key` (UUID) and three separate texts: `prompt` (1 to 2,000 UTF-16 units, fixed by the bot), `text` (1 to 12,000, the words of other people) and optionally `instruction` (1 to 2,000, from the person). Never put the words of others into `prompt` or `instruction`.
+- The server keeps only addresses in memory: run, key, link, agent and chat. The texts pass from one open stream to the other. No row, log, event, push or replay has them. A restart of the server ends the draft.
+- One draft at a time per person. A newer one replaces it. It also ends on `work/done`, unlink, another agent, a lost stream and after two minutes. The answer comes once as `workAnswer` with `text` (up to 4,000) or with `reason` and a `message` for the person.
+- Each draft is a Claude Code run of its own in a new empty folder and configuration (`line-drafts.ts`): `--restricted`, no tools, settings, servers, plugins, skills, memory or saved session. The texts arrive on standard input as JSON strings. The listener checks the lists in the first line and ends the run at a tool call or any line it does not know. `--own-setup` and `--projects` do not apply. The sign-in is found as for group turns. Drafts have a slot of their own beside chat and groups.
+- After an update of Claude Code that adds a tool or a built-in plugin, drafts stop with the reason `unsafe`. Check the new version, then extend `plugins` in `line-drafts.ts`.
+
 ### Using your own setup
 
 **Whoever controls your linked Telegram account can run commands on this computer.** Only enable this for an account and projects you trust. A shell can reach your files and sign-ins. The listener takes the server's word that a message came from your chat, so whoever runs that Zack server or its bot could do the same. Local hooks, plugins and servers can run code too.
@@ -593,6 +604,7 @@ zack line --agent codex --allow-broader-permissions --own-setup
 | Stream, confirming, running, sending | `line-listener.ts` |
 | Group stream, topic runner and restricted program | `line-groups.ts`, `line-group-runner.ts`, `line-group-claude.ts` |
 | Schedules and webhooks | `line-jobs.ts` |
+| Drafts of a reply | `line-drafts.ts` |
 | Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |

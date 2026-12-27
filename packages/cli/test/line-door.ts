@@ -48,6 +48,8 @@ export async function startDoor() {
     workFiles: false,
     workQuestions: false,
     workStopCard: false,
+    workDrafts: false,
+    requestedWorkDrafts: false,
     workJobs: false,
     requestedWorkJobs: false,
     requestedWorkQuestions: false,
@@ -122,6 +124,9 @@ export async function startDoor() {
               ...(door.work &&
                 door.workQuestions &&
                 door.requestedWorkQuestions && { workQuestions: 1 }),
+              ...(door.work &&
+                door.workDrafts &&
+                door.requestedWorkDrafts && { workDrafts: 1 }),
               ...(door.work &&
                 door.workJobs &&
                 door.requestedWorkJobs && { workJobs: 1 }),
@@ -264,6 +269,7 @@ export async function startDoor() {
       door.requestedEvents = url.searchParams.get("events") === "1";
       door.requestedThreads = url.searchParams.get("threads") === "1";
       door.requestedWork = url.searchParams.get("work") === "1";
+      door.requestedWorkDrafts = url.searchParams.get("workDrafts") === "1";
       door.requestedWorkJobs = url.searchParams.get("workJobs") === "1";
       door.requestedWorkQuestions =
         url.searchParams.get("workQuestions") === "1";
@@ -292,6 +298,10 @@ export async function startDoor() {
       )
         return no(404, "unknown");
       return done({ ok: true, data: { prompt: row.prompt } });
+    }
+    if (path === "work/answer" && body.kind === "draft") {
+      door.replies.set(body.run, body);
+      return done({ ok: true, data: { accepted: true } });
     }
     if (path === "work/answer") {
       if (!door.jobs.delete(body.run) && !door.replies.has(body.run))

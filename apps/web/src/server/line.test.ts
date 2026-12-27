@@ -151,6 +151,7 @@ beforeEach(async () => {
     events: 1,
     work: 1,
     workJobs: 1,
+    workDrafts: 1,
     textLimit: 4000,
     heartbeatMs: 20_000,
     awayMs: 10_000,

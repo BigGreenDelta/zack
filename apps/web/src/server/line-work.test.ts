@@ -2080,3 +2080,337 @@ it.each([
   await agent.until(() => agent.of("workStop").length === 1);
   expect(agent.of("workStop")).toEqual([{ run: next }]);
 });
+
+const draftFlags = "events=1&work=1&workDrafts=1";
+const draftBot = () => botStream(`?${draftFlags}`);
+const draftAgent = (who = token) => agentStream(who, `&${draftFlags}`);
+
+it("negotiates drafts separately on each work stream", async () => {
+  for (const flags of [
+    "events=1&work=1&workJobs=1",
+    "events=1&workDrafts=1",
+    "work=1&workDrafts=1",
+    draftFlags,
+  ]) {
+    const bot = await botStream(`?${flags}`);
+    const agent = await agentStream(token, `&${flags}`);
+    for (const stream of [bot, agent]) {
+      expect(stream.of("ready")[0].workDrafts).toBe(
+        flags === draftFlags ? 1 : undefined,
+      );
+      await stream.close();
+    }
+  }
+  vi.stubEnv("ZACK_LINE_WORK", "off");
+  for (const side of [await draftBot(), await draftAgent()])
+    expect(side.of("ready")[0].workDrafts).toBeUndefined();
+});
+
+const draft = (link: string) => ({
+  kind: "draft",
+  chat: home,
+  link,
+  agent: "desk",
+  key: crypto.randomUUID(),
+  prompt: "fixedMarker",
+  text: "privateMarker Bearer abcdefghijkl",
+  instruction: "ownerMarker",
+});
+const replyDraft = (
+  run: string,
+  key: string,
+  more: object = { text: "resultMarker" },
+  who = token,
+) => post(who, "agent/work/answer", { kind: "draft", run, key, ...more });
+
+it("delivers a draft once to its own stream, without a row or an ordinary message", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await draftAgent();
+  const stream = await draftBot();
+  const request = draft(linkId);
+  const events: unknown[] = [];
+  bus.subscribe((event) => events.push(event));
+  const { data } = await bot("work/send", request);
+  expect(data).toEqual({ run: expect.any(String), online: true });
+  const { run } = data;
+  const { key } = request;
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")).toEqual([
+    {
+      kind: "draft",
+      link: linkId,
+      run,
+      key,
+      prompt: request.prompt,
+      text: "privateMarker [redacted]",
+      instruction: request.instruction,
+    },
+  ]);
+  expect(await runs()).toEqual([]);
+  expect((await answer(run)).error.reason).toBe("unknown");
+  expect((await replyDraft(crypto.randomUUID(), key)).error.reason).toBe(
+    "unknown",
+  );
+  expect((await replyDraft(run, crypto.randomUUID())).error.reason).toBe(
+    "unknown",
+  );
+  const replies = await Promise.all([
+    replyDraft(run, key),
+    replyDraft(run, key),
+  ]);
+  expect(replies.map((r) => r.status).sort()).toEqual([200, 404]);
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")).toEqual([
+    {
+      kind: "draft",
+      run,
+      key,
+      link: linkId,
+      agent: "desk",
+      chat: home,
+      text: "resultMarker",
+    },
+  ]);
+  expect((await replyDraft(run, key)).error.reason).toBe("unknown");
+  expect((await bot("work/done", { run })).data).toEqual({ done: true });
+  expect(await runs()).toEqual([]);
+  expect(await database.db.select().from(schema.relayMessage)).toEqual([]);
+  expect(JSON.stringify(events)).not.toContain("Marker");
+  expect(agent.of("message")).toEqual([]);
+  expect(stream.of("message")).toEqual([]);
+  expect(stream.of("workAnswer")).toHaveLength(1);
+});
+
+it("cancels a draft on replacement, withdrawal, agent change and unlink", async () => {
+  const { linkId } = await connect(owner, home);
+  const agent = await draftAgent();
+  const stream = await draftBot();
+  const send = async () => {
+    const request = draft(linkId);
+    const { data } = await bot("work/send", request);
+    return { run: data.run, key: request.key };
+  };
+  const first = await send();
+  const second = await send();
+  await bot("work/done", { run: second.run });
+  const third = await send();
+  await callOp(ctx(owner), "agent.create", { handle: "other" });
+  const other = (
+    await callOp(ctx(owner), "token.create", { name: "Other", actor: "other" })
+  ).token;
+  await draftAgent(other);
+  expect(
+    (await replyDraft(third.run, third.key, undefined, other)).error.reason,
+  ).toBe("unknown");
+  await callOp(ctx(owner), "line.update", { agent: "other" });
+  await agent.until(() => agent.of("workStop").length === 3);
+  await refuse("work/send", draft(linkId), "not_yours");
+  await bot("settings", { chat: home, set: { agent: "desk" } });
+  const last = await send();
+  await bot("unlink", { chat: home });
+  await agent.until(() => agent.of("workStop").length === 4);
+  const turns = [first, second, third, last];
+  expect(agent.of("workStop")).toEqual(turns.map(({ run }) => ({ run })));
+  for (const { run, key } of turns)
+    expect((await replyDraft(run, key)).error.reason).toBe("unknown");
+  expect(stream.of("workAnswer").map((r) => r.reason)).toEqual([
+    "replaced",
+    "changed",
+    "changed",
+  ]);
+  expect(await runs()).toEqual([]);
+});
+
+it("refuses a draft at once without a live pair that supports it", async () => {
+  const { linkId } = await connect(owner, home);
+  const request = draft(linkId);
+  await refuse("work/send", request, "drafts_off");
+  const oldBot = await botStream();
+  await refuse("work/send", request, "drafts_off");
+  await oldBot.close();
+  const stream = await draftBot();
+  await refuse("work/send", request, "no_agent");
+  // An older listener, Codex and other programs do not ask for drafts.
+  const old = await agentStream();
+  await refuse("work/send", request, "drafts_off");
+  await old.close();
+  const agent = await draftAgent();
+  await agent.close();
+  await refuse("work/send", request, "no_agent");
+  await draftAgent();
+  vi.stubEnv("ZACK_LINE_WORK", "off");
+  await refuse("work/send", request, "drafts_off");
+  expect([
+    ...old.of("work"),
+    ...old.of("message"),
+    ...agent.of("work"),
+  ]).toEqual([]);
+  expect(stream.of("workAnswer")).toEqual([]);
+  expect(await runs()).toEqual([]);
+  expect(await database.db.select().from(schema.relayMessage)).toEqual([]);
+});
+
+it("takes three bounded fields and only the person's own link and agent", async () => {
+  const { linkId } = await connect(owner, home);
+  const other = await connect(member, peer);
+  const agent = await draftAgent();
+  await draftBot();
+  const request = draft(linkId);
+  const { text: _, ...noText } = request;
+  const { prompt: __, ...noPrompt } = request;
+  for (const body of [
+    noText,
+    noPrompt,
+    { ...request, text: "" },
+    { ...request, text: "a".repeat(12_001) },
+    { ...request, text: "\ud800" },
+    { ...request, prompt: "a".repeat(2001) },
+    { ...request, instruction: "" },
+    { ...request, instruction: "a".repeat(2001) },
+    { ...request, thread: "5" },
+    { ...request, ref: "42" },
+    { ...request, key: "short" },
+    // Grows past the limit once the secret is hidden.
+    { ...request, text: "x://a:b@ ".repeat(1300) },
+  ])
+    await refuse("work/send", body, "input");
+  const group = await setupGroup();
+  await refuse("work/send", { ...request, link: group }, "not_yours");
+  await refuse("work/send", { ...request, link: other.linkId }, "not_yours");
+  await refuse("work/send", { ...request, agent: "other" }, "not_yours");
+  await refuse("work/send", { ...request, chat: peer }, "no_agent");
+  await refuse(
+    "work/send",
+    { ...request, chat: { kind: "private", id: "999" } },
+    "not_linked",
+  );
+  expect(agent.of("work")).toEqual([]);
+  // The limits themselves, in the longest form a JSON body can have.
+  const longest = "\u20ac";
+  const { data } = await bot("work/send", {
+    ...request,
+    agent: "@Desk",
+    prompt: longest.repeat(2000),
+    text: longest.repeat(12_000),
+    instruction: longest.repeat(2000),
+  });
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0].text).toHaveLength(12_000);
+  await refuse("work/send", request, "input");
+  for (const more of [
+    { text: "a".repeat(4001) },
+    { text: "" },
+    { reason: "resultMarker" },
+    { text: "a", reason: "failed" },
+    {},
+  ])
+    expect((await replyDraft(data.run, request.key, more)).error.reason).toBe(
+      "input",
+    );
+  expect(
+    (await replyDraft(data.run, request.key, { text: longest.repeat(4000) }))
+      .status,
+  ).toBe(200);
+});
+
+it("keeps the drafts of two people apart and tells why there is none", async () => {
+  await callOp(ctx(member), "agent.create", { handle: "second" });
+  const second = (
+    await callOp(ctx(member), "token.create", {
+      name: "Second",
+      actor: "second",
+    })
+  ).token;
+  const { linkId } = await connect(owner, home);
+  const { linkId: peerLink } = await connect(member, peer);
+  const mine = await draftAgent();
+  const theirs = await draftAgent(second);
+  const stream = await draftBot();
+  const a = draft(linkId);
+  const b = { ...draft(peerLink), chat: peer, agent: "second" };
+  const { data: one } = await bot("work/send", a);
+  const { data: two } = await bot("work/send", b);
+  expect(
+    (await replyDraft(one.run, a.key, undefined, second)).error.reason,
+  ).toBe("unknown");
+  await bot("unlink", { chat: peer });
+  await theirs.until(() => theirs.of("workStop").length === 1);
+  expect(theirs.of("workStop")).toEqual([{ run: two.run }]);
+  expect(mine.of("workStop")).toEqual([]);
+  expect((await replyDraft(one.run, a.key, { reason: "unsafe" })).status).toBe(
+    200,
+  );
+  await stream.until(() => stream.of("workAnswer").length === 2);
+  expect(stream.of("workAnswer")).toEqual([
+    expect.objectContaining({ run: two.run, chat: peer, reason: "changed" }),
+    {
+      kind: "draft",
+      run: one.run,
+      key: a.key,
+      link: linkId,
+      agent: "desk",
+      chat: home,
+      reason: "unsafe",
+      message: expect.stringContaining("not trusted with this chat"),
+    },
+  ]);
+});
+
+it("ends a draft with its listener, its bot and after two minutes, without a replay", async () => {
+  const { linkId } = await connect(owner, home);
+  const said = [
+    vi.spyOn(console, "log"),
+    vi.spyOn(console, "error"),
+    vi.spyOn(console, "warn"),
+  ];
+  let agent = await draftAgent();
+  let stream = await draftBot();
+  const send = async () => {
+    const request = draft(linkId);
+    const { data } = await bot("work/send", request);
+    return [data.run, request.key] as const;
+  };
+  const first = await send();
+  await agent.close();
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")[0]).toMatchObject({
+    run: first[0],
+    reason: "offline",
+  });
+  agent = await draftAgent();
+  expect((await replyDraft(...first)).error.reason).toBe("unknown");
+
+  const second = await send();
+  await stream.close();
+  await agent.until(() => agent.of("workStop").length === 1);
+  stream = await draftBot();
+  expect((await replyDraft(...second)).error.reason).toBe("unknown");
+
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const third = await send();
+  const [timer] = timers.mock.calls.filter(([, ms]) => ms === 120_000);
+  timers.mockRestore();
+  (timer[0] as () => void)();
+  await stream.until(() => stream.of("workAnswer").length === 1);
+  expect(stream.of("workAnswer")[0]).toMatchObject({
+    run: third[0],
+    reason: "timeout",
+  });
+  expect((await replyDraft(...third)).error.reason).toBe("unknown");
+  expect(agent.of("workStop")).toEqual([{ run: second[0] }, { run: third[0] }]);
+
+  // Neither side hears of an old draft again.
+  await agent.close();
+  await stream.close();
+  agent = await draftAgent();
+  stream = await draftBot();
+  const last = await send();
+  await agent.until(() => agent.of("work").length === 1);
+  expect(agent.of("work")[0].run).toBe(last[0]);
+  expect(stream.of("workAnswer")).toEqual([]);
+  expect(await runs()).toEqual([]);
+  expect(JSON.stringify(said.map((spy) => spy.mock.calls))).not.toContain(
+    "Marker",
+  );
+  for (const spy of said) spy.mockRestore();
+});

@@ -53,6 +53,10 @@ import {
   pressInput,
 } from "../../../../packages/core/src/line-cards";
 import {
+  checkDrafts,
+  closeDrafts,
+} from "../../../../packages/core/src/line-drafts";
+import {
   type AgentFeed,
   agentEvent,
   agentEventInput,
@@ -268,7 +272,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
         username,
         ...(filesEnabled() && { files: 1 }),
         ...(eventsEnabled() && { events: 1 }),
-        ...(workEnabled() && { work: 1, workJobs: 1 }),
+        ...(workEnabled() && { work: 1, workJobs: 1, workDrafts: 1 }),
         textLimit: relayBodyLimit,
         heartbeatMs: lineHeartbeat.ms,
         awayMs: lineTiming.awayMs,
@@ -322,7 +326,7 @@ async function botRoute(ctx: LineContext, request: Request, route: string) {
       );
       let one = await linked(chat);
       if (set) {
-        one = await changeSettings(db, one, set);
+        one = await writeTransaction(db, (tx) => changeSettings(tx, one, set));
         changedLink(ctx, one);
       }
       return ok(await botSettings(ctx, one));
@@ -590,6 +594,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const query = new URL(request.url).searchParams;
   const workQuestions = work && query.get("workQuestions") === "1";
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
+  const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
@@ -656,8 +661,13 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
 
     const heard = (event: LiveEvent) => {
       const { entity, op, id, actorId, audience } = event;
-      if (op === "line.link" || entity === "actor" || event.accessChanged)
+      if (op === "line.link" || entity === "actor" || event.accessChanged) {
+        checkDrafts(
+          ctx.db,
+          op === "line.link" ? (actorId ?? undefined) : undefined,
+        );
         mine.groups?.();
+      }
       if (op === "relay.message") {
         for (const member of audience ?? [])
           if (member !== actorId && known.has(member))
@@ -753,8 +763,14 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workDrafts && { workDrafts: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
+      if (workDrafts)
+        mine.drafts = {
+          valid: (db) => stillValid(db).catch(() => false),
+          send: stream.event,
+        };
       if (work)
         await startWork(
           ctx,
@@ -787,6 +803,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
     });
     return () => {
       unsubscribe?.();
+      closeDrafts(mine.drafts);
       if (lineOpen.bot !== mine) return;
       for (const { feed } of lineOpen.agents.values())
         for (const pending of feed?.asks?.values() ?? [])
@@ -814,6 +831,7 @@ async function agentStream(
   const workEvents = work && query.get("workEvents") === "1";
   const workQuestions = work && query.get("workQuestions") === "1";
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
+  const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
@@ -913,6 +931,7 @@ async function agentStream(
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workDrafts && { workDrafts: 1 }),
         ...(files && { linkId }),
         agent: {
           handle: shown.handle,
@@ -1017,6 +1036,11 @@ async function agentStream(
     stream.next(async () => {
       if (!(await stillValid())) return stream.close();
       await refresh();
+      if (workDrafts)
+        mine.drafts = {
+          valid: (db) => stillValid(db).catch(() => false),
+          send: stream.event,
+        };
       if (work)
         await startWork(
           ctx,
@@ -1041,6 +1065,7 @@ async function agentStream(
     });
     return () => {
       unsubscribe?.();
+      closeDrafts(mine.drafts);
       if (lineOpen.agents.get(agent.id) !== mine) return;
       clearTimeout(progress?.timer);
       feed?.asks?.clear();

@@ -129,7 +129,9 @@ const update = defineOp({
     return server(ctx, async (line) => {
       const linked = await linkOfMember(line, ctx.actor.id);
       if (!linked) conflict("Telegram is not connected.");
-      return lineSettings(ctx.db, await changeSettings(ctx.db, linked, input));
+      const next = await changeSettings(ctx.db, linked, input);
+      if (next.link.agentId !== linked.link.agentId) changed(ctx, "line.link");
+      return lineSettings(ctx.db, next);
     });
   },
 });

@@ -381,6 +381,7 @@ export async function runLineCommand(
         agent,
         projects,
         ownSessions: !parsed.switches.has("no-own-sessions"),
+        draftProgram: parsed.flags.agent === "claude" ? program : undefined,
         groups:
           parsed.flags.agent === "claude" &&
           program &&
