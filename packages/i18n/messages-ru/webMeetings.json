@@ -71,7 +71,7 @@
   "webMeetings.mitExternen": "С гостями",
   "webMeetings.kundenOderGaesteWaren": "Были клиенты или гости.",
   "webMeetings.privatMarkiert": "Личные",
-  "webMeetings.imKalenderAlsPrivat": "Личные по календарю. Если записи в календаре нет, Zack спросит, а не пропустит.",
+  "webMeetings.imKalenderAlsPrivat": "Отмечены в календаре как личные. Если записи в календаре нет, Zack спросит, а не пропустит.",
   "webMeetings.transkripteBehalten": "Хранить расшифровки",
   "webMeetings.danachLoeschtZackDen": "Потом Zack удалит исходный текст. Задачи и решения останутся.",
   "webMeetings.tage": "{days, plural, one {# день} few {# дня} many {# дней} other {# дня}}",
