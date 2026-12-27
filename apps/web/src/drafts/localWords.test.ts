@@ -244,3 +244,31 @@ it("keeps the original locked at quota and clears it on confirmation", async () 
   tab.close();
   expect(entries()).toHaveLength(0);
 });
+
+it("retries recovery once early typing is fully acknowledged", async () => {
+  const store = open();
+  store("page:p", () => words).close();
+  await Promise.resolve();
+  let row: typeof words | undefined = { ...words, mine: "early typing" };
+  const tab = store("page:p", () => row);
+  tab.schedule();
+  const apply = vi.fn((entry: typeof words) => {
+    row = entry;
+  });
+  tab.restore(apply);
+  tab.flush();
+  expect(entries()).toHaveLength(2);
+  expect(apply).not.toHaveBeenCalled();
+  row = undefined;
+  tab.flush();
+  await vi.runAllTimersAsync();
+  expect(apply).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(words),
+    true,
+  );
+  expect(entries()).toHaveLength(1);
+  row = undefined;
+  tab.flush();
+  await vi.runAllTimersAsync();
+  expect(entries()).toHaveLength(0);
+});

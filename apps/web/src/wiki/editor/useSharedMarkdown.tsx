@@ -331,8 +331,8 @@ export function useSharedMarkdown<Row>(options: Options<Row>) {
     if (!ready || !editor) return;
     // Wait for draft.get, including on a warm cache. Leave the recovered
     // change local until the next edit or save so Discard remains useful.
-    copy.current?.restore(({ base: before, mine }) => {
-      const next = current.current.value;
+    copy.current?.restore(({ base: before, mine }, retrying) => {
+      const next = retrying ? base.current : current.current.value;
       const theirs = current.current.text(next);
       const merged = mergeMarkdown(before, mine, theirs);
       if (merged === theirs) return;

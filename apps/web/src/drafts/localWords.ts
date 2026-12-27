@@ -95,7 +95,8 @@ export function browserWords(
       let denied = false;
       let refused: string | undefined;
       let reported = false;
-      let changed = false;
+      let restored = false;
+      let retry: (() => void) | undefined;
       let taken: string | undefined;
       const clearTaken = () => {
         if (taken) localStorage.removeItem(taken);
@@ -125,6 +126,10 @@ export function browserWords(
           ) {
             localStorage.removeItem(key);
             clearTaken();
+            if (!words && retry && !closed && !denied) {
+              queueMicrotask(retry);
+              retry = undefined;
+            }
             return reported;
           }
           localStorage.setItem(
@@ -140,7 +145,6 @@ export function browserWords(
       document.addEventListener("visibilitychange", onHide);
       return {
         schedule(large = false) {
-          changed = true;
           // A large page uses the next autosave's Markdown. Still keep it
           // after a pause if saving is blocked or a request is outstanding.
           if (large) {
@@ -149,15 +153,23 @@ export function browserWords(
           } else timer ??= setTimeout(flush, 200);
         },
         flush,
-        restore(apply: (entry: Words) => void) {
+        restore(apply: (entry: Words, retrying?: boolean) => void) {
           for (const other of attempt(() => keys(start)) ?? []) {
             if (other === key) continue;
             void navigator.locks
               .request(other, { ifAvailable: true }, (lock) => {
-                if (!lock || closed || changed || !active()) return;
+                if (!lock || closed || restored || denied || !active()) return;
                 const entry = read(other);
-                if (!entry || current()) return;
-                changed = true;
+                if (!entry) return;
+                if (current()) {
+                  // A key can beat draft.get. Wait for acknowledgement
+                  // before merging against the new server baseline.
+                  if (!target.includes("-comment:"))
+                    retry = () => this.restore((entry) => apply(entry, true));
+                  return;
+                }
+                restored = true;
+                retry = undefined;
                 apply(entry);
                 // At quota there may only be room for the original. Hold
                 // its lock until we can replace it or the editor closes.
