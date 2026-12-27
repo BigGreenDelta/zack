@@ -39,7 +39,9 @@ export function MoveQuestion() {
             : undefined;
         const groups = access?.groups
           .filter(({ level }) => level !== "none")
-          .map(({ name }) => name);
+          .map(({ name }) =>
+            name === "Everyone" ? t("groups.everyone") : name,
+          );
         return new Promise((answer) => {
           // One question at a time: a newer one answers the older with no.
           setQuestion((previous) => {
@@ -49,7 +51,7 @@ export function MoveQuestion() {
           setOpen(true);
         });
       }),
-    [client, bySlug, owner, mayShare],
+    [client, bySlug, owner, mayShare, t],
   );
   const answer = (yes: boolean) => {
     question?.answer(yes);

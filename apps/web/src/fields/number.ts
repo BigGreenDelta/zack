@@ -21,6 +21,12 @@ const rules = {
     started: /^[+-]?\d*(\.\d*)*(,\d*)?$/,
     thousands: /^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d*)?$/,
   },
+  // "1 250,5": a space or the no-break space `formatNumber` writes.
+  ru: {
+    decimal: ",",
+    started: /^[+-]?\d*([ \u00a0\u202f]\d*)*([.,]\d*)?$/,
+    thousands: /^[+-]?[1-9]\d{0,2}([ \u00a0\u202f]\d{3})+([.,]\d*)?$/,
+  },
 } satisfies Record<Language, unknown>;
 
 /** The start of a number, with a point or a comma as decimal sign. */
@@ -30,7 +36,9 @@ const read = (text: string, language: Language) => {
   const { decimal, thousands } = rules[language];
   return Number(
     thousands.test(text)
-      ? text.replaceAll(decimal === "." ? "," : ".", "").replace(",", ".")
+      ? language === "ru"
+        ? text.replace(/[ \u00a0\u202f]/g, "").replace(",", ".")
+        : text.replaceAll(decimal === "." ? "," : ".", "").replace(",", ".")
       : text.replace(",", "."),
   );
 };

@@ -655,6 +655,10 @@
     "de": "Stimme",
     "en": "Vote"
   },
+  "webIdeas.stimmenAnzahl": {
+    "de": "{count, plural, one {# Stimme} other {# Stimmen}}",
+    "en": "{count, plural, one {# vote} other {# votes}}"
+  },
   "webIdeas.aufgaben2": {
     "de": "Aufgaben ({length})",
     "en": "Tasks ({length})"
@@ -741,7 +745,7 @@
   },
   "webIdeas.nach": {
     "de": "Nach {value}",
-    "en": "By {value}"
+    "en": "Move to {value}"
   },
   "webIdeas.vorlageKopiert": {
     "de": "Vorlage „{name}“ kopiert",

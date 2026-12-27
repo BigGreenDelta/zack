@@ -14,8 +14,10 @@ import {
   emitTypeScript,
   rustName,
 } from "../src/compile.ts";
+import { emitTranslation, translate } from "../src/translation.ts";
 import { extractRust } from "./extract-rust.ts";
 import { extractWeb, type Finding } from "./extract-web.ts";
+import { loadRussian } from "./russian.ts";
 
 export const root = join(import.meta.dirname, "../../..");
 export const messagesDir = join(root, "packages/i18n/messages");
@@ -62,10 +64,14 @@ function desktopKeysInTypeScript() {
 export function generate() {
   const messages = compile(loadAreas());
   const named = desktopKeysInTypeScript();
+  const web = messages.filter(
+    (m) => !/^desktop[A-Z]/.test(m.key) || named.has(m.key),
+  );
+  const russian = translate(messages, loadRussian());
   return {
-    ts: emitTypeScript(
-      messages.filter((m) => !/^desktop[A-Z]/.test(m.key) || named.has(m.key)),
-    ),
+    ts: { ...emitTypeScript(web), ...emitTranslation(web, russian) },
+    web,
+    russian,
     rs: emitRust(messages),
     messages,
   };

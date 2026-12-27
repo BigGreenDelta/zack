@@ -1,5 +1,6 @@
 import { type Language, type PlainKey, t } from "@zack/i18n";
 import type { PlaybookStep } from "../db/schema.ts";
+import { readRussianAs } from "./playbooks-ru.ts";
 
 export type BuiltInPlaybook = {
   slug: string;
@@ -517,7 +518,9 @@ export function resolvePlaybookForLanguage<
   const de = builtInPlaybookIn(pb.slug, "de");
   const en = builtInPlaybookIn(pb.slug, "en");
   if (!de || !en) return pb;
-  const target = language === "de" ? de : en;
+  const ru = builtInPlaybookIn(pb.slug, "ru") ?? en;
+  pb = readRussianAs(pb, ru, de);
+  const target = { de, en, ru }[language];
 
   const pick = <V extends string | null | undefined>(
     current: V,

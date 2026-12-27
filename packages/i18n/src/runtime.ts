@@ -4,7 +4,7 @@ import type { Language } from "./languages.ts";
 export type Helpers = {
   /** A number written for the language: 1,200 in English, 1.200 in German. */
   num: (value: number) => string;
-  /** The branch for a count: an exact `=N` first, then `one`, else `other`. */
+  /** The branch for a count: an exact `=N` first, then `one` (Russian also `few`, `many`), else `other`. */
   plural: (count: number, branches: Record<string, string>) => string;
   select: (value: string, branches: Record<string, string>) => string;
 };

@@ -1,0 +1,11 @@
+{
+  "webUi.agentName": "Агент {name}",
+  "webUi.agentTitle": "{name} (агент)",
+  "webUi.closeEsc": "Закрыть (Esc)",
+  "webUi.multipleAnswers": "Можно выбрать несколько ответов",
+  "webUi.confirmSelection": "Подтвердить выбор",
+  "webUi.undo": "Отменить",
+  "webUi.moreViews": "Другие виды",
+  "webUi.cancel": "Отмена",
+  "webUi.view": "Вид"
+}

@@ -1,3 +1,4 @@
+import { locales } from "@zack/i18n";
 import pdfMake from "pdfmake/build/pdfmake.js";
 import vfs from "pdfmake/build/vfs_fonts.js";
 import type {
@@ -32,13 +33,10 @@ async function pdf(sheet: Sheet, wide: boolean) {
         return {
           text:
             typeof cell === "object"
-              ? cell.value.toLocaleString(
-                  sheet.language === "de" ? "de-DE" : "en-GB",
-                  {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  },
-                )
+              ? cell.value.toLocaleString(locales[sheet.language ?? "en"], {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })
               : String(cell),
           alignment: numeric ? "right" : "left",
           ...(strong ? { bold: true, fillColor: palette.strong } : {}),

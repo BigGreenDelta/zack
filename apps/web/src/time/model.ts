@@ -247,7 +247,7 @@ export function findingText(
     case "missing_day":
       return t("webTime.keineZeitErfasstAm", {
         value:
-          date && language === "en"
+          date && language !== "de"
             ? dayLabel(date, false, language)
             : (date ?? t("webTime.workday")),
       });

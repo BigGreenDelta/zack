@@ -774,6 +774,24 @@ In the web app choose Edit beside your own task or idea comment. Save with the b
 - Only newly mentioned people who can read the parent receive a mention. A delivered mention stays delivered on undo. Edits never signal agents.
 - See `packages/core/src/ops/comment-edit.ts` and `apps/web/src/markdown/useCommentEdit.tsx`. Migration `0010_comment_edits.sql` adds nullable timestamps to both comment tables. The native app has no edit control yet.
 
+## Russian
+
+Russian is ours, the author knows English and German. How it works and how to translate is in [i18n.md](i18n.md#russian), the words are in [i18n-glossary-ru.md](i18n-glossary-ru.md).
+
+- The texts are in `packages/i18n/messages-ru`. The author's `packages/i18n/messages` is never edited for it.
+- `packages/i18n/src/translation.ts` and `packages/i18n/scripts/russian.ts` read and check them. The author's files there have a few lines that call these two.
+- `languages` in `packages/i18n/src/languages.ts` has `ru`, `catalogueLanguages` stays at two. `Lang` in the desktop app stays at two: `chosen` in `apps/desktop/src/i18n/mod.rs` reads `ru` as English.
+- Migration `0029_russian.sql` allows `ru` in the language check of `workspace_settings`. The other tables have no such check.
+- A listener of the Telegram line says `ru=1` when it connects. The server tells one that does not, an older one, `en` for a person with Russian.
+
+After a merge from the author:
+
+1. Run `bun run i18n:generate` and `bun run i18n check`. Remove or rename the Russian keys it names.
+2. Run `bun run i18n missing ru --since <last merged commit>` and translate what is new or changed. Until then people read English there.
+3. Search the diff for code that knows only two languages: `git diff <last merged commit> | grep -nE '^\+.*("de"|en\|de|\["en", "de"\])'`.
+4. Look for a new migration of the author that sets the language check of `workspace_settings` again. Add `'ru'` to the check in his file during the merge. His migrations run before ours, so with a workspace on Russian his check would fail and the server would not start. A later migration of ours cannot repair that.
+5. Run `packages/i18n/test/russian.test.ts`, `packages/core/test/russian.test.ts` and `packages/core/test/russian-account.test.ts`.
+
 ## Merge a release from the author
 
 1. Fetch the author's repository, make a branch from our `main` and merge the release into it. Merge, do not rebase.

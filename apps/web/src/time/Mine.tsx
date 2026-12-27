@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { OpInput, OpOutput } from "@zack/core";
 import { fieldLimits } from "@zack/core/text-limits";
-import { type Language, t as translate } from "@zack/i18n";
+import { type Language, rangeDash, t as translate } from "@zack/i18n";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -191,7 +191,7 @@ export function MyTime({
             <h2 className="px-1 text-title font-semibold">
               {t("webTime.kw2")} {weekNumber(week)}{" "}
               <span className="ml-2 text-meta font-normal text-text-2 max-sm:hidden">
-                {dayLabel(week, undefined, language)} –{" "}
+                {dayLabel(week, undefined, language)} {rangeDash(language)}{" "}
                 {dayLabel(weekEnd, undefined, language)}
               </span>
             </h2>
@@ -976,7 +976,7 @@ function DayList({
                 <SuggestionRow
                   key={`s-${row.item.fingerprint}`}
                   item={row.item}
-                  time={`${at(row.start)}–${at(row.end)}`}
+                  time={`${at(row.start)}${rangeDash(language)}${at(row.end)}`}
                   busy={busy}
                   accept={() => accept([row.item])}
                   dismiss={() =>
@@ -995,7 +995,9 @@ function DayList({
                   className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card border border-dashed border-line px-3 py-2 text-meta text-text-2"
                 >
                   <span className="w-[92px] shrink-0 font-mono text-[12.5px] tabular-nums">
-                    {at(row.start)}–{at(row.end)}
+                    {at(row.start)}
+                    {rangeDash(language)}
+                    {at(row.end)}
                   </span>
                   <span className="flex-1">
                     {t("webTime.luecke")}{" "}
@@ -1061,7 +1063,7 @@ function DayList({
               <EntryRow
                 key={entry.id}
                 entry={entry}
-                time={`${at(row.start)}–${running && row.end === now ? t("webTime.now") : at(row.end)}`}
+                time={`${at(row.start)}${rangeDash(language)}${running && row.end === now ? t("webTime.now") : at(row.end)}`}
                 seconds={(row.end - row.start) / 1000}
                 since={
                   Date.parse(entry.startedAt) < dayStart

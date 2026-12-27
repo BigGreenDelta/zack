@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
-import { formatDayMonth, type Language } from "@zack/i18n";
+import { formatDayMonth, type Language, rangeDash } from "@zack/i18n";
 import { Command } from "cmdk";
 import {
   type ReactNode,
@@ -101,7 +101,7 @@ function formatRangeSpan(from: string, to: string, language: Language) {
   const start = formatDayMonth(language, new Date(`${from}T12:00:00`));
   if (from === to) return start;
   const end = formatDayMonth(language, new Date(`${to}T12:00:00`));
-  return `${start} – ${end}`;
+  return `${start} ${rangeDash(language)} ${end}`;
 }
 
 type PaletteEntry = {

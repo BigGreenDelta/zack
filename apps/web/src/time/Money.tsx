@@ -56,11 +56,10 @@ export function Money({
           </p>
           {open && (
             <p className="text-meta text-text-2">
-              {t("webTime.stdBei", {
-                decimal: decimal(open.totals.roundedSeconds, language),
-              })}{" "}
-              {rows.length}{" "}
-              {rows.length === 1 ? t("webTime.kunde") : t("webTime.kunden")}
+              {t("desktopTime.billingOverview", {
+                hours: decimal(open.totals.roundedSeconds, language),
+                count: rows.length,
+              })}
             </p>
           )}
         </div>

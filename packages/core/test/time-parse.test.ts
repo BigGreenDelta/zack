@@ -188,10 +188,15 @@ describe("time.phrase", () => {
       text: "9 to 11 Launch notes",
       language: "de",
     });
+    const russian = await callOp(ctx(), "time.phrase", {
+      text: "9 to 11 Launch notes",
+      language: "ru",
+    });
     expect(english.action).toBe("add");
     expect(english.entry).toEqual(german.entry);
     expect(english.summary).toContain("Today 09:00–11:00");
     expect(german.summary).toContain("Heute 09:00–11:00");
+    expect(russian.summary).toContain("Сегодня 09:00-11:00");
   });
 
   it("adds an interval today with the words as the description", async () => {

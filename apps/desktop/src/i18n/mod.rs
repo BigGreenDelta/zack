@@ -108,8 +108,10 @@ fn decide(own: Option<&str>, workspace: Option<&str>, fallback: Lang) -> Lang {
 }
 
 fn chosen(own: Option<&str>, workspace: Option<&str>) -> Option<Lang> {
-    own.and_then(Lang::parse)
-        .or_else(|| workspace.filter(|w| *w != "auto").and_then(Lang::parse))
+    // Russian is for the web only: English here, never the next one in line.
+    let parse = |value: &str| if value == "ru" { Some(Lang::En) } else { Lang::parse(value) };
+    own.and_then(parse)
+        .or_else(|| workspace.filter(|w| *w != "auto").and_then(parse))
 }
 
 fn fallback() -> Lang {
@@ -284,6 +286,8 @@ mod tests {
         assert_eq!(chosen(None, Some("en")), Some(Lang::En));
         assert_eq!(chosen(None, Some("auto")), None);
         assert_eq!(chosen(Some("fr"), None), None);
+        assert_eq!(chosen(Some("ru"), Some("de")), Some(Lang::En));
+        assert_eq!(chosen(None, Some("ru")), Some(Lang::En));
     }
 
     #[test]

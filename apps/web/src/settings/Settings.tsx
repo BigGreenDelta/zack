@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { fieldLimits } from "@zack/core/text-limits";
-import { languageNames, languages } from "@zack/i18n";
+import { type Language, languageNames, languages } from "@zack/i18n";
 import { type FormEvent, useId, useState } from "react";
 import { OldHandles } from "../agents/OldHandles";
 import { clearLanguageOverride, type PlainKey, useT } from "../i18n";
@@ -231,7 +231,7 @@ function LanguageSettings() {
   const [error, setError] = useState<string | null>(null);
 
   const choose = async (
-    value: "en" | "de" | "auto" | null,
+    value: Language | "auto" | null,
     workspace: boolean,
   ) => {
     setError(null);
@@ -266,7 +266,7 @@ function LanguageSettings() {
         disabled={busy}
         label={t("settings.language")}
         value={me.language}
-        onChange={(value) => void choose(value as "en" | "de" | null, false)}
+        onChange={(value) => void choose(value as Language | null, false)}
         options={[
           ...languages.map((code) => ({
             value: code,

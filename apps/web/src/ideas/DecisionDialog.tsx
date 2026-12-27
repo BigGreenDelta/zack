@@ -32,11 +32,12 @@ export function DecisionDialog({
   flushNotes?: () => Promise<boolean>;
   initialDecision?: IdeaDecision;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={`${ideaId(idea.num)} entscheiden`}
+      title={`${ideaId(idea.num)}: ${t("webIdeas.nextDecide")}`}
       description={idea.title}
       className="sm:w-[min(560px,calc(100vw-32px))]"
     >

@@ -2244,6 +2244,8 @@ export async function runLine(options: LineOptions) {
             if (drafts) query.set("workDrafts", "1");
           }
         }
+        // This listener knows Russian; an older one is told English.
+        query.set("ru", "1");
         if (options.take && first) query.set("take", "1");
         const response = await call(
           `stream?${query}`,

@@ -1,4 +1,4 @@
-import { type Language, t } from "@zack/i18n";
+import { type Language, rangeDash, t } from "@zack/i18n";
 import { z } from "zod";
 import { validation } from "../errors.ts";
 import { saveAuditedFile } from "../files.ts";
@@ -48,7 +48,7 @@ const shortDate = (date: string, language: Language) =>
     .slice(0, 10)
     .split("-")
     .reverse()
-    .join(language === "de" ? "." : "/");
+    .join(language === "en" ? "/" : ".");
 
 function csvCell(cell: Cell) {
   let text = typeof cell === "object" ? String(cell.value) : String(cell);
@@ -373,7 +373,7 @@ export const timeExport = defineOp({
         },
       };
     } else {
-      const sortLocale = language === "de" ? "de" : "en";
+      const sortLocale = language;
       const sorted = data.sort(
         (a, b) =>
           (a.row.project?.name ?? "").localeCompare(
@@ -462,7 +462,7 @@ export const timeExport = defineOp({
         group.push(line);
         const first = dayAt(start, zone);
         const last = dayAt(end, zone);
-        const times = `${localTime(start, zone).slice(0, 5)}–${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${shortDate(last, language)})`}`;
+        const times = `${localTime(start, zone).slice(0, 5)}${rangeDash(language)}${localTime(end, zone).slice(0, 5)}${first === last ? "" : ` (${shortDate(last, language)})`}`;
         rows.push({
           cells: [
             shortDate(first, language),

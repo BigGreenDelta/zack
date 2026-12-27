@@ -1,0 +1,21 @@
+{
+  "keyExtensions.alsoFor": "Также для…",
+  "keyExtensions.agentOnMachine": "@{agent} на {machine}",
+  "keyExtensions.anyMachine": "Любая установка этого агента",
+  "keyExtensions.verifiedInstallation": "{machine} (проверенная установка)",
+  "keyExtensions.machine": "Компьютер",
+  "keyExtensions.unknownMachine": "Не хватает установки? Подключи агента на новом компьютере, и пусть он попросит доступ оттуда.",
+  "keyExtensions.extended": "Разрешение расширено.",
+  "keyExtensions.prior": "Для @{agent} ({machine}) уже разрешено до {until}: {collection}.",
+  "keyExtensions.extendPrompt": "Разрешить и для @{agent} ({machine}), с теми же ключами и тем же сроком?",
+  "keyExtensions.extendButton": "Расширить разрешение",
+  "keyExtensions.namesDiffer": "Уже разрешённые ключи: {names}.",
+  "keyExtensions.timeDiffers": "Запрос просит больше времени, чем осталось.",
+  "keyExtensions.scopeDiffers": "В запросе другая задача или другой запуск.",
+  "keyExtensions.machineDiffers": "В запросе не указана проверенная установка.",
+  "keyExtensions.historyExtended": "расширяет разрешение {origin} на @{agent} ({machine}) до {until}",
+  "keyExtensions.historyTarget": "@{agent} ({machine})",
+  "keyExtensions.historyReleased": "разрешает {names} для {target} до {until}",
+  "keyExtensions.expiryUnchanged": "Срок тот же",
+  "keyExtensions.reportedMachine": "{machine} (со слов агента, не проверено)"
+}

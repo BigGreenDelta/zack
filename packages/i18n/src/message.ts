@@ -24,7 +24,8 @@ export class MessageError extends Error {}
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export function parse(source: string): Node[] {
+export function parse(source: string, plurals = "one|other"): Node[] {
+  const pluralBranch = new RegExp(`^(${plurals}|=(0|[1-9]\\d*))$`);
   let at = 0;
   const fail = (reason: string): never => {
     throw new MessageError(`${reason} at position ${at} in "${source}"`);
@@ -117,8 +118,10 @@ export function parse(source: string): Node[] {
       // `=1`, not `=01` or `=+1`: one spelling per number, so both
       // generators pick the same branch.
       for (const selector of selectors)
-        if (!/^(one|other|=(0|[1-9]\d*))$/.test(selector))
-          fail(`Plural branch "${selector}" (use one, other or =N)`);
+        if (!pluralBranch.test(selector))
+          fail(
+            `Plural branch "${selector}" (use ${plurals.replaceAll("|", ", ")} or =N)`,
+          );
     if (selectors.includes("__proto__")) fail("Branch name __proto__");
     return { type: kind as "plural" | "select", name, branches };
   }

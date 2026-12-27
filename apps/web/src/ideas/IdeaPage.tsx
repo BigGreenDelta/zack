@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { formatNumber } from "@zack/i18n";
 import { useEffect, useRef, useState } from "react";
 import { NoteText, TextMark } from "../drafts/NoteText";
 import { useLanguage, useT } from "../i18n";
@@ -1478,10 +1479,7 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
               <>
                 {t("webIdeas.bewerten")}
                 <span className="text-text-3">
-                  {idea.ratings.count}{" "}
-                  {idea.ratings.count === 1
-                    ? t("webIdeas.stimme")
-                    : t("webIdeas.stimmen")}
+                  {t("webIdeas.stimmenAnzahl", { count: idea.ratings.count })}
                 </span>
               </>
             }
@@ -1508,7 +1506,9 @@ export function IdeaPage({ idea }: { idea: IdeaDetail }) {
                     <div className="flex items-baseline justify-between text-meta">
                       <span className="font-medium text-text">{label}</span>
                       <span className="tabular font-mono text-[12.5px] text-text-2">
-                        {avg !== null ? `Ø ${avg}` : "–"}
+                        {avg !== null
+                          ? `Ø ${formatNumber(language, avg)}`
+                          : "–"}
                       </span>
                     </div>
                     <div className="grid grid-cols-5 gap-1.5">
