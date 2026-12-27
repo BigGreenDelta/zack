@@ -10,6 +10,12 @@ import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
 import type { TurnFiles } from "./line-files.ts";
+import {
+  claudeSteps,
+  claudeText,
+  codexSteps,
+  type Step,
+} from "./line-steps.ts";
 import { lineInstruction } from "./line-text.ts";
 
 export type RunInput = {
@@ -18,6 +24,8 @@ export type RunInput = {
   session: { id: string; started: boolean };
   /** The session exists now; another id if the program chose its own. */
   onSession: (id: string) => Promise<void>;
+  onStep?: (step: Step) => void;
+  onSaid?: (text: string) => void;
   signal: AbortSignal;
   env: Record<string, string>;
 };
@@ -379,6 +387,12 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             began = true;
             saved = input.onSession(input.session.id);
           } else if (row.type === "result") result = row;
+          else if (began && !result && !input.signal.aborted) {
+            if (input.onSaid)
+              for (const text of claudeText(row)) input.onSaid(text);
+            if (input.onStep)
+              for (const step of claudeSteps(row)) input.onStep(step);
+          }
         }),
     );
     await saved;
@@ -507,6 +521,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
   return builtin("Codex", async (input) => {
     let answer = "";
     let failed = "";
+    let finished = false;
     let saved = Promise.resolve();
     const ended = await runProgram(
       options.program,
@@ -527,10 +542,20 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
           else if (
             row.type === "item.completed" &&
             row.item?.type === "agent_message"
-          )
+          ) {
             answer = String(row.item.text ?? "");
-          else if (row.type === "turn.failed")
+            if (
+              !finished &&
+              !input.signal.aborted &&
+              typeof row.item.text === "string"
+            )
+              input.onSaid?.(row.item.text);
+          } else if (row.type === "turn.failed")
             failed = String(row.error?.message ?? "failed");
+          if (row.type === "turn.completed" || row.type === "turn.failed")
+            finished = true;
+          if (!finished && !input.signal.aborted && input.onStep)
+            for (const step of codexSteps(row)) input.onStep(step);
         }),
     );
     await saved;
