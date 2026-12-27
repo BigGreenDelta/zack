@@ -28,6 +28,7 @@ import { AiUnavailable } from "../ai/run.ts";
 import { isAreaOn, readAreas } from "../areas.ts";
 import { audioFormat } from "../audio.ts";
 import { queueFiling, resumeFiling } from "../chores/filing.ts";
+import { logEarlier } from "../chores/history.ts";
 import { settlePersonal } from "../chores/personal.ts";
 import { pagesFrom, savedChats, sourceUrl } from "../chores/saved.ts";
 import { resumeWiki } from "../chores/wiki.ts";
@@ -991,6 +992,7 @@ export async function resumeSources(
 ) {
   await resumeWiki(ctx.db);
   await resumeFiling(ctx.db, ctx.bus);
+  await logEarlier(ctx.db);
   const cutoff = new Date(Date.now() - 60_000).toISOString();
   const sources = await ctx.db
     .select({ source: s.source, actor: s.actor })
