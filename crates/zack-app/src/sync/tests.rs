@@ -158,7 +158,7 @@ fn rows_become_the_six_states() {
     );
     assert_eq!(
         (db.projects[0].health, db.projects[0].target.as_str()),
-        (Health::Risk, "Jan 30")
+        (Health::Risk, "Jan 30 2027")
     );
     let page = db.page("payments").unwrap();
     assert_eq!(
@@ -2329,6 +2329,13 @@ fn a_sync_page_is_taken_whole_or_not_at_all() {
     for page in [json!(null), json!([]), json!({}), json!({"data": snapshot})] {
         refused(&page);
     }
+    // Valid JSON with an invalid kind or data must not advance the checkpoint.
+    let mut wrong = snapshot.clone();
+    wrong["objects"][0]["kind"] = json!("issue");
+    refused(&wrong);
+    let mut wrong = delta.clone();
+    wrong["frames"][0]["changes"][0]["row"]["data"]["name"] = json!(false);
+    refused(&wrong);
     // No field may be missing or of another type.
     for page in [&snapshot, &delta] {
         for field in page.as_object().unwrap().keys() {
@@ -2466,4 +2473,23 @@ fn unsent_edits_of_an_older_cache_are_shown_and_never_sent() {
     assert_eq!(titles, ["Stranded 0", "Stranded 1"]);
     drop(open);
     assert_eq!(store::unsent(&path).unwrap(), kept);
+}
+
+#[test]
+fn a_closed_worker_never_reports_a_write_as_saved() {
+    let (tx, cmds) = chan::unbounded_channel();
+    let (_out, rx) = mpsc::channel();
+    let mut handle = Handle {
+        origin: String::new(),
+        bound: false,
+        legacy: vec![],
+        tx,
+        rx,
+        sent: 0,
+        reported_stop: false,
+    };
+    drop(cmds);
+    handle.send("issue.create", "0".into(), json!({}));
+    assert!(matches!(&handle.drain()[..],[News::Locked(t)] if t.contains("Restart")));
+    assert!(handle.drain().is_empty());
 }

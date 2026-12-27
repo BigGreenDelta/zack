@@ -51,14 +51,14 @@ pub struct Handle {
     rx: mpsc::Receiver<(u64, News)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
-    stopped: bool,
+    reported_stop: bool,
 }
 impl Handle {
     fn submit(&mut self, cmd: Cmd) {
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
         } else {
-            self.stopped = true;
+            self.reported_stop = false;
         }
     }
     pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
@@ -81,9 +81,13 @@ impl Handle {
         self.submit(Cmd::Undo(keys));
     }
     pub fn drain(&mut self) -> Vec<News> {
-        if std::mem::take(&mut self.stopped) {
+        if self.tx.is_closed() {
+            if self.reported_stop {
+                return vec![];
+            }
+            self.reported_stop = true;
             return vec![News::Locked(
-                "Not saved. Sync stopped. Restart Zack and try again.".into(),
+                "Sync stopped. Restart Zack and check your last change before retrying.".into(),
             )];
         }
         let sent = self.sent;
@@ -402,7 +406,7 @@ pub fn start(
         tx,
         rx,
         sent: 0,
-        stopped: false,
+        reported_stop: false,
     })
 }
 
@@ -789,7 +793,18 @@ impl Worker {
                     };
                     complete(&mut p, &rows);
                 }
-                self.store.push(&p).map(|_| true)
+                if self.store.push(&p).is_err() {
+                    let text = "Not saved. Check disk space and try again.".to_string();
+                    if p.op == "issue.create" || p.input.get("evidence").is_some() {
+                        return self.tell(News::Rejected {
+                            write: p,
+                            text,
+                            stale: false,
+                        });
+                    }
+                    return self.tell(News::Say(text));
+                }
+                Ok(true)
             }
             Cmd::Undo(keys) => {
                 if keys.is_empty() {
@@ -823,6 +838,8 @@ impl Worker {
             let id = input["id"].as_str().unwrap_or_default().to_string();
             if let Some(r) = revs.get(&id)
                 && input.get("expected").is_some()
+                && input["patch"].get("title").is_none()
+                && input["patch"].get("body").is_none()
             {
                 input["expected"] = json!(r);
             }
@@ -1882,6 +1899,12 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter_map(|v| v["ref"].as_str())
         };
         let (q, cx, opts, keys) = match kind {
+            AskKind::Handoff if refs().next().is_none() => (
+                s(&card["summary"]),
+                s(&b["need"]),
+                vec![opt("Approve".into(), ""), opt("Decline".into(), "")],
+                vec![],
+            ),
             AskKind::Handoff => (
                 s(&card["summary"]),
                 s(&b["need"]),

@@ -537,10 +537,11 @@ impl State {
         {
             return minutes;
         }
-        *self
-            .access
+        self.access
             .get(&a.id)
-            .unwrap_or(&if a.kind == AskKind::Handoff { 480 } else { 60 })
+            .copied()
+            .or(a.minutes)
+            .unwrap_or(if a.kind == AskKind::Handoff { 480 } else { 60 })
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -654,6 +655,12 @@ impl State {
         let Some(ask) = self.ask(id).cloned() else {
             return;
         };
+        if self.live.is_some()
+            && text.is_some()
+            && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
+        {
+            return self.say("Choose a decision on this request.", ToastAct::None);
+        }
         let min = self.access_of(&ask);
         let ticked = ask.keys.iter().any(|k| k.on);
         let grant = text.is_none()
@@ -706,7 +713,9 @@ impl State {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
             (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
             (_, AskKind::Handoff, 0) => json!({"type": "release_with_key", "minutes": min}),
-            (_, AskKind::Handoff, 1) => json!({"type": "release_without_key"}),
+            (_, AskKind::Handoff, 1) if !ask.key.is_empty() => {
+                json!({"type": "release_without_key"})
+            }
             (_, AskKind::Handoff, _) => json!({"type": "reject"}),
             (_, AskKind::Keys, c) => {
                 let decision = if c == 0 { "approve" } else { "reject" };
@@ -1743,6 +1752,9 @@ impl State {
                     .issue(&id)
                     .and_then(|i| i.act.get(n))
                     .and_then(|a| a.event.clone());
+                if self.live.is_some() && event.is_none() {
+                    return self.say("This change has no undo event.", ToastAct::None);
+                }
                 self.change("Agent change undone", |db| {
                     let Some(i) = db.issue_mut(&id) else { return };
                     let Some(a) = i.act.get_mut(n) else { return };
@@ -2474,7 +2486,6 @@ impl State {
         };
         self.menu(title, "filter", items);
     }
-    /// Names of the active filter parts, in chip order.
     pub fn can_save_view(&self) -> bool {
         self.live.is_none()
             || (self.filter.st.is_none_or(|s| s.writes().is_some())
@@ -2489,6 +2500,7 @@ impl State {
                     .as_ref()
                     .is_none_or(|p| self.db.project(p).is_some_and(|p| p.remote.is_some())))
     }
+    /// Names of the active filter parts, in chip order.
     pub fn filter_names(&self) -> Vec<String> {
         self.filter_parts().into_iter().map(|p| p.0).collect()
     }
@@ -2834,7 +2846,7 @@ fn answer(
         agent(db, &a.from, AgentState::Working, None);
     } else {
         match (a.kind, choice) {
-            (AskKind::Handoff, 2..) => {
+            (AskKind::Handoff, c) if c >= 2 || (c == 1 && a.key.is_empty()) => {
                 msg = format!("{from} keeps {}.", a.issue);
                 result = format!("You kept it with {from}.");
                 note = format!("kept the work with {from}");

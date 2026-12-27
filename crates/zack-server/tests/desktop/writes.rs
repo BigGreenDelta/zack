@@ -131,6 +131,23 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, 4);
     act!(Act::Undo { sure: false });
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
+    // Sync carries comments, not the audit trail. Supply the selected activity
+    // with an actual event from the server and exercise the separate row action.
+    act!(Act::Priority(vec![id.clone()], 3));
+    let events = stack
+        .op("event.list", json!({"subject":id,"limit":1}))
+        .await;
+    let event = &events["items"][0];
+    assert_eq!(event["op"], "issue.update");
+    ui.state.db.issue_mut(&id).unwrap().act.insert(
+        0,
+        zack_app::model::Activity {
+            event: Some(text(&event["id"]).into()),
+            ..Default::default()
+        },
+    );
+    act!(Act::UndoActivity(id.clone(), 0));
+    assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
     act!(Act::Assign(vec![id.clone()], String::new()));
     assert!(ui.state.db.issue(&id).unwrap().who.is_empty());
     act!(Act::Status(vec![id.clone()], St::Working));
@@ -288,6 +305,17 @@ async fn desktop_writes() {
         agent.state.apply(Act::New(String::new()));
         agent.state.draft.title.text = "Follow up".into();
         agent.state.apply(Act::Create);
+        if !approve {
+            agent.state.source_ref.text = "Z-999999".into();
+            agent.state.evidence.text = "Check invoice details".into();
+            agent.state.apply(Act::SubmitEvidence);
+            until(&mut agent, "invalid source", |s| {
+                matches!(s.ov, Some(Overlay::Evidence))
+            })
+            .await;
+            assert_eq!(agent.state.evidence.text, "Check invoice details");
+            assert_eq!(agent.state.draft.title.text, "Follow up");
+        }
         send_proof(&mut agent, "Sent for review").await;
         until(&mut ui, "draft", |s| s.db.issues.iter().any(|i| i.draft)).await;
         let draft_id = ui
@@ -333,7 +361,7 @@ async fn desktop_writes() {
 
     let agents = [a.field("actor_id"), b.field("actor_id")];
     let collection = json!({"id":Id::new_v4(),"expected":"0","slug":"ci","purpose":"Builds",
-        "visible_to":agents,"writers":[],"approvers":[owner]});
+        "visible_to":agents,"writers":[agents[0]],"approvers":[owner]});
     stack.op("key.collection", collection).await;
     let beat = json!({"session_id":Id::new_v4(),"listener":true,"state":"working"});
     b.data(&["op", "session.beat"], &beat.to_string()).await;
@@ -371,6 +399,27 @@ async fn desktop_writes() {
     assert_eq!(ui.state.db.leases.len(), 1);
     act!(Act::Revoke(root));
     assert!(ui.state.db.leases.is_empty());
+    for with_key in [false, true] {
+        let request_id = Id::new_v4().to_string();
+        let mut handoff = json!({"id":request_id,"target":agents[1],"domain":"ci","need":"Check invoice",
+            "reason":"Review","success":"Checked","form":"text","deadline":Utc::now()+TimeDelta::hours(1)});
+        if with_key {
+            handoff["key_batch"] = json!({"refs":[key],"minutes":60});
+        }
+        a.data(&["op", "request.handoff"], &handoff.to_string())
+            .await;
+        b.data(&["request", "claim", &request_id, "--expected", "1"], "")
+            .await;
+        until(&mut ui, "handoff", |s| s.ask(&request_id).is_some()).await;
+        let ask = ui.state.ask(&request_id).unwrap();
+        assert_eq!(!ask.key.is_empty(), with_key);
+        if with_key {
+            assert_eq!(ui.state.access_of(ask), 60);
+        }
+        act!(Act::Choose(request_id.clone(), 0));
+        assert!(ui.state.ask(&request_id).is_none());
+        assert_eq!(ui.state.db.leases.len(), usize::from(with_key));
+    }
     proxy.abort();
 }
 use zack_app::{

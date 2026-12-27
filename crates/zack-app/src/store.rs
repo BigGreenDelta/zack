@@ -421,8 +421,8 @@ impl Store {
             } else if uncertain.contains(key) {
                 tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
                 queued = true;
-            } else {
-                tx.execute("DELETE FROM pending WHERE key=?1", [key])?;
+            } else if tx.execute("DELETE FROM pending WHERE key=?1", [key])? == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
             }
         }
         tx.commit()?;
@@ -565,6 +565,36 @@ mod tests {
         let gone = Delta::parse(&gone(json!(A.to_uppercase()))).unwrap();
         s.apply("ws", &[gone], "8", "1").unwrap();
         assert_eq!(s.rows().unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn undo_is_atomic_and_waits_for_an_uncertain_receipt() {
+        let mut s = Store::open(None).unwrap();
+        let write = |key: &str| Pending {
+            key: key.into(),
+            op: "issue.comment".into(),
+            input: json!({}),
+            base_rev: "0".into(),
+        };
+        s.push(&write("first")).unwrap();
+        s.push(&write("second")).unwrap();
+        let keys = ["first".into(), "second".into()];
+        let done = [("first".into(), "old".into())].into();
+        let uncertain = ["second".into()].into();
+        s.db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        assert!(s.undo(&keys, &done, &Default::default()).is_err());
+        assert_eq!(s.pending().unwrap(), [write("first"), write("second")]);
+        s.db.execute_batch("DROP TRIGGER full").unwrap();
+        assert!(s.undo(&keys[1..], &done, &uncertain).unwrap());
+        assert!(s.settle("second", Some("new")).unwrap());
+        let queue = s.pending().unwrap();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0], write("first"));
+        assert_eq!(queue[1].op, "event.undo");
+        assert_eq!(queue[1].input, json!({"event_id":"new"}));
     }
 
     #[test]
