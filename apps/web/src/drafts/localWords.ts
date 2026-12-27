@@ -105,6 +105,7 @@ export function browserWords(
         taken = undefined;
       };
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       let release: () => void;
       const done = new Promise<void>((resolve) => {
         release = resolve;
@@ -114,6 +115,8 @@ export function browserWords(
       void navigator.locks.request(key, () => done).catch(() => {});
       const flush = (snapshot?: Words) => {
         clearTimeout(timer);
+        clearTimeout(deadline);
+        deadline = undefined;
         timer = undefined;
         return attempt(() => {
           if (!active() || (closed && !taken && !localStorage.getItem(key)))
@@ -147,11 +150,12 @@ export function browserWords(
       document.addEventListener("visibilitychange", onHide);
       return {
         schedule(large = false) {
-          // A large page uses the next autosave's Markdown. Still keep it
-          // after a pause if saving is blocked or a request is outstanding.
+          // Reuse the next large autosave's Markdown. If saving stalls,
+          // keep a copy after a pause or four seconds of steady typing.
           if (large) {
             clearTimeout(timer);
             timer = setTimeout(flush, 1000);
+            deadline ??= setTimeout(flush, 4000);
           } else timer ??= setTimeout(flush, 200);
         },
         flush,

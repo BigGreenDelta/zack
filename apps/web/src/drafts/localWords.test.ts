@@ -216,6 +216,24 @@ it("reuses large autosaves during typing and still keeps paused and departing ed
   expect(entries()[0].mine).toBe("leaving");
 });
 
+it("bounds the wait for a large page during a stalled save and continuous typing", () => {
+  let mine = "";
+  const current = vi.fn(() => ({ base: "", mine }));
+  const tab = open()("page:p", current);
+  for (let i = 1; i <= 100; i++) {
+    mine += "x";
+    tab.schedule(true);
+    vi.advanceTimersByTime(100);
+    if (i === 20) tab.flush({ base: "", mine });
+    if (i === 20 || i === 60 || i === 100) expect(entries()[0].mine).toBe(mine);
+  }
+  expect(current).toHaveBeenCalledTimes(2);
+  tab.schedule(true);
+  tab.close();
+  vi.advanceTimersByTime(4000);
+  expect(current).toHaveBeenCalledTimes(3);
+});
+
 it("resumes after removing refused text but never after access is denied", () => {
   let row = { ...words, mine: "refused by the server" };
   const tab = open()("page:p", () => row);
