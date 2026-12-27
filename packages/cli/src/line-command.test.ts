@@ -232,6 +232,7 @@ it.runIf(process.platform === "linux")(
       "--projects",
       home,
       "--no-own-sessions",
+      "--no-groups",
       "--no-follow-ups",
       "--no-inbox",
       "--convert",
@@ -246,6 +247,7 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain(`"--program=${join(home, "bin", "claude")}"`);
     expect(unit).toContain(`"--projects=${home}"`);
     expect(unit).toContain('"--no-own-sessions"');
+    expect(unit).toContain('"--no-groups"');
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--no-follow-ups"');
     expect(unit).toContain('"--no-inbox"');
@@ -2645,3 +2647,55 @@ it("returns to the main conversation even if the project disappeared and retries
     resumed: true,
   });
 }, 60_000);
+
+it("accepts group work only with a willing Claude listener and server", async () => {
+  door.files = "on";
+  door.events = true;
+  door.work = true;
+  const row = {
+    run: crypto.randomUUID(),
+    link: crypto.randomUUID(),
+    from: "Member",
+    thread: "5",
+    text: "group marker",
+    at: new Date().toISOString(),
+  };
+  door.jobs.set(row.run, row);
+  const start = (...args: string[]) =>
+    zack("line", "--agent", "claude", "--no-chores", ...args);
+  const disabled = start("--no-groups");
+  await until(() => door.streams === 1);
+  expect(door.requestedWork).toBe(false);
+  door.offer(row);
+  door.say("private");
+  await until(() => door.answers.length);
+  expect(door.replies.size).toBe(0);
+  disabled.child.kill("SIGTERM");
+  expect(await disabled.ended).toBe(0);
+
+  door.work = false;
+  const older = start();
+  await until(() => door.streams === 2);
+  expect(door.requestedWork).toBe(true);
+  door.offer(row);
+  door.say("private again");
+  await until(() => door.answers.length === 2);
+  expect(door.replies.size).toBe(0);
+  older.child.kill("SIGTERM");
+  expect(await older.ended).toBe(0);
+
+  door.work = true;
+  const line = start("--own-setup", "--web", "reader=http://127.0.0.1:1");
+  await until(() => door.replies.has(row.run));
+  expect(door.replies.get(row.run)).toEqual([
+    { text: "Message 1", format: "md" },
+  ]);
+  const { args, text } = JSON.parse(
+    await readFile(join(home, "last-run.json"), "utf8"),
+  );
+  expect(text).toBe("Member: group marker");
+  expect(JSON.stringify(args)).not.toMatch(/zack|reader|WebFetch/i);
+  expect(line.output()).not.toContain("group marker");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
+}, 60000);
