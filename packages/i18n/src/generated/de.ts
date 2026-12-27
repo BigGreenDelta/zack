@@ -852,6 +852,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.compacted": "Kontext gekürzt.",
   "listener.conversationGone": "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen.",
   "listener.cutOff": "Ich konnte nicht antworten: Diese Nachricht wurde auf dem Computer dreimal unterbrochen. Teile können schon erledigt sein.",
+  "listener.folderGone": "Ich konnte nicht antworten: Den gewählten Projektordner kann ich von hier aus nicht benutzen. Schick /new, dann geht es in meinem eigenen Ordner weiter, und dann deine Nachricht noch einmal.",
   "listener.moreTools": "Ich habe nicht angefangen: Diese Version von Claude Code gibt mir mehr Werkzeuge, als zack line erlaubt. Bitte sieh im Log von zack line auf dem Computer nach.",
   "listener.newConversation": "Neues Gespräch. Das alte kenne ich nicht mehr.",
   "listener.noWords": "Ich bin fertig, aber ohne eine Antwort in Worten.",

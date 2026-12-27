@@ -27,6 +27,10 @@
     "en": "The previous conversation is gone. I started a new one.",
     "de": "Das vorige Gespräch ist nicht mehr da. Ich habe ein neues angefangen."
   },
+  "listener.folderGone": {
+    "en": "I could not answer: I cannot use the chosen project folder from here. Send /new to go on in my own folder, then your message again.",
+    "de": "Ich konnte nicht antworten: Den gewählten Projektordner kann ich von hier aus nicht benutzen. Schick /new, dann geht es in meinem eigenen Ordner weiter, und dann deine Nachricht noch einmal."
+  },
   "listener.compacted": {
     "en": "Compacted",
     "de": "Kontext gekürzt."

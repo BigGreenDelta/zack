@@ -326,12 +326,12 @@ export class LineStore {
     if (record && session.total) record.total = session.total;
   }
 
-  freshSession(thread?: string) {
+  freshSession(thread?: string, keepPlace = true) {
     return this.change((data) => {
       cancelQuestions(data, thread);
       if (!thread) {
         this.keepTotal(data.session);
-        data.session = newSession(data.session.place);
+        data.session = newSession(keepPlace ? data.session.place : undefined);
       }
       for (const key of Object.keys(data.sessions))
         if (key.endsWith(`:${thread ?? ""}`)) {
@@ -340,7 +340,7 @@ export class LineStore {
             key.slice(0, key.lastIndexOf(":")),
           );
           const { place } = data.sessions[key];
-          if (place) data.sessions[key] = newSession(place);
+          if (place && keepPlace) data.sessions[key] = newSession(place);
           else delete data.sessions[key];
         }
     });

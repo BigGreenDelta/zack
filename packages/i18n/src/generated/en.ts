@@ -852,6 +852,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.compacted": "Compacted",
   "listener.conversationGone": "The previous conversation is gone. I started a new one.",
   "listener.cutOff": "I could not answer: this message was cut off three times on the computer. Parts may be done already.",
+  "listener.folderGone": "I could not answer: I cannot use the chosen project folder from here. Send /new to go on in my own folder, then your message again.",
   "listener.moreTools": "I did not start: this version of Claude Code gives me more tools than zack line allows. Please look at the log of zack line on the computer.",
   "listener.newConversation": "New conversation. I no longer know the old one.",
   "listener.noWords": "I finished, but without an answer in words.",

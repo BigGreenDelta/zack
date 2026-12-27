@@ -111,7 +111,7 @@ export function lineSessions(options: Options) {
   function remember(
     session: Session,
     id: string,
-    pick: LinePick = {},
+    pick?: LinePick,
     external = false,
   ) {
     const at = new Date().toISOString();
@@ -122,8 +122,8 @@ export function lineSessions(options: Options) {
       created: old?.created ?? at,
       at,
       ...(external && { terminal: true }),
-      ...(pick.model && { model: pick.model }),
-      ...(pick.effort && { effort: pick.effort }),
+      // A turn without a choice ran with the default.
+      ...(pick && { model: pick.model, effort: pick.effort }),
     };
   }
 
@@ -145,6 +145,7 @@ export function lineSessions(options: Options) {
       codexCreated: codex ? record?.created : undefined,
       count,
       rename: codex ? undefined : rename,
+      named: record?.title,
     });
     if (!item) return;
     return {
@@ -214,7 +215,7 @@ export function lineSessions(options: Options) {
       const next = id
         ? { id, started: true, place: selected, total: owns(id)?.total }
         : newSession(selected);
-      if (id && !owns(id)) remember(next, id, {}, true);
+      if (id && !owns(id)) remember(next, id, undefined, true);
       assign(thread, next);
     });
   }
@@ -242,8 +243,16 @@ export function lineSessions(options: Options) {
       if (occupied(thread)) return busy;
       const selected = all.find((item) => basename(item.path) === request.name);
       if (!selected) return gone;
-      const [latest] = await list(selected.path, true);
+      const choices = await list(selected.path, true);
       if (!(await valid(selected))) return gone;
+      // Check ownership after the last await. Two topics can pick together.
+      const latest = choices.find(({ id }) => {
+        const other = owner(id);
+        return (
+          (other === undefined || other === thread) &&
+          !ownerAlive(data.children[id])
+        );
+      });
       return (
         (await change(thread, selected, latest?.id)) ??
         success({ name: request.name })
@@ -318,7 +327,7 @@ export function lineSessions(options: Options) {
     if (request.what === "rename") {
       await store.change(() => {
         if (!owns(id))
-          remember({ id, started: true, place: selected }, id, {}, true);
+          remember({ id, started: true, place: selected }, id, undefined, true);
         owns(id).title = request.title;
         if (other !== undefined) delete store.session(other).draft;
       });
@@ -336,8 +345,9 @@ export function lineSessions(options: Options) {
       active().some(([, other]) => other !== session && other.id === session.id)
     )
       throw new AgentFailed("listener.notStarted");
+    if (!(await valid(session.place)))
+      throw new AgentFailed("listener.folderGone");
     if (
-      !(await valid(session.place)) ||
       (record && record.folder !== folderOf(session)) ||
       (record?.terminal && !terminal)
     )
@@ -382,6 +392,7 @@ export function lineSessions(options: Options) {
   return {
     ask,
     check,
+    valid,
     remember,
     migrate,
     applyTitle,

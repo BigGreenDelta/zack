@@ -13,6 +13,8 @@ export const sessionId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 type Message = { from: "person" | "agent"; at?: string; text: string };
 type Transcript = { title: string; at: string; messages: Message[] };
 const chunk = 64 * 1024;
+const plumbing =
+  /^\s*(<(command-|bash-|local-command-|task-notification>|system-reminder>)|\[Request interrupted)/;
 
 const project = (folder: string) =>
   resolve(claudeHome(), "projects", folder.replace(/[^a-z0-9]/gi, "-"));
@@ -40,18 +42,36 @@ async function rollout(id: string, created: string) {
       ? Number.parseInt(id.slice(0, 13).replace("-", ""), 16)
       : Date.parse(created),
   );
-  const dir = resolve(
-    codexHome(),
-    "sessions",
-    String(when.getFullYear()),
-    String(when.getMonth() + 1).padStart(2, "0"),
-    String(when.getDate()).padStart(2, "0"),
-  );
-  if ((await realpath(dir)) !== dir) return null;
-  const name = (await readdir(dir)).find(
-    (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
-  );
-  if (name) return join(dir, name);
+  // The folder is a local date. The time zone can be another one by now.
+  for (const day of [0, -1, 1]) {
+    const date = new Date(when);
+    date.setDate(date.getDate() + day);
+    const dir = resolve(
+      codexHome(),
+      "sessions",
+      String(date.getFullYear()),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    );
+    const real = await realpath(dir).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (!real) continue;
+    if (real !== dir) return null;
+    const files = await readdir(dir);
+    const name = files.find(
+      (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
+    );
+    if (name) return join(dir, name);
+    // A packed conversation is still there, but we cannot read it.
+    if (
+      files.some(
+        (name) =>
+          name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl.zst`),
+      )
+    )
+      return null;
+  }
 }
 
 // An unreadable or unsafe transcript is not evidence that it was deleted.
@@ -62,6 +82,14 @@ export async function transcriptMissing(
 ) {
   if (!sessionId.test(id)) return false;
   try {
+    // Without its own folder the program may only look somewhere else.
+    await lstat(
+      codexCreated
+        ? join(codexHome(), "sessions")
+        : join(claudeHome(), "projects"),
+    ).catch(() => {
+      throw new Error("No conversations at all");
+    });
     if (codexCreated) return (await rollout(id, codexCreated)) === undefined;
     await lstat(join(project(folder), `${id}.jsonl`));
     return false;
@@ -159,10 +187,12 @@ export async function transcript(
     codexCreated?: string;
     count?: number;
     rename?: string;
+    /** The last name given here. Its row can be outside of what is read. */
+    named?: string;
   } = {},
 ): Promise<Transcript | undefined> {
   if (!sessionId.test(id)) return;
-  const { codexCreated, count = 0, rename } = options;
+  const { codexCreated, count = 0, rename, named } = options;
   try {
     const path = codexCreated
       ? await rollout(id, codexCreated)
@@ -172,6 +202,7 @@ export async function transcript(
       const tail = count ? 4 * 1024 * 1024 : chunk;
       const split = size > chunk + tail;
       let lines = await section(file, 0, split ? chunk : size);
+      const tailIndex = split ? lines.length - 1 : -1;
       if (split) {
         lines.pop();
         lines = lines.concat((await section(file, size - tail, tail)).slice(1));
@@ -182,7 +213,12 @@ export async function transcript(
       let known = false;
       let hasText = false;
       const messages: Message[] = [];
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
+        // Never infer the original folder from a later row after a gap.
+        if (index === tailIndex) {
+          if (!known) return;
+          if (named) custom = "";
+        }
         if (!line || line.length > 1024 * 1024) continue;
         let row: {
           type?: string;
@@ -236,8 +272,9 @@ export async function transcript(
           if (row.type === "summary" && typeof row.summary === "string")
             summary = row.summary.trim();
           if (row.type !== "user" && row.type !== "assistant") continue;
-          // Two different folder names can encode to the same directory.
-          if (row.cwd !== undefined) {
+          // Two different folder names can encode to the same directory. Only
+          // the first row counts: a later one can be in a subfolder after `cd`.
+          if (row.cwd !== undefined && !known) {
             if (row.cwd !== folder) return;
             known = true;
           }
@@ -252,7 +289,8 @@ export async function transcript(
           from = row.type === "user" ? "person" : "agent";
           text = visible(row.message?.content);
         }
-        if (!text.trim()) continue;
+        // What the terminal writes around a command is not said by anybody.
+        if (!text.trim() || (!codexCreated && plumbing.test(text))) continue;
         hasText = true;
         if (from === "person" && !first) first = text.trim();
         if (count)
@@ -275,7 +313,7 @@ export async function transcript(
         await file.write(`${lines.at(-1) ? "\n" : ""}${entry}\n`);
         await file.sync();
       }
-      const title = (rename || custom || summary || first || id)
+      const title = (rename || custom || named || summary || first || id)
         .slice(0, 60)
         .replace(/\p{Cs}/gu, "");
       return { title, at, messages: trimHistory(messages, count) };

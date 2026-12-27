@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type Door, startDoor } from "../test/line-door.ts";
+import { type Answer, type Door, startDoor } from "../test/line-door.ts";
 import { LineStore } from "./line-state.ts";
 
 const main = fileURLToPath(new URL("./main.ts", import.meta.url));
@@ -2039,5 +2039,77 @@ it("delivers queued command text after a restart on a server without usage", asy
   await until(() => answered(id));
   expect(answered(id)?.text).toBe("Done");
   expect(answered(id)).not.toHaveProperty("used");
+  expect(door.answers).toHaveLength(1);
+}, 60_000);
+
+it("answers in the app and leaves a project folder that can no longer be used", async () => {
+  door.sessions = true;
+  const root = join(home, "work");
+  const cwd = join(root, "Sample");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(join(home, "record"), "");
+  const line = launchThreads("--projects", root);
+  await until(() => snapshots().length);
+  const main = async (text: string, from: "telegram" | "zack" = "telegram") => {
+    const id = door.say(text, {
+      from,
+      ...(from === "telegram" && { linkId: door.linkId ?? undefined }),
+    });
+    await until(() => answered(id));
+    const { text: said, scopedText } = answered(id) as Answer & {
+      scopedText?: string;
+    };
+    return { id, said: scopedText ?? said };
+  };
+  const refused = expect.stringContaining("cannot use the chosen project");
+  const choose = () => liveAsk("folder", { name: "Sample" });
+  expect(await choose()).toMatchObject({ ok: true });
+  expect((await main("From the app", "zack")).said).toEqual(refused);
+  const kept = await main("/new");
+  expect(kept.said).toContain("New conversation");
+  expect((await attempt((await main("Still there")).id)).cwd).toBe(cwd);
+  await main("/new", "zack");
+  expect((await main("From the app", "zack")).said).toBe("Done");
+  expect(await choose()).toMatchObject({ ok: true });
+  line.child.kill("SIGTERM");
+  await line.ended;
+  const other = join(home, "other");
+  await mkdir(join(other, "Sample"), { recursive: true });
+  let before = snapshots().length;
+  const moved = launchThreads("--projects", other);
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const reset = await main("Back home");
+  expect((await attempt(reset.id)).cwd).toBe(
+    join(home, "zack-line", "default"),
+  );
+  expect(await choose()).toMatchObject({ ok: true });
+  moved.child.kill("SIGTERM");
+  await moved.ended;
+  before = snapshots().length;
+  launchThreads();
+  await until(() => snapshots().length > before);
+  expect((await main("Continue")).said).toEqual(refused);
+  await main("/new");
+  const next = await main("Continue");
+  expect(next.said).toBe("Done");
+  expect((await attempt(next.id)).cwd).not.toBe(cwd);
+}, 60_000);
+
+it("retries an occupied first id once without announcing a lost conversation", async () => {
+  const store = await LineStore.open(
+    join(home, ".local/state/zack/line/default"),
+  );
+  const { id } = store.session();
+  await writeFile(
+    join(home, "conversations.json"),
+    JSON.stringify({ [id]: [] }),
+  );
+  const first = door.say("First");
+  zack("line", "--agent=claude", "--no-chores");
+  await until(() => answered(first));
+  expect(answered(first)?.text).toBe("Message 1");
+  expect((await localState()).session.id).not.toBe(id);
   expect(door.answers).toHaveLength(1);
 }, 60_000);
