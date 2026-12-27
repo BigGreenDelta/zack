@@ -140,6 +140,8 @@ export function instruction(markdown: boolean, ownSetup = false) {
     "If limitedTo is there, you see only the projects it names (none if it is empty) and tasks without a project. Then never say that your person has no open tasks, or that these are all: say which you can see, or that there are none that you can see, and that your access in Zack is limited. You do not know whether there are others, so do not hint at any.",
   ].join("\n");
 }
+/** Keeps a leading slash from starting a command of the person's own setup. */
+export const slashPrefix = "Message from your person:\n";
 export const lineInstruction = instruction(false);
 export const markdownInstruction = instruction(true);
 

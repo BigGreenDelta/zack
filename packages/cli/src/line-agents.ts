@@ -34,7 +34,7 @@ import {
   codexText,
   type Step,
 } from "./line-steps.ts";
-import { instruction } from "./line-text.ts";
+import { instruction, slashPrefix } from "./line-text.ts";
 import type { turnUsage } from "./line-usage.ts";
 
 export type FollowUps = (
@@ -604,7 +604,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     // Disabling slash commands would also remove personal skills.
     const literal = (text: string) =>
       ownSetup && !command && text.trimStart().startsWith("/")
-        ? `Message from your person:\n${text}`
+        ? `${slashPrefix}${text}`
         : text;
     const closed = new AbortController();
     const pending = new Map<string, () => void>();
@@ -853,8 +853,9 @@ export function codexArgs(
     "image_generation multi_agent plugins remote_plugin memories view_image"
   ).split(" ");
   // Codex accepts read-only exceptions for exact paths, including absent files.
+  // Its shell could also leave hooks or servers for Claude Code in this folder.
   const protectedPaths = protectInstructions
-    ? instructionFiles
+    ? [...instructionFiles, ".claude", ".mcp.json"]
         .map((name) => `,${JSON.stringify(join(options.folder, name))}="read"`)
         .join("")
     : "";
