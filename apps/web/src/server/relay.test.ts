@@ -658,7 +658,7 @@ it("refreshes the listening agent's room mentions on rename and reuse", async ()
     });
     await stream.until(() => stream.frames.length > 1);
     expect(stream.frames.at(-1)?.data).toMatchObject({
-      me: { handle: "sparrow", aliases: ["scout"] },
+      me: { handle: "sparrow-leo", aliases: ["scout"] },
     });
     await callOp(owner, "agent.create", { handle: "scout" });
     await stream.until(() => stream.frames.length > 2);

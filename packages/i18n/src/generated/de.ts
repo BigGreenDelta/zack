@@ -1273,6 +1273,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "serverErrors.invoiceTitleClientOnly": (p: { client: string | number }) => `Rechnung für ${p.client}`,
   "serverErrors.invoiceTitleNoClient": (p: { period: string | number }) => `Rechnung · ${p.period}`,
   "serverErrors.invoiceTitleWithClient": (p: { client: string | number; period: string | number }) => `Rechnung für ${p.client} · ${p.period}`,
+  "serverErrors.longOwner": "Kürze das Kürzel der Person, damit Platz für den Agentennamen bleibt.",
   "serverErrors.meetingAutoNotesGoogle": "Admin-Konsole → Menü → Apps → Google Workspace → Google Meet → Meet-Videoeinstellungen: „Automatische Transkription“ und „Automatische Notizen“ auf an (Schritt 5)",
   "serverErrors.meetingAutoNotesSlack": "in jedem Kanal mit Huddles: Kanalname → Einstellungen → „KI-Notizen für jedes Huddle automatisch starten“ (Schritt 4)",
   "serverErrors.meetingDecisionStays": (p: { count: number }) => `${h.plural(p.count, { "one": `Angenommen. Die Entscheidung bleibt bei dir`, "other": `Angenommen. Die ${h.num(p.count)} Entscheidungen bleiben bei dir` })}: Das Meeting hat kein Projekt, deshalb findet sie niemand sonst.`,
