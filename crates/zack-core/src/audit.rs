@@ -52,10 +52,13 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
 
 /// The audience at commit time and today's rights both have to allow an entry. Alias `e`,
 /// binds $2 actor, $3 owning human, $4 delegated.
+/// Materialize subject IDs before probing tenant tables. In particular OFFSET 0
+/// keeps the nullable comment/request expression outside the issue lookup.
+/// Otherwise row security can force a full issue scan for every event.
 macro_rules! readable {
     () => {
         concat!(
-            "SELECT e.*,e.undoable AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) AS open
+            "SELECT e.*,e.undoable AND (SELECT u.id FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) IS NULL AS open
              FROM audit_events e LEFT JOIN LATERAL (SELECT audiences FROM sync_log WHERE workspace_id=e.workspace_id AND sync_seq=e.sync_seq LIMIT 1) l ON true
              CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
              WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
@@ -69,8 +72,8 @@ macro_rules! readable {
                SELECT FROM refs x
                LEFT JOIN comments c ON x.kind='comment' AND c.workspace_id=$1 AND c.id=x.id
                LEFT JOIN requests r ON x.kind='request' AND r.workspace_id=$1 AND r.id=x.id
-               JOIN LATERAL (SELECT * FROM issues WHERE workspace_id=$1
-                   AND id=CASE WHEN x.kind='issue' THEN x.id ELSE coalesce(c.issue_id,r.issue_id) END LIMIT 1) i ON true
+               CROSS JOIN LATERAL (SELECT CASE WHEN x.kind='issue' THEN x.id ELSE coalesce(c.issue_id,r.issue_id) END AS id OFFSET 0) source
+               JOIN LATERAL (SELECT * FROM issues WHERE workspace_id=$1 AND id=source.id LIMIT 1) i ON true
                WHERE NOT ",issue_visible!(),"
                UNION ALL
                SELECT FROM refs x
