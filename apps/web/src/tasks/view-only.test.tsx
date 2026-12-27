@@ -22,7 +22,10 @@ vi.mock("../shell/data", async (original) => ({
     list: [],
     byId: new Map(),
     bySlug: new Map([
-      ["garden", { slug: "garden", name: "Garden", tier: "firma", level: "view" }],
+      [
+        "garden",
+        { slug: "garden", name: "Garden", tier: "firma", level: "view" },
+      ],
     ]),
     hue: () => undefined,
   }),
