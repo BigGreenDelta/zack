@@ -244,6 +244,7 @@ export async function botFile(
     case "POST files/get": {
       const { chat, linkId, messageId, id } = await json(request, botGet);
       using _turn = await fileTurn(maxFileSize);
+      request.signal.throwIfAborted();
       const { member } = await linked(chat, linkId);
       const data = await lineFileBytes(
         now(ctx),
@@ -256,6 +257,9 @@ export async function botFile(
       throw unknown();
   }
 }
+
+// A slow listener must not take all the shared upload places.
+const uploading = new Set<string>();
 
 export async function agentFile(
   ctx: LineContext,
@@ -276,6 +280,7 @@ export async function agentFile(
     case "POST agent/files/get": {
       const { linkId, messageId, id } = await json(request, get);
       using _turn = await fileTurn(maxFileSize);
+      request.signal.throwIfAborted();
       await check(linkId);
       const data = await lineFileBytes(
         now(ctx),
@@ -293,10 +298,18 @@ export async function agentFile(
     case "POST agent/files/answer": {
       const fields = metadata(request, attachment);
       await check(fields.linkId);
-      return upload(request, maxFileSize, async (data) => {
-        await check(fields.linkId);
-        return answerLineFile(now(ctx), listener, { ...fields, data });
-      });
+      if (uploading.has(agent.id))
+        // i18n-ignore: stable agent or HTTP protocol text
+        throw new LineError("slow_down", "An upload is already in progress.");
+      uploading.add(agent.id);
+      try {
+        return await upload(request, maxFileSize, async (data) => {
+          await check(fields.linkId);
+          return answerLineFile(now(ctx), listener, { ...fields, data });
+        });
+      } finally {
+        uploading.delete(agent.id);
+      }
     }
     case "POST agent/files/text": {
       const fields = await json(request, text);

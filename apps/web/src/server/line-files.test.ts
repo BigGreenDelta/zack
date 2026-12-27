@@ -14,6 +14,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { maxFileSize } from "../../../../packages/core/src/file-limit";
 import { lineOpen, lineTiming } from "../../../../packages/core/src/line";
+import * as storage from "../../../../packages/core/src/line-files";
 import { maxIncomingFileSize } from "../../../../packages/core/src/line-files";
 import { dmChannel } from "../../../../packages/core/src/relay";
 import { chat, doorOf, quiet } from "./line-test";
@@ -77,6 +78,7 @@ const upload = (
   fields: object,
   body: BodyInit,
   extra: Record<string, string> = {},
+  signal?: AbortSignal,
 ) =>
   request(who, path, "", {
     headers: {
@@ -86,6 +88,7 @@ const upload = (
       ...extra,
     },
     body,
+    signal,
     duplex: "half",
   } as RequestInit);
 const put = (body: BodyInit, extra?: Record<string, string>, part?: string) =>
@@ -826,3 +829,86 @@ it("waits while a returning listener confirms an older message", async () => {
   await post(token, "agent/taken", { id: messageId });
   expect((await ask()).data).toEqual({ agentId });
 });
+
+it("allows one upload per agent before taking a shared place", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const pending = new ReadableStream(
+    {
+      async pull(controller) {
+        entered.resolve();
+        await release.promise;
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const place = vi.spyOn(turns, "uploadPlace");
+  const send = (who: string, data: BodyInit) =>
+    upload(who, "agent/files/answer", answer(randomUUID()), data);
+  const first = send(token, pending);
+  try {
+    await entered.promise;
+    await refusal(await send(token, "second"), 409, "slow_down");
+    expect(place).toHaveBeenCalledTimes(1);
+    await refusal(await send(other, "other"), 404, "unknown");
+    expect(place).toHaveBeenCalledTimes(2);
+  } finally {
+    release.resolve();
+    await first;
+  }
+  await refusal(await send(token, "again"), 404, "unknown");
+  expect(place).toHaveBeenCalledTimes(3);
+});
+
+it("does not log a client hanging up during an upload as a server fault", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const stop = new AbortController();
+  const body = new ReadableStream(
+    {
+      pull() {
+        stop.abort();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const response = await upload(
+    token,
+    "agent/files/answer",
+    answer(randomUUID()),
+    body,
+    {},
+    stop.signal,
+  );
+  expect(stop.signal.aborted).toBe(true);
+  expect(response.ok).toBe(false);
+  expect(logged).not.toHaveBeenCalled();
+});
+
+it.each(["files/get", "agent/files/get"])(
+  "skips the database read if %s was cancelled while waiting",
+  async (path) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const held = await turns.fileTurn(maxFileSize);
+    const entered = vi.spyOn(turns, "fileTurn");
+    const read = vi.spyOn(storage, "lineFileBytes");
+    const stop = new AbortController();
+    const fields = { linkId, id: randomUUID(), messageId: randomUUID() };
+    const bot = path === "files/get";
+    const result = request(
+      bot ? credential : token,
+      path,
+      bot ? { ...fields, chat: to } : fields,
+      { signal: stop.signal },
+    );
+    try {
+      await vi.waitFor(() => expect(entered).toHaveBeenCalled());
+      stop.abort();
+    } finally {
+      held?.[Symbol.dispose]();
+    }
+    expect((await result).ok).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(logged).not.toHaveBeenCalled();
+  },
+);

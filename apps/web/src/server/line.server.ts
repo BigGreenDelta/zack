@@ -84,7 +84,7 @@ const reasonOf: Record<string, LineReason> = {
   conflict: "settled",
   validation: "input",
 };
-function failure(error: unknown) {
+function failure(error: unknown, request: Request) {
   const known =
     error instanceof LineFileError
       ? fileFailure(error)
@@ -93,7 +93,7 @@ function failure(error: unknown) {
     known instanceof LineError
       ? known.reason
       : (reasonOf[known.code] ?? "internal");
-  if (reason === "internal")
+  if (reason === "internal" && !request.signal.aborted)
     console.error(
       "Zack line request failed.",
       error instanceof Error ? error.name : "",
@@ -160,7 +160,7 @@ export function createLineHandler(runtime: () => Promise<RelayRuntime>) {
         ? await listenerRoute(ctx, request, route)
         : await botRoute(ctx, request, route);
     } catch (error) {
-      return failure(error);
+      return failure(error, request);
     }
   };
 }
