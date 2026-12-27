@@ -42,6 +42,7 @@ export const lineReasons = {
   unknown: ["not_found", 404],
   no_agent: ["conflict", 409],
   listening: ["conflict", 409],
+  files_unavailable: ["conflict", 409],
   slow_down: ["conflict", 409],
   settled: ["conflict", 409],
   input: ["validation", 422],
@@ -165,7 +166,11 @@ export async function lineSeen(
 
 // ----------------------------------------------------- who is connected now
 
-type Open = { instance: string; close: (replaced?: boolean) => void };
+type Open = {
+  files?: boolean;
+  instance: string;
+  close: (replaced?: boolean) => void;
+};
 /** Open streams on this server: one per agent, one bot. */
 export const lineOpen: {
   bot?: Open;
@@ -273,6 +278,12 @@ export const listAgents = async (
 
 /** A place in a conversation: everything up to it is confirmed. */
 export type Place = { at: string; id: string };
+export type LineProjection = {
+  files: boolean;
+  enabled: boolean;
+  linkId?: string | null;
+  now?: Date;
+};
 export const placeOf = (row: { placeAt: string; placeId: string }): Place => ({
   at: row.placeAt,
   id: row.placeId,
@@ -572,6 +583,7 @@ export async function forMember(
   db: Db,
   { link, member }: Linked,
   after: Place,
+  options?: LineProjection,
 ) {
   const agents = await ownAgents(db, member.id);
   const listened = agents.filter(({ firstAt }) => firstAt);
@@ -587,6 +599,7 @@ export async function forMember(
   });
   return {
     full: rows.length === pageSize,
+    scan: scanned(rows, after),
     messages: rows.map((row) => {
       const agent = byId.get(row.senderId) as LineAgent;
       const parent = parents.get(row.replyToId ?? "");
@@ -606,6 +619,11 @@ export async function forMember(
       };
     }),
   };
+}
+
+function scanned(rows: Message[], after: Place) {
+  const last = rows.at(-1);
+  return last ? { at: last.createdAt, id: last.id } : after;
 }
 
 async function repliedTo(db: Db, rows: Message[]) {
@@ -735,6 +753,7 @@ export async function forAgent(
   db: Db,
   { agent, person }: Listener,
   after: Place,
+  options?: LineProjection,
 ) {
   const { rows, parents } = await readFor(db, agent.id, async (db) => {
     const rows = await direct(db, { to: agent.id, from: [person.id], after });
@@ -742,6 +761,7 @@ export async function forAgent(
   });
   return {
     full: rows.length === pageSize,
+    scan: scanned(rows, after),
     messages: rows.map((row) => {
       const parent = parents.get(row.replyToId ?? "");
       return {
