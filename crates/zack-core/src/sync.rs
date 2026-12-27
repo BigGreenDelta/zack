@@ -1917,6 +1917,14 @@ async fn versioned(
             **r = crate::requests::versioned(tx, viewer, (**r).clone(), read).await?;
         }
         PublicDto::Comment(c) => redact(tx, viewer, &mut c.evidence).await?,
+        // The next step has its own rights, and they may have narrowed since.
+        PublicDto::Contact(c) => {
+            if let Some(next) = c.next
+                && concealed(tx, viewer, &object("issue", next)).await?
+            {
+                c.next = None;
+            }
+        }
         PublicDto::Fact(f) => {
             // A hidden successor stays unnamed. The end of validity is no secret.
             if let Some(next) = f.superseded_by
@@ -2423,7 +2431,8 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
     for (name, table) in KINDS {
         let archived = match *name {
             // An archived project is still a project, and so is a contact. Their rows carry the flag.
-            "issue_relation" | "project" | "contact" | "contact_note" => "",
+            // Removed notes stay out: this may be the first time that somebody sees the contact.
+            "issue_relation" | "project" | "contact" => "",
             _ => "AND archived_at IS NULL",
         };
         let ids: Vec<Id> = sqlx::query_scalar(&format!(

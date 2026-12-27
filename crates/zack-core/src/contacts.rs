@@ -4,12 +4,13 @@
 //! places every other issue has, so nothing here reminds anybody of anything.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, db, json, object, page_size, person, total, visible, wire,
+    Cursor, Get, Viewer, accountable, concealed, db, json, object, page_size, person, total,
+    visible, wire,
 };
 use crate::backlinks::refresh;
 use crate::projects::{guard, projects};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, contact_visible};
+use crate::{Call, Tx, contact_visible, issue_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
@@ -31,6 +32,25 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
     })
 }
+/// Whether the next step is an issue that this viewer may not know. Alias `k`, with the binds of
+/// `contact_visible`.
+macro_rules! next_hidden {
+    () => {
+        concat!(
+            "EXISTS(SELECT FROM issues i WHERE i.workspace_id=k.workspace_id AND i.id=k.next_id AND NOT ",
+            issue_visible!(),
+            ") AS next_hidden"
+        )
+    };
+}
+/// The contact as somebody reads it. An issue can become private after a shared contact named it.
+fn shown(row: &PgRow) -> Result<Contact, ErrorCode> {
+    let mut contact = contact(row)?;
+    if row.get("next_hidden") {
+        contact.next = None;
+    }
+    Ok(contact)
+}
 fn note(row: &PgRow) -> Result<ContactNote, ErrorCode> {
     Ok(ContactNote {
         id: row.get("id"),
@@ -51,7 +71,9 @@ pub(crate) async fn contacts(
     ids: &[Id],
 ) -> Result<Vec<Contact>, ErrorCode> {
     sqlx::query(concat!(
-        "SELECT * FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY($5) AND ",
+        "SELECT k.*,",
+        next_hidden!(),
+        " FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY($5) AND ",
         contact_visible!(),
         " ORDER BY k.id"
     ))
@@ -64,9 +86,10 @@ pub(crate) async fn contacts(
     .await
     .map_err(db)?
     .iter()
-    .map(contact)
+    .map(shown)
     .collect()
 }
+/// Removed ones as well, for the history. Readers get them from nowhere else.
 pub(crate) async fn notes(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -166,7 +189,9 @@ pub async fn contact_list(
     // Naming a contact finds it either way. A plain list shows active ones.
     let archived = input.archived.or(input.id.is_none().then_some(false));
     let rows = sqlx::query(concat!(
-        "WITH found AS (SELECT k.*,lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND ",
+        "WITH found AS (SELECT k.*,",
+        next_hidden!(),
+        ",lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND ",
         contact_visible!(),
         " AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
            AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL)=$8))
@@ -198,7 +223,7 @@ pub async fn contact_list(
     };
     let mut items = Vec::with_capacity(page.len());
     for row in page {
-        let contact = contact(row)?;
+        let contact = shown(row)?;
         let (mut notes, count) = said.remove(&contact.id).unwrap_or_default();
         if input.id.is_some() && notes.len() as i64 > limit {
             notes.truncate(limit as usize);
@@ -268,48 +293,78 @@ pub async fn contact_save(
 ) -> Result<ContactSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
-    let held = !stored(tx, workspace, &[input.id]).await?.is_empty();
-    let before = contacts(tx, &viewer, &[input.id]).await?.pop();
+    let before = stored(tx, workspace, &[input.id]).await?.pop();
     // Somebody else's private contact looks missing, whatever revision was expected.
-    if held && before.is_none() {
+    if before.is_some() && !visible(tx, &viewer, "contact", input.id).await? {
         return Err(NotFound);
     }
     guard(input.expected, before.as_ref().map(|c| c.rev))?;
-    if projects(tx, workspace, &[input.project]).await?.is_empty() {
-        return Err(NotFound);
-    }
-    if let Some(old) = &before
-        && old.scope != input.scope
-    {
-        // Anyone may edit a shared contact. Only whose it is takes it private or publishes it.
-        let owner = accountable(tx, workspace, old.creator).await?;
-        if old.creator != viewer.actor && !viewer.reads_private_of(owner) {
+    if let Some(old) = &before {
+        // An agent works on the contacts of its own human and on those nobody looks after. On all
+        // others it can leave a note.
+        if let (false, Some(owner)) = (viewer.human, old.owner)
+            && accountable(tx, workspace, owner).await? != viewer.owner
+        {
             return Err(Forbidden);
         }
+        // Any person may edit a shared contact. Only whose it is takes it private or publishes it.
+        if old.scope != input.scope {
+            let owner = accountable(tx, workspace, old.creator).await?;
+            if old.creator != viewer.actor && !viewer.reads_private_of(owner) {
+                return Err(Forbidden);
+            }
+        }
     }
-    if let Some(owner) = input.owner
-        && before.as_ref().and_then(|c| c.owner) != Some(owner)
-    {
-        person(tx, workspace, owner)
-            .await
-            .map_err(|_| InvalidInput)?;
+    let moved = before.as_ref().is_none_or(|c| c.project != input.project);
+    let turned = before.as_ref().is_none_or(|c| c.scope != input.scope);
+    let project = projects(tx, workspace, &[input.project]).await?.pop();
+    // What is there stays editable. Nothing new comes into an archived project.
+    if project.ok_or(NotFound)?.archived && moved {
+        return Err(InvalidInput);
     }
-    if let Some(next) = input.next
-        && before
-            .as_ref()
-            .is_none_or(|c| c.next != Some(next) || c.scope != input.scope)
-    {
-        let shared: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND id=$2 AND scope='workspace')",
+    if let Some(owner) = input.owner {
+        let given = before.as_ref().and_then(|c| c.owner) != Some(owner);
+        if given {
+            person(tx, workspace, owner)
+                .await
+                .map_err(|_| InvalidInput)?;
+        }
+        // Nobody looks after a contact that is hidden from them.
+        if input.scope == Scope::Private && (given || turned) {
+            let creator = before.as_ref().map_or(viewer.actor, |c| c.creator);
+            if accountable(tx, workspace, owner).await?
+                != accountable(tx, workspace, creator).await?
+            {
+                return Err(InvalidTransition);
+            }
+        }
+    }
+    let held = before.as_ref().and_then(|c| c.next);
+    let hidden = match held {
+        Some(next) => concealed(tx, &viewer, &object("issue", next)).await?,
+        None => false,
+    };
+    // Whoever may not know the next step reads none, so sending none does not clear it.
+    let next = input.next.or(held.filter(|_| hidden));
+    if let Some(next) = input.next {
+        let new = held != Some(next);
+        if new && !visible(tx, &viewer, "issue", next).await? {
+            return Err(InvalidInput);
+        }
+        let (place, private, live): (Option<Id>, bool, bool) = sqlx::query_as(
+            "SELECT project_id,scope='private',archived_at IS NULL FROM issues WHERE workspace_id=$1 AND id=$2",
         )
         .bind(workspace)
         .bind(next)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(db)?;
-        // What everybody sees cannot point at what only some may know.
-        if !visible(tx, &viewer, "issue", next).await? || input.scope == Scope::Workspace && !shared
-        {
+        .map_err(db)?
+        .ok_or(InvalidInput)?;
+        // A step that was deleted since stands in nobody's way. Any other belongs to the project,
+        // and what everybody sees cannot point at what only some may know.
+        let elsewhere = (new || moved) && place != Some(input.project);
+        let secret = (new || turned) && private && input.scope == Scope::Workspace;
+        if live && (elsewhere || secret) {
             return Err(InvalidInput);
         }
     }
@@ -331,13 +386,13 @@ pub async fn contact_save(
     .bind(filled(input.phone))
     .bind(wire(&input.stage))
     .bind(input.owner)
-    .bind(input.next)
+    .bind(next)
     .bind(wire(&input.scope))
     .bind(input.archived)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let saved = contact(&row)?;
+    let mut saved = contact(&row)?;
     if before.as_ref().is_some_and(|b| b.scope != saved.scope) {
         bump_epoch(tx, workspace).await?;
     }
@@ -355,7 +410,30 @@ pub async fn contact_save(
     frame.upsert("contact", saved.id, saved.rev);
     frame.stage(tx, call.auth).await?;
     indexed(tx, call, saved.id).await?;
+    if hidden && saved.next == held {
+        saved.next = None;
+    }
     Ok(saved)
+}
+
+/// Whether this viewer wrote the note. People speak for their agents and agents for their human.
+async fn wrote(tx: &mut Tx<'_>, viewer: &Viewer, note: &ContactNote) -> Result<bool, ErrorCode> {
+    Ok(accountable(tx, viewer.workspace, note.author).await? == viewer.owner)
+}
+/// A note is taken away by whoever wrote it, or by the person who looks after the contact: its
+/// owner, and without one whoever added it.
+pub(crate) async fn may_remove(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    note: &ContactNote,
+) -> Result<bool, ErrorCode> {
+    if wrote(tx, viewer, note).await? {
+        return Ok(true);
+    }
+    let on = stored(tx, viewer.workspace, &[note.contact]).await?.pop();
+    let on = on.ok_or(NotFound)?;
+    let keeper = accountable(tx, viewer.workspace, on.owner.unwrap_or(on.creator)).await?;
+    Ok(viewer.human && keeper == viewer.owner)
 }
 
 pub async fn note_save(
@@ -375,22 +453,35 @@ pub async fn note_save(
         return Err(NotFound);
     }
     guard(input.expected, before.as_ref().map(|n| n.rev))?;
-    if let Some(old) = &before {
-        // A note stays where it was written.
-        if old.contact != input.contact {
-            return Err(InvalidInput);
-        }
-        // People correct shared notes. An agent corrects its own and those of its owner's agents.
-        if !viewer.human && accountable(tx, workspace, old.author).await? != viewer.owner {
-            return Err(Forbidden);
-        }
-    }
     let attendees: Vec<String> = input
         .attendees
         .unwrap_or_default()
         .iter()
         .map(|a| a.trim().to_owned())
         .collect();
+    if let Some(old) = &before {
+        // A note stays where it was written.
+        if old.contact != input.contact {
+            return Err(InvalidInput);
+        }
+        let same = old.kind == input.kind
+            && old.text == input.text
+            && old.attendees == attendees
+            && input.at.is_none_or(|at| at == old.at);
+        // The name of the author stays on it, so nobody else changes what it says.
+        let allowed = if same {
+            may_remove(tx, &viewer, old).await?
+        } else {
+            wrote(tx, &viewer, old).await?
+        };
+        if !allowed {
+            return Err(Forbidden);
+        }
+        // A removed note comes back as it was. Its history may be older than the audience of today.
+        if old.archived && !same {
+            return Err(InvalidTransition);
+        }
+    }
     let row = sqlx::query(
         "INSERT INTO contact_notes(workspace_id,id,contact_id,author_id,kind,at,text,attendees,archived_at)
          VALUES($1,$2,$3,$4,$5,COALESCE($6,now()),$7,$8,CASE WHEN $9 THEN now() END)
@@ -421,9 +512,14 @@ pub async fn note_save(
         vec![subject, object("contact", on.id)],
         changes,
         true,
-        audience,
+        audience.clone(),
     );
-    frame.upsert("contact_note", saved.id, saved.rev);
+    // Replicas drop a removed note, and nobody gets one that was gone before.
+    if !saved.archived {
+        frame.upsert("contact_note", saved.id, saved.rev);
+    } else if before.is_some_and(|b| !b.archived) {
+        frame.remove("contact_note", saved.id, saved.rev, audience);
+    }
     frame.stage(tx, call.auth).await?;
     indexed(tx, call, on.id).await?;
     Ok(saved)

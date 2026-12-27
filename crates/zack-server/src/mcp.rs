@@ -534,7 +534,8 @@ impl Named {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
                         ("page", _) => self.rows.insert(access::object("page", id)),
-                        ("contact", _) => self.others.insert(access::object("contact", id)),
+                        // A note quotes what was said to its contact.
+                        ("contact", _) => self.rows.insert(access::object("contact", id)),
                         // Relations carry bare issue IDs, and so does the next step of a contact.
                         ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
@@ -607,7 +608,7 @@ impl Named {
                 }
                 Err(ErrorCode::NotFound) => {
                     let content = matches!(reference, Ref::Object { kind, .. }
-                        if matches!(kind.as_str(), "issue" | "page" | "contact" | "contact_note"));
+                        if matches!(kind.as_str(), "issue" | "page" | "contact"));
                     if quoted && content {
                         return Ok(None);
                     }

@@ -63,10 +63,14 @@ pub(crate) const HIDDEN: &str = r#"hidden(kind,id,ref) AS (
     SELECT r.kind,r.id,r.kind||':'||r.id FROM issues i
         JOIN actors a ON a.workspace_id=$1 AND a.id=i.creator_id
         CROSS JOIN LATERAL (SELECT 'issue' AS kind,i.id UNION ALL
-            SELECT 'comment',c.id FROM comments c WHERE c.workspace_id=$1 AND c.issue_id=i.id) r
+            SELECT 'comment',c.id FROM comments c WHERE c.workspace_id=$1 AND c.issue_id=i.id UNION ALL
+            SELECT 'request',q.id FROM requests q WHERE q.workspace_id=$1 AND q.issue_id=i.id) r
         WHERE i.workspace_id=$1 AND i.scope='private' AND CASE WHEN a.kind='agent' THEN a.owner_id ELSE a.id END<>$2
     UNION
-    SELECT 'contact',k.id,'contact:'||k.id FROM contacts k JOIN actors a ON a.workspace_id=$1 AND a.id=k.creator_id
+    SELECT r.kind,r.id,r.kind||':'||r.id FROM contacts k
+        JOIN actors a ON a.workspace_id=$1 AND a.id=k.creator_id
+        CROSS JOIN LATERAL (SELECT 'contact' AS kind,k.id UNION ALL
+            SELECT 'contact_note',n.id FROM contact_notes n WHERE n.workspace_id=$1 AND n.contact_id=k.id) r
         WHERE k.workspace_id=$1 AND k.scope='private' AND CASE WHEN a.kind='agent' THEN a.owner_id ELSE a.id END<>$2
     UNION
     SELECT 'fact',f.id,'fact:'||f.id FROM memory_facts f

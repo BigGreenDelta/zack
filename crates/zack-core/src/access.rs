@@ -375,7 +375,8 @@ pub async fn visible(
         "project" => {
             "SELECT EXISTS(SELECT FROM projects WHERE workspace_id=$1 AND id=$5)"
         }
-        // Archived contacts and notes stay in every replica, with a flag, as projects do.
+        // An archived contact stays in every replica, with a flag, as projects do. A removed note does
+        // not: it may have been written and removed before others could see the contact.
         "contact" => concat!(
             "SELECT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=$5 AND ",
             contact_visible!(),
@@ -383,7 +384,7 @@ pub async fn visible(
         ),
         "contact_note" => concat!(
             "SELECT EXISTS(SELECT FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
-              WHERE n.workspace_id=$1 AND n.id=$5 AND ",
+              WHERE n.workspace_id=$1 AND n.id=$5 AND n.archived_at IS NULL AND ",
             contact_visible!(),
             ")"
         ),
@@ -444,8 +445,15 @@ pub(crate) async fn visible_facts(
         ") OR EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.id=CASE c.kind
                   WHEN 'issue' THEN split_part(c.source,':',2)::uuid
                   WHEN 'comment' THEN (SELECT m.issue_id FROM comments m WHERE m.workspace_id=$1
-                    AND m.id=split_part(c.source,':',2)::uuid) END AND NOT ",
+                    AND m.id=split_part(c.source,':',2)::uuid)
+                  WHEN 'request' THEN (SELECT r.issue_id FROM requests r WHERE r.workspace_id=$1
+                    AND r.id=split_part(c.source,':',2)::uuid) END AND NOT ",
         issue_visible!(),
+        ") OR EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=CASE c.kind
+                  WHEN 'contact' THEN split_part(c.source,':',2)::uuid
+                  WHEN 'contact_note' THEN (SELECT n.contact_id FROM contact_notes n WHERE n.workspace_id=$1
+                    AND n.id=split_part(c.source,':',2)::uuid) END AND NOT ",
+        contact_visible!(),
         ")) ORDER BY root"
     ))
     .bind(viewer.workspace)

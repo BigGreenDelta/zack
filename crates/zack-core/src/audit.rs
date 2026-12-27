@@ -38,6 +38,15 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
     let mut kept = Vec::with_capacity(entry.changes.len());
     for change in entry.changes {
         let mut open = true;
+        // The next step of a contact is an issue, and an issue has its own rights as well.
+        if change.field == "next"
+            && matches!(&change.subject, Ref::Object { kind, .. } if kind == "contact")
+        {
+            for next in [&change.before, &change.after].into_iter().flatten() {
+                let next = object("issue", unjson(next.clone())?);
+                open &= !concealed(tx, viewer, &next).await?;
+            }
+        }
         if change.field == "evidence" {
             for proof in [&change.before, &change.after].into_iter().flatten() {
                 let proof: Proof = unjson(proof.clone())?;
@@ -516,6 +525,11 @@ async fn undo_save(
     if created {
         if unjson::<Rev>(rev)? != Rev::from(1) {
             return Err(StaleRevision);
+        }
+        if kind == "contact_note"
+            && !contacts::may_remove(tx, viewer, &unjson(current.clone())?).await?
+        {
+            return Err(Forbidden);
         }
         let bound: bool = sqlx::query_scalar(
             "SELECT $2='project' AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND config->>'project'=$3)",
