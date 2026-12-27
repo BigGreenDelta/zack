@@ -159,12 +159,9 @@ fn rows_become_the_six_states() {
         (Health::Risk, "Jan 30")
     );
     let page = db.page("payments").unwrap();
-    assert_eq!(
-        blocks(&crate::state::markdown(page)),
-        page.body,
-        "Markdown round-trips"
-    );
-    assert!(matches!(page.body[3], Block::Mermaid(_)));
+    let doc = crate::document::Doc::parse(&page.md);
+    assert_eq!(doc.markdown(), page.md);
+    assert_eq!(doc.blocks.iter().filter(|b| b.is_mermaid()).count(), 1);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::document::Doc;
 use crate::model::*;
 use crate::store::Legacy;
 use crate::theme::{Accent, Bead, Theme, Tokens};
@@ -278,6 +279,8 @@ pub struct State {
     pub source: bool,
     /// Block of the current page being edited. `usize::MAX` is the title.
     pub editing: Option<usize>,
+    /// The page as it was when that edit began. An index means nothing on a newer one.
+    pub doc: Option<(Doc, Option<Remote>)>,
     pub vault_tab: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
@@ -384,6 +387,7 @@ impl State {
             facts: true,
             source: false,
             editing: None,
+            doc: None,
             vault_tab: false,
             ov: None,
             team: false,
@@ -878,15 +882,20 @@ impl State {
         let text = self.block_edit.text.clone();
         let page = self.page.clone();
         let Some(p) = self.db.page(&page) else { return };
-        let old = if n == usize::MAX {
-            p.name.clone()
-        } else {
-            p.body.get(n).map(Block::source).unwrap_or_default()
+        let Some((mut doc, remote)) = self.doc.take() else {
+            return;
+        };
+        let old = match doc.blocks.get(n) {
+            _ if n == usize::MAX => p.name.clone(),
+            Some(b) => b.plain(),
+            None => return,
         };
         if old == text {
             return;
         }
-        let remote = p.remote.clone();
+        if let Some(b) = doc.blocks.get_mut(n) {
+            b.set_plain(&text);
+        }
         self.change("", |db| {
             let links: Vec<String> = wiki_links(&text);
             if let Some(p) = db.page_mut(&page) {
@@ -896,8 +905,8 @@ impl State {
                     } else {
                         text.trim().into()
                     };
-                } else if let Some(b) = p.body.get_mut(n) {
-                    b.set_source(&text);
+                } else {
+                    p.md = doc.markdown();
                 }
                 p.editor = "you, now".into();
             }
@@ -911,7 +920,7 @@ impl State {
             }
         });
         let Some(p) = self.db.page(&page) else { return };
-        let input = json!({"title": p.name, "markdown": markdown(p)});
+        let input = json!({"title": p.name, "markdown": p.md});
         self.send("page.save", remote, input);
     }
 
@@ -1740,7 +1749,7 @@ impl State {
                     name: "Untitled".into(),
                     parent: None,
                     editor: "you, now".into(),
-                    body: vec![Block::P(String::new())],
+                    md: String::new(),
                     facts: vec![],
                     back: vec![],
                     remote: None,
@@ -1753,12 +1762,14 @@ impl State {
                 let Some(p) = self.db.page(&self.page) else {
                     return;
                 };
+                let doc = Doc::parse(&p.md);
                 let text = if n == usize::MAX {
                     Some(p.name.clone())
                 } else {
-                    p.body.get(n).map(Block::source)
+                    doc.blocks.get(n).map(|b| b.plain())
                 };
                 if let Some(t) = text {
+                    self.doc = Some((doc, p.remote.clone()));
                     self.block_edit = TextEdit::new(t);
                     self.editing = Some(n);
                 }
@@ -2525,29 +2536,6 @@ pub fn wiki_links(s: &str) -> Vec<String> {
         .filter_map(|x| x.split_once("]]"))
         .map(|x| x.0.to_string())
         .collect()
-}
-
-/// The page as one Markdown document.
-pub fn markdown(p: &Page) -> String {
-    p.body
-        .iter()
-        .map(|b| match b {
-            Block::P(s) => s.clone(),
-            Block::H(s) => format!("## {s}"),
-            Block::Ul(l) => l
-                .iter()
-                .map(|x| format!("- {x}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Block::Issues(l) => l
-                .iter()
-                .map(|x| format!("{{{x}}}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Block::Mermaid(s) => format!("```mermaid\n{s}\n```"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.

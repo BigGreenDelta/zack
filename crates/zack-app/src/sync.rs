@@ -1893,7 +1893,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
                 db.name(&person(&d["author"])),
                 ago(d["updated_at"].as_str().unwrap_or_default())
             ),
-            body: blocks(d["markdown"].as_str().unwrap_or_default()),
+            md: s(&d["markdown"]),
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),
@@ -1924,54 +1924,6 @@ pub fn project(rows: Vec<Row>, today: NaiveDate) -> Db {
     }
     db.derive();
     db
-}
-
-/// Markdown to editable blocks, the inverse of [`crate::state::markdown`].
-pub fn blocks(md: &str) -> Vec<Block> {
-    let mut out = vec![];
-    let mut lines = md.lines().peekable();
-    while let Some(l) = lines.next() {
-        let l = l.trim_end();
-        if l.is_empty() {
-            continue;
-        }
-        if let Some(lang) = l.strip_prefix("```") {
-            let body: Vec<&str> = lines
-                .by_ref()
-                .take_while(|l| !l.starts_with("```"))
-                .collect();
-            out.push(match lang.trim() {
-                "mermaid" => Block::Mermaid(body.join("\n")),
-                _ => Block::P(format!("`{}`", body.join(" "))),
-            });
-        } else if l.starts_with('#') {
-            out.push(Block::H(l.trim_start_matches('#').trim().into()));
-        } else if let Some(first) = l.strip_prefix("- ").or(l.strip_prefix("* ")) {
-            let mut items = vec![first.to_string()];
-            while let Some(n) = lines
-                .peek()
-                .and_then(|l| l.strip_prefix("- ").or(l.strip_prefix("* ")))
-            {
-                items.push(n.to_string());
-                lines.next();
-            }
-            out.push(Block::Ul(items));
-        } else {
-            let mut p = vec![l.trim().to_string()];
-            while let Some(n) = lines.peek().filter(|n| {
-                !n.trim().is_empty() && !["#", "```", "- ", "* "].iter().any(|x| n.starts_with(x))
-            }) {
-                p.push(n.trim().to_string());
-                lines.next();
-            }
-            let ids: Option<Vec<String>> = p
-                .iter()
-                .map(|x| x.strip_prefix('{')?.strip_suffix('}').map(Into::into))
-                .collect();
-            out.push(ids.map_or_else(|| Block::P(p.join(" ")), Block::Issues));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

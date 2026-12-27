@@ -1,5 +1,6 @@
 //! Wiki & Memory: page tree, the compiled page, its facts and backlinks.
 use super::widgets::*;
+use crate::document::{Block, Doc, Kind as Part};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, State};
@@ -259,18 +260,19 @@ fn doc(s: &State, p: &Page) -> El {
         .child(title.mb(4.0))
         .child(row().mb(20.0).child(note));
     let mut above = 20.0;
-    for (n, b) in p.body.iter().enumerate() {
+    let page = match &s.doc {
+        Some((d, _)) => d.clone(),
+        None => Doc::parse(&p.md),
+    };
+    for (n, b) in page.blocks.iter().enumerate() {
         // Headings stand 28 below whatever precedes them, its own margin included.
+        let heading = matches!(b.kind, Part::Heading(_));
         let x = block(s, b, n);
-        e = e.child(if matches!(b, Block::H(_)) {
-            x.mt(28.0 - above)
-        } else {
-            x
-        });
-        above = match b {
-            Block::H(_) => 6.0,
-            Block::Issues(_) => 14.0,
-            Block::Mermaid(_) => 16.0,
+        e = e.child(if heading { x.mt(28.0 - above) } else { x });
+        above = match b.kind {
+            Part::Heading(_) => 6.0,
+            _ if b.is_mermaid() => 16.0,
+            _ if b.issues().is_some() => 14.0,
             _ => 12.0,
         };
     }
@@ -361,46 +363,78 @@ fn fact(s: &State, f: &Fact) -> El {
 
 fn block(s: &State, b: &Block, n: usize) -> El {
     let t = &s.t;
-    if s.editing == Some(n) {
-        let e = match b {
-            Block::H(_) => editor(s, SECTION, false, "Heading").mb(6.0),
-            Block::Mermaid(_) => editor(s, MONO.lh(20.0), true, "Diagram source").mb(14.0),
-            _ => editor(s, READ, !matches!(b, Block::P(_)), "Text").mb(12.0),
+    let heading = |level: u8| match level {
+        1 => PAGE,
+        2 => SECTION,
+        _ => TextStyle {
+            weight: 600.0,
+            ..READ
+        },
+    };
+    let e = if s.editing == Some(n) {
+        let e = match &b.kind {
+            Part::Heading(l) => editor(s, heading(*l), false, "Heading"),
+            k if k.is_verbatim() => editor(s, MONO.lh(20.0), true, "Source"),
+            _ => editor(s, READ, true, "Text"),
         };
-        return e.outline(1.0, 6.0, t.accent.mark).radius(4.0);
-    }
-    match b {
-        Block::P(x) if x.is_empty() => editable(
-            s,
-            para("Write something, or type [[ to link a page", READ, t.ink3),
-            n,
-            "text",
-        )
-        .mb(12.0),
-        Block::P(x) => editable(s, inline(s, x, READ, t.ink), n, "text").mb(12.0),
-        Block::H(x) => editable(s, para(x, SECTION, t.ink), n, "heading").mb(6.0),
-        Block::Ul(l) => {
-            let line = |x: &String| {
-                row()
-                    .child(
-                        row()
-                            .w(20.0)
-                            .h(25.0)
-                            .items_center()
-                            .child(dot(5.0, t.ink3).ml(5.0)),
-                    )
-                    .child(inline(s, x, READ, t.ink).grow(1.0).w(0.0).min_w(0.0))
-            };
-            editable(s, col().children(l.iter().map(line)), n, "list").mb(12.0)
+        e.outline(1.0, 6.0, t.accent.mark).radius(4.0)
+    } else {
+        let x = b.plain();
+        let source = || {
+            editable(s, para(&x, MONO.lh(20.0), t.ink), n, "source")
+                .px(12.0)
+                .py(8.0)
+                .fill(t.plate)
+        };
+        match &b.kind {
+            _ if b.is_mermaid() => figure(s, &x, n),
+            Part::Heading(l) => editable(s, para(&x, heading(*l), t.ink), n, "heading"),
+            Part::Rule => row()
+                .h(25.0)
+                .items_center()
+                .child(el().h(1.0).w_full().fill(t.line2)),
+            k if k.is_verbatim() => source(),
+            _ if b.issues().is_some() => col().gap(6.0).mt(2.0).items_start().children(
+                b.issues()
+                    .into_iter()
+                    .flatten()
+                    .map(|x| issue_chip(s, x, true)),
+            ),
+            _ if x.is_empty() && !b.kind.is_item() => editable(
+                s,
+                para("Write something, or type [[ to link a page", READ, t.ink3),
+                n,
+                "text",
+            ),
+            _ => editable(s, inline(s, &x, READ, t.ink), n, "text"),
         }
-        Block::Issues(l) => col()
-            .gap(6.0)
-            .mt(2.0)
-            .mb(14.0)
-            .items_start()
-            .children(l.iter().map(|x| issue_chip(s, x, true))),
-        Block::Mermaid(x) => figure(s, x, n),
-    }
+    };
+    let mark = match b.kind {
+        Part::Bullet => Some(dot(5.0, t.ink3).ml(5.0)),
+        Part::Number => Some(txt(format!("{}.", b.ordinal), num(READ), t.ink3)),
+        Part::Check(done) => Some(txt(
+            if done { "\u{2611}" } else { "\u{2610}" },
+            READ,
+            t.ink3,
+        )),
+        Part::Quote => Some(el().w(2.0).h_full().fill(t.line2)),
+        _ => None,
+    };
+    let gap = match b.kind {
+        Part::Heading(_) => 6.0,
+        _ if b.is_mermaid() => 0.0,
+        ref k if k.is_item() && !b.tail.trim_start_matches(['\r', '\n']).is_empty() => 12.0,
+        ref k if k.is_item() => 2.0,
+        _ if b.issues().is_some() => 14.0,
+        _ => 12.0,
+    };
+    let e = match mark {
+        Some(m) => row()
+            .child(row().w(24.0).min_h(25.0).items_center().child(m))
+            .child(e.grow(1.0).w(0.0).min_w(0.0)),
+        None => e,
+    };
+    e.ml(24.0 * b.depth as f32).mb(gap)
 }
 
 fn figure(s: &State, src: &str, n: usize) -> El {
