@@ -74,6 +74,7 @@ import {
   expireWork,
   groupList,
   privateSchedule,
+  type WorkCaps,
   waitingJobs,
   workEnabled,
   workEvent,
@@ -87,6 +88,10 @@ import {
   type WorkForward,
   workProgress,
 } from "../../../../packages/core/src/line-work-events";
+import {
+  addedEvent,
+  joinWork,
+} from "../../../../packages/core/src/line-work-join";
 import { relayBodyLimit } from "../../../../packages/core/src/relay";
 import { boundedBody } from "./http.server";
 import {
@@ -415,6 +420,15 @@ async function listenerRoute(
       await verify();
       return ok(await privateSchedule(ctx.db, listener, input));
     }
+    case "POST agent/work/join":
+      return ok(
+        await joinWork(
+          ctx,
+          listener,
+          verify,
+          await body(request, z.unknown(), 1024),
+        ),
+      );
     case "POST agent/work/answer":
       return ok(
         await answerWork(
@@ -546,12 +560,7 @@ async function startWork(
   valid: (db: Db) => Promise<boolean>,
   attach: (notify: (run: string) => void) => void,
   agentId: string | undefined,
-  caps: {
-    prompts?: boolean;
-    workFiles: boolean;
-    workQuestions: boolean;
-    workJobs: boolean;
-  },
+  caps: WorkCaps,
   links?: (db: Db) => Promise<void>,
   beforeReplay?: () => Promise<void>,
 ) {
@@ -597,6 +606,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
+  const workAdd = work && query.get("workAdd") === "1";
+  const workTalk = work && query.get("workTalk") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   return sse(request, stillValid, (stream) => {
     /** What this bot knows: each member's chat, and how far it was sent. */
@@ -739,6 +750,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       workQuestions,
       workStopCard,
       workJobs,
+      workAdd,
+      workTalk,
       events: wantsEvents(request),
       prompts: wantsEvents(request) && query.get("prompts") === "1",
       live: wantsEvents(request) && query.get("live") === "1",
@@ -766,6 +779,8 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workAdd && { workAdd: 1 }),
+        ...(workTalk && { workTalk: 1 }),
         ...(workDrafts && { workDrafts: 1 }),
         chats: [...known.values()].map(({ chat }) => chat),
       });
@@ -781,6 +796,15 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
           stillValid,
           (notify) => {
             mine.answer = notify;
+            if (workAdd)
+              mine.added = (...about) =>
+                void stream.next(() =>
+                  writeTransaction(ctx.db, async (db) => {
+                    if (!(await stillValid(db))) return stream.close();
+                    const event = await addedEvent(db, ...about);
+                    if (event) stream.event("workAdded", event);
+                  }),
+                );
             mine.groups = () =>
               void stream.next(() =>
                 writeTransaction(ctx.db, async (db) => {
@@ -790,7 +814,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
               );
           },
           undefined,
-          { workFiles, workQuestions, workJobs },
+          { workFiles, workQuestions, workJobs, workAdd, workTalk },
         );
       if (work) {
         mine.progress = progress;
@@ -837,6 +861,8 @@ async function agentStream(
   const workStopCard = workQuestions && query.get("workStopCard") === "1";
   const workDrafts = work && query.get("workDrafts") === "1";
   const workJobs = work && query.get("workJobs") === "1";
+  const workAdd = work && query.get("workAdd") === "1";
+  const workTalk = work && query.get("workTalk") === "1";
   const workFiles = work && enabled && query.get("workFiles") === "1";
   const instance = query.get("instance") ?? "";
   if (!instanceId.test(instance))
@@ -936,6 +962,8 @@ async function agentStream(
         ...(workQuestions && { workQuestions: 1 }),
         ...(workStopCard && { workStopCard: 1 }),
         ...(workJobs && { workJobs: 1 }),
+        ...(workAdd && { workAdd: 1 }),
+        ...(workTalk && { workTalk: 1 }),
         ...(workDrafts && { workDrafts: 1 }),
         ...(files && { linkId }),
         agent: {
@@ -1057,12 +1085,14 @@ async function agentStream(
               files: workFiles,
               questions: workQuestions,
               jobs: workJobs,
+              adds: workAdd,
+              talk: workTalk,
               valid: (db) => stillValid(db).catch(() => false),
               notify,
             };
           },
           agent.id,
-          { workFiles, workQuestions, workJobs, prompts },
+          { workFiles, workQuestions, workJobs, workAdd, workTalk, prompts },
           progress && showLinks,
           workJobs ? send : undefined,
         );

@@ -474,7 +474,12 @@ export type GroupFolder = {
   parent: string;
   created: boolean;
   topics: Record<string, string>;
+  /** Of one person each. An older listener leaves these folders alone. */
+  own?: Record<string, string>;
 };
+
+const ownFolder =
+  /^(main|[1-9]\d{0,18})-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export async function groupTopic(folder: string, link: string, name: string) {
   const root = await rootOf(folder);
@@ -517,8 +522,10 @@ export async function removeGroup(
     await inDirectory(parent, async (path, handle) => {
       const device = dir && (await mount(dir));
       if (handle && (await mount(handle)) !== device) refused();
-      for (const [name, stamp] of Object.entries(saved.topics)) {
-        if (!/^(main|[1-9]\d{0,18})$/.test(name)) refused();
+      const own = Object.entries(saved.own ?? {});
+      for (const [name, stamp] of [...Object.entries(saved.topics), ...own]) {
+        if (!ownFolder.test(name) && !/^(main|[1-9]\d{0,18})$/.test(name))
+          refused();
         const child = join(path, name);
         const info = await inspect(child).catch(
           (error: NodeJS.ErrnoException) => {

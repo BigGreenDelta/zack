@@ -1,7 +1,9 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { LineUsed } from "@zack/core/line-model";
 import { type LineQuestion, questionText } from "@zack/core/line-question";
+import { silentWord } from "@zack/core/line-work-step";
 import { t } from "@zack/i18n";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome } from "./hook-events.ts";
@@ -9,9 +11,16 @@ import {
   AgentFailed,
   agentFolder,
   checkAgentFolder,
+  type FollowUps,
   within,
 } from "./line-agents.ts";
-import { groupTopic, openLineFiles, removeGroup } from "./line-files.ts";
+import {
+  type FileTurn,
+  groupTopic,
+  openLineFiles,
+  removeGroup,
+} from "./line-files.ts";
+import { maxTaken } from "./line-follow-ups.ts";
 import type { GroupProgram } from "./line-group-claude.ts";
 import type { FileResult, groupFiles } from "./line-group-files.ts";
 import { sessionId } from "./line-history.ts";
@@ -30,13 +39,22 @@ import {
   ownerAlive,
 } from "./line-state.ts";
 import { answerLimit, type Step } from "./line-steps.ts";
+import { cutOffNote } from "./line-text.ts";
 import { fileNotice, Refused } from "./line-transfer.ts";
+import { turnUsage } from "./line-usage.ts";
 
 type Options = {
   changed?: () => void;
   schedule?: PrivateSchedule;
   canSchedule?: () => boolean;
   step?: (run: string, value: Step) => void;
+  /** Asks Zack right before a message joins. Undefined if it is gone. */
+  join?: (
+    run: string,
+    to: string,
+    signal: AbortSignal,
+  ) => Promise<boolean | undefined>;
+  added?: (run: string, to: string, result: "joined" | "late") => void;
   folder: string;
   home: string;
   projects?: string;
@@ -47,14 +65,20 @@ type Options = {
   fail: (error: Error) => void;
 };
 
-export type GroupResult =
+export type GroupResult = (
   | ({
       text: string;
       restarted: boolean;
       stopped?: true;
       question?: LineQuestion;
     } & FileResult)
-  | { failure: "timeout" | "program" };
+  | { failure: "timeout" | "program" | "cut"; text?: string; resume?: true }
+) & {
+  /** Nobody in this turn spoke to the agent, so it may keep quiet. */
+  quiet?: true;
+  joined?: string[];
+  used?: LineUsed;
+};
 
 type Job = {
   run: string;
@@ -63,10 +87,20 @@ type Job = {
   notification?: Notification;
   questions?: boolean;
   replyTo?: string;
+  /** The person whose own conversation this is. */
+  own?: string;
+  /** The running turn this message was meant for. */
+  add?: string;
+  adds?: boolean;
+  talk?: boolean;
+  quiet?: boolean;
+  attachments?: unknown[];
   transfer?: ReturnType<typeof groupFiles>;
   prompt: string;
   instruction: string;
-  reply: (result: GroupResult) => Promise<void> | Promise<undefined | "plain">;
+  reply: (
+    result: GroupResult,
+  ) => Promise<void> | Promise<undefined | "plain" | "gone">;
 };
 
 type Active = {
@@ -77,6 +111,16 @@ type Active = {
   answering?: boolean;
   stoppedQuestion?: string | null;
   removed?: boolean;
+  /** Further messages can still join. */
+  open: boolean;
+  joins: Job[];
+  /** Written to the program, which has not read them yet. */
+  written: Job[];
+  joined: Job[];
+  /** Joined this very turn before a restart, and answered in its card. */
+  earlier?: string[];
+  wake?: () => void;
+  used?: LineUsed;
 };
 
 async function directory(path: string) {
@@ -142,6 +186,7 @@ export async function groupRunner(
   async function turn(current: Active, key: string): Promise<GroupResult> {
     const { job, cancel } = current;
     let said = "";
+    let answered = "";
     const limit = AbortSignal.timeout(
       Math.max(
         0,
@@ -166,6 +211,7 @@ export async function groupRunner(
       }
       let session: GroupSession = data.groups[key] ?? newSession();
       const fresh = session.reset;
+      const tries = session.tries?.run === job.run ? session.tries.n : 0;
       while (ownerAlive(data.children[session.id]))
         await sleep(200, undefined, { signal: stop });
       stop.throwIfAborted();
@@ -182,7 +228,10 @@ export async function groupRunner(
           question: next.list[next.replies.length],
         };
       };
-      if (open?.run === job.run && open.prepared) return prepare(open);
+      if (open?.run === job.run && open.prepared) {
+        current.earlier = open.prepared.joined;
+        return prepare(open);
+      }
       let request = job.prompt;
       if (job.replyTo && open?.run === job.replyTo) {
         const replies = [...open.replies, job.prompt];
@@ -200,9 +249,17 @@ export async function groupRunner(
           )
           .join("\n\n");
       }
+      if (job.talk && tries >= 3) {
+        await save(() => {
+          delete session.tries;
+        });
+        return { failure: "cut", ...(session.started && { resume: true }) };
+      }
+      if (job.talk && tries) request = `${cutOffNote}\n\n${request}`;
       await directory(config);
       await directory(root);
-      const name = job.thread ?? "main";
+      const topicName = job.thread ?? "main";
+      const name = job.own ? `${topicName}-${job.own}` : topicName;
       const { path, stamp, created, parent } = await groupTopic(
         root,
         job.link,
@@ -218,7 +275,9 @@ export async function groupRunner(
           )
             record = data.groupFolders[job.link] = { ...parent, topics: {} };
           if (parent.created) record.created = true;
-          if (created) record.topics[name] = stamp;
+          if (!created) return;
+          if (job.own) record.own = { ...record.own, [name]: stamp };
+          else record.topics[name] = stamp;
         });
       await checkAgentFolder(path, home);
       const files = await openLineFiles(path, home);
@@ -249,6 +308,7 @@ export async function groupRunner(
         ]
           .filter(Boolean)
           .join("\n\n");
+        const usage = job.talk ? turnUsage() : undefined;
         const launch = () =>
           files.runHere(stamp, (cwd) =>
             program({
@@ -257,6 +317,14 @@ export async function groupRunner(
               instruction: job.instruction,
               signal: stop,
               session: { id: session.id, started: session.started },
+              usage,
+              ...(job.adds && {
+                followUps: (write, closed) =>
+                  feed(current, folder, write, stop, closed),
+                onAnswered(text) {
+                  answered = text;
+                },
+              }),
               onSaid(text) {
                 if (!stop.aborted && said.length < answerLimit)
                   said = (said ? `${said}\n\n${text}` : text).slice(
@@ -265,12 +333,17 @@ export async function groupRunner(
                   );
               },
               onStep(step) {
-                if (!stop.aborted && !(transfer && step.said))
+                if (
+                  !stop.aborted &&
+                  !(transfer && step.said) &&
+                  !step.text.includes(silentWord)
+                )
                   options.step?.(job.run, step);
               },
               beforeInput: (pid) =>
                 save(() => {
                   if (current.reset) session.reset = true;
+                  if (job.talk) session.tries = { run: job.run, n: tries + 1 };
                   data.groups[key] = session;
                   data.children[session.id] = childOwner(pid);
                 }),
@@ -301,21 +374,30 @@ export async function groupRunner(
             transfer && folder
               ? await transfer.collect(folder, files, stop)
               : {};
-          const prepared = { text, restarted, ...result };
+          const prepared: GroupQuestions["prepared"] = {
+            text,
+            restarted,
+            ...result,
+          };
           if (job.questions && folder && !current.reset) {
             const list = await folder.questions().catch(() => {
               log("ignored invalid group questions");
               return undefined;
             });
             stop.throwIfAborted();
+            if (current.joined.length)
+              prepared.joined = current.joined.map(({ run }) => run);
             if (list)
               return prepare({ run: job.run, list, replies: [], prepared });
           }
           return prepared;
         } finally {
-          if (!ownerAlive(data.children[session.id]))
+          if (usage) current.used = usage.read();
+          const over = !ownerAlive(data.children[session.id]);
+          if (over || session.tries)
             await save(() => {
-              delete data.children[session.id];
+              if (over) delete data.children[session.id];
+              if (!signal.aborted) delete session.tries;
             });
         }
       } finally {
@@ -332,8 +414,75 @@ export async function groupRunner(
             ? "group turn timed out"
             : `group turn failed${error instanceof AgentFailed ? `: ${error.sentence}${error.logDetail}` : ""}`,
         );
-      return { failure: limit.aborted ? "timeout" : "program" };
+      if (!limit.aborted)
+        return { failure: "program", ...(answered && { text: answered }) };
+      const known = data.groups[key];
+      return {
+        failure: "timeout",
+        ...(job.talk && {
+          text: said,
+          // After /new there is nothing left to continue.
+          ...(known?.started && !known.reset && { resume: true }),
+        }),
+      };
     }
+  }
+
+  /** Hands further messages to the running program, one after the other. */
+  async function feed(
+    current: Active,
+    folder: FileTurn | undefined,
+    write: Parameters<FollowUps>[0],
+    stop: AbortSignal,
+    closed: AbortSignal,
+  ) {
+    const reading = AbortSignal.any([stop, closed]);
+    while (!reading.aborted) {
+      const next = current.joins[0];
+      if (!next) {
+        await new Promise<void>((resolve) => {
+          current.wake = resolve;
+          reading.addEventListener("abort", () => resolve(), { once: true });
+        });
+        continue;
+      }
+      let text = next.prompt;
+      let allowed: boolean | undefined;
+      try {
+        const count = next.attachments?.length ?? 0;
+        if (next.transfer && count) {
+          const from = folder?.files.inputs.length ?? 0;
+          if (!folder || from + count > 10) break;
+          await next.transfer.receive(folder, reading);
+          text += `\n\n${next.transfer.prompt(folder, from)}`;
+        }
+        allowed = await options.join?.(next.run, current.job.run, reading);
+      } catch {
+        // Its own turn can try again or explain.
+        break;
+      }
+      // Stopped on its own, or offered again after a reconnect.
+      if (current.joins[0] !== next) continue;
+      if (allowed === undefined) {
+        current.joins.shift();
+        seen.delete(next.run);
+        continue;
+      }
+      const taken = () => {
+        const index = current.written.indexOf(next);
+        if (stop.aborted || index < 0) return;
+        current.joined.push(...current.written.splice(index, 1));
+        options.added?.(next.run, current.job.run, "joined");
+      };
+      if (!allowed) break;
+      current.joins.shift();
+      current.written.push(next);
+      if (write(text, taken)) continue;
+      current.written.pop();
+      current.joins.unshift(next);
+      break;
+    }
+    release(current);
   }
 
   // Only the server queues work durably. A private listener, even an old
@@ -345,22 +494,49 @@ export async function groupRunner(
   let linked: Set<string> | undefined;
   const seen = new Set<string>();
   const finished: string[] = [];
-  const topic = (job: Pick<Job, "link" | "thread" | "notification">) =>
-    job.notification ? "job" : `${job.link}:${job.thread ?? "main"}`;
+  const topic = (job: Pick<Job, "link" | "thread" | "notification" | "own">) =>
+    job.notification
+      ? "job"
+      : `${job.link}:${job.thread ?? "main"}${job.own ? `:${job.own}` : ""}`;
+  const cancelled = (current: Active) => current.cancel.signal.aborted;
   const live = (item: Job) =>
     item.notification?.private
       ? store.data.scope?.linkId === item.link
       : !linked || linked.has(item.link);
   const expired = (item: Job) =>
     item.notification && item.notification.expires <= Date.now();
+  function over(run: string) {
+    finished.push(run);
+    if (finished.length > 500) {
+      seen.delete(finished[0]);
+      finished.shift();
+    }
+  }
+  /** Too late to join: it goes on as a request of its own. */
+  function late({ add, ...job }: Job) {
+    // After a restart the saved card of that turn may cover it already. It
+    // only waits in case the card can no longer be delivered.
+    const card = data.groups[topic(job)]?.questions;
+    const covered =
+      card?.run === add && card?.prepared?.joined?.includes(job.run);
+    if (add && !covered) options.added?.(job.run, add, "late");
+    waiting.push(job);
+  }
+  function release(current: Active, ended = false) {
+    current.open = false;
+    const left = [
+      ...(ended ? current.written.splice(0) : []),
+      ...current.joins.splice(0),
+    ];
+    for (const job of left) {
+      if (signal.aborted || !live(job)) seen.delete(job.run);
+      else late(job);
+    }
+  }
   function track(job: Job, task: Promise<void>) {
     const done = task.catch(fail).finally(() => {
       tasks.delete(done);
-      finished.push(job.run);
-      if (finished.length > 500) {
-        seen.delete(finished[0]);
-        finished.shift();
-      }
+      over(job.run);
       start();
     });
     tasks.add(done);
@@ -441,6 +617,10 @@ export async function groupRunner(
         job,
         cancel: new AbortController(),
         startedAt: new Date().toISOString(),
+        open: !!job.adds && !job.notification,
+        joins: [],
+        written: [],
+        joined: [],
       };
       active.set(key, current);
       if (!job.notification) options.changed?.();
@@ -449,6 +629,7 @@ export async function groupRunner(
         turn(current, key)
           .then(async (result) => {
             current.answering = true;
+            release(current, true);
             if (!job.notification) options.changed?.();
             if (
               signal.aborted ||
@@ -457,8 +638,27 @@ export async function groupRunner(
               (job.notification && current.cancel.signal.aborted)
             )
               return;
-            const receipt = await job.reply(result);
+            const { joined, used, earlier = [] } = current;
+            const ids = [...earlier, ...joined.map(({ run }) => run)];
+            const receipt = await job.reply({
+              ...result,
+              ...(job.quiet &&
+                joined.every((item) => item.quiet) && { quiet: true }),
+              ...(ids.length && { joined: ids }),
+              ...(used && { used }),
+            });
             if (job.notification) return;
+            // The asker left, and the answer with them. The others did not.
+            if (receipt === "gone")
+              waiting.push(
+                ...joined.map((item) => ({ ...item, add: undefined })),
+              );
+            else
+              for (const id of ids) {
+                const index = waiting.findIndex(({ run }) => run === id);
+                if (index >= 0) waiting.splice(index, 1);
+                over(id);
+              }
             const session = data.groups[key];
             const open = session?.questions;
             if (signal.aborted || !open) return;
@@ -472,7 +672,7 @@ export async function groupRunner(
               await save(() => {
                 if (
                   open.run === job.run &&
-                  receipt !== "plain" &&
+                  !receipt &&
                   !current.reset &&
                   !current.cancel.signal.aborted
                 )
@@ -502,7 +702,23 @@ export async function groupRunner(
       )
         return;
       seen.add(job.run);
-      waiting.push(job);
+      if (job.add) {
+        const current = active.get(topic(job));
+        if (
+          current?.open &&
+          current.job.run === job.add &&
+          !cancelled(current) &&
+          current.joins.length +
+            current.written.length +
+            current.joined.length <
+            maxTaken
+        ) {
+          current.joins.push(job);
+          current.wake?.();
+          return;
+        }
+        late(job);
+      } else waiting.push(job);
       start();
     },
     runs() {
@@ -521,9 +737,15 @@ export async function groupRunner(
         current.stoppedQuestion = question;
         current.cancel.abort();
       }
-      const index = waiting.findIndex((job) => job.run === run);
-      if (index < 0) return;
-      const [job] = waiting.splice(index, 1);
+      const list = [
+        waiting,
+        ...Array.from(active.values(), ({ joins }) => joins),
+      ].find((jobs) => jobs.some((job) => job.run === run));
+      if (!list) return;
+      const [job] = list.splice(
+        list.findIndex((job) => job.run === run),
+        1,
+      );
       if (job.notification) {
         seen.delete(job.run);
         return;
@@ -543,11 +765,15 @@ export async function groupRunner(
           delete session.questions;
         });
     },
-    fresh(link: string, thread: string | null) {
+    fresh(link: string, thread: string | null, own?: string) {
       if (linked && !linked.has(link)) return;
-      const key = topic({ link, thread });
+      const key = topic({ link, thread, own });
       const current = active.get(key);
-      if (current) current.reset = true;
+      if (current) {
+        current.reset = true;
+        // What comes from now on belongs to the new conversation.
+        release(current);
+      }
       // Retain the child's identity across a restart until it has exited.
       return save(() => {
         const session = data.groups[key];
@@ -580,8 +806,11 @@ export async function groupRunner(
     disconnect() {
       linked = undefined;
       // The next stream replays only work that still has a live link.
-      for (const job of waiting) seen.delete(job.run);
-      waiting.length = 0;
+      for (const list of [
+        waiting,
+        ...Array.from(active.values(), ({ joins }) => joins),
+      ])
+        for (const job of list.splice(0)) seen.delete(job.run);
     },
     async settled() {
       await jobs.pending;

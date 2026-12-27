@@ -26,6 +26,7 @@ import {
 } from "./line-model.ts";
 import { type LineQuestion, lineQuestion } from "./line-question.ts";
 import type { WorkFeed, WorkForward } from "./line-work-events.ts";
+import type { AddResult } from "./line-work-join.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
   dmChannel,
@@ -202,6 +203,8 @@ type Open = {
   workQuestions?: boolean;
   workStopCard?: boolean;
   workJobs?: boolean;
+  workAdd?: boolean;
+  workTalk?: boolean;
   events?: boolean;
   files?: boolean;
   instance: string;
@@ -214,6 +217,7 @@ export const lineOpen: {
     progress?: WorkForward;
     groups?: () => void;
     answer?: (run: string) => void;
+    added?: (run: string, to: string, result: AddResult) => void;
   };
   agents: Map<
     string,
@@ -224,6 +228,8 @@ export const lineOpen: {
         files?: boolean;
         questions?: boolean;
         jobs?: boolean;
+        adds?: boolean;
+        talk?: boolean;
         events?: WorkFeed;
         valid: (db: Db) => Promise<boolean>;
         notify: (run: string) => void;

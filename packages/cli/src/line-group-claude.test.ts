@@ -166,3 +166,61 @@ it.each(["webhook", "group"] as const)(
     });
   },
 );
+
+it("writes a further message to the running program and keeps every answer", async () => {
+  // Echoes each input. The first message after the result gets one of its own.
+  const path = join(home, "stream.mjs");
+  await writeFile(
+    path,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const say = (row) => console.log(JSON.stringify(row));
+if (process.argv[2] === "auth") process.exit(0);
+let n = 0;
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const row = JSON.parse(line);
+  n += 1;
+  if (n === 1) {
+    say({ type: "system", subtype: "init", tools: [], permissionMode: "dontAsk", mcp_servers: [] });
+    return say({ ...row, isReplay: true });
+  }
+  if (n === 2) {
+    say({ ...row, isReplay: true });
+    say({ type: "result", is_error: false, result: "One. " + row.message.content });
+  }
+  if (n === 3) {
+    say({ ...row, isReplay: true });
+    say({ type: "result", is_error: row.message.content === "fail", result: "Two." });
+    if (row.message.content === "fail") process.exitCode = 1;
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  const run = groupClaude(path, join(home, "config"));
+  for (const last of ["third", "fail"]) {
+    const read: string[] = [];
+    const onAnswered = vi.fn();
+    const ended = run({
+      ...turn("First: question"),
+      onAnswered,
+      async followUps(write, closed) {
+        // Both are on their way before the first result.
+        expect(write("second", () => read.push("second"))).toBe(true);
+        expect(write(last, () => read.push(last))).toBe(true);
+        await new Promise((resolve) =>
+          closed.addEventListener("abort", resolve, { once: true }),
+        );
+        expect(write("fourth", () => read.push("fourth"))).toBe(false);
+      },
+    });
+    if (last === "fail")
+      await expect(ended).rejects.toMatchObject({
+        sentence: "listener.claudeFailed",
+      });
+    else expect(await ended).toBe("One. second\n\nTwo.");
+    expect(read).toEqual(["second", last]);
+    expect(onAnswered).toHaveBeenLastCalledWith("One. second");
+  }
+});

@@ -1924,6 +1924,8 @@ export async function runLine(options: LineOptions) {
     workFiles?: number;
     workQuestions?: number;
     workStopCard?: number;
+    workAdd?: number;
+    workTalk?: number;
     workJobs?: number;
     workDrafts?: number;
     linkId?: string | null;
@@ -2047,6 +2049,8 @@ export async function runLine(options: LineOptions) {
       row.workJobs === 1,
       promptsEnabled,
       row.workStopCard === 1,
+      row.workAdd === 1,
+      row.workTalk === 1,
     );
     ring("confirm");
     ring("work");
@@ -2235,6 +2239,8 @@ export async function runLine(options: LineOptions) {
             query.set("workQuestions", "1");
             query.set("workStopCard", "1");
             query.set("workJobs", "1");
+            query.set("workTalk", "1");
+            if (options.followUps !== false) query.set("workAdd", "1");
             if (drafts) query.set("workDrafts", "1");
           }
         }

@@ -423,7 +423,7 @@ A member chats with their own agent from Telegram and answers their inbox there.
 | The rules: linking, sending, places, settings | `packages/core/src/line.ts` |
 | Cards, buttons and the morning list | `packages/core/src/line-cards.ts` |
 | The routes and the two streams | `apps/web/src/server/line.server.ts` |
-| Mentions in groups | `packages/core/src/line-work.ts` |
+| Mentions in groups | `packages/core/src/line-work.ts`, `line-work-join.ts` for messages that join a running turn |
 | The settings page | `apps/web/src/line/TelegramLine.tsx`, `packages/core/src/ops/line.ts` |
 | Tables | `ours_line`, `ours_telegram_link`, `ours_telegram_code`, `ours_line_agent`, `ours_line_file`, `ours_line_work` |
 | Tests | `line.test.ts`, `line-hidden.test.ts` and `bot-token.test.ts` in `apps/web/src/server` |
@@ -548,6 +548,20 @@ With `--agent claude`, the listener can answer mentions in groups linked to this
 - With files and events requested, `work=1` on the listener stream and `work: 1` in `ready` enable group work. An older server or `ZACK_LINE_WORK=off` leaves it off. The listener receives the request in `work` and replies through `agent/work/answer`. A refusal ends delivery. A lost receipt repeats the same answer.
 - Waiting messages stay on the server for up to 24 hours. A restart can repeat unfinished work, including file changes. The server takes only the first answer per run. Older listeners ignore waiting group work and can discard group session IDs when they save state.
 - Before downgrading the server to a version without group support, remove group links with `DELETE FROM ours_telegram_link WHERE kind = 'group'`. An older server can otherwise mistake a group for a private chat.
+
+#### Further messages, own conversations and silence in groups
+
+Both streams request the two switches below with `events=1&work=1` and check the same number in `ready`. Each switch works without the other. The server repeats them on every `work` frame when the bot has them too.
+
+- `workAdd=1` lets a further message of any admitted member join the running turn of its conversation. The bot sends an ordinary `work/send` with `add`, the run it is meant for. The reply says `sent`, `late` or `off`. The message is a stored request in every case, so it cannot get lost. The listener leaves the switch out with `--no-follow-ups`.
+- Right before the listener hands such a message to Claude Code it asks `agent/work/join`. The server reads the links of both people again. The listener reports `joined` once Claude Code has read the message, or `late` when it goes on as a request of its own. The bot gets both as `workAdded`. The answer names the messages it covers in `joined` and settles them in the same transaction. Until then a restart offers all of them again.
+- The model sees the sender's name before each message, as for the first one. A turn takes up to 32 further messages and ten files in all. Stop and question buttons stay with the person whose request started the turn. Messages that wait when it is stopped go on by themselves.
+- `workTalk=1` covers the four points below.
+- An answer can carry `resume: true` after the time limit, or after three starts that were cut off. `work/send` with `resume` and that run continues once in the same conversation. Only the person whose request it was can do that. The group link owner cannot. A `work/new` ends the offer.
+- `own: true` on `work/send` keeps the sender's conversation in that topic apart from the shared one. It has its own session, questions, `work/new` and folder `<topic>-<private link>`. Both conversations can run at the same time and share the limits of the group. A new private link starts a fresh one. The older ones stay until the group link is removed.
+- `quiet: true` marks a message that was not addressed to the bot. The bot decides who is heard and asks the group link owner first. The model answers `[[no-reply]]` (`silentWord` in `line-work-step.ts`) when nobody needs it. The listener removes the word from every group answer and sends `silent: true` with no parts. The server refuses silence for a message that was addressed to the bot. Without a connected listener that has the switch, a quiet message gets `no_agent` and is not stored.
+- An answer carries `used` with the tokens, time and model of the run. It has no words. The server forgets it when the bot confirms the answer. Schedules and webhooks are not counted.
+- An older listener never gets a request with `own` or `quiet`. It takes a further message as an ordinary request. An older bot cannot send the new fields and gets no silent answers. The migration is `line_group_talk` in `migrations-ours`. It adds four columns to `ours_line_work`.
 
 ### Schedules and webhooks
 

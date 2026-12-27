@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LineUsed } from "../line-model.ts";
 import type { LineQuestion } from "../line-question.ts";
 import {
   actor,
@@ -344,12 +345,21 @@ export const lineWork = pgTable(
     // A receipt keeps no words. Only the original link can answer it.
     questionOpen: boolean("question_open").notNull().default(false),
     replyTo: uuid("reply_to"),
+    // The running turn this message was offered to. Cleared if it came too late.
+    addTo: uuid("add_to"),
+    // The sender's own conversation in this topic, not the shared one.
+    own: boolean("own").notNull().default(false),
+    // The turn was cut short. Its asker can continue it once.
+    resume: boolean("resume").notNull().default(false),
+    // Counts only, until the bot has the answer.
+    used: jsonb("used").$type<LineUsed>(),
     input: jsonb("input").$type<{
       source?: "schedule" | "webhook";
       prompt?: string;
       text?: string;
       context?: { link: string; text: string }[];
       files?: string[];
+      quiet?: true;
     }>(),
     answer:
       jsonb("answer").$type<

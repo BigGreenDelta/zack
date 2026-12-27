@@ -137,12 +137,15 @@ export type GroupQuestions = {
     restarted: boolean;
     files?: string[];
     notice?: string;
+    joined?: string[];
   };
 };
 
 export type GroupSession = Pick<Session, "id" | "started"> & {
   reset?: true;
   questions?: GroupQuestions;
+  /** Starts of one request, to give up when each of them was cut off. */
+  tries?: { run: string; n: number };
 };
 
 export type LineData = {
