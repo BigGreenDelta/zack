@@ -32,6 +32,11 @@ export const listenerAsk = z.discriminatedUnion("what", [
     session: session.optional(),
     title,
   }),
+  base.extend({
+    what: z.literal("projects"),
+    page,
+    parent: z.guid().optional(),
+  }),
   base.extend({ what: z.literal("folders"), page }),
   base.extend({ what: z.literal("folder"), name }),
   base.extend({ what: z.literal("status") }),
@@ -51,7 +56,19 @@ const current = z.literal(true).optional();
 const folder = z.string().max(255);
 const pagination = { page, pages: page };
 const item = z.object({ id: session, title: z.string().max(128), folder });
+const project = z.object({
+  name,
+  ref: z.guid(),
+  own: z.literal(true).optional(),
+});
 export const replyData = {
+  projects: z.object({
+    items: z.array(project.extend({ current })).max(20),
+    ...pagination,
+    selected: project.optional(),
+    missing: z.literal(true).optional(),
+    truncated: z.literal(true).optional(),
+  }),
   sessions: z.object({
     items: z
       .array(

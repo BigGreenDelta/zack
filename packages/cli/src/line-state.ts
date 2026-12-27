@@ -105,7 +105,7 @@ export type Part = {
   missing?: MissingFile[];
   noticeNumber?: number;
 };
-export type Place = { path: string; stamp: string };
+export type Place = { path: string; stamp: string; ref?: string };
 export type Session = {
   id: string;
   started: boolean;
@@ -153,6 +153,7 @@ export type LineData = {
   sessions: Record<string, Session>;
   groupFolders: Record<string, GroupFolder>;
   groups: Record<string, GroupSession>;
+  projectRefs?: Record<string, { stamp: string; ref: string }>;
   library: Record<string, Remembered>;
   children: Record<string, Owner>;
   queue: Queued[];
@@ -310,6 +311,7 @@ export class LineStore {
       sessions: { ...saved.sessions, ...projects },
       groups: saved.groups ?? {},
       groupFolders: saved.groupFolders ?? {},
+      projectRefs: saved.projectRefs,
       library: saved.library ?? {},
       children: saved.children ?? {},
       queue,

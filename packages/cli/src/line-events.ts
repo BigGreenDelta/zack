@@ -11,6 +11,7 @@ type Options = {
   commands?: string[];
   sessions?: boolean;
   folders?: boolean;
+  projects?: boolean;
   runs: () => Run[];
   post: (body: object, signal: AbortSignal) => Promise<void>;
   backoff: (failures: number) => number;
@@ -25,6 +26,7 @@ export function lineEvents({
   commands = [],
   sessions,
   folders,
+  projects,
   runs,
   post,
   backoff,
@@ -148,6 +150,7 @@ export function lineEvents({
                   ...commands,
                   ...(sessions ? ["sessions"] : []),
                   ...(folders ? ["folders"] : []),
+                  ...(folders && projects ? ["projects"] : []),
                 ],
                 ...(choices && { choices }),
                 runs: snapshot,

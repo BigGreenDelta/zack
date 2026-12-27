@@ -925,3 +925,78 @@ it("shows the answer without quoted choices even when files are disabled", async
     ],
   });
 });
+
+async function browse(parent?: string, thread?: string, page = 0) {
+  return replyData.projects.parse(
+    await data("projects", { parent, thread, page }),
+  );
+}
+
+it("offers one private level at a time with stable refs and no paths", async () => {
+  const nested = join(project, "two words");
+  await mkdir(nested);
+  for (const name of [
+    ".private",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "vendor",
+  ])
+    await mkdir(join(project, name));
+  await symlink(folder, join(project, "outside"));
+  await symlink(nested, join(project, "alias"));
+  await mkdir(join(project, "state"));
+  menu = lineSessions({ ...options(), home: join(project, "state") });
+  // A parent that can reach listener state is protected too.
+  expect((await browse()).items).toMatchObject([{ own: true, current: true }]);
+  menu = lineSessions(options());
+  const first = await browse();
+  expect(first.items).toMatchObject([
+    { own: true, current: true },
+    { name: "sample" },
+  ]);
+  const [own, parent] = first.items;
+  expect(first.selected?.ref).toBe(own.ref);
+  const children = await browse(parent.ref);
+  expect(children.items.map((row) => row.name)).toEqual(["state", "two words"]);
+  expect(JSON.stringify([first, children])).not.toContain(root);
+  expect(await ask("projects", { parent: own.ref, page: 0 })).toEqual({
+    ok: false,
+    reason: "gone",
+  });
+  expect(() => query("projects", { parent: nested, page: 0 })).toThrow();
+  store = await LineStore.open(home);
+  menu = lineSessions(options());
+  expect(await browse(parent.ref)).toEqual(children);
+  expect(await browse()).toEqual(first);
+  await rename(project, join(root, "moved"));
+  await mkdir(project);
+  expect(await ask("projects", { parent: parent.ref, page: 0 })).toMatchObject({
+    reason: "gone",
+  });
+  expect((await browse()).items[1].ref).not.toBe(parent.ref);
+  menu = lineSessions({ ...options(), projects: undefined });
+  expect(await ask("projects", { page: 0 })).toMatchObject({ reason: "gone" });
+});
+
+it("bounds private folder scans, pages and depth", async () => {
+  for (let i = 0; i < 260; i++) await mkdir(join(project, String(i)));
+  let parent = (await browse()).items[1].ref;
+  expect(await browse(parent, undefined, 999)).toMatchObject({
+    page: 12,
+    pages: 13,
+    truncated: true,
+  });
+  expect((await browse(parent)).items).toHaveLength(20);
+  let path = join(projects, "deep");
+  await mkdir(path);
+  parent = (await browse()).items[1].ref;
+  for (let i = 1; i <= 12; i++) {
+    path = join(path, "next");
+    await mkdir(path);
+    const { items } = await browse(parent);
+    if (i === 12) expect(items).toEqual([]);
+    else parent = items[0].ref;
+  }
+});

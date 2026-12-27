@@ -1,6 +1,6 @@
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import {
   type ListenerAsk,
   type ListenerReply,
@@ -8,13 +8,14 @@ import {
 } from "@zack/core/line-ask";
 import type { LinePick } from "@zack/core/line-model";
 import { t } from "@zack/i18n";
-import { AgentFailed, checkAgentFolder } from "./line-agents.ts";
+import { AgentFailed } from "./line-agents.ts";
 import {
   checkTranscript,
   claudeIds,
   sessionId,
   transcript,
 } from "./line-history.ts";
+import { lineProjects } from "./line-projects.ts";
 import {
   cancelQuestions,
   type LineStore,
@@ -79,23 +80,8 @@ export function lineSessions(options: Options) {
   // only where to recheck a displayed id, never its title or transcript.
   const offered = new Map<string, Place | undefined>();
 
-  async function place(path: string): Promise<Place | undefined> {
-    if (
-      !projects ||
-      dirname(path) !== projects ||
-      path === base ||
-      basename(path).startsWith(".")
-    )
-      return;
-    try {
-      const info = await lstat(path, { bigint: true });
-      if (!info.isDirectory() || (await realpath(path)) !== path) return;
-      await checkAgentFolder(path, home);
-      return { path, stamp: `${info.ino}:${info.birthtimeNs}` };
-    } catch {
-      return;
-    }
-  }
+  const tree = lineProjects(store, base, home, projects);
+  const { valid } = tree;
 
   async function folders() {
     const list: Place[] = [];
@@ -111,14 +97,11 @@ export function lineSessions(options: Options) {
         !replyData.folder.safeParse({ name: entry.name }).success
       )
         continue;
-      const found = await place(join(projects, entry.name));
+      const found = await tree.place(join(projects, entry.name), true);
       if (found) list.push(found);
     }
     return list.sort((a, b) => a.path.localeCompare(b.path));
   }
-
-  const valid = async (selected?: Place) =>
-    !selected || (await place(selected.path))?.stamp === selected.stamp;
 
   function remember(
     session: Session,
@@ -243,6 +226,14 @@ export function lineSessions(options: Options) {
     const session = current(thread) ?? newSession();
     const path = folderOf(session);
     const folder = basename(path);
+    if (request.what === "projects") {
+      const result = await tree.browse(
+        session.place,
+        request.page,
+        request.parent,
+      );
+      return result ? success(result) : gone;
+    }
     if (request.what === "folder" || request.what === "folders") {
       if (!projects) return gone;
       const all = await folders();

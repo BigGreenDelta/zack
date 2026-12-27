@@ -330,6 +330,7 @@ export async function runLine(options: LineOptions) {
   let questionsEnabled = false;
   let usageEnabled = false;
   let sessionsEnabled = false;
+  let projectsEnabled = false;
   let linkId: string | undefined;
   let link = new AbortController();
   const wrongProfile = () =>
@@ -633,6 +634,7 @@ export async function runLine(options: LineOptions) {
       commands: usageEnabled ? agent.commands : undefined,
       sessions: sessionsEnabled,
       folders: sessionsEnabled && !!options.projects,
+      projects: projectsEnabled,
       program: agent.name === "Codex" ? "codex" : "claude",
       runs: () =>
         Array.from(running.values(), ({ id, startedAt, taken }) => ({
@@ -1878,6 +1880,7 @@ export async function runLine(options: LineOptions) {
     question?: number;
     used?: number;
     sessions?: number;
+    projects?: number;
     work?: number;
     workEvents?: number;
     workFiles?: number;
@@ -1946,6 +1949,7 @@ export async function runLine(options: LineOptions) {
     promptsEnabled = row.events === 1 && row.prompts === 1;
     live = row.events === 1 && row.live === 1;
     sets = !!workspace && row.events === 1 && row.sets === 1;
+    projectsEnabled = row.projects === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
     questionsEnabled = !!workspace && row.events === 1 && row.question === 1;
@@ -1963,6 +1967,7 @@ export async function runLine(options: LineOptions) {
           state.session = newSession();
           state.sessions = {};
           state.library = {};
+          delete state.projectRefs;
           sessions?.clear();
         }
         if (isLanguage(language)) state.language = language;
