@@ -438,6 +438,11 @@ it("takes a leftover secret out of the source, its history and the facts", async
   const start = filler.repeat(3000);
   const text = `The door code is ${value} for now.\n${start}${block}\n${filler.repeat(400)}Old code ${value}.\nThe end is near.\n`;
   const { id } = await save(`Door ${value}`, text, { meta: { note: value } });
+  // Postgres stamps the entry a moment before the app stamps the source.
+  await database.db
+    .update(s.event)
+    .set({ createdAt: new Date(Date.now() - 60_000).toISOString() })
+    .where(eq(s.event.entityId, id));
   await callOp(ctx(bob), "doc.import", {
     label: "By hand",
     sourceId: id,

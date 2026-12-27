@@ -1,5 +1,5 @@
 import { t } from "@zack/i18n";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
@@ -72,10 +72,11 @@ async function hideInHistory(db: Db, id: string, secrets: Secret[]) {
       summary: without(e.summary, false),
     })
     .where(
-      and(
-        sql`${e.createdAt} >= (select created_at from source where id = ${id})`,
-        sql`((${e.entity} = 'source' and ${e.entityId} = ${id})
-          or ${e.changes} @> ${JSON.stringify([{ entity: "source", id }])}::jsonb)`,
+      or(
+        and(eq(e.entity, "source"), eq(e.entityId, id)),
+        // Both times come from the app's clock; the entry's created_at does not.
+        sql`(${e.at} >= (select created_at from source where id = ${id})
+          and ${e.changes} @> ${JSON.stringify([{ entity: "source", id }])}::jsonb)`,
       ),
     );
 }
