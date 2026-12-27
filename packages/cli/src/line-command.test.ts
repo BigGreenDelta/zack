@@ -882,14 +882,14 @@ it("keeps the finished answer when a late replay fails or has no result", async 
   const b = topic("2", "Late");
   await Promise.all([additions(failed, 1), additions(quiet, 1)]);
   await Promise.all([release(failed), release(quiet)]);
-  await until(() => answered(failed) && answered(quiet));
+  // The two threads can send their first parts before the failure arrives.
+  await until(() => door.answers.length === 3);
   expect(answered(failed)?.text).toBe("Done");
   expect(answered(failed)).not.toHaveProperty("used");
   expect(door.answers.find((x) => x.ref === `${failed}.2`)).toMatchObject({
     used: twice,
   });
   expect(answered(quiet)?.text).toBe("Done");
-  await until(() => door.answers.length === 3);
   expect(door.answers.find((x) => x.ref === `${failed}.2`)?.text).toContain(
     "ended with an error",
   );
