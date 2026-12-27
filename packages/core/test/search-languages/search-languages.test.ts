@@ -80,10 +80,8 @@ it("matches word forms, and other spellings of ё", async () => {
     expect((await pagesFor(query))[0]).toBe("kvartira-babushki");
 });
 
-it("ignores small words, unless one stands alone or in quotes", async () => {
+it("ignores small words, unless they are in quotes or all there is", async () => {
   expect((await search("Wann ist das")).passages).toEqual([]);
-  expect((await search("what is it for")).passages).toEqual([]);
-  expect((await search("что это у нас")).passages).toEqual([]);
   expect(await pagesFor('"by the side door"')).toEqual(["nightpaw"]);
   // "once" is small in English, but alone it is looked for.
   expect(await pagesFor("once")).toContain("dr-sorrel");
@@ -470,4 +468,54 @@ it("does not let the private meetings of others change a result", async () => {
   await db.update(s.meeting).set({ sharedAt: "2026-08-04T08:00:00Z" });
   for (const actor of others)
     expect((await seen(actor)).passages.join()).toContain("Private");
+});
+
+it("finds small words when there are no others", async () => {
+  await storeWords("only", [
+    "The Who is on in May, the tickets are in the drawer.",
+    "To be or not to be, she said on the stairs.",
+    "The baker is not in.",
+  ]);
+  for (const [query, index] of [
+    ["the who", 0],
+    ["who is who", 0],
+    ["to be or not to be", 1],
+  ] as const) {
+    expect([query, await wordsFound("only", query)]).toEqual([
+      query,
+      everywhere(`only-${index}`),
+    ]);
+    const { passages } = await search(query);
+    expect(passages[0].title).toMatch(/^only/);
+  }
+});
+
+it("takes words joined by a sign as words of their own", async () => {
+  await storeWords("joined", [
+    "The mail goes out on Tuesdays.",
+    "The boiler hums at 1.4 bar.",
+  ]);
+  for (const [query, index] of [
+    ["e-mail tuesdays", 0],
+    ["boiler/hums", 1],
+    ["boiler/bar", 1],
+  ] as const)
+    expect([query, await wordsFound("joined", query)]).toEqual([
+      query,
+      everywhere(`joined-${index}`),
+    ]);
+  // One in the title, the other in the text.
+  await database.db.insert(s.source).values({
+    kind: "transcript",
+    title: "joined-valve",
+    text: "It leaks since Monday.",
+    status: "ready",
+    occurredAt: "2026-09-01T08:00:00Z",
+    createdBy: ada.id,
+    meta: { origin: "fast-save" },
+  });
+  expect((await search("valve/monday")).saved[0]?.title).toBe("joined-valve");
+  // The form in which a result names its page.
+  const { passages } = await search("wiki:boiler");
+  expect(passages.map(({ ref }) => ref)).toContain("wiki:boiler");
 });

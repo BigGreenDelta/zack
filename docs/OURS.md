@@ -330,9 +330,10 @@ The author's search reads a query as German, and a page has to have all of its w
 
 | Rule | How |
 | --- | --- |
-| Which words count | Small words of English and Russian do not ("can", "наш"). In quotes or as the only word they do |
+| Which words count | Small words of English and Russian do not ("can", "наш"). In quotes, or when the query has no others ("the who"), they do, and a page or task then needs all of them |
 | Small words of German | They do not count in a query that looks German: two of them or more, not only those that English has too ("die", "hat", "man", "bin", "war"), and more of them than of the other languages. Elsewhere they count: "red hat", "die cast", "MIT license" |
 | When a word matches | The same stem in one of the languages, or a word that begins with it. ё is е. A part of a file name, a link or a mail address is a word: `compose` finds `docker-compose.yml`. A part of one written together is not: `controller` does not find `KilnController` |
+| Words joined by `-`, `/`, `:`, `+`, `&`, `,` or the like | Each is a word of its own: `boiler/bar`, `wiki:boiler`. A single letter among them does not count: "e-mail" is "mail". Numbers, file names and addresses stay whole, one text must have all of it: `22:00`, `kiln_shelf.ts` |
 | Raised and lowered digits | They are plain digits: H₂O and H2O find each other, so do 25m² and 25m2. A fraction like ½ is a space |
 | What is shown | Records with the most telling words. A rare word counts for more than one that many records have. Less than half of the best, or less than two fifths of everything, is left out |
 | Order | A word in the title or another name of a page counts three times, one in the summary twice |
@@ -343,7 +344,7 @@ The author's search reads a query as German, and a page has to have all of its w
 - Words are not meanings: "our car" in Russian does not find an English page. Another name of the page (`aliases`) helps.
 - The index `ours_doc_text` ends after 20,000 characters of a page, as the author's did.
 
-`ops/search-words.ts` takes the query apart. Migration `0031_search_languages` has the rest: `ours_words` makes the words of a text, ten indexes hold them, and `ours_hits` counts and weighs them without reading a text. `packages/core/test/search-languages` has an invented wiki with questions and the page that answers each. A third of the questions is marked `aside`: do not look at those while you adjust the weights.
+`ops/search-words.ts` takes the query apart. Migration `0031_search_languages` has the rest: `ours_words` makes the words of a text, ten indexes hold them, and `ours_hits` counts and weighs them without reading a text. It leaves out the meetings that others have not shared, and their timeline entries, so no weight tells what they say. `packages/core/test/search-languages` has an invented wiki with questions and the page that answers each. A third of the questions is marked `aside`: do not look at those while you adjust the weights.
 
 Migration 0031 drops ten indexes of the author's that nothing reads any more: `doc_search_*`, `doc_entry_search_*`, `task_search_*`, `timeline_entry_search_*` and `source_search_*` (each `_de` and `_simple`). `schema.ts` still names them. An older image still works, its searches only take about a second with 1,400 pages. If a release of the author's drops or renames one of them, write `IF EXISTS` into his migration during the merge.
 

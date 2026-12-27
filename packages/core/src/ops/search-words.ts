@@ -33,8 +33,11 @@ export type Words = {
   terms: Term[];
   /** What stood in quotes: a page or task must say exactly this. */
   phrases: string[];
-  /** How many of the terms stood in quotes: whoever says it all has as many. */
-  quoted: number;
+  /**
+   * How many of the terms a page or task must have: as many as stood in
+   * quotes, or all of them when each is a small word.
+   */
+  needed: number;
 };
 
 /** Raised and lowered digits as plain ones, as `ours_digits` does it. */
@@ -46,14 +49,25 @@ const trimmed = (token: string) =>
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
     .replace(/['’]s$/u, "")
     .replaceAll("ё", "е");
+/**
+ * Words joined by one of these signs are words of their own: "boiler/bar",
+ * "wiki:boiler". One letter alone would say little: "e-mail" is "mail".
+ * Numbers, file names and addresses stay whole.
+ */
+const apart = (word: string) => {
+  const parts = word.split(/(?<=\p{L}\p{M}*)[-/:|+&,;<>]+(?=\p{L})/u);
+  const long = parts.filter((part) => part.length > 1);
+  return long.length ? long : [word];
+};
 /** A fraction like ½ is no word of its own; no index has it. */
 const isWord = (word: string) => /[\p{L}0-9]/u.test(word);
 
 /**
  * The words that count. Small words do not, unless they stand in quotes or
- * alone: "Wann ist das" has none, "will" is one. People here write English and
- * Russian, so what is small in German only does count as long as the query does
- * not look German: "red hat", "die cast", "MIT license".
+ * there is nothing else: "will", "the who". Only a query of small words of
+ * German has none: "Wann ist das". People here write English and Russian, so
+ * what is small in German only does count as long as the query does not look
+ * German: "red hat", "die cast", "MIT license".
  */
 export async function queryWords(db: Db, query: string): Promise<Words> {
   const phrases: string[] = [];
@@ -68,9 +82,10 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
     })
     .split(/\s+/)
     .map(trimmed)
-    .filter(isWord);
+    .filter(isWord)
+    .flatMap(apart);
   const all = [...new Set([...quoted, ...loose])];
-  if (!all.length) return { terms: [], phrases, quoted: 0 };
+  if (!all.length) return { terms: [], phrases, needed: 0 };
   const rows = resultRows<{
     word: string;
     stems: string[];
@@ -98,16 +113,19 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
     ...small,
     ...german.filter(({ word }) => looksGerman || askingGerman.has(word)),
   ]);
-  const terms = rows
-    .filter(
-      (row) => quoted.has(row.word) || all.length === 1 || !ignored.has(row),
-    )
+  const telling = rows.filter(
+    (row) => quoted.has(row.word) || !ignored.has(row),
+  );
+  const onlySmall = !telling.length && (all.length === 1 || !looksGerman);
+  const terms = (onlySmall ? rows : telling)
     .slice(0, maxWords)
     .map(({ word, stems }) => ({ word, stems }));
   return {
     terms,
     phrases,
-    quoted: terms.filter(({ word }) => quoted.has(word)).length,
+    needed: onlySmall
+      ? terms.length
+      : terms.filter(({ word }) => quoted.has(word)).length,
   };
 }
 
@@ -118,7 +136,7 @@ export async function queryWords(db: Db, query: string): Promise<Words> {
  */
 export function hitsOf(
   ...[what, words, reader = null]:
-    | [what: "page" | "entry" | "task", words: string[]]
+    | [what: "page" | "entry" | "task", words: string[], reader?: null]
     | [what: "timeline" | "source", words: string[], reader: string]
 ) {
   return sql`ours_hits(${what}, array(select jsonb_array_elements_text(${JSON.stringify(words)}::text::jsonb)), ${reader}::uuid)`;
