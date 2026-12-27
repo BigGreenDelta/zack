@@ -1046,55 +1046,65 @@ fn foreign_entries_and_broken_files_stay_untouched() {
     assert_eq!(reports.len(), 5);
 }
 
+fn why(reports: &[adapters::Report], name: &str) -> String {
+    match &reports.iter().find(|r| r.name == name).unwrap().outcome {
+        Outcome::Failed(why) => why.clone(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
 #[test]
-fn a_protected_file_and_a_broken_link_stop_only_their_own_client() {
+fn a_link_to_a_missing_file_stops_only_its_own_client() {
     let bench = Bench::new();
     let home = &bench.home;
     let homes = Homes::at(&home.0);
-    let codex = home.write(".codex/config.toml", CODEX);
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o444)).unwrap();
     // Dotfiles that are not there yet, for example a disk that is not mounted.
-    let missing = home.0.join("dotfiles/opencode.jsonc");
-    fs::create_dir_all(home.0.join(".config/opencode")).unwrap();
-    let link = home.0.join(".config/opencode/opencode.jsonc");
-    std::os::unix::fs::symlink(&missing, &link).unwrap();
-    let cursor = home.write(".cursor/mcp.json", CURSOR);
+    let missing = home.0.join("dotfiles/mcp.json");
+    let cursor = home.0.join(".cursor/mcp.json");
+    let opencode = home.0.join(".config/opencode");
     // The skill file can be such a link too.
-    fs::create_dir_all(home.0.join(".codex/skills/zack")).unwrap();
     let skill = home.0.join(".codex/skills/zack/SKILL.md");
-    std::os::unix::fs::symlink(home.0.join("dotfiles/SKILL.md"), &skill).unwrap();
+    for link in [&cursor, &opencode.join("opencode.jsonc"), &skill] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&missing, link).unwrap();
+    }
+    let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    let text = "it is a link to a file that is missing";
+    assert_eq!(why(&reports, "Cursor"), text);
+    assert_eq!(why(&reports, "OpenCode"), text);
+    let codex = fs::read_to_string(home.0.join(".codex/config.toml")).unwrap();
+    assert!(codex.contains(PROFILE), "the others go on");
+    let skills = adapters::install_skills(&homes, &bench.store);
+    assert_eq!(why(&skills, "Codex skill"), text);
+    for link in [&cursor, &opencode.join("opencode.jsonc"), &skill] {
+        assert_eq!(fs::read_link(link).unwrap(), missing);
+    }
+    assert!(!missing.exists() && !opencode.join("opencode.json").exists());
+}
 
+#[test]
+fn a_read_only_file_stops_only_its_own_client() {
+    let bench = Bench::new();
+    let homes = Homes::at(&bench.home.0);
+    let codex = bench.home.write(".codex/config.toml", CODEX);
+    let cursor = bench.home.write(".cursor/mcp.json", CURSOR);
+    let set = |mode| fs::set_permissions(&codex, fs::Permissions::from_mode(mode)).unwrap();
     let install = || adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    set(0o444);
     let reports = install();
-    let said = |name: &str| reports.iter().find(|r| r.name == name).unwrap();
-    let failed = |name: &str| match &said(name).outcome {
-        Outcome::Failed(why) => why.clone(),
-        other => panic!("{name}: {other:?}"),
-    };
-    assert_eq!(failed("Codex"), "the file is read-only");
-    assert_eq!(failed("OpenCode"), "it is a link to a file that is missing");
-    assert_eq!(said("Cursor").outcome, Outcome::Installed);
+    assert_eq!(why(&reports, "Codex"), "the file is read-only");
     assert!(fs::read_to_string(&cursor).unwrap().contains(PROFILE));
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX);
     assert_eq!(mode(&codex), 0o444);
     assert!(!backup_path(&codex).exists());
-    assert_eq!(fs::read_link(&link).unwrap(), missing);
-    assert!(!missing.exists() && !home.0.join(".config/opencode/opencode.json").exists());
-    let skills = adapters::install_skills(&homes, &bench.store);
-    assert!(
-        matches!(&skills[0].outcome, Outcome::Failed(why) if why.contains("missing")),
-        "{skills:?}"
-    );
-    assert!(skill.is_symlink());
 
     // An entry that could not be taken back is still known when the file can be written again.
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o644)).unwrap();
+    set(0o644);
     install();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o444)).unwrap();
+    set(0o444);
     let gone = adapters::remove_clients(&homes, &bench.store);
-    assert!(gone.iter().any(|r| r.name == "Codex" && !r.ok()));
+    assert_eq!(why(&gone, "Codex"), "the file is read-only");
     assert_eq!(fs::read_to_string(&cursor).unwrap(), CURSOR);
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o644)).unwrap();
+    set(0o644);
     adapters::remove_clients(&homes, &bench.store);
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX);
 }
