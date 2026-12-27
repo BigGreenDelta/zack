@@ -124,6 +124,10 @@ fn the_band_drags_the_window_and_never_swallows_a_click() {
         assert!(drag(&mut rt, x, y), "{x} {y} does not move the window");
     }
     assert!(!drag(&mut rt, 100.0, 300.0), "the sidebar moves the window");
+    // The inbox has no header. Its first title takes that part.
+    let mut rt = open("macos", SIZES[0], "inbox-dark", |_, _| {});
+    let [px, py, _, _] = rect(&rt, "panel");
+    assert!(drag(&mut rt, px + 200.0, py + 20.0), "the inbox does not");
     // Every button in the band takes a press at its very edge.
     let mut rt = open("macos", SIZES[0], "issues-dark", |_, _| {});
     let all = rt.elements();

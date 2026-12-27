@@ -55,12 +55,19 @@ sleep 4
 note "$(sw_vers -productVersion) $(uname -m), $(desk screen | tr '\n' ' ')"
 desk move 5 500
 
+# Something to see through glass.
+for picture in "/System/Library/Desktop Pictures"/*.heic "/System/Library/CoreServices/DefaultDesktop.heic"; do
+  [ ! -f "$picture" ] || { osascript -e "tell application \"System Events\" to set picture of every desktop to \"$picture\"" > /dev/null 2>&1; break; }
+done
+sleep 1
+
 # Looks -----------------------------------------------------------------------------------------
 for look in "dark steel" "light steel" "black steel" "glass steel"; do
   read -r theme accent <<< "$look"
   home "$theme" "$accent" 120 90 1440 860; start -- --mock
   desktop "desktop-$theme"; shot "$theme"
   menu View "Collapse or Expand Sidebar"; shot "$theme-collapsed"
+  osascript -e 'tell application "Finder" to activate' > /dev/null 2>&1; sleep 0.6; shot "$theme-inactive"
   quit
   home "$theme" "$accent" 200 120 960 600; start -- --mock
   shot "$theme-small"
@@ -84,6 +91,7 @@ menu View "Actual Size"
 win; before="$X $Y"; w=$WW h=$H
 desk drag $((X + 150)) $((Y + 12)) $((X + 210)) $((Y + 52)); sleep 0.6; win
 check "the band beside the lights moves the window ($before to $X $Y)" test "$before" != "$X $Y"
+menu Go "All Issues"
 before="$X $Y"
 desk drag $((X + WW * 7 / 10)) $((Y + 30)) $((X + WW * 7 / 10 - 50)) $((Y + 10)); sleep 0.6; win
 check "the panel's header moves the window ($before to $X $Y)" test "$before" != "$X $Y"
@@ -113,8 +121,8 @@ check "the red button hides the window" test -z "$W"
 check "Zack keeps running" test "$(pid)" = "$first"
 open -a "$app"; sleep 1.5; win
 check "the Dock brings the window back" test -n "$W"
-open -n -a "$app" --env HOME="$home"; sleep 2.5
-check "a second start stays one app" test "$(pgrep -f "$app/Contents/MacOS/zack-app" | wc -l | tr -d ' ')" = 1
+open -a "$app"; sleep 1; open "zack://inbox"; sleep 1.5
+check "starting it again stays one app" test "$(pgrep -f "$app/Contents/MacOS/zack-app" | wc -l | tr -d ' ')" = 1
 open "zack://wiki"; sleep 1.5; shot link-wiki
 check "a zack:// link reaches the running app" test "$(pid)" = "$first"
 desk drag $((X + 150)) $((Y + 12)) $((X + 190)) $((Y + 42)); sleep 1; win; place="$X $Y $WW $H"

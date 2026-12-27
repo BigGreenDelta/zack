@@ -21,7 +21,7 @@ pub fn view(s: &State, width: f32) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("listbox")
         .label("Inbox")
-        .child(group(s, "Needs you", d.inbox.len(), None));
+        .child(group(s, "Needs you", d.inbox.len(), None).window_drag());
     for a in &d.inbox {
         list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
     }
