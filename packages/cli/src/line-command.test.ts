@@ -170,6 +170,30 @@ it("goes on after a program that left something running, and after /stop", async
   expect(await line.ended).toBe(0);
 }, 60_000);
 
+it.each(["missing", "absolute", "directory", "permissions", "quotes"])(
+  "rejects an unusable converter before listening: %s",
+  async (how) => {
+    const file = join(home, "private converter");
+    if (how === "permissions")
+      await writeFile(file, "example", { mode: 0o600 });
+    const command =
+      how === "missing"
+        ? "absent-converter-example"
+        : how === "quotes"
+          ? "'invalid"
+          : `"${how === "directory" ? home : file}"`;
+    const line = zack("line", "--agent=claude", "--convert", command);
+    expect(await line.ended).toBe(2);
+    expect(line.output()).toContain(
+      how === "quotes"
+        ? "matching quotes"
+        : "--convert needs an executable program",
+    );
+    expect(line.output()).not.toContain("private");
+    expect(door.calls).toEqual([]);
+  },
+);
+
 it("documents the disk requirement for keeping attachments", async () => {
   const line = zack("line", "--help");
   expect(await line.ended).toBe(0);
@@ -191,6 +215,8 @@ it.runIf(process.platform === "linux")(
     const systemctl = join(home, "bin", "systemctl");
     await writeFile(systemctl, `#!/bin/sh\necho "$@" >> ${calls}\n`);
     await chmod(systemctl, 0o755);
+    const converter = join(home, "bin", "convert-example");
+    await symlink(process.execPath, converter);
     const install = zack(
       "line",
       "install",
@@ -217,7 +243,7 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain('"--no-chores"');
     expect(unit).toContain('"--no-follow-ups"');
     expect(unit).toContain('"--no-inbox"');
-    expect(unit).toContain('"--convert=convert-example --markdown"');
+    expect(unit).toContain(`"--convert=${converter} --markdown"`);
     expect(unit).toContain('"--parallel=8"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);

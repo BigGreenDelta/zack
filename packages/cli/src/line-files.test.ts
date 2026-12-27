@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { maxFileSize } from "@zack/core/file-limit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as homeFs from "./home-fs.ts";
-import { convertFile } from "./line-convert.ts";
+import { converterCommand, convertFile } from "./line-convert.ts";
 import {
   FileProblem,
   type FileTurn,
@@ -632,6 +632,24 @@ it("never overwrites a Markdown file or follows a link beside a kept document", 
   expect(await readFile(target)).toEqual(one);
   expect(log).toHaveBeenCalledExactlyOnceWith("could not convert a document");
   expect(turn.files.inputs[0].markdown).toBeUndefined();
+});
+
+it("keeps literal converter arguments when resolving a quoted program", async () => {
+  const program = join(base, "reader's program");
+  await symlink(process.execPath, program);
+  const command = await converterCommand(
+    `"${program}" -e 'console.log(JSON.stringify(process.argv.slice(1)))' "" "reader's file" '$HOME; *'`,
+  );
+  const bytes = await convertFile(
+    { command, stop: new AbortController().signal, log: vi.fn() },
+    "input.pdf",
+  );
+  expect(JSON.parse(bytes?.toString() ?? "")).toEqual([
+    "",
+    "reader's file",
+    "$HOME; *",
+    "input.pdf",
+  ]);
 });
 
 it("ends a hung converter and discards its partial output", async () => {
