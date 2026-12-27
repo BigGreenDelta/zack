@@ -13,22 +13,18 @@ const token =
 const assignment =
   /((?:token|secret|password|passwd|api[ _-]?key|private[_-]?key|access[_-]?key|auth(?:orization)?)["']?[ \t]*[:=][ \t]*|--(?:token|secret|password|api-?key|auth|user)[ \t]+|(?:bearer|basic)[ \t]+).*/gi;
 
-export function redact(text: string) {
-  return text
-    .replace(/-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*/i, "***")
-    .replace(/:\/\/[^/\s@]+@/g, "://***@")
-    .replace(assignment, "$1***")
-    .replace(token, "***");
-}
-
-function preview(text: string, limit = 120) {
+function preview(text: string, limit = 120, spoken = false) {
   const line = text
     .slice(0, 512)
     .trim()
     .split(/[\r\n]/, 1)[0]
     .trim()
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-  return redact(line)
+  const masked = line
+    .replace(/-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*/i, "***")
+    .replace(/:\/\/[^/\s@]+@/g, "://***@");
+  return (spoken ? masked : masked.replace(assignment, "$1***"))
+    .replace(token, "***")
     .slice(0, limit)
     .replace(/\p{Cs}/gu, "");
 }
@@ -121,7 +117,7 @@ export function claudeText(row: unknown): string[] {
 function said(value: unknown): Step[] {
   const text =
     typeof value === "string" && value.length <= answerLimit
-      ? preview(value)
+      ? preview(value, 120, true)
       : "";
   return text ? [{ name: "", text, said: true }] : [];
 }

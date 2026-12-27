@@ -16,7 +16,6 @@ import {
   claudeText,
   codexSteps,
   codexText,
-  redact,
   type Step,
 } from "./line-steps.ts";
 import { lineInstruction } from "./line-text.ts";
@@ -444,7 +443,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             if (input.onSaid)
               for (const text of claudeText(row)) {
                 if (input.signal.aborted) return;
-                input.onSaid(redact(text));
+                input.onSaid(text);
               }
             if (input.onStep) show(input, claudeSteps(row));
           }
@@ -601,7 +600,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
             const text = codexText(row.item);
             if (text !== undefined) {
               answer = text;
-              if (text.length <= answerLimit) input.onSaid?.(redact(text));
+              if (text.length <= answerLimit) input.onSaid?.(text);
             }
           } else if (
             row.type === "turn.failed" &&

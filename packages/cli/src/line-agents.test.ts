@@ -526,3 +526,55 @@ it("offers a fresh manifest for a negotiated text turn and never infers one from
     ),
   ).toThrow();
 });
+
+const init = {
+  type: "system",
+  subtype: "init",
+  tools: [],
+  permissionMode: "dontAsk",
+};
+async function replay(
+  make: typeof claudeAgent,
+  rows: object[],
+  callbacks: Pick<Parameters<LineAgent["run"]>[0], "onStep" | "onSaid"> = {},
+) {
+  const path = join(home, "rows.mjs");
+  await writeFile(
+    path,
+    `#!/usr/bin/env node
+process.stdin.resume();
+for (const row of ${JSON.stringify(rows)}) console.log(JSON.stringify(row));
+`,
+    { mode: 0o755 },
+  );
+  const agent = await make({ folder, program: path });
+  return agent.run({
+    session: { id: crypto.randomUUID(), started: false },
+    prompt: "sample input",
+    env: {},
+    signal: new AbortController().signal,
+    onSession: async () => {},
+    ...callbacks,
+  });
+}
+
+it.each([claudeAgent, codexAgent])(
+  "keeps the full visible text for Stop with %s",
+  async (make) => {
+    const text = "Here are some basic steps to install it.\nToken: sk-example";
+    const onSaid = vi.fn();
+    const rows =
+      make === claudeAgent
+        ? [
+            init,
+            {
+              type: "assistant",
+              message: { content: [{ type: "text", text }] },
+            },
+            { type: "result", is_error: false, result: text },
+          ]
+        : [{ type: "item.completed", item: { type: "agent_message", text } }];
+    await replay(make, rows, { onSaid });
+    expect(onSaid).toHaveBeenCalledWith(text);
+  },
+);
