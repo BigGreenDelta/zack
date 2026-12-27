@@ -344,7 +344,7 @@ const again = { status: 200, body: { state: "again", note: "private note" } };
 const done = { status: 200, body: { state: "done" } };
 
 it("does one chore at a time without Telegram and corrects an answer once", async () => {
-  door.linked = false;
+  door.linkId = null;
   door.chores.push(
     { status: 204 },
     chore("fast"),

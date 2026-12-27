@@ -1,0 +1,322 @@
+import { OpError } from "@zack/core";
+import { z } from "zod";
+import {
+  fileTransferMs,
+  maxFileSize,
+} from "../../../../packages/core/src/file-limit";
+import {
+  answerInput,
+  type Chat,
+  isLineCredential,
+  type LineContext,
+  LineError,
+  type Listener,
+  linkOfChat,
+  linkOfMember,
+  noCredential,
+} from "../../../../packages/core/src/line";
+import {
+  answerLineFile,
+  answerLineText,
+  prepareLineFiles,
+  putLineFile,
+  sendLineFiles,
+} from "../../../../packages/core/src/line-file-messages";
+import {
+  type LineFileError,
+  lineFileBytes,
+  maxIncomingFileSize,
+} from "../../../../packages/core/src/line-files";
+import { boundedBody } from "./http.server";
+import { fileTurn, uploadPlace } from "./turns";
+
+export const filesEnabled = () => process.env.ZACK_LINE_FILES !== "off";
+const binary = "application/octet-stream";
+const uuid = z.guid();
+const part = z.string().regex(/^[1-9]\d{0,19}$/);
+const chat = z.strictObject({ kind: z.literal("private"), id: part });
+const turn = {
+  chat,
+  linkId: uuid,
+  ref: z.string().regex(/^(?:[1-9]\d{0,19}|a\.[\w.-]{1,62})$/),
+};
+const prepare = z.strictObject({
+  ...turn,
+  parts: z.array(part),
+  replyTo: uuid.optional(),
+  replyPart: part.optional(),
+});
+const file = {
+  name: z.string(),
+  mime: z
+    .string()
+    .max(255)
+    .regex(/^[\w.+-]+\/[\w.+-]+$/),
+  kind: z.enum(["photo", "document"]),
+};
+const put = z.strictObject({ ...turn, ...file, agentId: uuid, part });
+const send = z.strictObject({
+  ...turn,
+  agentId: uuid,
+  replyTo: uuid.optional(),
+  items: z.array(
+    z.strictObject({
+      id: uuid,
+      part,
+      caption: z.string(),
+      forwarded: z.boolean(),
+    }),
+  ),
+});
+const get = z.strictObject({ linkId: uuid, messageId: uuid, id: uuid });
+const botGet = get.extend({ chat });
+const answer = { linkId: uuid, replyTo: uuid, ref: answerInput.shape.ref };
+const attachment = z
+  .strictObject({ ...answer, ...file })
+  .refine(({ ref, replyTo }) => ref === `${replyTo}.file`);
+const text = z
+  .strictObject({
+    ...answer,
+    text: z
+      .string()
+      .transform((s) => s.replaceAll("\0", ""))
+      .pipe(answerInput.shape.text),
+  })
+  .refine(
+    ({ ref, replyTo }) =>
+      ref.startsWith(`${replyTo}.`) &&
+      /^[1-9]\d*$/.test(ref.slice(replyTo.length + 1)),
+  );
+
+// i18n-ignore-start: stable agent or HTTP protocol text
+const input = () => new LineError("input", "Invalid file request.");
+const unknown = () => new LineError("unknown", "File not found.");
+const size = () => new LineError("file_size", "Invalid file size or count.");
+export function fileFailure(error: LineFileError) {
+  return error.reason === "file_size"
+    ? size()
+    : new LineError("file_expired", "The file expired.");
+}
+function enabled() {
+  if (!filesEnabled())
+    throw new LineError("files_off", "File transfers are off.");
+}
+// i18n-ignore-end
+
+function album(ref: string, parts: string[]) {
+  if (!parts.length || parts.length > 10) throw size();
+  if (
+    new Set(parts).size !== parts.length ||
+    (!ref.startsWith("a.") && (parts.length !== 1 || ref !== parts[0]))
+  )
+    throw input();
+}
+
+// Neither JSON syntax errors nor validation errors may quote a private field.
+function parse<T extends z.ZodType>(bytes: Buffer, shape: T) {
+  try {
+    const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return shape.parse(JSON.parse(raw));
+  } catch {
+    throw input();
+  }
+}
+async function json<T extends z.ZodType>(request: Request, shape: T) {
+  if (
+    !/^application\/json(?:\s*;|$)/i.test(
+      request.headers.get("content-type") ?? "",
+    )
+  )
+    throw input();
+  return parse(await boundedBody(request, 64 * 1024), shape);
+}
+
+function metadata<T extends z.ZodType>(request: Request, shape: T) {
+  const raw = request.headers.get("x-line-meta") ?? "";
+  if (
+    request.headers.get("content-type")?.toLowerCase() !== binary ||
+    (request.headers.get("content-encoding") ?? "identity").toLowerCase() !==
+      "identity" ||
+    !raw ||
+    raw.length > 4096 ||
+    !/^[\w-]+$/.test(raw)
+  )
+    throw input();
+  const bytes = Buffer.from(raw, "base64url");
+  if (bytes.toString("base64url") !== raw) throw input();
+  return parse(bytes, shape);
+}
+
+async function upload<T>(
+  request: Request,
+  limit: number,
+  write: (data: Buffer) => Promise<T>,
+) {
+  const length = request.headers.get("content-length");
+  if (length !== null && !/^\d+$/.test(length)) throw input();
+  const declared = length === null ? undefined : Number(length);
+  if (declared !== undefined && (!declared || declared > limit)) throw size();
+
+  using _place = await uploadPlace(request);
+  const signal = AbortSignal.any([
+    request.signal,
+    AbortSignal.timeout(fileTransferMs),
+  ]);
+  const data = await boundedBody(
+    request,
+    declared ?? limit,
+    undefined,
+    signal,
+  ).catch((error) => {
+    if (error instanceof OpError && error.code === "validation") throw size();
+    throw error;
+  });
+  if (!data.length || (declared !== undefined && data.length !== declared))
+    throw size();
+  using _turn = await fileTurn(data.length);
+  signal.throwIfAborted();
+  return await write(data);
+}
+
+function download(data: Buffer) {
+  return new Response(
+    data.buffer instanceof ArrayBuffer
+      ? new Uint8Array(data.buffer, data.byteOffset, data.length)
+      : new Uint8Array(data),
+    {
+      headers: {
+        "content-type": binary,
+        "content-length": String(data.length),
+        "cache-control": "no-store, no-transform",
+        "x-content-type-options": "nosniff",
+      },
+    },
+  );
+}
+
+const now = (ctx: LineContext) => ({ ...ctx, now: new Date() });
+
+/** Called after the first credential check. Repeat it after reads and waits. */
+export async function botFile(
+  ctx: LineContext,
+  request: Request,
+  route: string,
+  credential: string,
+) {
+  enabled();
+  const linked = async (chat: Chat, linkId: string) => {
+    if (!(await isLineCredential(ctx.db, credential))) throw noCredential();
+    const one = await linkOfChat(now(ctx), chat);
+    if (one.link.id !== linkId) throw unknown();
+    enabled();
+    return one;
+  };
+  switch (route) {
+    case "POST files/prepare": {
+      const { chat, ...fields } = await json(request, prepare);
+      album(fields.ref, fields.parts);
+      const one = await linked(chat, fields.linkId);
+      return prepareLineFiles(now(ctx), one, fields);
+    }
+    case "POST files/put": {
+      const { chat, ...fields } = metadata(request, put);
+      album(fields.ref, [fields.part]);
+      await linked(chat, fields.linkId);
+      return upload(request, maxIncomingFileSize, async (data) => {
+        const one = await linked(chat, fields.linkId);
+        return putLineFile(now(ctx), one, { ...fields, data });
+      });
+    }
+    case "POST files/send": {
+      const { chat, ...fields } = await json(request, send);
+      album(
+        fields.ref,
+        fields.items.map((item) => item.part),
+      );
+      if (
+        new Set(fields.items.map((item) => item.id)).size !==
+        fields.items.length
+      )
+        throw input();
+      const one = await linked(chat, fields.linkId);
+      return sendLineFiles(now(ctx), one, fields);
+    }
+    case "POST files/get": {
+      const { chat, linkId, messageId, id } = await json(request, botGet);
+      using _turn = await fileTurn(maxFileSize);
+      request.signal.throwIfAborted();
+      const { member } = await linked(chat, linkId);
+      const data = await lineFileBytes(
+        now(ctx),
+        { memberId: member.id, linkId, messageId, direction: "out" },
+        id,
+      );
+      return download(data);
+    }
+    default:
+      throw unknown();
+  }
+}
+
+// A slow listener must not take all the shared upload places.
+const uploading = new Set<string>();
+
+export async function agentFile(
+  ctx: LineContext,
+  request: Request,
+  route: string,
+  listener: Listener,
+  verify: () => Promise<void>,
+) {
+  const { person, agent } = listener;
+  const check = async (linkId: string) => {
+    await verify();
+    if ((await linkOfMember(now(ctx), person.id))?.link.id !== linkId)
+      throw unknown();
+    if (route !== "POST agent/files/text") enabled();
+  };
+  if (route !== "POST agent/files/text") enabled();
+  switch (route) {
+    case "POST agent/files/get": {
+      const { linkId, messageId, id } = await json(request, get);
+      using _turn = await fileTurn(maxFileSize);
+      request.signal.throwIfAborted();
+      await check(linkId);
+      const data = await lineFileBytes(
+        now(ctx),
+        {
+          memberId: person.id,
+          agentId: agent.id,
+          linkId,
+          messageId,
+          direction: "in",
+        },
+        id,
+      );
+      return download(data);
+    }
+    case "POST agent/files/answer": {
+      const fields = metadata(request, attachment);
+      await check(fields.linkId);
+      if (uploading.has(agent.id))
+        // i18n-ignore: stable agent or HTTP protocol text
+        throw new LineError("slow_down", "An upload is already in progress.");
+      uploading.add(agent.id);
+      try {
+        return await upload(request, maxFileSize, async (data) => {
+          await check(fields.linkId);
+          return answerLineFile(now(ctx), listener, { ...fields, data });
+        });
+      } finally {
+        uploading.delete(agent.id);
+      }
+    }
+    case "POST agent/files/text": {
+      const fields = await json(request, text);
+      await check(fields.linkId);
+      return answerLineText(now(ctx), listener, fields);
+    }
+    default:
+      throw unknown();
+  }
+}

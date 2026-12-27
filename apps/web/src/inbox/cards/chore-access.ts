@@ -1,4 +1,5 @@
 import type { Translate } from "../../i18n";
+import { toast } from "../../ui/Toast";
 import type { Card } from "../contract";
 import type { InboxItem } from "../model";
 
@@ -22,9 +23,23 @@ export function choreCard(
     (typeof meta.agentId === "string" && actors.get(meta.agentId)?.handle) ||
     String(meta.agent);
   const project = item.projectId && projects.get(item.projectId)?.name;
+  const names = Array.isArray(meta.projects)
+    ? meta.projects.map((id) => projects.get(id)?.name)
+    : [];
+  function enableTitle() {
+    if (names.length && names.every(Boolean))
+      return t("webAgents.choreInProjects", {
+        agent,
+        projects: names.join(", "),
+      });
+    if (meta?.selected === true)
+      return t("serverInbox.choresSelected", { agent });
+    if (meta?.selected === false) return t("serverInbox.choresAll", { agent });
+    return t("serverInbox.choresEnable", { agent });
+  }
   const title =
     meta.access === "enable"
-      ? t("serverInbox.choresEnable", { agent })
+      ? enableTitle()
       : meta.access === "view" && project
         ? t("serverInbox.choresView", { agent, project })
         : meta.access === "work" && typeof meta.connectionName === "string"
@@ -46,7 +61,27 @@ export function choreCard(
       swipe: allow ? "right" : "left",
       arm: true,
       undo: "none",
-      run: () => decide(id, allow),
+      run: async () => {
+        const result = await decide(id, allow);
+        if (
+          allow &&
+          result &&
+          typeof result === "object" &&
+          "state" in result &&
+          result.state === "allowed"
+        )
+          toast(
+            t(
+              meta.access === "work"
+                ? "webAgents.choreWorkAllowed"
+                : meta.access === "view"
+                  ? "webAgents.choreViewAllowed"
+                  : "webAgents.choreEnabled",
+              { agent },
+            ),
+          );
+        return result;
+      },
     })),
   };
 }

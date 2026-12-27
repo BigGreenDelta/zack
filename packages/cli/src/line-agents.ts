@@ -9,10 +9,12 @@ import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import type { TurnFiles } from "./line-files.ts";
 import { lineInstruction } from "./line-text.ts";
 
 export type RunInput = {
   prompt: string;
+  files?: TurnFiles;
   session: { id: string; started: boolean };
   /** The session exists now; another id if the program chose its own. */
   onSession: (id: string) => Promise<void>;
@@ -337,6 +339,23 @@ export function unexpectedTools(row: Row, web?: WebServer): string[] {
 
 const noSession = /no conversation found|already in use/i;
 
+// Program diagnostics can quote the attachment, its name or the prompt.
+function builtin(name: string, run: LineAgent["run"]): LineAgent {
+  return {
+    name,
+    async run(input) {
+      try {
+        return await run(input);
+      } catch (error) {
+        if (!input.files) throw error;
+        throw new AgentFailed(
+          error instanceof AgentFailed ? error.sentence : "listener.notStarted",
+        );
+      }
+    },
+  };
+}
+
 export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
   const once = async (input: RunInput) => {
@@ -375,22 +394,19 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
     const detail = `${ended.stderr}\n${result?.is_error ? (result.result ?? result.errors ?? result.subtype) : ""}`;
     return { lost: !began && noSession.test(detail), code: ended.code, detail };
   };
-  return {
-    name: "Claude Code",
-    async run(input) {
-      let answer = await once(input);
-      if (typeof answer !== "string" && answer.lost) {
-        // Its conversation is gone from this computer: begin a new one.
-        const session = { id: crypto.randomUUID(), started: false };
-        answer = await once({ ...input, session });
-      }
-      if (typeof answer === "string") return answer;
-      throw new AgentFailed(
-        "listener.claudeFailed",
-        `exit ${answer.code}: ${answer.detail.trim().slice(-300)}`,
-      );
-    },
-  };
+  return builtin("Claude Code", async (input) => {
+    let answer = await once(input);
+    if (typeof answer !== "string" && answer.lost) {
+      // Its conversation is gone from this computer: begin a new one.
+      const session = { id: crypto.randomUUID(), started: false };
+      answer = await once({ ...input, session });
+    }
+    if (typeof answer === "string") return answer;
+    throw new AgentFailed(
+      "listener.claudeFailed",
+      `exit ${answer.code}: ${answer.detail.trim().slice(-300)}`,
+    );
+  });
 }
 
 /** The flags these limits need; an older Claude Code lacks some. */
@@ -432,6 +448,7 @@ export function codexArgs(
   options: AgentOptions,
   bridge: { command: string; args: string[] },
   session: { id: string; started: boolean },
+  images: readonly string[] = [],
 ) {
   const set = (key: string, value: unknown) => [
     "-c",
@@ -446,6 +463,13 @@ export function codexArgs(
     "--web-search",
     "live",
     ...(session.started ? ["resume"] : []),
+    // Fresh exec accepts a list, resume takes one file per flag. End the
+    // list with another option before the session id and the stdin marker.
+    ...images.flatMap((path) => {
+      if (!/^turn-[0-9a-f-]{36}\/in\/(0[1-9]|10)\.(jpg|png)$/.test(path))
+        throw new AgentFailed("listener.codexFailed");
+      return ["--image", path];
+    }),
     "--json",
     "--skip-git-repo-check",
     "--ignore-user-config",
@@ -482,50 +506,47 @@ export function codexArgs(
 
 export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
   const bridge = await bridgeCommand();
-  return {
-    name: "Codex",
-    async run(input) {
-      let answer = "";
-      let failed = "";
-      let saved = Promise.resolve();
-      const ended = await runProgram(
-        options.program,
-        codexArgs(options, bridge, input.session),
-        {
-          cwd: options.folder,
-          env: {
-            ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
-            ...input.env,
-          },
-          input: input.prompt,
-          signal: input.signal,
+  return builtin("Codex", async (input) => {
+    let answer = "";
+    let failed = "";
+    let saved = Promise.resolve();
+    const ended = await runProgram(
+      options.program,
+      codexArgs(options, bridge, input.session, input.files?.images),
+      {
+        cwd: options.folder,
+        env: {
+          ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
+          ...input.env,
         },
-        (child) =>
-          jsonLines(child, (row) => {
-            if (row.type === "thread.started")
-              saved = input.onSession(String(row.thread_id));
-            else if (
-              row.type === "item.completed" &&
-              row.item?.type === "agent_message"
-            )
-              answer = String(row.item.text ?? "");
-            else if (row.type === "turn.failed")
-              failed = String(row.error?.message ?? "failed");
-          }),
-      );
-      await saved;
-      if (ended.code === 0 && !failed) return answer;
-      if (/no rollout found/i.test(ended.stderr))
-        throw new AgentFailed(
-          "listener.codexLost",
-          "Codex does not know the conversation",
-        );
+        input: input.prompt,
+        signal: input.signal,
+      },
+      (child) =>
+        jsonLines(child, (row) => {
+          if (row.type === "thread.started")
+            saved = input.onSession(String(row.thread_id));
+          else if (
+            row.type === "item.completed" &&
+            row.item?.type === "agent_message"
+          )
+            answer = String(row.item.text ?? "");
+          else if (row.type === "turn.failed")
+            failed = String(row.error?.message ?? "failed");
+        }),
+    );
+    await saved;
+    if (ended.code === 0 && !failed) return answer;
+    if (/no rollout found/i.test(ended.stderr))
       throw new AgentFailed(
-        "listener.codexFailed",
-        `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
+        "listener.codexLost",
+        "Codex does not know the conversation",
       );
-    },
-  };
+    throw new AgentFailed(
+      "listener.codexFailed",
+      `exit ${ended.code}: ${`${ended.stderr}\n${failed}`.trim().slice(-300)}`,
+    );
+  });
 }
 
 /** Any program: text on standard input, answer on standard output. */
@@ -533,6 +554,7 @@ export function execAgent(command: string, folder: string): LineAgent {
   return {
     name: "The program",
     async run(input) {
+      if (input.files) throw new AgentFailed("listener.programFailed");
       let answer = "";
       let tooLong = false;
       await input.onSession(input.session.id);

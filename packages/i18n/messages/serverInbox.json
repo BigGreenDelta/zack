@@ -11,6 +11,14 @@
     "en": "Allow @{agent} to do workspace chores?",
     "de": "Darf @{agent} Hintergrundaufgaben im Arbeitsbereich übernehmen?"
   },
+  "serverInbox.choresSelected": {
+    "en": "Allow @{agent} to do workspace chores in the selected projects?",
+    "de": "Darf @{agent} Hintergrundaufgaben in den ausgewählten Projekten übernehmen?"
+  },
+  "serverInbox.choresAll": {
+    "en": "Allow @{agent} to do workspace chores across the whole workspace?",
+    "de": "Darf @{agent} Hintergrundaufgaben im gesamten Arbeitsbereich übernehmen?"
+  },
   "serverInbox.choresWork": {
     "en": "Give @{agent} Collaborate access on {connection}? This also allows edits outside workspace chores.",
     "de": "Darf @{agent} über {connection} mitarbeiten? Das erlaubt auch Änderungen außerhalb der Hintergrundaufgaben."
