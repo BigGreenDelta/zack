@@ -316,5 +316,5 @@ export async function deleteExpiredLineFiles(db: Db, now: Date) {
 /** An actor kept for history never triggers a cascading delete. */
 export async function deleteActorLineFiles(db: Db, id: string) {
   await db.delete(file).where(sql`${file.agentId} = ${id} or ${file.linkId} in
-    (select ${link.id} from ${link} where ${link.actorId} = ${id})`);
+    (select ${link.id} from ${link} where ${link.actorId} = ${id} and ${link.kind} = 'private')`);
 }

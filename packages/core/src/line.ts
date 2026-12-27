@@ -86,6 +86,9 @@ export type LineContext = {
   background?: OpContext["background"];
 };
 type Link = typeof ours.telegramLink.$inferSelect;
+const privateChat = eq(ours.telegramLink.kind, "private");
+const privateOf = (id: string) =>
+  and(privateChat, eq(ours.telegramLink.actorId, id));
 /** A linked chat and the member it belongs to. */
 export type Linked = { link: Link; member: Actor };
 export type Chat = { kind: "private"; id: string };
@@ -273,7 +276,7 @@ export async function isOnline(db: Db, agentId: string, memberId: string) {
     // A revoked turn is never sent again, so it cannot hold up the listener.
     filter: sql`(${s.relayMessage.metadata}->>'via' is distinct from ${fromTelegram}
       or exists (select from ${ours.telegramLink} where ${ours.telegramLink.actorId} = ${memberId}
-        and ${ours.telegramLink.id}::text = ${s.relayMessage.metadata}->>'link'))`,
+        and ${privateChat} and ${ours.telegramLink.id}::text = ${s.relayMessage.metadata}->>'link'))`,
     limit: 1,
   });
   return (
@@ -712,7 +715,7 @@ export function sendToPerson(
     const [link] = await ctx.db
       .select()
       .from(ours.telegramLink)
-      .where(eq(ours.telegramLink.actorId, person.id));
+      .where(privateOf(person.id));
     const parent = input.replyTo
       ? await messageById(ctx.db, input.replyTo)
       : undefined;
@@ -1072,7 +1075,7 @@ export async function startListening(
   const [link] = await ctx.db
     .select({ id: ours.telegramLink.id })
     .from(ours.telegramLink)
-    .where(eq(ours.telegramLink.actorId, person.id));
+    .where(privateOf(person.id));
   return {
     place: placeOf(row),
     linked: !!link,
@@ -1167,12 +1170,13 @@ export function taken(
 
 // ------------------------------------------------------------------ linking
 
-/** Every linked chat. One whose member was switched off or removed ends here. */
+/** Every private chat. One whose member was switched off or removed ends here. */
 export async function linkedChats(ctx: LineContext): Promise<Linked[]> {
   const rows = await ctx.db
     .select({ link: ours.telegramLink, member: s.actor })
     .from(ours.telegramLink)
-    .innerJoin(s.actor, eq(s.actor.id, ours.telegramLink.actorId));
+    .innerJoin(s.actor, eq(s.actor.id, ours.telegramLink.actorId))
+    .where(privateChat);
   const live: Linked[] = [];
   for (const row of rows)
     if (row.member.disabledAt || row.member.removedAt)
@@ -1194,7 +1198,7 @@ const linkedBy = async (ctx: LineContext, link: SQL | undefined) => {
   return undefined;
 };
 export const linkOfMember = (ctx: LineContext, memberId: string) =>
-  linkedBy(ctx, eq(ours.telegramLink.actorId, memberId));
+  linkedBy(ctx, privateOf(memberId));
 
 /** The member behind a chat. Every call of the bot runs as this member. */
 export async function linkOfChat(ctx: LineContext, chat: Chat) {
@@ -1250,22 +1254,36 @@ export async function whileLinked<T>(
   return result;
 }
 
-/** Ends a member's link; with `linkId` only that one, not a newer one. */
+const deleteGroups = (db: Db, owners: string[]) =>
+  db
+    .delete(ours.telegramLink)
+    .where(
+      and(
+        eq(ours.telegramLink.kind, "group"),
+        inArray(ours.telegramLink.actorId, owners),
+      ),
+    );
+
+/** A stale disconnect must spare both the newer link and its groups. */
 export async function unlink(
   ctx: LineContext,
   memberId: string,
   linkId?: string,
 ) {
-  const gone = await ctx.db
-    .delete(ours.telegramLink)
-    .where(
-      and(
-        eq(ours.telegramLink.actorId, memberId),
-        linkId ? eq(ours.telegramLink.id, linkId) : undefined,
-      ),
-    )
-    .returning({ id: ours.telegramLink.id });
-  if (gone.length) tell(ctx.bus, "line.link", memberId);
+  const gone = await writeTransaction(ctx.db, async (db) => {
+    const rows = await db
+      .delete(ours.telegramLink)
+      .where(
+        and(
+          privateOf(memberId),
+          linkId ? eq(ours.telegramLink.id, linkId) : undefined,
+        ),
+      )
+      .returning({ id: ours.telegramLink.id });
+    if (rows.length) await deleteGroups(db, [memberId]);
+    return rows.length;
+  });
+  if (gone) tell(ctx.bus, "line.link", memberId);
 }
 
 /** A code for the member's own Start in Telegram. A new one ends the last. */
@@ -1330,21 +1348,27 @@ export async function linkChat(
       .select()
       .from(ours.telegramLink)
       .where(
-        or(
-          eq(ours.telegramLink.actorId, member.id),
-          and(
-            eq(ours.telegramLink.kind, chat.kind),
+        and(
+          privateChat,
+          or(
+            eq(ours.telegramLink.actorId, member.id),
             eq(ours.telegramLink.chatId, chat.id),
           ),
         ),
       );
-    if (old.length)
+    if (old.length) {
       await db.delete(ours.telegramLink).where(
         inArray(
           ours.telegramLink.id,
           old.map(({ id }) => id),
         ),
       );
+      // A chat that changes hands also ends the former owner's groups.
+      await deleteGroups(
+        db,
+        old.map(({ actorId }) => actorId),
+      );
+    }
     // What the member chose before stays; the account and the place are new.
     const own = old.find(({ actorId }) => actorId === member.id);
     const [link] = await db
@@ -1455,7 +1479,7 @@ export async function changeSettings(
   const [changed] = await db
     .update(ours.telegramLink)
     .set(set)
-    .where(eq(ours.telegramLink.id, link.id))
+    .where(and(privateChat, eq(ours.telegramLink.id, link.id)))
     .returning();
   if (!changed) throw notLinked();
   return { link: changed, member };
