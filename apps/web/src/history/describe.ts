@@ -204,6 +204,11 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
+  if (
+    event.entity === "agent_connection" &&
+    typeof after?.signInName === "string"
+  )
+    return { text: t("webHistory.signInRenamed", { name: after.signInName }) };
   if (/^(group|access)\./.test(event.op))
     return describeGroups(event.op, before, after, language);
 

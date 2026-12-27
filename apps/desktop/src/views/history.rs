@@ -218,6 +218,11 @@ fn describe(
             messages::desktop_history_disabled_area(name)
         });
     }
+    if event.entity == "agent_connection" {
+        if let Some(name) = after("signInName") {
+            return plain(messages::web_history_sign_in_renamed(name));
+        }
+    }
     let r = &reference;
     let mut description = match event.op.as_str() {
         "task.stand" if event.for_owner_id.is_some() => {

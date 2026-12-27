@@ -18,6 +18,7 @@ import { readAreas } from "../areas.ts";
 import { visibleInboxAreas, visibleInboxItems } from "../db/inbox.ts";
 import { requireRecordChange } from "../db/record-areas.ts";
 import * as s from "../db/schema.ts";
+import { signInName } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import {
   cardOrder,
@@ -502,6 +503,7 @@ async function inboxReader(
         weekNote: s.timeWeek.note,
         weekActor: weekPerson.handle,
         weekActorName: weekPerson.name,
+        signInLabel: signInName.name,
         body: long(
           sql<string | null>`coalesce(${s.task.body}, ${s.idea.summary})`,
         ),
@@ -603,6 +605,11 @@ async function inboxReader(
         requestRecoveryRunId: s.request.recoveryRunId,
       })
       .from(s.inboxItem)
+      .leftJoin(
+        signInName,
+        sql`${s.inboxItem.kind} in ('agent_connected','notice') and
+        ${signInName.connectionId}::text = coalesce(${s.inboxItem.meta}->>'connection', ${s.inboxItem.meta}->>'connectionId')`,
+      )
       .leftJoin(s.request, eq(s.request.id, s.inboxItem.requestId))
       .leftJoin(s.timeWeek, eq(s.timeWeek.id, s.inboxItem.timeWeekId))
       .leftJoin(weekPerson, eq(weekPerson.id, s.timeWeek.actorId))
@@ -684,8 +691,18 @@ async function inboxReader(
           requestHandoff,
           requestRecoveryRunId,
           weekActorName,
+          signInLabel,
           ...row
         } = raw;
+        if (
+          signInLabel &&
+          row.meta?.access === "work" &&
+          typeof row.meta.connection === "string"
+        )
+          row.meta = {
+            ...row.meta,
+            connectionName: `${signInLabel} ${row.meta.connection.slice(0, 8)}`,
+          };
         const request =
           requestFound && requestQuestion && requestDeadline && requestOwnerId
             ? {
@@ -709,10 +726,15 @@ async function inboxReader(
             : undefined;
         return {
           ...explainUnreadMeeting(
-            localizeInboxRow(row, viewerLanguage, {
-              week: row.week,
-              name: weekActorName,
-            }),
+            localizeInboxRow(
+              row,
+              viewerLanguage,
+              {
+                week: row.week,
+                name: weekActorName,
+              },
+              signInLabel,
+            ),
             viewerLanguage,
           ),
           portfolioPreview:

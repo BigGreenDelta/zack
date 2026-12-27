@@ -310,6 +310,10 @@ impl State {
     }
 
     pub fn agent_page_escape(&mut self, tx: &mut Tx) {
+        if self.agents.connect.rename.take().is_some() {
+            tx.blur();
+            return;
+        }
         let dirty = self.agents.form.as_ref().is_some_and(|form| match form {
             Form::Create { name, handle, initial_handle, .. } =>
                 crate::draft_changed(Some([name.text.as_str(), &handle.text]), ["", initial_handle]),
@@ -343,6 +347,7 @@ impl State {
         self.agents.secret_feedback = None;
         self.agents.connect.consent = None;
         self.agents.connect.capabilities = None;
+        self.agents.connect.rename = None;
         self.agents.runner.default_form = None;
         self.agents.runner.delivery_form = None;
         self.agents.runner.confirm = None;

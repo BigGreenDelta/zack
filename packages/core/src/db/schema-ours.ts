@@ -560,3 +560,11 @@ export const connectionCli = pgTable("ours_connection_cli", {
     .references(() => agentConnection.id, { onDelete: "cascade" }),
   version: text("version").notNull(),
 });
+
+/** A person's label never changes the OAuth client or its machine address. */
+export const signInName = pgTable("ours_sign_in_name", {
+  connectionId: uuid("connection_id")
+    .primaryKey()
+    .references(() => agentConnection.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+});

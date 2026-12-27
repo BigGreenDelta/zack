@@ -14,6 +14,7 @@ import {
   choreAccess,
   choreAgent,
   chorePick,
+  signInName,
 } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { languageOfActor } from "../language.ts";
@@ -163,8 +164,14 @@ async function workConnection(
   );
   if (!pick) conflict("Choose a scope the person can see first.");
   const [row] = await ctx.db
-    .select({ connection: s.agentConnection, name: s.oauthClient.name })
+    .select({
+      connection: s.agentConnection,
+      name: sql<
+        string | null
+      >`coalesce(${signInName.name}, ${s.oauthClient.name})`,
+    })
     .from(s.agentConnection)
+    .leftJoin(signInName, eq(signInName.connectionId, s.agentConnection.id))
     .innerJoin(
       s.oauthClient,
       eq(s.oauthClient.clientId, s.agentConnection.clientId),

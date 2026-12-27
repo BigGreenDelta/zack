@@ -134,6 +134,13 @@
       "when": 1798337000000,
       "tag": "0018_connection_cli",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798340883565,
+      "tag": "0019_sign_in_name",
+      "breakpoints": true
     }
   ]
 }

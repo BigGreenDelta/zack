@@ -2,6 +2,7 @@ import { inArray } from "drizzle-orm";
 import type { Db } from "../db/index.ts";
 import { actor, type Change, keyBundle, keyGroup } from "../db/schema.ts";
 import { keyRef } from "./key-bundles.ts";
+import { signInLabels } from "./sign-in-name.ts";
 
 const keyEntities = new Set([
   "key_access",
@@ -58,17 +59,21 @@ export async function keyFacts(
   const bundleIds = new Set<string>();
   const groupIds = new Set<string>();
   const requesterIds = new Set<string>();
+  const connections: string[] = [];
   for (const { changes } of events)
     for (const c of changes) {
       const row = c.after ?? c.before;
       const id = text(row?.bundleId);
       if (id) bundleIds.add(id);
+      if (c.entity === "key_lease" && typeof row?.connectionId === "string")
+        connections.push(row.connectionId);
       const requester = text(row?.requesterId);
       if (c.entity === "key_lease" && requester) requesterIds.add(requester);
       if (c.entity === "key_bundle")
         for (const g of [...list(c.before?.groups), ...list(c.after?.groups)])
           groupIds.add(g);
     }
+  const labels = await signInLabels(db, connections);
   const bundles = bundleIds.size
     ? await db
         .select({
@@ -126,8 +131,9 @@ export async function keyFacts(
         facts.handle ??= requesters.find(
           (p) => p.id === facts.to && p.kind === "agent",
         )?.handle;
-        if (facts.machine === undefined) {
-          facts.machine = text(row.machine);
+        const label = labels.get(String(row.connectionId));
+        if (facts.machine === undefined || label) {
+          facts.machine = label ?? text(row.machine);
           facts.installation = !!row.connectionId;
         }
         if (!before?.originId && after?.originId) {

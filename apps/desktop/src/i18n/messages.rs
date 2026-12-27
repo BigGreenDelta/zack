@@ -14672,6 +14672,9 @@ pub fn web_history_run_start_in<T0: std::fmt::Display>(l: Lang, v_ref: T0) -> St
 pub fn web_history_run_start<T0: std::fmt::Display>(v_ref: T0) -> String { web_history_run_start_in(lang(), v_ref) }
 pub fn web_history_show_change_in(l: Lang) -> &'static str { match l { Lang::En => "Show change", Lang::De => "Änderung zeigen" } }
 pub fn web_history_show_change() -> &'static str { web_history_show_change_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_history_sign_in_renamed_in<T0: std::fmt::Display>(l: Lang, v_name: T0) -> String { match l { Lang::En => ["renamed a sign-in to “".to_string(), v_name.to_string(), "”".to_string()].concat(), Lang::De => ["hat eine Anmeldung in „".to_string(), v_name.to_string(), "“ umbenannt".to_string()].concat() } }
+pub fn web_history_sign_in_renamed<T0: std::fmt::Display>(v_name: T0) -> String { web_history_sign_in_renamed_in(lang(), v_name) }
 pub fn web_history_someone_in(l: Lang) -> &'static str { match l { Lang::En => "Someone", Lang::De => "Jemand" } }
 pub fn web_history_someone() -> &'static str { web_history_someone_in(lang()) }
 pub fn web_history_someone_accusative_in(l: Lang) -> &'static str { match l { Lang::En => "someone", Lang::De => "jemanden" } }

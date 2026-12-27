@@ -98,6 +98,7 @@ pub struct RequestAgent {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectRequest {
     pub client_name: Option<String>,
+    pub sign_in_name: Option<String>,
     pub verified_host: Option<String>,
     pub requested_at: Option<String>,
     pub ip: Option<String>,
@@ -189,6 +190,7 @@ pub struct Connection {
     #[serde(default)]
     pub owner: String,
     pub client: Option<String>,
+    pub sign_in_name: Option<String>,
     pub verified_host: Option<String>,
     pub access: Option<String>,
     pub created_at: String,

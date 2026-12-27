@@ -137,7 +137,11 @@ function display(value: unknown): string {
   if (typeof item.handle === "string")
     return `${item.handle}  ${item.kind ?? ""}  ${item.role ?? ""}`.trim();
   return Object.entries(item)
-    .filter(([, value]) => value !== null)
+    .filter(
+      ([key, value]) =>
+        value !== null &&
+        !(item.signInName && (key === "client" || key === "clientName")),
+    )
     .map(([key, value]) => {
       return typeof value === "object"
         ? `${key}:\n${display(value)}`

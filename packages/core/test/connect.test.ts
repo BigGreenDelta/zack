@@ -1704,3 +1704,133 @@ describe("start links and the standing block", () => {
     expect(zackLine.split(". ")).toHaveLength(2);
   });
 });
+
+it("keeps a sign-in name separate, human-only and reversible across access changes", async () => {
+  const clientName = "Codex on maple";
+  const clientId = "maple-client";
+  await database.db.insert(schema.oauthClient).values([
+    {
+      id: clientId,
+      clientId,
+      name: clientName,
+      softwareId: "zack-cli",
+      redirectUris: [],
+    },
+    {
+      id: "renew",
+      clientId: "renew",
+      name: "Codex auf maple @ abcdef",
+      redirectUris: [],
+    },
+  ]);
+  const info: DeviceRequest = { ...pending, clientName, clientId };
+  const person = context(jonas, {
+    grants: { ...grants, deviceRequest: async () => info },
+  });
+  const code = "MAPL-EFGH";
+  const approve = async (agent?: string) => {
+    const result = await callOp(person, "connection.decide", {
+      code,
+      decision: "approve",
+      agent,
+    });
+    await issued();
+    return result.connection?.id ?? "";
+  };
+  const id = await approve();
+  const list = async () =>
+    (await callOp(person, "connection.list", {})).find((row) => row.id === id);
+  const row = await list();
+  const [agent] = await database.db
+    .select()
+    .from(schema.actor)
+    .where(eq(schema.actor.handle, row?.agent ?? ""));
+  for (const signInName of ["", "   ", "x".repeat(121)])
+    await expect(
+      callOp(person, "connection.update", { id, signInName }),
+    ).rejects.toMatchObject({ code: "validation" });
+  const rename = { id, signInName: "  Night shift  " };
+  const [other] = await database.db
+    .insert(schema.actor)
+    .values({
+      kind: "human",
+      handle: "alex",
+      name: "Alex",
+      role: "member",
+    })
+    .returning();
+  await expect(
+    callOp(context(other), "connection.update", rename),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  for (const via of ["api", "cli", "mcp"] as const) {
+    const ctx = context(agent, {
+      via,
+      connectionId: id,
+      scopes: scopesFor("admin"),
+    });
+    await expect(
+      callOp(ctx, "connection.update", {
+        ...rename,
+        hooks: { codex: "ready" },
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  }
+  const initial = await invokeOpWithEvents(person, "connection.update", rename);
+  await expect(
+    callOp(person, "history.revert", { id: initial.events?.[0] ?? "" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect(await list()).toMatchObject({
+    client: clientName,
+    signInName: "Night shift",
+  });
+  expect((await callOp(person, "session.list", {})).connections).toContainEqual(
+    expect.objectContaining({ id, signInName: "Night shift" }),
+  );
+  expect(
+    JSON.stringify(await callOp(context(toni), "inbox.list", {})),
+  ).toContain("Night shift");
+  const { events } = await invokeOpWithEvents(
+    context(toni),
+    "connection.update",
+    { id, signInName: "Day shift" },
+  );
+  const undo = { id: events?.[0] ?? "" };
+  expect(await callOp(person, "history.list", {})).toContainEqual(
+    expect.objectContaining({
+      id: undo.id,
+      before: expect.objectContaining({ signInName: "Night shift" }),
+      after: expect.objectContaining({ signInName: "Day shift" }),
+    }),
+  );
+  await expect(
+    callOp(
+      context(agent, {
+        via: "mcp",
+        connectionId: id,
+        scopes: scopesFor("admin"),
+      }),
+      "history.revert",
+      undo,
+    ),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await callOp(person, "connection.update", { id, access: "read" });
+  await callOp(person, "history.revert", undo);
+  expect(await list()).toMatchObject({
+    access: "read",
+    signInName: "Night shift",
+  });
+  const preview = async () =>
+    (await callOp(person, "connection.request", { code })).signInName;
+  expect(await preview()).toBe("Night shift");
+  info.clientId = "renew";
+  expect(await preview()).toBeNull();
+  info.replacement = { connectionId: id };
+  info.clientName = "Codex on oak";
+  expect(await preview()).toBeNull();
+  info.clientName = "Codex auf maple @ abcdef";
+  expect(await preview()).toBe("Night shift");
+  const renewed = await approve(row?.agent);
+  expect(await callOp(person, "connection.list", {})).toContainEqual(
+    expect.objectContaining({ id: renewed, signInName: "Night shift" }),
+  );
+});

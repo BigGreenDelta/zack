@@ -32,6 +32,7 @@ import { handleBase } from "../agent-name.ts";
 import { connectionAliases } from "../connection-name.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
+import { signInName } from "../db/schema-ours.ts";
 import { conflict, forbidden, found, validation } from "../errors.ts";
 import { Audit, type EventBus } from "../events.ts";
 import { reconnectAction } from "../inbox-cards.ts";
@@ -61,6 +62,7 @@ import {
 } from "./define.ts";
 import { actorRef, getActor, human, recordId, stamp } from "./fields.ts";
 import { connectionAudience, liveConnection } from "./key-destinations.ts";
+import { labelFor, manage, renameSignIn } from "./sign-in-name.ts";
 
 export { harnessName };
 
@@ -309,6 +311,28 @@ async function replacementFor(ctx: OpContext, info: DeviceRequest) {
   });
 }
 
+async function knownName(
+  ctx: OpContext,
+  previous: typeof s.agentConnection.$inferSelect,
+  info: DeviceRequest,
+) {
+  if (previous.clientId !== info.clientId) {
+    const [client] = await ctx.db
+      .select({ name: s.oauthClient.name })
+      .from(s.oauthClient)
+      .where(eq(s.oauthClient.clientId, previous.clientId));
+    if (
+      !client?.name ||
+      !info.clientName ||
+      !connectionAliases(clientLabel(client.name)).includes(
+        clientLabel(info.clientName),
+      )
+    )
+      return null;
+  }
+  return labelFor(ctx.db, previous.id);
+}
+
 const request = defineOp({
   name: "connection.request",
   mcp: "code-only",
@@ -339,10 +363,14 @@ const request = defineOp({
           })
         )?.handle
       : undefined;
+    // A matching client label alone is a claim, not proof of continuity.
+    const known = replacement ?? existing?.connection;
     const { replacement: _replacement, ...publicInfo } = info;
     return {
       ...publicInfo,
       replacementAgent,
+      signInName:
+        known && !known.revokedAt ? await knownName(ctx, known, info) : null,
       harness,
       suggestedName: harness,
       suggestedHandle: await ownedHandle(
@@ -390,6 +418,7 @@ async function announce(
     kind: "connected",
     actorName: ctx.actor.name,
     harness: harnessName(info.clientName),
+    signInName: await labelFor(ctx.db, connectionId),
     agentHandle: agent.handle,
     level,
   };
@@ -519,6 +548,11 @@ async function connect<T>(
     capabilities: earlier?.capabilities ?? [],
     hooks: harnessHooks(earlier?.hooks ?? {}),
   });
+  const inheritedName = earlier ? await knownName(ctx, earlier, info) : null;
+  if (inheritedName)
+    await ctx.db
+      .insert(signInName)
+      .values({ connectionId: connection.id, name: inheritedName });
   if (!replaces && earlier && earlier.agentId === agent.id) {
     await ctx.db
       .update(s.harnessSession)
@@ -692,9 +726,11 @@ const list = defineOp({
         connection: s.agentConnection,
         agent: agentActor,
         client: { name: s.oauthClient.name, clientId: s.oauthClient.clientId },
+        signInName: signInName.name,
         pairing: s.pairingCode.id,
       })
       .from(s.agentConnection)
+      .leftJoin(signInName, eq(signInName.connectionId, s.agentConnection.id))
       .innerJoin(agentActor, eq(agentActor.id, s.agentConnection.agentId))
       .innerJoin(
         s.oauthClient,
@@ -729,7 +765,8 @@ const list = defineOp({
     );
     const sessions = await visibleSessions(ctx);
     const wake = await connectionWakeStatus(ctx);
-    return rows.map(({ connection, agent, client, pairing }) => ({
+    return rows.map(({ connection, agent, client, pairing, signInName }) => ({
+      signInName,
       wakeStatus: wake.get(connection.id)?.reason ?? null,
       sessions: sessions.filter((row) => row.connectionId === connection.id),
       ...view(
@@ -750,20 +787,6 @@ const list = defineOp({
   },
 });
 
-async function manage(ctx: OpContext, id: string) {
-  human(ctx);
-  const [row] = await ctx.db
-    .select()
-    .from(s.agentConnection)
-    .where(eq(s.agentConnection.id, id));
-  const connection = found(row, "Connection");
-  if (connection.ownerId !== ctx.actor.id && ctx.actor.role !== "owner")
-    forbidden(
-      "Only the person who approved it or the workspace owner can change this connection.",
-    );
-  return connection;
-}
-
 const update = defineOp({
   name: "connection.update",
   mcp: "code-only",
@@ -772,6 +795,13 @@ const update = defineOp({
   positional: ["id"],
   input: z.strictObject({
     id: recordId.describe("Connection ID."),
+    signInName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(fieldLimits.displayName)
+      .optional()
+      .describe("Display name for this sign-in."),
     access: access.optional(),
     days: days.optional(),
     capabilities: z
@@ -811,6 +841,7 @@ const update = defineOp({
     ctx,
     {
       id,
+      signInName,
       access: level,
       days: span,
       capabilities,
@@ -826,6 +857,7 @@ const update = defineOp({
     const own = id === ctx.connectionId;
     const connection =
       own &&
+      signInName === undefined &&
       level === undefined &&
       span === undefined &&
       !workFrom &&
@@ -842,7 +874,25 @@ const update = defineOp({
           )
         : await manage(ctx, id);
     if (connection.revokedAt) conflict("This connection was disconnected.");
+    if (signInName !== undefined) {
+      if (
+        [
+          level,
+          span,
+          capabilities,
+          workFrom,
+          hooks,
+          wakeCheck,
+          wakeEnabled,
+          agentWakeEnabled,
+        ].some((value) => value !== undefined)
+      )
+        validation("Rename a sign-in separately from other changes.");
+      await renameSignIn(ctx, connection, signInName);
+      await ctx.audit.flush(`Renamed sign-in to ${signInName}.`);
+    }
     if (
+      signInName === undefined &&
       level === undefined &&
       span === undefined &&
       !capabilities &&
@@ -1464,6 +1514,7 @@ export async function noticeLostConnections(
       kind: "lost",
       connectionId: connection.id,
       client: clientLabel(client ?? agent.name),
+      signInName: await labelFor(db, connection.id),
       agentHandle: agent.handle,
       since: connection.lastUsedAt ?? connection.createdAt,
     };

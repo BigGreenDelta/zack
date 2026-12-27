@@ -413,3 +413,18 @@ suite("history rows a person can use", () => {
     expect(shown("time.add", "time_entry")).toBe(true);
   });
 });
+
+it.each(["en", "de"] as const)(
+  "describes the personal sign-in name verbatim in %s",
+  (language) => {
+    const event = makeEvent({
+      entity: "agent_connection",
+      op: "connection.update",
+      before: { signInName: null },
+      after: { signInName: "Codex on maple" },
+    });
+    expect(describeHistory(event, emptyLookup, language).text).toContain(
+      "Codex on maple",
+    );
+  },
+);

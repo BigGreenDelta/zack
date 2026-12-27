@@ -275,6 +275,7 @@ export function signInSettings(
     agent: string;
     agentName: string;
     client: string | null;
+    signInName?: string | null;
     verifiedHost: string | null;
   }[],
   language: Language,
@@ -283,9 +284,11 @@ export function signInSettings(
   return rows.map((row) => ({
     id: signInHash(row.id),
     section: "agents",
-    title: row.client
-      ? connectionName(row.client, language)
-      : (row.verifiedHost ?? row.agentName),
+    title:
+      row.signInName ??
+      (row.client
+        ? connectionName(row.client, language)
+        : (row.verifiedHost ?? row.agentName)),
     sectionTitle: `${t("webAgents.signIns")} · @${row.agent}`,
     keywords: [
       row.agent,

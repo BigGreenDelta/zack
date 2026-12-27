@@ -32,6 +32,7 @@ import { ask, orderStatus } from "./key-reviews.ts";
 import { endKeyGrant, rotationReminder } from "./key-rotation.ts";
 import { sshOps } from "./key-ssh.ts";
 import { valueOps } from "./key-values.ts";
+import { signInLabels } from "./sign-in-name.ts";
 
 const leases = defineOp({
   name: "key.leases",
@@ -212,6 +213,10 @@ const overview = defineOp({
         : [],
       extensionTargets(ctx),
     ]);
+    const labels = await signInLabels(ctx.db, [
+      ...targets.map((t) => t.id),
+      ...grants.map((g) => g.connectionId),
+    ]);
     const who = (id: string) => {
       const p = people.find((x) => x.id === id);
       return p
@@ -224,7 +229,7 @@ const overview = defineOp({
       extensionTargets: targets.map(({ id, handle, machine }) => ({
         id,
         handle,
-        machine: machine || id,
+        machine: labels.get(id) ?? (machine || id),
       })),
       people: humans.map((p) => ({ ...who(p.id), role: p.role })),
       groups: groups.map((g) => ({
@@ -292,7 +297,8 @@ const overview = defineOp({
                 fetched: g.fetched,
                 until: g.expiresAt,
                 automatic: g.automatic,
-                machine: g.machine,
+                machine:
+                  (g.connectionId && labels.get(g.connectionId)) ?? g.machine,
                 connectionId: g.connectionId,
                 canExtend: extendable,
                 extensionTargetIds: extendable
