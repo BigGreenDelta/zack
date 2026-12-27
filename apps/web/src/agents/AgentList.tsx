@@ -43,10 +43,10 @@ import { WorkerDelivery } from "./Workers";
 export function AgentList({ requested }: { requested: boolean }) {
   const t = useT();
   const me = useMe();
-  const { byId } = useActors();
+  const { byId, byHandle } = useActors();
   const agents = useQuery(allAgentsQuery).data ?? [];
   const { data: connections } = useQuery(opQuery("connection.list", {}));
-  useSignInJump(connections);
+  useSignInJump(connections, byHandle);
   const client = useQueryClient();
   const [editing, setEditing] = useState<Actor | null>(null);
   const update = async (
