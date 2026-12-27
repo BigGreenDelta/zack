@@ -159,7 +159,7 @@ const time = (h: number, m = "00") =>
 
 type Rule = [
   pattern: string,
-  english: (groups: string[]) => string | undefined,
+  english: (groups: string[], besideDay: () => boolean) => string | undefined,
 ];
 const rules: Rule[] = [
   // Recurrence
@@ -233,14 +233,23 @@ const rules: Rule[] = [
   ],
   [`(?:в|во|на|к|ко|до)\\s+(${day})`, ([name]) => `on ${find(weekdays, name)}`],
   // Alone, "среда" is also an environment: it counts only as the whole text.
+  // After a number "Вт" is watts and "пт" points; after a time it is a day.
   [
-    "(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|вт|чт|пт|сб|вс)\\.?)",
+    "(?<!(?<![\\d:])\\d+\\s*)(понедельник|вторник|четверг|пятниц[ау]|суббот[ау]|воскресенье|(?:пн|вт|чт|пт|сб|вс)\\.?)",
     ([name]) => find(weekdays, name),
   ],
-  // Times. "3 дня" and "2 ночи" alone are lengths, "в 3 дня" is a time.
+  // Times. "3 дня" and "2 ночи" alone are lengths, and so is "на 3 дня".
+  // "в 3 дня" is "within three days" too: a time only beside a day.
   [
-    "(?:в|к|на)\\s+([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(?:час(?:а|ов)?\\s+)?(утра|дня|вечера|ночи)",
-    ([h, m, part]) => time(hour(Number(h), part), m),
+    "(в|к|на)\\s+([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(час(?:а|ов)?\\s+)?(утра|дня|вечера|ночи)",
+    ([word, h, m, hours, part], besideDay) => {
+      const length = !m && !hours && /^2?[234]$/.test(h);
+      if (length && /^на$/iu.test(word) && /^(?:дня|ночи)$/iu.test(part))
+        return undefined;
+      if (length && /^в$/iu.test(word) && /^дня$/iu.test(part) && !besideDay())
+        return undefined;
+      return time(hour(Number(h), part), m);
+    },
   ],
   [
     "([01]?\\d|2[0-3])(?::([0-5]\\d))?\\s*(?:час(?:а|ов)?\\s+)?(утра|вечера)",
@@ -288,6 +297,18 @@ export function readRussianDate(
     if (english && !pieces.some((p) => start < p.end && end > p.start))
       pieces.push({ start, end, english });
   };
+  /** Whether a day, not a whole week or month, stands right beside. */
+  const besideDay = (start: number, end: number) =>
+    /(?<![\d.])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})?[\s,]*$/u.test(
+      text.slice(0, start),
+    ) ||
+    pieces.some(
+      (p) =>
+        !/(?:next|last|this|of) (?:week|month)$/.test(p.english) &&
+        /^[\s,]*$/u.test(
+          p.end <= start ? text.slice(p.end, start) : text.slice(end, p.start),
+        ),
+    );
   if (/[а-яё]/iu.test(text)) {
     const only = wholeMonth.exec(text);
     if (only)
@@ -299,12 +320,15 @@ export function readRussianDate(
     const first = wholeDay.exec(text);
     if (first) add(first[0].search(/\S/u), first[0].length, "wednesday");
     for (const [pattern, english] of compiled)
-      for (const match of text.matchAll(pattern))
+      for (const match of text.matchAll(pattern)) {
+        const start = match.index;
+        const end = start + match[0].length;
         add(
-          match.index,
-          match.index + match[0].length,
-          english(match.slice(1)),
+          start,
+          end,
+          english(match.slice(1), () => besideDay(start, end)),
         );
+      }
   }
   const short = locale === "ru" ? shortDate.exec(text) : null;
   if (short) {

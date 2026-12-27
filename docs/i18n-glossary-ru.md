@@ -265,7 +265,8 @@ into a count: *Выбрано: {count}*, *Готово у агентов: {count
 | Provider / AI provider | Провайдер / ИИ-провайдер | Not *Поставщик ИИ*. |
 | Request | Запрос | |
 | Chores (checks in the background) | Фоновые задачи | |
-| Capability | Навык | |
+| Skill | Навык | |
+| Capability | Возможность | Not *Навык*. |
 | Harness | The product's name (Claude Code, Codex), else *программа агента* | |
 | Client (a program that connects, OAuth) | Программа | *Клиент* is a customer. |
 | Collaborate | Совместная работа | |

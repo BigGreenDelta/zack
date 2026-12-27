@@ -4,10 +4,10 @@ import { snoozeAt } from "../inbox/Snooze";
 import { dateInTitle } from "./tokens";
 
 const now = new Date("2026-12-27T10:00:00Z");
-const read = (title: string) => {
+const read = (title: string, locale: "ru" | "de" | "en" = "ru") => {
   const found = dateInTitle(
     title,
-    parseNaturalDate(title, { now, tz: "Europe/Berlin", locale: "ru" }),
+    parseNaturalDate(title, { now, tz: "Europe/Berlin", locale }),
     { handles: [], projects: [] },
   );
   return found && [found.date, found.title];
@@ -18,8 +18,15 @@ it.each([
   "Release version 2.10",
   "Обновить Postgres до 18.02",
   "Снизить цену до 9.05",
+  "Купить лампу 60 Вт",
+  "Блок питания на 750 Вт",
+  "Лампа 2.5 Вт",
+  "Зарядка 65 Вт для ноутбука",
+  "Шрифт 12 пт",
+  "Уложиться в 3 дня",
 ])("keeps the number in the title %s", (title) => {
-  expect(read(title)).toBeNull();
+  for (const locale of ["ru", "de", "en"] as const)
+    expect(read(title, locale)).toBeNull();
 });
 
 it("takes a day written out of a Russian title", () => {
