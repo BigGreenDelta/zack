@@ -6,6 +6,7 @@ import {
   type SwitchedOffData,
 } from "@zack/core/inbox-copy";
 import { promptQuery } from "../../agents/queries";
+import { agentLink } from "../../agents/sign-in-links";
 import { useLanguage, useT } from "../../i18n";
 import { useOpenTask } from "../../shell/shell-state";
 import { useTaskActions } from "../../tasks/actions";
@@ -50,7 +51,7 @@ function useCards(items: InboxItem[]): Card[] {
       const off =
         item.action === reassignAction ? (item.meta as SwitchedOffData) : null;
       const open = () =>
-        off ? openOff(off) : void navigate({ to: "/agents" });
+        off ? openOff(off) : void navigate(agentLink(item.meta));
       // Who was switched off is the headline, what stands still the text.
       const head =
         off &&

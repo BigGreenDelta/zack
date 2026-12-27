@@ -1,7 +1,17 @@
+import { useQuery } from "@tanstack/react-query";
 import { type Area, areaIds } from "@zack/core/area-definitions";
+import { connectionName } from "@zack/core/connection-name";
 import { useMemo } from "react";
-import { type PlainKey, type Translate, useT } from "../i18n";
+import { signInHash } from "../agents/sign-in-links";
+import {
+  type Language,
+  type PlainKey,
+  type Translate,
+  useLanguage,
+  useT,
+} from "../i18n";
 import { scorePaletteItem } from "../keyboard/palette-rank";
+import { opQuery } from "../lib/api";
 import { useMe } from "../shell/data";
 import {
   memberSections,
@@ -198,7 +208,7 @@ const allSettings: Setting[] = [
 
 export type FoundSetting = {
   id: string;
-  section: SettingsSection;
+  section: SettingsSection | "agents";
   title: string;
   sectionTitle: string;
   keywords: string[];
@@ -259,16 +269,51 @@ export function findSettings(settings: FoundSetting[], query: string) {
     .map(({ item }) => item);
 }
 
+export function signInSettings(
+  rows: {
+    id: string;
+    agent: string;
+    agentName: string;
+    client: string | null;
+    verifiedHost: string | null;
+  }[],
+  language: Language,
+  t: Translate,
+): FoundSetting[] {
+  return rows.map((row) => ({
+    id: signInHash(row.id),
+    section: "agents",
+    title: row.client
+      ? connectionName(row.client, language)
+      : (row.verifiedHost ?? row.agentName),
+    sectionTitle: `${t("webAgents.signIns")} · @${row.agent}`,
+    keywords: [
+      row.agent,
+      row.agentName,
+      row.id,
+      t("nav.agents"),
+      t("webAgents.signIns"),
+      t("webAgents.disconnect"),
+      t("agentsConnect.machineWakes"),
+    ],
+  }));
+}
+
 export function useSettings() {
   const t = useT();
   const me = useMe();
+  const language = useLanguage();
+  const { data } = useQuery(opQuery("connection.list", {}));
   const owner = me.kind === "human" && me.role === "owner";
   return useMemo(
     () => ({
       owner,
       sections: [...memberSections, ...(owner ? ownerSections : [])],
-      settings: settingsFor(owner, t),
+      settings: [
+        ...settingsFor(owner, t),
+        ...signInSettings(data ?? [], language, t),
+      ],
     }),
-    [owner, t],
+    [owner, t, language, data],
   );
 }

@@ -6,6 +6,7 @@ import { fieldLimits } from "@zack/core/text-limits";
 import { t as translate } from "@zack/i18n";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { accessLevelKey } from "../access/copy";
+import { signInHash } from "../agents/sign-in-links";
 import { agentProjectsQuery, type Choice } from "../groups/agent-model";
 import { ConnectProjects, projectsKnown } from "../groups/ConnectProjects";
 import { type PlainKey, useLanguage, useT } from "../i18n";
@@ -156,6 +157,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
   const [error, setError] = useState("");
   const [done, setDone] = useState<null | {
     approved: boolean;
+    connection?: string;
     handle?: string;
   }>(null);
   useEffect(() => {
@@ -210,6 +212,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
         </p>
         <Link
           to="/agents"
+          hash={done.connection ? signInHash(done.connection) : undefined}
           className="mt-5 text-meta font-semibold text-strom underline-offset-2"
         >
           {t("webAccess.connectViewConnections")}
@@ -252,6 +255,7 @@ function Consent({ request, name }: { request: RequestRef; name: string }) {
       }
       setDone({
         approved: result.decision === "approved",
+        connection: result.connection?.id,
         handle: "agent" in result ? result.agent?.handle : undefined,
       });
     } catch (failure) {

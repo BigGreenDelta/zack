@@ -131,8 +131,15 @@
     {
       "idx": 18,
       "version": "7",
-      "when": 1798336925057,
-      "tag": "0018_personal_handles",
+      "when": 1798337000000,
+      "tag": "0018_connection_cli",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798337001000,
+      "tag": "0019_personal_handles",
       "breakpoints": true
     }
   ]

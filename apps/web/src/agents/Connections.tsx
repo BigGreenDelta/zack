@@ -1,4 +1,4 @@
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type Access,
   accessLevels,
@@ -11,14 +11,15 @@ import { connectionName, connectionProgram } from "@zack/core/connection-name";
 import { translator } from "@zack/i18n";
 import { useId, useState } from "react";
 import { type PlainKey, useFormat, useLanguage, useT } from "../i18n";
-import { errorText, op, opKey, opQuery } from "../lib/api";
+import { errorText, op, opKey } from "../lib/api";
 import { playSound } from "../settings/sound";
-import { useActors, useMe } from "../shell/data";
+import { useMe } from "../shell/data";
 import { timeAgo } from "../tasks/model";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import { IconChevron } from "../ui/icons";
 import { toast } from "../ui/Toast";
-import { tokensQuery } from "./queries";
+import { signInHash } from "./sign-in-links";
 
 type Connection = {
   id: string;
@@ -105,29 +106,11 @@ for (const item of suggestedCapabilities) {
   suggestionKeys.set(english(key), key);
 }
 
-/**
- * Everything connected by browser approval, as a plain list: who, from where,
- * since when, last use and access, each changeable or disconnectable.
- */
-export function Connections() {
-  const t = useT();
-  const language = useLanguage();
-  const format = useFormat();
-  const me = useMe();
-  const { agents } = useActors();
-  const tokenLists = useQueries({
-    queries: agents
-      .filter((agent) => agent.ownerId === me.id || me.role === "owner")
-      .map((agent) => tokensQuery(agent.handle)),
-  });
+function useConnectionAction() {
   const client = useQueryClient();
-  const { data } = useQuery(opQuery("connection.list", {}));
-  const [confirmAll, setConfirmAll] = useState(false);
-  const [saving, setSaving] = useState<Record<string, Access>>({});
-  const rows = (data ?? []) as Connection[];
   const refresh = () =>
     client.invalidateQueries({ queryKey: opKey("connection.list") });
-  const run = async (action: Promise<unknown>, done?: string) => {
+  return async (action: Promise<unknown>, done?: string) => {
     try {
       await action;
       if (done) {
@@ -141,33 +124,47 @@ export function Connections() {
       await refresh();
     }
   };
-  const mine = rows.filter((row) => row.owner === me.handle);
-  if (!rows.length) {
-    if (!data || !tokenLists.every((list) => list.data?.length === 0))
-      return null;
-    return (
-      <p className="text-meta text-text-2">
-        {t("agentsConnect.nothingConnected")}
-      </p>
-    );
-  }
+}
+export function Connections({
+  rows,
+  own,
+}: {
+  rows: Connection[];
+  own: boolean;
+}) {
+  const t = useT();
+  const language = useLanguage();
+  const format = useFormat();
+  const me = useMe();
+  const run = useConnectionAction();
+  const [saving, setSaving] = useState<Record<string, Access>>({});
+  // Both agent settings use connection.update, through any one of its sign-ins.
+  const first = rows[0];
   return (
-    <div className="flex flex-col gap-2">
-      <ul className="glass-tile flex flex-col divide-y divide-line rounded-[18px] px-4">
-        {rows.map((row) => (
-          <li
-            key={row.id}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
-          >
+    <section className="px-2 py-2 text-meta text-text-2">
+      <h3 className="font-medium text-text">{t("webAgents.signIns")}</h3>
+      {!first && (
+        <p className="mt-1">
+          {own ? (
+            <a href="#connect" className="underline underline-offset-2">
+              {t("webAgents.noSignIns")}
+            </a>
+          ) : (
+            t("webAgents.noOtherSignIns")
+          )}
+        </p>
+      )}
+      {rows.map((row) => (
+        <details
+          key={row.id}
+          id={signInHash(row.id)}
+          className="group scroll-mt-24"
+        >
+          <SignInSummary row={row} />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3 [overflow-wrap:anywhere]">
             <div className="min-w-0 flex-1 basis-[220px]">
-              <p className="flex flex-wrap items-baseline gap-x-2 text-body text-text [overflow-wrap:anywhere]">
-                {row.agentName}
-                <span className="font-mono text-meta text-text-2">
-                  @{row.agent}
-                </span>
-              </p>
               {row.client && (
-                <p className="text-meta text-text-2 [overflow-wrap:anywhere]">
+                <p className="text-text">
                   {connectionName(row.client, language)}
                 </p>
               )}
@@ -231,31 +228,24 @@ export function Connections() {
                   ))}
                 </div>
               ))}
-              {row.owner === me.handle &&
-                (["agentWakeEnabled", "wakeEnabled"] as const).map((field) => (
-                  <label
-                    key={field}
-                    className="flex items-center gap-2 text-meta text-text-2"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={row[field] ?? true}
-                      onChange={(event) =>
-                        void run(
-                          op("connection.update", {
-                            id: row.id,
-                            [field]: event.target.checked,
-                          }),
-                        )
-                      }
-                    />
-                    {t(
-                      field === "wakeEnabled"
-                        ? "agentsConnect.machineWakes"
-                        : "agentsConnect.agentWakes",
-                    )}
-                  </label>
-                ))}
+              {row.owner === me.handle && (
+                <label className={check}>
+                  <input
+                    type="checkbox"
+                    className={box}
+                    checked={row.wakeEnabled ?? true}
+                    onChange={(event) =>
+                      void run(
+                        op("connection.update", {
+                          id: row.id,
+                          wakeEnabled: event.target.checked,
+                        }),
+                      )
+                    }
+                  />
+                  {t("agentsConnect.machineWakes")}
+                </label>
+              )}
               {Object.entries(row.hooks ?? {}).map(([harness, state]) =>
                 state && state !== "ready" ? (
                   <p key={harness} className="text-meta text-text">
@@ -271,29 +261,6 @@ export function Connections() {
                   run(op("connection.update", { id: row.id, capabilities }))
                 }
               />
-              {/* Shared work is a choice of the agent's person, never a default. */}
-              <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-meta text-text-2">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--color-strom)]"
-                  checked={row.workFrom === "anyone"}
-                  onChange={(event) =>
-                    void run(
-                      op("connection.update", {
-                        id: row.id,
-                        workFrom: event.target.checked ? "anyone" : "owner",
-                      }),
-                      t(
-                        event.target.checked
-                          ? "webAgents.startOthersToo"
-                          : "webAgents.startOnlyYours",
-                        { agent: row.agent },
-                      ),
-                    )
-                  }
-                />
-                {t("webAgents.startsOthers")}
-              </label>
             </div>
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <fieldset className="contents">
@@ -352,30 +319,148 @@ export function Connections() {
                 {t("webAgents.disconnect")}
               </Button>
             </div>
-          </li>
-        ))}
-      </ul>
-      {mine.length > 1 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="self-start"
-          onClick={() => {
-            if (!confirmAll) return setConfirmAll(true);
-            setConfirmAll(false);
-            void run(
-              op("connection.revoke", { all: true }),
-              t("webAgents.disconnectedAll"),
-            );
-          }}
-          onBlur={() => setConfirmAll(false)}
-        >
-          {confirmAll
-            ? t("webAgents.confirmDisconnectAll", { count: mine.length })
-            : t("webAgents.disconnectAll")}
-        </Button>
+          </div>
+        </details>
+      ))}
+      {first && (
+        <div className="flex flex-wrap gap-x-5">
+          {first.owner === me.handle && (
+            <label className={check}>
+              <input
+                type="checkbox"
+                className={box}
+                checked={first.agentWakeEnabled ?? true}
+                onChange={(event) =>
+                  void run(
+                    op("connection.update", {
+                      id: first.id,
+                      agentWakeEnabled: event.target.checked,
+                    }),
+                  )
+                }
+              />
+              {t("agentsConnect.agentWakes")}
+            </label>
+          )}
+          {/* Shared work is a choice of the agent's person, never a default. */}
+          <label className={check}>
+            <input
+              type="checkbox"
+              className={box}
+              checked={first.workFrom === "anyone"}
+              onChange={(event) =>
+                void run(
+                  op("connection.update", {
+                    id: first.id,
+                    workFrom: event.target.checked ? "anyone" : "owner",
+                  }),
+                  t(
+                    event.target.checked
+                      ? "webAgents.startOthersToo"
+                      : "webAgents.startOnlyYours",
+                    { agent: first.agent },
+                  ),
+                )
+              }
+            />
+            {t("webAgents.startsOthers")}
+          </label>
+        </div>
       )}
-    </div>
+    </section>
+  );
+}
+const check =
+  "flex min-h-9 cursor-pointer items-center gap-2 pointer-coarse:min-h-11";
+const box = "size-4 shrink-0 accent-[var(--color-strom)]";
+
+function SignInSummary({ row }: { row: Connection }) {
+  const language = useLanguage();
+  const t = useT();
+  const format = useFormat();
+  const name = row.client
+    ? connectionName(row.client, language)
+    : (row.verifiedHost ?? row.agentName);
+  const program = row.client ? connectionProgram(row.client) : name;
+  const when = row.lastUsedAt
+    ? timeAgo(row.lastUsedAt, undefined, language)
+    : null;
+  const last = when
+    ? t("webAgents.lastUsed", { when })
+    : t("webAgents.notUsedYet");
+  const compact = () => {
+    if (!row.lastUsedAt) return t("webAgents.never");
+    const minutes = (Date.now() - Date.parse(row.lastUsedAt)) / 60_000;
+    if (minutes < 1) return t("dates.justNow");
+    const short = (value: number, unit: string) =>
+      format.number(Math.floor(value), {
+        style: "unit",
+        unit,
+        unitDisplay: "narrow",
+      });
+    if (minutes < 60) return short(minutes, "minute");
+    if (minutes < 1440) return short(minutes / 60, "hour");
+    return short(minutes / 1440, "day");
+  };
+  return (
+    <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 whitespace-nowrap max-sm:gap-1.5 max-sm:text-[12px] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+      <IconChevron
+        size={12}
+        aria-hidden="true"
+        className="shrink-0 transition-transform duration-150 ease-[var(--ease-out)] group-open:rotate-90"
+      />
+      <span className="flex min-w-0 flex-1 text-text" title={name}>
+        <span className="truncate">{program}</span>
+        {program !== name && (
+          <span className="max-w-[60%] shrink-0 truncate whitespace-pre">
+            {name.slice(program.length)}
+          </span>
+        )}
+      </span>
+      {row.lostAt ? (
+        <span className="font-medium text-glut-ink">{t("webAgents.lost")}</span>
+      ) : row.expiresAt ? (
+        <span className="text-bernstein">
+          {t("webAgents.expires", { date: format.dayMonth(row.expiresAt) })}
+        </span>
+      ) : null}
+      <span className="max-sm:hidden" suppressHydrationWarning>
+        {last}
+      </span>
+      <span className="sm:hidden" title={last} suppressHydrationWarning>
+        {compact()}
+      </span>
+      <span className="rounded-full bg-fill-1 px-2 py-0.5 text-text">
+        {row.access ? t(shortAccess[row.access]) : t("webAgents.noAccess")}
+      </span>
+    </summary>
+  );
+}
+
+export function DisconnectAll({ count }: { count: number }) {
+  const t = useT();
+  const run = useConnectionAction();
+  const [confirmAll, setConfirmAll] = useState(false);
+  if (count < 2) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="self-start"
+      onClick={() => {
+        if (!confirmAll) return setConfirmAll(true);
+        setConfirmAll(false);
+        void run(
+          op("connection.revoke", { all: true }),
+          t("webAgents.disconnectedAll"),
+        );
+      }}
+      onBlur={() => setConfirmAll(false)}
+    >
+      {confirmAll
+        ? t("webAgents.confirmDisconnectAll", { count })
+        : t("webAgents.disconnectAll")}
+    </Button>
   );
 }
 
