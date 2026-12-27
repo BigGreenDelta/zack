@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultLanguage, type Language } from "@zack/i18n";
@@ -104,6 +104,11 @@ export class LineStore {
   static async open(home: string) {
     await mkdir(home, { recursive: true, mode: 0o700 });
     await chmod(home, 0o700);
+    // The profile lock is held. A previous write may have died before rename.
+    for (const name of await readdir(home)) {
+      if (/^state\.json\.[0-9a-f-]{36}\.tmp$/.test(name))
+        await rm(join(home, name), { force: true });
+    }
     const path = join(home, "state.json");
     const raw = await readFile(path, "utf8").catch(
       (error: NodeJS.ErrnoException) => {

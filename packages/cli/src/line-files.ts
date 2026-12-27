@@ -348,6 +348,17 @@ function selected(bytes: Buffer): string {
 
 const spool = (key: string) => (uuid.test(key) ? `file-${key}` : refused());
 
+/** A custom program has no trusted work folder and cannot send queued files. */
+export async function clearLineSpool(home: string) {
+  for (const name of await readdir(home)) {
+    if (
+      name.startsWith("file-") &&
+      uuid.test(name.slice(5).replace(/\.tmp$/, ""))
+    )
+      await rm(join(home, name), { force: true });
+  }
+}
+
 function outside(parent: string, child: string) {
   const rel = relative(parent, child);
   return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`);

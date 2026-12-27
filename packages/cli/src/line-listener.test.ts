@@ -1097,3 +1097,86 @@ it("keeps the finished answer and snapshot if the turn cannot be cleared", async
   expect(runs).toHaveLength(1);
   expect(line.log.join("\n")).not.toContain("bad record");
 });
+
+it("gives up on a file that never gets through, so later answers go out", async () => {
+  door.files = "on";
+  for (let i = 0; i < 11; i += 1)
+    door.broken.push({ path: "files/answer", how: "before" });
+  telegram("Attach");
+  telegram("Next");
+  reply = (input) => (runs.length === 1 ? attach(input) : "Second");
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  expect(texts()[0]).toContain("unavailable");
+  expect(calls("files/answer")).toHaveLength(10);
+  expect(texts()[1]).toBe("Second");
+  expect(await spool()).toEqual([]);
+});
+
+it("keeps the words of an answer whose file is refused", async () => {
+  door.files = "on";
+  telegram("Attach");
+  reply = async (input) => {
+    await attach(input, "../private.pdf");
+    return "The words";
+  };
+  await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(texts()[0]).toMatch(/^The words\n\n.*my work folder/);
+});
+
+it.each([
+  new AgentFailed("listener.programFailed", "private detail"),
+  new Error("private detail"),
+])("logs a failure with details only for text turns (%s)", async (error) => {
+  door.files = "on";
+  reply = () => {
+    throw error;
+  };
+  album();
+  const line = await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(line.log).toContain("failed");
+  expect(line.log.join()).not.toContain("private");
+  telegram("Plain");
+  await until(() => door.answers.length === 2);
+  expect(line.log).toContain("failed: private detail");
+});
+
+it("logs a refused text answer without its words or a parentless retry", async () => {
+  door.files = "on";
+  door.broken.push({ path: "answer", how: "unknown" });
+  telegram("Private question");
+  const line = await start({ folder });
+  await until(() => calls("answer").length && !line.store.data.outbox.length);
+  expect(line.log).toContain("Zack refused a part of an answer (unknown)");
+  expect(line.log.join()).not.toContain("Private question");
+  expect(calls("answer")).toHaveLength(1);
+});
+
+it("removes a pending snapshot when switching to a custom program", async () => {
+  door.files = "on";
+  door.broken.push({ path: "files/answer", how: "hang" });
+  telegram("Return");
+  reply = attach;
+  const line = await start({ folder });
+  await until(() => calls("files/answer").length);
+  await line.stop();
+  expect(await spool()).toHaveLength(1);
+  const custom = await start();
+  await until(() => !custom.store.data.outbox.length);
+  await custom.stop();
+  expect(await spool()).toEqual([]);
+  expect(door.requestedFiles).toBe(false);
+});
+
+it("removes only abandoned state writes on startup", async () => {
+  await mkdir(home);
+  const temp = join(home, `state.json.${crypto.randomUUID()}.tmp`);
+  const other = join(home, "state.json.backup.tmp");
+  await writeFile(temp, "private");
+  await writeFile(other, "keep");
+  await LineStore.open(home);
+  await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(other, "utf8")).toBe("keep");
+});

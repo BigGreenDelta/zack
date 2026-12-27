@@ -12,7 +12,12 @@ import {
 } from "./client.ts";
 import { KeychainUnavailable, reconnectAdvice } from "./keychain.ts";
 import { AgentFailed, type LineAgent } from "./line-agents.ts";
-import { type FileTurn, openLineFiles, type SpoolFile } from "./line-files.ts";
+import {
+  clearLineSpool,
+  type FileTurn,
+  openLineFiles,
+  type SpoolFile,
+} from "./line-files.ts";
 import {
   type LineMessage,
   type LineScope,
@@ -174,6 +179,7 @@ export async function runLine(options: LineOptions) {
   const workspace = options.folder
     ? await openLineFiles(options.folder, options.home)
     : undefined;
+  if (!workspace) await clearLineSpool(options.home);
   const alive = (file: SpoolFile) => Date.parse(file.expiresAt) > Date.now();
   await workspace?.sweep(
     new Set(
@@ -540,7 +546,7 @@ export async function runLine(options: LineOptions) {
           file = await turn.snapshot();
         } catch {
           unsafe = true;
-          return own("line.fileUnsafe");
+          return `${result.trim()}\n\n${own("line.fileUnsafe")}`;
         }
       }
       log(
@@ -557,15 +563,19 @@ export async function runLine(options: LineOptions) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
       } else if (error instanceof AgentFailed) {
         text = own(error.sentence);
-        if (!head.linkId) log(`failed: ${error.detail}`);
+        log(hasFiles(head) ? "failed" : `failed: ${error.detail}`);
       } else {
         text = own(
           hasFiles(head) && !head.runs
             ? "line.fileInvalid"
             : "listener.notStarted",
         );
-        if (!head.linkId && !stop.aborted)
-          log(`failed: ${error instanceof Error ? error.message : error}`);
+        if (!stop.aborted)
+          log(
+            hasFiles(head)
+              ? "failed"
+              : `failed: ${error instanceof Error ? error.message : error}`,
+          );
       }
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
@@ -709,6 +719,7 @@ export async function runLine(options: LineOptions) {
   }
 
   async function sendLoop() {
+    let sending: Part | undefined;
     let failures = 0;
     while (!signal.aborted) {
       const [part] = data.outbox;
@@ -719,27 +730,39 @@ export async function runLine(options: LineOptions) {
       // Another answer may have joined the outbox while we sent the last one.
       await store.saved();
       if (!ready || signal.aborted || data.outbox[0] !== part) continue;
+      if (sending !== part) {
+        sending = part;
+        failures = 0;
+      }
       let notice: Part | undefined;
       try {
         await deliver(part);
       } catch (error) {
         if (signal.aborted) return;
         if (data.outbox[0] !== part) continue;
-        if (!(error instanceof Refused)) {
+        let reason: string;
+        if (error instanceof Refused) {
+          reason = error.reason;
+          if (reason === "slow_down") {
+            await pause(timings.slowDown);
+            continue;
+          }
+        } else {
+          if (!ready) continue;
           failures += 1;
-          held("send an answer", failures, part.linkId ? undefined : error);
-          await pause(backoff(failures));
-          continue;
+          if (!part.file || failures < 10) {
+            held("send an answer", failures, part.linkId ? undefined : error);
+            await pause(backoff(failures));
+            continue;
+          }
+          // A proxy may refuse this file forever. Let later answers through.
+          reason = "files_unavailable";
         }
-        if (error.reason === "slow_down") {
-          await pause(timings.slowDown);
-          continue;
-        }
-        if (part.file && !stale(error.reason)) {
+        if (part.file && !stale(reason)) {
           notice = {
             ref: `${part.replyTo}.${part.noticeNumber ?? 1}`,
             text: own("line.fileNotice"),
-            scopedText: own(fileNotice(error.reason, true)),
+            scopedText: own(fileNotice(reason, true)),
             linkId: part.linkId,
             replyTo: part.replyTo,
           };
@@ -749,10 +772,9 @@ export async function runLine(options: LineOptions) {
             part.replyTo = undefined;
           });
           continue;
-        } else if (!part.linkId)
-          log(`Zack refused a part of an answer (${error.reason})`);
+        } else if (!part.file)
+          log(`Zack refused a part of an answer (${reason})`);
       }
-      failures = 0;
       if (data.outbox[0] !== part) continue;
       await store.change((state) => {
         state.outbox.shift();
