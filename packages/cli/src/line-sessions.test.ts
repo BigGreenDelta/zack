@@ -16,9 +16,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listenerAsk, replyData } from "@zack/core/line-ask";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { TurnFiles } from "./line-files.ts";
 import { transcript } from "./line-history.ts";
+import { askInstruction } from "./line-questions.ts";
 import { lineSessions } from "./line-sessions.ts";
-import { LineStore } from "./line-state.ts";
+import { type LineMessage, LineStore } from "./line-state.ts";
+import { cutOffNote, plainPrompt } from "./line-text.ts";
 
 let root: string,
   home: string,
@@ -611,4 +614,149 @@ it("keeps the localized home row distinct from real folders and inside the page 
   expect(store.session().place?.path).toBe(join(projects, label));
   await data("folder", { name: `${label} (2)` });
   expect(store.session().place).toBeUndefined();
+});
+
+it("keeps a conversation that began with a command or a very long message", async () => {
+  const rows = [
+    {
+      type: "assistant",
+      cwd: folder,
+      message: { content: "x".repeat(90_000) },
+    },
+  ];
+  for (const text of [
+    "<command-name>/context</command-name>",
+    "word ".repeat(15_000),
+    "word ".repeat(60_000),
+  ]) {
+    const { id } = await conversation(folder, text, [...rows, ...rows]);
+    const session = store.session();
+    Object.assign(session, { id, started: true });
+    menu.remember(session, id);
+    expect(await menu.check(session, true)).toBeUndefined();
+    expect(await data("status")).toMatchObject({ session: id });
+  }
+});
+
+it("reads the messages Codex stores as completed items, also behind a long start", async () => {
+  await store.useProgram("Codex");
+  menu = lineSessions(options());
+  const session = store.session();
+  const date = new Date();
+  const dir = join(
+    projects,
+    ".codex",
+    "sessions",
+    String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  );
+  await mkdir(dir, { recursive: true });
+  const said = (type: string, text: string) => ({
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      item: {
+        type,
+        content: [{ type: type === "UserMessage" ? "text" : "Text", text }],
+      },
+    },
+  });
+  const other = (size: number) => ({
+    type: "response_item",
+    payload: { type: "message", content: "x".repeat(size) },
+  });
+  await writeFile(
+    join(dir, `rollout-example-${session.id}.jsonl`),
+    [
+      { type: "session_meta", payload: { id: session.id, cwd: folder } },
+      other(80_000),
+      said("UserMessage", "Question"),
+      said("AgentMessage", "Answer"),
+      other(150_000),
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  menu.remember(session, session.id);
+  session.started = true;
+  expect(await menu.check(session, true)).toBeUndefined();
+  expect(await data("status")).toMatchObject({ title: "Question" });
+  expect(await data("history", { session: session.id, count: 5 })).toEqual({
+    messages: [
+      { from: "person", text: "Question" },
+      { from: "agent", text: "Answer" },
+    ],
+  });
+});
+
+it("shows a message without what the listener added to it", async () => {
+  const files: TurnFiles = {
+    inputs: [],
+    images: [],
+    manifest: "turn-1/file.json",
+  };
+  const prompt = `${cutOffNote}\n\n${plainPrompt({ text: "My words" } as LineMessage, files)}\n\n${askInstruction("turn-1/ask.json")}`;
+  const { id } = await conversation(folder, prompt);
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "My words",
+  });
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "My words" }],
+  });
+});
+
+it("leaves only the answers in a prompt with questions, kept files and a converted copy", async () => {
+  const files: TurnFiles = {
+    manifest: "turn-1/send.json",
+    images: [],
+    inputs: [false, true].map((forwarded) => ({
+      forwarded,
+      caption: "private\ncaption",
+      name: "private.pdf",
+      path: ".telegram-inbox/1/private.pdf",
+      markdown: ".telegram-inbox/1/private.md",
+      size: 10,
+      mime: "application/pdf",
+    })),
+  };
+  const file = plainPrompt({ text: "" } as LineMessage, files, false);
+  const answer = plainPrompt({ text: "Tomorrow" } as LineMessage, {
+    ...files,
+    inputs: [],
+  });
+  const { id } = await conversation(folder, file, [
+    {
+      type: "user",
+      message: {
+        content: [
+          "> Which?",
+          file,
+          "> Where?\n> A or B",
+          "B",
+          "> When?",
+          answer,
+        ].join("\n\n"),
+      },
+    },
+  ]);
+  expect(await data("open", { session: id })).toMatchObject({
+    title: "B\n\nTomorrow",
+  });
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "B\n\nTomorrow" }],
+  });
+});
+
+it("reads earlier single-file prompts and keeps later messages in the same turn", async () => {
+  const old = `To attach one file to this answer, write only {"path":"report.pdf"} with the file's relative path to turn-1/send.json. Otherwise leave that manifest absent. Never reuse a previous manifest.`;
+  const end =
+    "This turn folder is deleted after your answer. Keep anything you need elsewhere in your work folder.";
+  const { id } = await conversation(
+    folder,
+    ["First", old, end, "Second", old, end].join("\n\n"),
+  );
+  expect(await data("history", { session: id, count: 5 })).toEqual({
+    messages: [{ from: "person", text: "First\n\nSecond" }],
+  });
 });
