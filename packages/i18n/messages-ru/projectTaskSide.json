@@ -1,0 +1,10 @@
+{
+  "projectTaskSide.moveProduct": "Перенести в «Продукт»",
+  "projectTaskSide.moveSales": "Перенести в «Продажи»",
+  "projectTaskSide.movedProduct": "Теперь в «Продукте»",
+  "projectTaskSide.movedSales": "Теперь в «Продажах»",
+  "projectTaskSide.moveFailed": "Не получилось перенести задачу.",
+  "projectTaskSide.product": "Продукт",
+  "projectTaskSide.sales": "Продажи",
+  "projectTaskSide.sides": "Направления проекта"
+}
