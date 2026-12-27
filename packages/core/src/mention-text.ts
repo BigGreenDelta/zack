@@ -50,7 +50,7 @@ export function rewrite(
       if (!text.includes("@")) return text;
       // Tag candidates first so that even nested lists, quotes and
       // repeated words map back to their precise original offsets.
-      const candidates = [];
+      const candidates: { at: number; handle: string; unclear: boolean }[] = [];
       for (const m of text.matchAll(mentionPattern)) {
         const handle = mentionName(m[1].toLowerCase(), free);
         if (handles.has(handle))
