@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { agentFormHandle, agentFront } from "@zack/core/agent-name";
+import { agentFormHandle, agentFront, isAiAuthor } from "@zack/core/agent-name";
 import { fieldLimits } from "@zack/core/text-limits";
 import {
   type FormEvent,
@@ -116,6 +116,17 @@ export function AgentList({ requested }: { requested: boolean }) {
         </EmptyState>
       )}
       {[...mine, ...others].map((agent) => {
+        if (isAiAuthor(agent))
+          return (
+            <article
+              key={agent.id}
+              id={agentHash(agent.handle)}
+              className="glass-tile scroll-mt-24 rounded-[18px] px-5 py-3.5"
+            >
+              <p className="font-medium text-text">{agent.name}</p>
+              <p className="text-meta text-text-2">{t("webAgents.builtIn")}</p>
+            </article>
+          );
         const owner = agent.ownerId ? byId.get(agent.ownerId) : undefined;
         return (
           <article

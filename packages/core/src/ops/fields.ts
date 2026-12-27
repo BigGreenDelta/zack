@@ -22,6 +22,7 @@ import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
+import { aiIdentity } from "./ai-actor.ts";
 import type { Actor, OpContext, RunContext } from "./define.ts";
 import { ownAgentDraftFor, sourceDrafts, taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
@@ -222,13 +223,13 @@ export async function getProject(ctx: OpContext, slug: string) {
       : "Project not found. There are no open projects; leave project out.",
   );
 }
+// Historical authors still resolve, but only teammates can receive work.
+const teammate = and(isNull(s.actor.disabledAt), sql`not ${aiIdentity}`);
 export async function getActor(ctx: OpContext, handle: string, active = true) {
   const [row] = await ctx.db
     .select()
     .from(s.actor)
-    .where(
-      and(actorHandle(handle), active ? isNull(s.actor.disabledAt) : undefined),
-    );
+    .where(and(actorHandle(handle), active ? teammate : undefined));
   return found(row, "Actor");
 }
 export async function getDoc(ctx: OpContext, slug: string) {
@@ -666,9 +667,7 @@ export async function addComment(
     const [recipient] = await ctx.db
       .select()
       .from(s.actor)
-      .where(
-        and(actorHandle(mentionName(handle, free)), isNull(s.actor.disabledAt)),
-      );
+      .where(and(actorHandle(mentionName(handle, free)), teammate));
     if (!recipient) mentions?.unresolved.push(handle);
     else if (recipient.id !== ctx.actor.id && !mentioned.has(recipient.id)) {
       mentioned.add(recipient.id);

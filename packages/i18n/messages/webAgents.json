@@ -1,4 +1,12 @@
 {
+  "webAgents.builtIn": {
+    "en": "Built into Zack. Signs suggestions from background AI.",
+    "de": "Gehört zu Zack. Unterschreibt Vorschläge der Hintergrund-KI."
+  },
+  "webAgents.aiWith": {
+    "en": "Zack AI with @{agent}",
+    "de": "Zack AI mit @{agent}"
+  },
   "webAgents.signIns": {
     "en": "Sign-ins",
     "de": "Anmeldungen"

@@ -51,6 +51,24 @@ it("keeps a person's agent even with the preferred handle and name", async () =>
     );
     expect(ai.handle).toMatch(/^zack-ai-/);
     expect(await agentIdFor(db, "zack-ai")).toBe(own.id);
+    expect(
+      (await callOp(ctx, "ai.chores", {})).agents.map((a) => a.id),
+    ).toEqual([own.id]);
+    const task = await callOp(ctx, "task.create", {
+      title: "Check the proof",
+      assignee: own.handle,
+    });
+    for (const handle of [ai.handle, "zack-ki"]) {
+      await expect(
+        callOp(ctx, "task.assign", { id: task.num, assignee: handle }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      await expect(
+        callOp(ctx, "token.create", { actor: handle, name: "Desk" }),
+      ).rejects.toMatchObject({ code: "not_found" });
+      await expect(
+        callOp(ctx, "actor.update", { handle, name: "Other" }),
+      ).rejects.toMatchObject({ code: "forbidden" });
+    }
     expect(await agentIdFor(db, "zack-ki")).toBe(ai.id);
     await expect(
       callOp(ctx, "agent.create", { handle: "zack-ki" }),
@@ -72,7 +90,11 @@ it("recognises an old writer's first job even after migration", async () => {
       "meeting.process",
       async (ctx) => ctx.actor,
     );
-    expect(ai).toMatchObject({ id: old.id, name: "Zack AI", handle: "zack-ai" });
+    expect(ai).toMatchObject({
+      id: old.id,
+      name: "Zack AI",
+      handle: "zack-ai",
+    });
     expect(await agentIdFor(db, "zack-ki")).toBe(old.id);
   } finally {
     await close();

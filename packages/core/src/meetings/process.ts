@@ -19,6 +19,7 @@ import { Audit } from "../events.ts";
 import { unreadMeeting, type unreadMeetingActions } from "../inbox-cards.ts";
 import { formatMeetingAddendum } from "../inbox-copy.ts";
 import { languageOfActor, resolvedWorkspaceLanguage } from "../language.ts";
+import { aiIdentity } from "../ops/ai-actor.ts";
 import type { OpContext, RunContext } from "../ops/define.ts";
 import { checkText, daysAfter, today } from "../ops/fields.ts";
 import { workingAgent } from "../ops/person-agent.ts";
@@ -366,7 +367,7 @@ export async function applyResult(
   const actorRows = await db
     .select()
     .from(s.actor)
-    .where(isNull(s.actor.disabledAt));
+    .where(and(isNull(s.actor.disabledAt), sql`not ${aiIdentity}`));
   const byHandle = new Map(actorRows.map((actor) => [actor.handle, actor]));
   const normalizedSource = normalizeEvidence(source.text);
   const validText = (check: () => void) => {

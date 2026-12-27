@@ -124,3 +124,37 @@ it.each(["member", "owner"])("groups sign-ins by agent for a %s", (role) => {
     expect(moon).not.toContain("Wake");
   } else expect(html).not.toContain("birch");
 });
+
+it.each([
+  ["en", "Built into Zack. Signs suggestions from background AI."],
+  ["de", "Gehört zu Zack. Unterschreibt Vorschläge der Hintergrund-KI."],
+] as const)(
+  "shows only the built-in name and explanation in %s",
+  (language, text) => {
+    viewer.role = "owner";
+    const client = new QueryClient();
+    client.setQueryData(
+      opKey("actor.list", { kind: "agent", disabled: true }),
+      [
+        {
+          id: "ai",
+          kind: "agent",
+          handle: "zack-ai-other",
+          name: "Zack AI",
+          ownerId: null,
+        },
+      ],
+    );
+    client.setQueryData(opKey("connection.list", {}), []);
+    const html = renderToStaticMarkup(
+      <LanguageProvider language={language}>
+        <QueryClientProvider client={client}>
+          <AgentList requested={false} />
+        </QueryClientProvider>
+      </LanguageProvider>,
+    );
+    const card = html.match(/<article.*?<\/article>/s)?.[0] ?? "";
+    expect(card.replace(/<[^>]+>/g, "")).toBe(`Zack AI${text}`);
+    expect(card).not.toMatch(/button|details|input/);
+  },
+);

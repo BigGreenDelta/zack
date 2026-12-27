@@ -14,7 +14,7 @@ import {
   withLimits,
 } from "../acl/tokens.ts";
 import { actorHandle, handleTaken } from "../agent-handles.ts";
-import { agentFront, handleBase } from "../agent-name.ts";
+import { agentFront, handleBase, isAiAuthor } from "../agent-name.ts";
 import { ensureAgentPage } from "../agent-page.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { areaDisabled, initializeAreas, isAreaOn } from "../areas.ts";
@@ -504,6 +504,7 @@ const update = defineOp({
       values.slackUserId === undefined;
     if (!timeOnly) human(ctx);
     const actor = await getActor(ctx, handle, false);
+    if (isAiAuthor(actor)) forbidden("This actor cannot be edited.");
     if (actor.removedAt) forbidden("Restore this actor through history first.");
     if (timeFields && actor.kind !== "human")
       validation("Choose a human actor for time rates and capacity.");
