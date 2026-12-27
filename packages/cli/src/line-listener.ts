@@ -826,7 +826,7 @@ export async function runLine(options: LineOptions) {
         await bells.work.promise;
       }
     } catch (error) {
-      fail(error);
+      fail(error instanceof Error ? error : new Error("Could not queue work."));
     } finally {
       await Promise.all(busy.values());
     }
