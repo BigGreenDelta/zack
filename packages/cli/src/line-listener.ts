@@ -20,6 +20,7 @@ import {
   openLineFiles,
   type SpoolFile,
 } from "./line-files.ts";
+import { splitMarkdown } from "./line-markdown.ts";
 import {
   type LineMessage,
   type LineScope,
@@ -459,7 +460,7 @@ export async function runLine(options: LineOptions) {
     markdown = "",
   ): Part[] {
     const { id, linkId } = parent;
-    const formatted = splitAnswer(markdown);
+    const formatted = splitMarkdown(markdown);
     return [...formatted, ...splitAnswer(answer)].map((text, index) => ({
       ...(index < formatted.length && { format: "md" as const }),
       ref: `${id}.${index + 1}`,
