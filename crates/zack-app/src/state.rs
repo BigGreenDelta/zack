@@ -321,6 +321,8 @@ pub struct State {
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
     pub live: Option<sync::Handle>,
+    /// The desktop around the views: window, notifications, updates.
+    pub shell: crate::platform::Shell,
     undo: Vec<(Db, Option<String>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
@@ -413,6 +415,7 @@ impl State {
             locked: None,
             legacy: vec![],
             live: None,
+            shell: Default::default(),
             undo: vec![],
             guard: false,
             seq: demo::LAST_NUMBER,
@@ -1089,7 +1092,7 @@ impl State {
             _ => None,
         }
     }
-    fn arm(&mut self, tx: &mut Tx) {
+    pub(crate) fn arm(&mut self, tx: &mut Tx) {
         let now = tx.clock();
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -2046,8 +2049,9 @@ impl State {
             Act::ToggleBound => self.bound = !self.bound,
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let shell = std::mem::take(&mut self.shell);
                 *self = Self::mock();
-                (self.t, self.prefs, self.demo) = (t, prefs, demo);
+                (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
             }
             Act::Connect => {
                 self.server.clear();

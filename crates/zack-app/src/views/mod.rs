@@ -10,6 +10,7 @@ pub mod wiki;
 
 use crate::icons;
 use crate::model::*;
+use crate::platform::frame::Frame;
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
 use crate::theme::Tokens;
@@ -59,8 +60,14 @@ pub fn wordmark(t: &crate::theme::Tokens, height: f32, letter: bool) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
+    cx.zoom(s.shell.zoom());
     let size = cx.window_size();
-    let mut root = row().size(size.0, size.1).font(BODY).color(t.ink);
+    let f = Frame::new(s.shell.pretend.unwrap_or(cx.chrome_insets()));
+    let mut root = row()
+        .size(size.0, size.1)
+        .pt(f.down)
+        .font(BODY)
+        .color(t.ink);
     root = match t.ground {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
@@ -106,17 +113,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
     }
-    root = root.child(sidebar(s)).child(sheen(
+    let main = sheen(
         t,
         col()
             .grow(1.0)
-            .min_w(0.0)
-            .mt(8.0)
+            .min_h(0.0)
             .mr(8.0)
             .mb(8.0)
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
-    ));
+    );
+    root = root.child(sidebar(s, f)).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            // Above the panel the window is empty. It moves the window, and caption buttons sit here.
+            .child(el().key("band").h(f.top).window_drag())
+            .child(main),
+    );
     if s.team {
         root = root.child(overlays::team(s));
     }
@@ -125,6 +139,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(x) = overlays::toast(s) {
         root = root.child(x);
+    }
+    if let Some(m) = crate::platform::context::view(s, size) {
+        root = root.child(m);
     }
     root
 }
@@ -198,7 +215,7 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     )
 }
 
-fn sidebar(s: &State) -> El {
+fn sidebar(s: &State, f: Frame) -> El {
     let t = &s.t;
     let d = &s.db;
     let go = |i, name, keys, to: Screen| {
@@ -213,14 +230,18 @@ fn sidebar(s: &State) -> El {
     };
     let mut e = col()
         .key("sidebar")
-        .w(if s.mini { 52.0 } else { 220.0 })
+        .w(if s.mini { f.rail } else { 220.0 })
         .px(8.0)
         .pb(8.0)
         .min_h(0.0);
-    // Header.
+    // Header. The traffic lights have the strip above it to themselves.
+    if f.strip > 0.0 {
+        e = e.child(el().key("strip").h(f.strip).mx(-8.0).window_drag());
+    }
     e = e.child(if s.mini {
         row()
             .h(52.0)
+            .window_drag()
             .items_center()
             .justify_center()
             .child(focusable(
@@ -239,6 +260,7 @@ fn sidebar(s: &State) -> El {
     } else {
         row()
             .h(52.0)
+            .window_drag()
             .pl(8.0)
             .gap(2.0)
             .items_center()
@@ -295,7 +317,8 @@ fn sidebar(s: &State) -> El {
             .label(format!("{n} waiting for you"));
         inbox = inbox.child(if s.mini {
             count
-                .pin(None, Some(-2.0), Some(0.0), None)
+                // Beside the icon, however wide the rail is.
+                .pin(None, Some(-2.0), Some((f.rail - 52.0) / 2.0), None)
                 .min_w(14.0)
                 .h(14.0)
                 .px(3.0)
@@ -357,6 +380,30 @@ fn sidebar(s: &State) -> El {
         .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki))
         .child(el().grow(1.0));
     // Dock.
+    if let Some(v) = s.shell.update.ready() {
+        let mut o = row()
+            .key("update")
+            .h(28.0)
+            .mb(6.0)
+            .px(10.0)
+            .gap(7.0)
+            .items_center()
+            .radius(14.0)
+            .border(1.0, t.line2)
+            .hover_fill(t.hover)
+            .child(ic(&icons::CYCLE, 14.0, t.ink2));
+        o = if s.mini {
+            o.px(0.0).justify_center()
+        } else {
+            o.child(cut("Restart to update", META, t.ink))
+        };
+        let o = o
+            .role("button")
+            .label(format!("Restart to update to Zack {v}"))
+            .help(format!("Zack {v} is ready"))
+            .on_press(crate::platform::update::restart);
+        e = e.child(focusable(o, t));
+    }
     if s.demo {
         let mut o = row()
             .key("demo")

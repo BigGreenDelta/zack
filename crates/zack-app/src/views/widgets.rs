@@ -597,6 +597,7 @@ pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Ve
 pub fn head(t: &Tokens) -> El {
     row()
         .h(44.0)
+        .window_drag()
         .pl(16.0)
         .pr(10.0)
         .gap(8.0)

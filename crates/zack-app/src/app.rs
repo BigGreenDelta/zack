@@ -1,8 +1,8 @@
 //! Window, fonts and wiring.
 use crate::state::State;
 use crate::sync::Login;
-use crate::{keys, scenes, store, sync, views};
-use rune::{App, AppSpec, Tx, Waker};
+use crate::{keys, platform, scenes, store, sync, views};
+use rune::{App, AppSpec, KeyEvent, Tx, Waker};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -173,7 +173,7 @@ fn saved(home: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
@@ -201,7 +201,11 @@ fn setup(_: &mut State, waker: Waker) {
     let _ = WAKER.set(waker);
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    s.poll(now, tx)
+    let changed = s.poll(now, tx);
+    platform::poll(s, now, tx) | changed
+}
+fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    platform::context::keys(s, e, tx) || platform::menu::keys(s, e, tx) || keys::capture(s, e, tx)
 }
 
 pub fn spec() -> AppSpec<State> {
@@ -235,11 +239,19 @@ pub fn run(args: Args) -> Result<(), String> {
         return writeln!(std::io::stdout(), "{}", export(file)?).map_err(|e| e.to_string());
     }
     // Snapshots and scripts must not depend on this machine's saved theme.
-    let still = std::env::args()
-        .any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--scene" | "--script"));
+    let still = platform::still();
+    if !platform::claim(args.mock || args.url.is_some() || args.profile.is_some()) {
+        return Ok(());
+    }
     let prefs = data_dir().filter(|_| !still).map(|d| d.join("theme"));
     let mut state = match args.start(still, |k| std::env::var_os(k))? {
-        Start::Mock => State::mock(),
+        Start::Mock => {
+            let mut s = State::mock();
+            if !still {
+                s.shell.rehearsal = platform::notify::Rehearsal::from_env();
+            }
+            s
+        }
         Start::Demo(problem) => State::demo(problem),
         Start::Live(login) => {
             let path = replica(&login);
@@ -254,10 +266,12 @@ pub fn run(args: Args) -> Result<(), String> {
     if let Some(p) = prefs {
         state = state.with_prefs(p);
     }
-    App::new(spec())
-        .with_state(state)
-        .on_key_capture(keys::capture)
-        .run();
+    state.shell.pretend = std::env::var("ZACK_FRAME")
+        .ok()
+        .filter(|_| still)
+        .and_then(|f| platform::frame::pretend(&f));
+    let app = App::new(spec()).with_state(state).on_key_capture(capture);
+    platform::attach(app, data_dir()).run();
     Ok(())
 }
 
