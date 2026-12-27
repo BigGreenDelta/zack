@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { personalDelegate } from "../chores/personal.ts";
 import type { Db } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { body, title } from "../ops/fields.ts";
@@ -222,7 +223,11 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** Extraction through the AI module: model per job, budget, data rule, schema. */
 export class AiExtractor implements Extractor {
-  constructor(private ai: AiContext) {}
+  private part = 0;
+  constructor(
+    private ai: AiContext,
+    private personal = false,
+  ) {}
   async extract(input: ExtractionInput) {
     const { job, instructions, data } = assemblePrompt(
       input,
@@ -231,6 +236,9 @@ export class AiExtractor implements Extractor {
     const { value } = await runJob(
       {
         ...this.ai,
+        delegate: this.personal
+          ? personalDelegate(this.ai.db, input.source, this.part++)
+          : undefined,
         sourceId: uuid.test(input.source.id) ? input.source.id : undefined,
       },
       job,
@@ -241,5 +249,5 @@ export class AiExtractor implements Extractor {
 }
 
 export function createExtractor(db: Db): Extractor {
-  return new AiExtractor({ db });
+  return new AiExtractor({ db }, true);
 }

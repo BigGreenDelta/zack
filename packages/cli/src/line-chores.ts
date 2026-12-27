@@ -1,0 +1,252 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Credentials, fetchApi } from "./client.ts";
+import { mkdtemp, rm } from "./home-fs.ts";
+import { claudeEnv, jsonLines, runProgram } from "./line-agents.ts";
+
+const models = { fast: "haiku", balanced: "sonnet", deep: "opus" };
+type Chore = {
+  id: string;
+  tier: keyof typeof models;
+  system: string;
+  prompt: string;
+  schema: object;
+  leaseSeconds: number;
+};
+type Result =
+  | { text: string }
+  | { reason: "program" | "signed_out" | "timeout" }
+  | { reason: "limit"; until?: string };
+
+export type ChoreProgram = {
+  name: string;
+  run: (job: Chore, cwd: string, signal: AbortSignal) => Promise<Result>;
+};
+
+export function claudeChores(program: string): ChoreProgram {
+  return {
+    name: "claude",
+    async run(job, cwd, signal) {
+      const args = [
+        "-p",
+        "--model",
+        models[job.tier],
+        "--max-turns",
+        "2",
+        "--no-session-persistence",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--json-schema",
+        JSON.stringify(job.schema),
+        "--restricted",
+        "--setting-sources",
+        "",
+        "--settings",
+        JSON.stringify({ disableAllHooks: true }),
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--disallowedTools",
+        "mcp__*",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--system-prompt",
+        "Follow the supplied instructions and return only the requested JSON.",
+      ];
+      let began = false;
+      let unsafe = false;
+      let text: string | undefined;
+      let error = "";
+      let until: string | undefined;
+      const ended = await runProgram(
+        program,
+        args,
+        {
+          cwd,
+          env: { ...claudeEnv(), CLAUDE_CODE_SAFE_MODE: "1" },
+          killImmediately: true,
+          input: `${job.system}\n\n${job.prompt}`,
+          signal,
+        },
+        (child, stop) =>
+          jsonLines(child, (row) => {
+            if (row.type === "system" && row.subtype === "init") {
+              // Claude Code delivers --json-schema answers through StructuredOutput.
+              const {
+                tools,
+                mcp_servers = [],
+                plugins = [],
+                skills = [],
+              } = row;
+              if (
+                !Array.isArray(tools) ||
+                tools.length > 1 ||
+                (tools.length === 1 && tools[0] !== "StructuredOutput") ||
+                !Array.isArray(mcp_servers) ||
+                mcp_servers.length ||
+                !Array.isArray(plugins) ||
+                !plugins.every(
+                  (plugin) =>
+                    typeof plugin?.source === "string" &&
+                    plugin.source.endsWith("@builtin"),
+                ) ||
+                !Array.isArray(skills) ||
+                skills.length ||
+                row.permissionMode !== "dontAsk"
+              ) {
+                unsafe = true;
+                return stop();
+              }
+              began = true;
+            } else if (
+              row.type === "rate_limit_event" &&
+              row.rate_limit_info?.status === "rejected"
+            ) {
+              error = "rate_limit";
+              const reset = row.rate_limit_info.resetsAt;
+              if (
+                typeof reset === "number" &&
+                Number.isFinite(new Date(reset * 1000).getTime())
+              )
+                until = new Date(reset * 1000).toISOString();
+            } else if (row.type === "assistant" && row.error) {
+              error += ` ${row.error}`;
+            } else if (row.type === "result") {
+              if (row.is_error)
+                error += ` ${row.result || row.errors || row.subtype}`;
+              else if (began && row.is_error === false)
+                text = JSON.stringify(row.structured_output) ?? row.result;
+            }
+          }),
+      );
+      if (unsafe) return { reason: "program" };
+      if (ended.code === 0 && typeof text === "string" && text.trim())
+        return { text };
+      const detail = `${error}\n${ended.stderr}`;
+      if (
+        /rate[_ -]?limit|usage limit|hit your .*limit|out of .*usage|\b429\b/i.test(
+          detail,
+        )
+      ) {
+        const iso = detail.match(
+          /\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/,
+        )?.[0];
+        if (!until && iso && Number.isFinite(Date.parse(iso)))
+          until = new Date(iso).toISOString();
+        return { reason: "limit", until };
+      }
+      if (
+        /authentication[_ -](failed|error)|not (signed|logged) in|signed out|invalid api key|\/login\b|\b401\b/i.test(
+          detail,
+        )
+      )
+        return { reason: "signed_out" };
+      return { reason: "program" };
+    },
+  };
+}
+
+export async function runChores(
+  program: ChoreProgram,
+  credentials: () => Promise<Credentials | null>,
+  waiting: () => boolean,
+  signal: AbortSignal,
+) {
+  const pause = (ms: number, stop = signal) =>
+    sleep(ms, undefined, { signal: stop }).catch(() => undefined);
+  async function post(path: string, body: unknown, stop = signal) {
+    const auth = await credentials();
+    if (!auth) throw new Error("No sign-in");
+    return fetchApi(
+      auth.url,
+      `/api/v1/chores/${path}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-zack-via": "cli" },
+        body: JSON.stringify(body),
+        signal: stop,
+      },
+      auth,
+      35_000,
+    );
+  }
+
+  async function sendAnswer(path: string, result: Result, stop: AbortSignal) {
+    for (const delay of [0, 500, 1500, 3000]) {
+      if (delay) await pause(delay, stop);
+      stop.throwIfAborted();
+      try {
+        const reply = await post(path, result, stop);
+        if (reply.ok) return await reply.json();
+        if (reply.status < 500) return null;
+      } catch {
+        // A restart can interrupt either the request or its response.
+      }
+    }
+    throw new Error("Answer unavailable");
+  }
+
+  async function work(job: Chore) {
+    const path = encodeURIComponent(job.id);
+    const lease = job.leaseSeconds * 1000;
+    // Leave time to send the answer. A correction shares the original lease.
+    const delivery = AbortSignal.any([signal, AbortSignal.timeout(lease)]);
+    const deadline = AbortSignal.timeout(
+      Math.floor(lease - Math.min(5000, lease / 4)),
+    );
+    const stop = AbortSignal.any([signal, deadline]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      while (waiting() && !stop.aborted) await pause(100, stop);
+      let result: Result;
+      try {
+        stop.throwIfAborted();
+        const cwd = await mkdtemp(join(tmpdir(), "zack-chore-"));
+        try {
+          result = await program.run(job, cwd, stop);
+        } finally {
+          await rm(cwd, { recursive: true, force: true });
+        }
+      } catch {
+        result = { reason: "program" };
+      }
+      if (signal.aborted) return;
+      if (deadline.aborted) result = { reason: "timeout" };
+      if ("reason" in result) {
+        await post(`${path}/failed`, result);
+        return;
+      }
+      const answer = await sendAnswer(`${path}/answer`, result, delivery);
+      if (answer?.state !== "again") return;
+      job.prompt += `\n\n${answer.note}`;
+    }
+    await post(`${path}/failed`, { reason: "program" });
+  }
+
+  while (!signal.aborted) {
+    try {
+      if (waiting()) {
+        await pause(100);
+        continue;
+      }
+      const next = await post("next", { programs: [program.name], wait: 25 });
+      if (next.status === 204) continue;
+      if (next.status === 404) {
+        await pause(3_600_000);
+        continue;
+      }
+      if (!next.ok) throw new Error("Chores unavailable");
+      const job = await next.json();
+      if (job.idle) await pause(job.again * 1000);
+      else await work(job);
+    } catch {
+      // No server or child output in the log. An unreported lease expires.
+      await pause(10_000);
+    }
+  }
+}

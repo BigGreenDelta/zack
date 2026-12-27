@@ -6,6 +6,8 @@ import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { FieldMessage, Input } from "../ui/Input";
 import { toast } from "../ui/Toast";
+import { jobLabelKey } from "./ChoreActivity";
+import { ChoreSettings } from "./ChoreSettings";
 
 const usageQuery = opQuery("ai.settings", {});
 const dollars = {
@@ -18,22 +20,6 @@ const tierLabelKey: Record<string, PlainKey> = {
   fast: "serverAi.tierFast",
   balanced: "serverAi.tierBalanced",
   deep: "serverAi.tierDeep",
-};
-
-const jobLabelKey: Record<string, PlainKey> = {
-  "source.extract": "serverAi.jobSourceExtract",
-  "source.voice": "serverAi.jobSourceVoice",
-  "agent.chat": "serverAi.jobAgentChat",
-  "agent.authorize": "serverAi.jobAgentAuthorize",
-  "memory.stand": "serverAi.jobMemoryStand",
-  "memory.merge": "serverAi.jobMemoryMerge",
-  "memory.check": "serverAi.jobMemoryCheck",
-  "memory.playbook": "serverAi.jobMemoryPlaybook",
-  "memory.intake": "serverAi.jobMemoryIntake",
-  "meeting.summary": "serverAi.jobMeetingSummary",
-  "meeting.extract": "serverAi.jobMeetingExtract",
-  "meeting.match": "serverAi.jobMeetingMatch",
-  "meeting.briefing": "serverAi.jobMeetingBriefing",
 };
 
 const problemLabelKey: Record<string, PlainKey> = {
@@ -53,6 +39,15 @@ const problemLabelKey: Record<string, PlainKey> = {
  * this month's spend, the model per tier, the budget.
  */
 export function BackgroundAi() {
+  return (
+    <div className="flex flex-col gap-3">
+      <ChoreSettings />
+      <ApiBudget />
+    </div>
+  );
+}
+
+function ApiBudget() {
   const t = useT();
   const format = useFormat();
   const money = (usd: number) => format.number(usd, dollars);
@@ -84,6 +79,9 @@ export function BackgroundAi() {
 
   return (
     <div className="glass-tile flex flex-col gap-3 rounded-[18px] px-4 py-3">
+      <h3 className="text-body font-semibold text-text">
+        {t("webAgents.choreBudget")}
+      </h3>
       <div className="flex flex-col gap-1.5">
         <p className="tabular text-body text-text">
           {t("webAgents.spending", {
@@ -105,7 +103,7 @@ export function BackgroundAi() {
             style={{ width: `${Math.max(2, share * 100)}%` }}
           />
         </div>
-        {data.problem && (
+        {data.problem && data.problemCode !== "no_key" && (
           <p role="status" className="text-meta text-glut">
             {data.problemCode && problemLabelKey[data.problemCode]
               ? t(problemLabelKey[data.problemCode])

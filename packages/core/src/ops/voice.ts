@@ -9,6 +9,7 @@ import { handToAgent, settleHandoff } from "../ai/handoff.ts";
 import { createExtractor } from "../ai/index.ts";
 import { AiUnavailable } from "../ai/run.ts";
 import { createTranscriber } from "../ai/transcribe.ts";
+import { settlePersonal } from "../chores/personal.ts";
 import { type Db, writeTransaction } from "../db/index.ts";
 import * as s from "../db/schema.ts";
 import { Audit } from "../events.ts";
@@ -49,7 +50,9 @@ export async function processVoice(ctx: OpContext, source: Source) {
         return null;
       const now = ctx.clock?.() ?? new Date();
       const audit = new Audit(db, {
-        actorId: ctx.actor.id,
+        actorId:
+          (patch.status && (await settlePersonal(db, current, !!generated))) ||
+          ctx.actor.id,
         via: ctx.via,
         op: "source.voice",
         at: now.toISOString(),

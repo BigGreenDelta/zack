@@ -33,6 +33,11 @@ import {
   runMemoryJob,
 } from "../ai/memory.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
+import {
+  cancelWaitingWiki,
+  hasWikiPick,
+  scheduleWiki,
+} from "../chores/wiki.ts";
 import { type Db, resultRows, writeTransaction } from "../db/index.ts";
 import { suggestionHadCard } from "../db/page-card-rows.ts";
 import * as s from "../db/schema.ts";
@@ -704,92 +709,124 @@ type ModelWork = {
  * rolled back together on failure. Only manual runs can create a fallback task. Every
  * queued source check ends in exactly one counted outcome.
  */
-function queueModelWork(ctx: RunContext, work: ModelWork, manual: boolean) {
+async function queueModelWork(
+  ctx: RunContext,
+  work: ModelWork,
+  manual: boolean,
+) {
+  if (!manual && memoryModel(ctx) === undefined)
+    return scheduleWiki(ctx, work, workspaceDay(ctx));
   const day = workspaceDay(ctx);
   ctx.afterCommit.push(async (db: Db) => {
     // A provider or schema failure is a result too: "failed".
     const result = await inUpkeepSlot(() =>
       runMemoryJob(db, work.job, work.input, memoryModel(ctx)),
     ).catch(() => null);
-    await writeTransaction(db, async (tx) => {
-      const at = (ctx.clock?.() ?? ctx.now).toISOString();
-      const audit = new Audit(tx, {
-        actorId: null,
-        via: "system",
-        op: "doc.upkeep",
-        at,
-      });
-      const base = {
-        ...ctx,
-        db: tx,
-        audit,
-        now: new Date(at),
-        afterCommit: [],
-      };
-      const outcome = await (async (): Promise<FactOutcome> => {
-        const [doc] = await tx
-          .select()
-          .from(s.doc)
-          .where(eq(s.doc.id, work.doc.id));
-        // The page moved on: it stays due and is checked again.
-        if (!doc || doc.updatedAt !== work.doc.updatedAt || doc.archivedAt)
-          return "discarded";
-        if (await hasOpenSuggestion(base, doc.id)) return "discarded";
-        if (!result) {
-          if (manual) await upkeepTask(base, doc, ...work.fallback);
-          return "failed";
-        }
-        const ai = await ensureAiActor(tx, audit);
-        try {
-          return await tx.transaction(async (inner) => {
-            const run = {
-              ...base,
-              db: inner,
-              actor: ai,
-              audit: new Audit(inner, {
-                actorId: ai.id,
-                via: "system",
-                op: "doc.upkeep",
-                at,
-              }),
-            };
-            if (work.job === "fact_check")
-              return writeFactCheck(
-                run,
-                doc,
-                result as MemoryJobOutput["fact_check"],
-                work.input as MemoryJobInput["fact_check"],
-              );
-            if (work.job === "merge_proposal" && work.duplicate)
-              return writeMergeProposal(
-                run,
-                doc,
-                work.duplicate,
-                result as MemoryJobOutput["merge_proposal"],
-                day,
-              );
-            const proposal = result as MemoryJobOutput["stand_refresh"];
-            await createDocSuggestion(
-              run,
-              doc,
-              {
-                standMd: proposal.standMd,
-                standSources: proposal.standSources,
-              },
-              proposal.reason,
-            );
-            await run.audit.flush(`Proposed a Stand for ${doc.slug}.`);
-            return "proposed";
-          });
-        } catch {
-          // Scheduled work stays due for a later pass.
-          if (manual) await upkeepTask(base, doc, ...work.fallback);
-          return "failed";
-        }
-      })();
-      if (work.job === "fact_check") await countFactCheck(tx, day, outcome);
-    });
+    await writeTransaction(db, (tx) =>
+      finishModelWork(
+        tx,
+        ctx,
+        day,
+        work,
+        result,
+        manual ? work.fallback : undefined,
+      ),
+    );
   });
+}
+
+/** Scheduled answers can arrive after a restart. Use the same writer as manual upkeep. */
+export async function finishModelWork(
+  tx: Db,
+  ctx: OpContext,
+  day: string,
+  work: {
+    job: MemoryJob;
+    input: ModelWork["input"];
+    doc: Pick<Doc, "id" | "updatedAt">;
+    duplicate?: Pick<Doc, "id" | "updatedAt">;
+  },
+  result: MemoryJobOutput[MemoryJob] | null,
+  fallback?: ModelWork["fallback"],
+  author?: OpContext["actor"],
+) {
+  const at = (ctx.clock?.() ?? ctx.now).toISOString();
+  const audit = new Audit(tx, {
+    actorId: null,
+    via: "system",
+    op: "doc.upkeep",
+    at,
+  });
+  const base = {
+    ...ctx,
+    db: tx,
+    audit,
+    now: new Date(at),
+    afterCommit: [],
+  };
+  const outcome = await (async (): Promise<FactOutcome> => {
+    const [doc] = await tx
+      .select()
+      .from(s.doc)
+      .where(eq(s.doc.id, work.doc.id));
+    // The page moved on: it stays due and is checked again.
+    if (!doc || doc.updatedAt !== work.doc.updatedAt || doc.archivedAt)
+      return "discarded";
+    if (await hasOpenSuggestion(base, doc.id)) return "discarded";
+    if (!result) {
+      if (fallback) await upkeepTask(base, doc, ...fallback);
+      return "failed";
+    }
+    const ai = await ensureAiActor(tx, audit);
+    try {
+      return await tx.transaction(async (inner) => {
+        const run = {
+          ...base,
+          db: inner,
+          actor: ai,
+          audit: new Audit(inner, {
+            actorId: author?.id ?? ai.id,
+            via: "system",
+            op: "doc.upkeep",
+            at,
+          }),
+        };
+        if (work.job === "fact_check")
+          return writeFactCheck(
+            run,
+            doc,
+            result as MemoryJobOutput["fact_check"],
+            work.input as MemoryJobInput["fact_check"],
+          );
+        if (work.job === "merge_proposal" && work.duplicate)
+          return writeMergeProposal(
+            run,
+            doc,
+            work.duplicate,
+            result as MemoryJobOutput["merge_proposal"],
+            day,
+          );
+        const proposal = result as MemoryJobOutput["stand_refresh"];
+        await createDocSuggestion(
+          run,
+          doc,
+          {
+            standMd: proposal.standMd,
+            standSources: proposal.standSources,
+          },
+          proposal.reason,
+        );
+        await run.audit.flush(`Proposed a Stand for ${doc.slug}.`);
+        return "proposed";
+      });
+    } catch {
+      // Scheduled work stays due for a later pass.
+      if (fallback) await upkeepTask(base, doc, ...fallback);
+      return "failed";
+    }
+  })();
+  if (work.job === "fact_check") await countFactCheck(tx, day, outcome);
+  return outcome;
 }
 
 type FactOutcome =
@@ -1037,7 +1074,7 @@ async function tryDeterministicMerge(
 async function writeMergeProposal(
   run: RunContext,
   doc: Doc,
-  expectedDuplicate: Doc,
+  expectedDuplicate: Pick<Doc, "id" | "updatedAt">,
   proposal: MemoryJobOutput["merge_proposal"],
   day: string,
 ): Promise<FactOutcome> {
@@ -1189,7 +1226,10 @@ const bareId =
  * bare id for older imports), with that record's own text. Only what the
  * page's person may read.
  */
-async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
+export async function factSources(
+  ctx: OpContext,
+  doc: Doc,
+): Promise<FactSource[]> {
   const entries = await ctx.db
     .select()
     .from(s.docEntry)
@@ -1254,6 +1294,7 @@ async function factSources(ctx: RunContext, doc: Doc): Promise<FactSource[]> {
             and(
               inArray(s.source.id, take(cited.source, 5)),
               quotableOn("source", s.source.id, doc.id),
+              sql`not exists (select 1 from meeting m where m.source_id = ${s.source.id} and m.shared_at is null)`,
             ),
           )
       : [],
@@ -1344,7 +1385,11 @@ export async function runMemoryUpkeep(
     .select()
     .from(s.memoryUpkeepRun)
     .where(eq(s.memoryUpkeepRun.dayBerlin, day));
-  if (options.force && prior && factChecksPending(prior.summary))
+  const replaced =
+    options.force && prior && !(await hidesFrom(ctx.db, ctx.actor.id))
+      ? await cancelWaitingWiki(ctx, day)
+      : 0;
+  if (options.force && prior && factChecksPending(prior.summary, replaced))
     conflict(
       "Today's source checks are still running.",
       "Run it again once they have finished (factCheck.results), or tomorrow.",
@@ -1379,11 +1424,11 @@ export async function runMemoryUpkeep(
 type UpkeepSummary = Awaited<ReturnType<typeof upkeepPass>>;
 
 /** Whether a day's queued source checks have not all counted a result yet. */
-function factChecksPending(summary: Record<string, unknown>) {
+function factChecksPending(summary: Record<string, unknown>, replaced: number) {
   const check = (summary as Partial<UpkeepSummary>).factCheck;
   if (!check) return false;
   const done = Object.values(check.results).reduce((a, b) => a + b, 0);
-  return done < check.queued;
+  return done + replaced < check.queued;
 }
 
 async function upkeepPass(
@@ -1621,14 +1666,15 @@ async function upkeepPass(
   // Scheduled maintenance must never manufacture commitments for the team.
   // Only an explicit upkeep run can hand work to the task queue.
   const byId = new Map(pages.map((doc) => [doc.id, doc]));
-  const model = memoryModelAvailable(memoryModel(ctx));
+  const model =
+    memoryModelAvailable(memoryModel(ctx)) ||
+    (!manual && memoryModel(ctx) === undefined && (await hasWikiPick(ctx.db)));
   let modelJobs = 0;
   let upkeepTasks = 0;
   const work = async (item: ModelWork) => {
     if (await hasOpenSuggestion(ctx, item.doc.id)) return;
     if (model && modelJobs < upkeepCaps.modelJobs) {
-      modelJobs++;
-      queueModelWork(ctx, item, manual);
+      if ((await queueModelWork(ctx, item, manual)) !== false) modelJobs++;
     } else if (manual && (await upkeepTask(ctx, item.doc, ...item.fallback)))
       upkeepTasks++;
   };
@@ -1784,8 +1830,9 @@ async function upkeepPass(
       ],
     };
     if (model) {
-      factChecksQueued++;
-      queueModelWork(ctx, item, manual);
+      if ((await queueModelWork(ctx, item, manual)) !== false)
+        factChecksQueued++;
+      else factChecksUnchecked++;
     } else if (manual && agentsConnected) {
       if (await upkeepTask(ctx, doc, ...item.fallback)) factChecksHandedOff++;
     } else factChecksUnchecked++;

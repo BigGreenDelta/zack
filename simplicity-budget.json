@@ -134,7 +134,7 @@
     }
   },
   "Operations": {
-    "limit": 194,
+    "limit": 199,
     "target": 80,
     "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping and a code-only task prefix preview.",
     "baseline": {
@@ -275,6 +275,11 @@
       "doc.import_review": 1,
       "todo.plan": 1,
       "ai.settings": 1,
+      "ai.chores": 1,
+      "ai.chore_switch": 1,
+      "ai.chore_picks": 1,
+      "ai.chore_request": 1,
+      "ai.chore_decide": 1,
       "request.ask": 1,
       "request.answer": 1,
       "request.wait": 1,
@@ -877,11 +882,16 @@
     "baseline": {}
   },
   "Operations / ai": {
-    "limit": 1,
+    "limit": 6,
     "target": 1,
-    "why": "One code-only operation for the owner's background AI budget and models.",
+    "why": "The app manages the AI budget, background work, opt-in, ordered choices, requests and decisions without adding agent tools.",
     "baseline": {
-      "ai.settings": 1
+      "ai.settings": 1,
+      "ai.chores": 1,
+      "ai.chore_switch": 1,
+      "ai.chore_picks": 1,
+      "ai.chore_request": 1,
+      "ai.chore_decide": 1
     }
   },
   "Operations / connection": {

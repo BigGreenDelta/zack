@@ -2,9 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { opKey } from "../lib/api";
+import { ApiError, opKey } from "../lib/api";
 import type { TaskDetail } from "./model";
 import { RowTitle, TaskCheck } from "./row";
+import { FullPage } from "./TaskDisplay";
+import { PanelBody } from "./TaskPanel";
 import { ViewTask } from "./ViewTask";
 
 vi.mock("@tanstack/react-router", async (original) => ({
@@ -20,7 +22,10 @@ vi.mock("../shell/data", async (original) => ({
     list: [],
     byId: new Map(),
     bySlug: new Map([
-      ["garden", { slug: "garden", name: "Garden", tier: "firma" }],
+      [
+        "garden",
+        { slug: "garden", name: "Garden", tier: "firma", level: "view" },
+      ],
     ]),
     hue: () => undefined,
   }),
@@ -98,4 +103,29 @@ it("shows one current key in list rows and their links", () => {
   expect(html).toContain('href="/tasks/HOME-12"');
   expect(html).toContain(">HOME-12<");
   expect(html).not.toContain("299");
+});
+
+it.each([
+  ["not_found", true],
+  ["forbidden", true],
+  ["internal", false],
+] as const)("handles cached task data after %s", async (code, gone) => {
+  const client = new QueryClient();
+  const queryKey = opKey("task.get", { id: task.num });
+  client.setQueryData(queryKey, task);
+  await client.prefetchQuery({
+    queryKey,
+    queryFn: () => Promise.reject(new ApiError(code, "Refresh failed")),
+  });
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <LanguageProvider language="en">
+        <FullPage.Provider value>
+          <PanelBody num={task.num} />
+        </FullPage.Provider>
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+  expect(html.includes("This task was not found.")).toBe(gone);
+  expect(html.includes(task.title)).toBe(!gone);
 });

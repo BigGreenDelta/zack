@@ -92,6 +92,8 @@ export type NoticeEntry =
       model: string;
       previous: string;
     }
+  | { kind: "chores_paused" }
+  | { kind: "chores_waiting" }
   | { kind: "fact_checks_waiting"; count: number; hasWorker: boolean }
   | { kind: "text"; text: string };
 
@@ -397,6 +399,10 @@ export function formatNoticeEntry(entry: NoticeEntry, language: Language) {
         tier: t(language, aiTierKeys[entry.tier]),
         previous: entry.previous,
       });
+    case "chores_paused":
+      return t(language, "serverInbox.choresPaused");
+    case "chores_waiting":
+      return t(language, "serverInbox.choresWaiting");
     case "fact_checks_waiting":
       return t(
         language,

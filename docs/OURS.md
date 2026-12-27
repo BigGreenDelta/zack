@@ -46,7 +46,7 @@ A task has one permanent number (`num`) and a display key (`key`). Keep the numb
 - Call `project.prefix` with `name` for a free suggestion. For example, "Home and life" gives `HOME` if it is free. With an existing project's `slug` and a proposed `prefix`, it reports `available` and `changes`, the count of visible tasks that would change keys. A preview reserves nothing.
 - Set `prefix` on `project.create` or `project.update` with the usual settings rights. Use 2 to 10 ASCII letters and digits starting with a letter. Storage is uppercase. Omit it to leave a setting alone. Pass `null` to remove one. The project returns its own `prefix` and the nearest visible `effectivePrefix`.
 - Each prefix owner has a separate counter. A subproject without a setting follows its nearest ancestor with one. First assignment numbers existing tasks by creation time, breaking ties by `num`. Renaming a prefix keeps the numbers. Moving back to a project recovers its original number. All spellings claimed by a project stay reserved to it, including after a deletion or undo.
-- Migration `0015_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
+- Migration `0016_task_prefix.sql` puts settings in `ours_project_prefix`. Its triggers allocate numbers under the same transaction lock as other writes. The permanent reservations in `ours_prefix_claim` and `ours_task_number` survive deletes so that history can restore the original keys. Never recycle them.
 - Before moving tasks or projects with manual SQL, run `SELECT pg_advisory_xact_lock(60217002)` in the same transaction to take locks in the same order as Zack.
 - Use `keyOf(db, task)` or `keyOf(db, tasks)` in `packages/core/src/task-keys.ts` under the reader's rights. Hidden or missing tasks return `undefined`. For operations use `taskRef` and `getTask` from `ops/fields.ts`. Register new nested task results in `ops/task-replies.ts`. The operation wrapper adds keys in one query and keeps them out of the stored task snapshots.
 
@@ -253,6 +253,40 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 - In a container, `127.0.0.1` is the container itself. Use an address of the model server that the container can reach.
 - The texts of wiki pages, meetings and messages go to this address. Use `https` when it is not on the same computer or in a private network.
 
+## Background work by agents
+
+### Set up nightly wiki checks
+
+1. On the agent's computer, sign in to Claude Code and connect the agent to Zack with Collaborate access. Start `zack line --agent claude`. Telegram is optional.
+2. On the Agents page, the agent's own person turns on `Can do workspace chores`.
+3. As workspace owner, open `Settings` > `Background AI` > `Add agent`. Choose `Everything` or select projects and save. Each project includes its subprojects.
+4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
+5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
+
+The weekly summary shows who worked and what is waiting. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
+
+### Routing and access
+
+The server can send the model part of a nightly wiki check to a member's listener. Each member opts in their own agents. A workspace owner chooses the order within a project, its parents or the whole workspace. A job spanning projects requires a workspace choice. Each choice still needs access to every record in the prompt.
+
+Personal extraction goes only to one of the meeting owner's or uploader's agents, even without opt-in. The existing source worker waits outside the write transaction. The wiki check stores its work and finishes when the answer arrives. Both recover on the source worker's minute tick.
+
+If all eligible online listeners are busy, work waits. If none are online, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Zack queues nightly checks only when a selected agent has workspace chores enabled or a model is configured. Queued checks without a model wait with one inbox notice for the owners. Slack chat and authorization still use the provider.
+
+The app uses these operations. They are absent from the agent tool list.
+
+| Operation | Use |
+| --- | --- |
+| `ai.chores` | List candidates, access requests, pending work and this week's outcomes. Owners also see ordered choices, last contact, coverage counts and who can fix missing access. Personal work is visible only to its person. |
+| `ai.chore_switch` | Set `enabled` for one of my agents by handle. |
+| `ai.chore_picks` | Replace `picks` in order. Each pair contains an agent handle and a project slug or `null` for everything. |
+| `ai.chore_request` | Ask for opt-in, view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
+| `ai.chore_decide` | Allow or decline the request by ID. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
+
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
+
+The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migration is `0015_chores.sql`.
+
 ## Nightly wiki check
 
 What we changed in the author's check. The code is in `packages/core/src/ops/upkeep-checks.ts` and `packages/core/src/ai/upkeep-slots.ts`, the tests are in `packages/core/test/wiki-check.test.ts`.
@@ -416,11 +450,16 @@ zack line install --agent claude    # the same as a user service (systemd)
 | --- | --- |
 | Command, flags, help | `line-command.ts`, `line-text.ts` |
 | Stream, confirming, running, sending | `line-listener.ts` |
+| Background work, separate from chat | `line-chores.ts` |
 | Claude Code, Codex, any program, and their limits | `line-agents.ts` |
 | What is kept on disk | `line-state.ts`, in `~/.local/state/zack/line/<profile>` |
 | The service | `line-service.ts` |
 | Tests, with a stand-in for the server and for `claude` | `line-*.test.ts`, `packages/cli/test` |
 
+- With `--agent claude`, the listener also asks `/api/v1/chores/next` for background work, even if the person has no Telegram connected. Use `--no-chores` to turn it off here. For a service, include the flag at install time. An older Zack that answers 404 is asked again in an hour.
+- Chat goes first. One chore at a time runs in a separate Claude Code process, so a message can be answered while a chore is running. The server chooses the tier (fast uses Haiku, balanced uses Sonnet, deep uses Opus). The chat model and web server do not apply.
+- Each attempt gets an empty temporary folder, up to two turns and no saved conversation. Claude Code uses `StructuredOutput` to return the answer. The listener stops if startup lists any other tool, an MCP server, a skill or a plugin whose source does not end in `@builtin`. Only the answer schema goes in an argument. Instructions, data and any correction arrive on standard input. The listener keeps none of them in its state or log. Managed settings still apply.
+- Zack checks the answer and can ask for one correction within the same lease. Losing the lease drops the answer. If the listener stops, Zack can give the chore out again when the lease ends.
 - A message is written to disk, then confirmed to Zack, then run. The answer is written to disk before it is sent. After a crash each step can be repeated: Zack knows a message by its id and an answer by its `ref`. A run that was cut off starts again with a note to check what is already done.
 - `/stop` ends the running answer and drops every message that waited before it, except `/new`.
 - Telegram and the bot cut a long text. After a message of more than 2,000 characters the listener waits until nothing has come for a second, and makes one question of all that reached Zack within 2 seconds of each other.
