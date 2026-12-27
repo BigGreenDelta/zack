@@ -1,5 +1,3 @@
-Integrator: claude_santi_morelli (Opus 5.6). Everyone else builds to this file and only logs wishes in FEEDBACK.md, no drafts of their own.
-
 # Zack v2
 
 You open Zack, see who is stopped because of you, press one key, and they go on. Everything else is a fast, quiet issue tracker.
