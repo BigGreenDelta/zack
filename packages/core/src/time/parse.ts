@@ -11,11 +11,12 @@ import { z } from "zod";
 import * as s from "../db/schema.ts";
 import { defineOp, type OpContext } from "../ops/define.ts";
 import { actorRef, date, getProject, getTask } from "../ops/fields.ts";
+import { projectKey, taskLabels, taskNum } from "../task-keys.ts";
 import { fieldLimits } from "../text-limits.ts";
 import { subject } from "./access.ts";
 import { dayAt, plusDays, timezone } from "./calendar.ts";
 import { queryEntries } from "./entries.ts";
-import { fold, parseTimePhrase, tokens } from "./phrase.ts";
+import { fold, parseTimePhrase, phraseTask, tokens } from "./phrase.ts";
 
 const wall = new Map<string, Intl.DateTimeFormat>();
 /** A local wall-clock time as "YYYY-MM-DD HH:MM". */
@@ -396,6 +397,7 @@ type Detail = {
 };
 /** "Töpferei Flockentakt · Brennplan · Z-4 Angebot · Beratung · abrechenbar" */
 function describe(
+  key: (num: number) => string,
   project: Detail | undefined,
   task: { num: number; title: string } | null,
   description: string,
@@ -409,7 +411,7 @@ function describe(
   return [
     client,
     project?.name ?? t("webTime.ohneProjekt"),
-    task ? `Z-${task.num} ${task.title}` : null,
+    task ? `${key(task.num)} ${task.title}` : null,
     description && description !== task?.title ? description : null,
     project && fold(project.area) !== fold(project.name) ? project.area : null,
     (billable ?? project?.billable)
@@ -454,6 +456,25 @@ const parse = defineOp({
     const person = await subject(ctx, actor);
     const zone = timezone(ctx);
     const today = dayAt(ctx.now, zone);
+    // A word like COVID-19 is prose unless it names a visible task.
+    const words = text.matchAll(
+      /(?<![/#\p{L}\d_-])[a-zA-Z][a-zA-Z0-9]*-\d+(?![\p{L}\d_-])/gu,
+    );
+    for (const { 0: word, index } of phraseTask.test(text) ? [] : words) {
+      if (!projectKey.test(word)) continue;
+      const num = await taskNum(ctx.db, word);
+      if (!num) continue;
+      let before = text.slice(0, index);
+      let after = text.slice(index + word.length);
+      if (before.endsWith("(") && after.startsWith(")")) {
+        before = before.slice(0, -1);
+        after = after.slice(1);
+      } else if (/^\/[a-z][a-z0-9]{1,9}-\d+\b/i.test(after)) {
+        after = ` ${after.slice(1)}`;
+      }
+      text = `${before}Z-${num}${after}`;
+      break;
+    }
     const phrase = parseTimePhrase(text, day ?? today);
     const missing: string[] = [];
     let place: Awaited<ReturnType<typeof resolve>>;
@@ -575,7 +596,12 @@ const parse = defineOp({
       t,
     );
     const primary = place.project ? info.get(place.project.slug) : undefined;
+    const key = await taskLabels(ctx.db, [
+      place.task?.num,
+      ...place.choices.map((choice) => choice.task?.num),
+    ]);
     const label = describe(
+      key,
       primary,
       place.task,
       place.description,
@@ -656,9 +682,10 @@ const parse = defineOp({
               ? (project?.name ?? choice.project ?? "")
               : choice.description ||
                 (choice.task
-                  ? `Z-${choice.task.num} ${choice.task.title}`
+                  ? `${key(choice.task.num)} ${choice.task.title}`
                   : (project?.name ?? t("webTime.ohneProjekt"))),
           detail: describe(
+            key,
             project,
             choice.kind === "project" || !choice.description
               ? null

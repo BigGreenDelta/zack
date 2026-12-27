@@ -1,4 +1,5 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { isAiAuthor } from "@zack/core/agent-name";
 import { waitingCount } from "@zack/core/inbox-cards";
 import { resolveLanguage } from "@zack/i18n";
 import { useMemo } from "react";
@@ -41,9 +42,11 @@ export function useActors() {
   const { data } = useQuery(shellQueries.actors);
   const { data: aliases } = useQuery(aliasesQuery);
   return useMemo(() => {
-    const list = data ?? [];
-    const byHandle = new Map<string, Actor>(list.map((a) => [a.handle, a]));
-    const byId = new Map<string, Actor>(list.map((a) => [a.id, a]));
+    // Resolve signatures and old links, but offer only teammates at desks and in pickers.
+    const all = data ?? [];
+    const list = all.filter((a) => !isAiAuthor(a));
+    const byHandle = new Map<string, Actor>(all.map((a) => [a.handle, a]));
+    const byId = new Map<string, Actor>(all.map((a) => [a.id, a]));
     for (const { agentId, handle } of aliases ?? []) {
       const agent = byId.get(agentId);
       if (agent && !byHandle.has(handle)) byHandle.set(handle, agent);

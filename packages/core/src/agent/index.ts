@@ -17,6 +17,7 @@ export {
   actionLabel,
   describeChanges,
   describeOp,
+  keyedInput,
   statusLabel,
 } from "./labels.ts";
 export type {

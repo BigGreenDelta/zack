@@ -53,7 +53,9 @@ export function TaskDetail({
             {comments.map((comment) => (
               <li key={comment.id} className="text-text-2">
                 <span className="text-text">{comment.author}</span>{" "}
-                <StoredText compact>{comment.body}</StoredText>
+                <StoredText compact taskRefs={comment.taskRefs}>
+                  {comment.body}
+                </StoredText>
               </li>
             ))}
           </ul>

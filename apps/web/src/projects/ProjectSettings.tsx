@@ -17,6 +17,7 @@ import { projectColors } from "../ui/hue";
 import { FieldMessage, Input } from "../ui/Input";
 import { IconArchive, IconCheck } from "../ui/icons";
 import { useProjectActions } from "./data";
+import { usePrefixSetting } from "./PrefixSetting";
 
 const colorKeys: Record<string, PlainKey> = {
   "#a78bfa": "webProjects.colorViolet",
@@ -91,6 +92,11 @@ function SettingsForm({
     Partial<Pick<Project, "name" | "tier" | "color">>
   >({});
   const name = edits.name ?? project.name;
+  const prefix = usePrefixSetting(
+    name,
+    list.find((p) => p.id === project.parentId),
+    project,
+  );
   const tier = edits.tier ?? project.tier;
   const color = edits.color !== undefined ? edits.color : project.color;
   const setName = (value: string) => setEdits((e) => ({ ...e, name: value }));
@@ -112,12 +118,13 @@ function SettingsForm({
     const trimmed = name.trim();
     if (!trimmed) return setError(t("webProjects.nameRequired"));
     setError(null);
-    if (!grouping.validate()) return;
+    if (prefix.blocked || !grouping.validate()) return;
     setBusy(true);
     try {
       await grouping.save();
-      if (Object.keys(edits).length)
+      if (Object.keys(edits).length || "prefix" in prefix.patch)
         await actions.update(project, {
+          ...prefix.patch,
           name: trimmed,
           tier,
           color,
@@ -155,6 +162,8 @@ function SettingsForm({
         />
         <FieldMessage>{error}</FieldMessage>
       </div>
+
+      {prefix.control}
 
       <fieldset className="flex flex-col gap-1.5" disabled={child}>
         <legend className="mb-1.5 text-meta font-medium text-text-2">
@@ -277,7 +286,11 @@ function SettingsForm({
         <Button variant="ghost" onClick={onDone} className="max-sm:ml-auto">
           {t("webUi.cancel")}
         </Button>
-        <Button type="submit" variant="primary" disabled={busy}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={busy || prefix.blocked}
+        >
           {t("webTasks.save")}
         </Button>
       </div>

@@ -40,6 +40,7 @@ pub struct Connect {
     pub connections: Option<Result<Vec<Connection>>>,
     pub consent: Option<Consent>,
     /// The capability list being edited: connection, chosen items, free text.
+    pub rename: Option<(String, TextEdit)>,
     pub capabilities: Option<(String, Vec<String>, TextEdit)>,
     /// A level chosen and not yet saved, per connection: the control shows it and waits.
     pub saving: Option<(String, String)>,
@@ -323,6 +324,18 @@ impl State {
         );
     }
 
+    fn save_sign_in_name(&mut self, tx: &mut Tx) {
+        let Some((id, edit)) = &self.agents.connect.rename else { return };
+        let name = edit.text.trim();
+        if self.pending.is_some() || name.is_empty() || name.encode_utf16().count() > crate::text_limits::DISPLAY_NAME {
+            return;
+        }
+        let row = Connection { id: id.clone(), ..Connection::default() };
+        let change = json!({"signInName": name});
+        self.agents.connect.rename = None;
+        self.update_connection(&row, change, None, tx);
+    }
+
     fn save_capabilities(&mut self, tx: &mut Tx) {
         let Some((id, mut items, text)) = self.agents.connect.capabilities.take() else { return };
         let extra = text.text.trim();
@@ -472,7 +485,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .unwrap_or(messages::desktop_agents_connect_an_agent());
             let mut sheet = sheet
                 .child(label(messages::desktop_agents_connect_confirm_browser(), TITLE, text_1()))
-                .child(line(messages::desktop_agents_connect_browser_explanation(connection_name(who))));
+                .child(line(messages::desktop_agents_connect_browser_explanation(request.as_ref().and_then(|r| r.sign_in_name.clone()).unwrap_or_else(|| connection_name(who)))));
             if let Some(request) = request {
                 let claimed = request
                     .verified_host
@@ -600,7 +613,7 @@ pub fn consent(state: &State) -> Option<El> {
                 .child(label(messages::desktop_agents_connect_connect_question(), TITLE, text_1()))
                 .child(
                     label(
-                        messages::desktop_agents_connect_wants_access(connection_name(request.client_name.as_deref().unwrap_or(messages::desktop_agents_connect_unnamed_agent()))),
+                        messages::desktop_agents_connect_wants_access(request.sign_in_name.clone().unwrap_or_else(|| connection_name(request.client_name.as_deref().unwrap_or(messages::desktop_agents_connect_unnamed_agent())))),
                         BODY,
                         text_1(),
                     )
@@ -638,6 +651,34 @@ pub fn consent(state: &State) -> Option<El> {
         }
     };
     Some(sheet)
+}
+
+fn sign_in_name(state: &State, conn: &Connection, editable: bool) -> El {
+    let rename = &state.agents.connect.rename;
+    if let Some((_, edit)) = rename.as_ref().filter(|(id, _)| id == &conn.id && editable) {
+        return row().w_full().gap(8.0).flex_wrap()
+            .child(input(edit, "sign-in-name", messages::web_agents_name(), "")
+                .max_len(crate::text_limits::DISPLAY_NAME)
+                .on_edit(|s: &mut State| &mut s.agents.connect.rename.as_mut().unwrap().1)
+                .on_submit(State::save_sign_in_name))
+            .child(ghost("sign-in-cancel", messages::desktop_agents_connect_cancel(), None, |s, _| {
+                s.agents.connect.rename = None;
+            }))
+            .child(ghost("sign-in-save", messages::settings_save(), None, State::save_sign_in_name)
+                .disabled(state.pending.is_some() || edit.text.trim().is_empty() || edit.text.trim().encode_utf16().count() > crate::text_limits::DISPLAY_NAME));
+    }
+    let name = conn.sign_in_name.clone()
+        .or_else(|| conn.client.as_deref().map(connection_name))
+        .or_else(|| conn.verified_host.clone())
+        .unwrap_or_else(|| conn.agent_name.clone());
+    let id = conn.id.clone();
+    row().w_full().center_y().gap(8.0).flex_wrap().child(line(name.clone()))
+        .children(editable.then(|| {
+            ghost(&format!("rename-{id}"), messages::web_agents_rename(), None, move |s, tx| {
+                s.agents.connect.rename = Some((id.clone(), TextEdit::new(name.clone())));
+                tx.focus("sign-in-name", true);
+            }).disabled(rename.is_some())
+        }))
 }
 
 fn capabilities(state: &State, conn: &Connection, editable: bool) -> El {
@@ -805,7 +846,7 @@ pub fn connections(state: &State, no_agent_tokens: bool) -> El {
                     .child(label(&conn.agent_name, META_STRONG, text_1()).wrap())
                     .child(label(format!("@{}", conn.agent), MONO, text_2()).wrap()),
             )
-            .children(conn.client.as_deref().map(|name| line(connection_name(name))))
+            .child(sign_in_name(state, conn, editable))
             .child(line(meta))
             .children(conn.wake_status.as_deref().map(|state| line(messages::agents_connect_wake_mode(state))))
             .children(conn.sessions.iter().map(|session| {

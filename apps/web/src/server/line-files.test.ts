@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
   type Actor,
@@ -12,6 +15,9 @@ import {
 import { createTestDb, enableTestAreas } from "@zack/core/testing";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentFailed } from "../../../../packages/cli/src/line-agents.ts";
+import { runLine } from "../../../../packages/cli/src/line-listener.ts";
+import { LineStore } from "../../../../packages/cli/src/line-state.ts";
 import { maxFileSize } from "../../../../packages/core/src/file-limit";
 import { lineOpen, lineTiming } from "../../../../packages/core/src/line";
 import * as storage from "../../../../packages/core/src/line-files";
@@ -839,6 +845,48 @@ it("waits while a returning listener confirms an older message", async () => {
   expect((await ask()).data).toEqual({ agentId });
 });
 
+it("accepts overlapping file answers from two threads of one agent", async () => {
+  await listen(token, `${instance}&files=1&events=1&threads=1`);
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const start = async (thread: string) => {
+    const { data } = await post(credential, "send", {
+      chat: to,
+      ref: thread,
+      thread,
+      text: "Attach",
+    });
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const body = new ReadableStream(
+      {
+        async pull(controller) {
+          reading.resolve();
+          await release.promise;
+          controller.enqueue(Buffer.from(thread));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = upload(token, "agent/files/answer", answer(data.id), body);
+    await Promise.race([reading.promise, response]);
+    return { release: release.resolve, response };
+  };
+  const first = await start("11");
+  const second = await start("12");
+  first.release();
+  second.release();
+  expect((await first.response).status).toBe(200);
+  expect((await second.response).status).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(
+    stream
+      .of("message")
+      .map((part) => part.thread)
+      .sort(),
+  ).toEqual(["11", "12"]);
+});
+
 it("lets an agent replace its own stalled upload without waiting for a disconnect", async () => {
   await agent();
   const stream = await bot();
@@ -946,8 +994,149 @@ it.each(["files/get", "agent/files/get"])(
   },
 );
 
+it("keeps split Markdown, Stop, resume and a file refusal in their threads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "line-"));
+  const home = join(root, "state");
+  const folder = join(root, "work");
+  await mkdir(folder);
+  const store = await LineStore.open(home);
+  const controller = new AbortController();
+  const receipt = Promise.withResolvers<void>();
+  const log: string[] = [];
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const ask = async (ref: string, thread: string, text: string) =>
+    (await post(credential, "send", { chat: to, ref, thread, text })).data.id;
+  const paragraphs = ["**First**", "**Second**", "**Third**"].map(
+    (title) => `${title} ${"x".repeat(2500)}`,
+  );
+  // Hold the first receipt while the other thread stops.
+  let hold = true;
+  const fileParts: [string | undefined, string][] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const req = new Request(url, init);
+    const path = new URL(req.url).pathname.slice("/api/v1/line/".length);
+    if (path.startsWith("agent/files/")) {
+      const [part] = store.data.outbox;
+      fileParts.push([part.thread, part.ref]);
+    }
+    const response = await line(req, path);
+    if (hold && path === "agent/answer") {
+      hold = false;
+      await receipt.promise;
+    }
+    return response;
+  });
+  const ended = runLine({
+    home,
+    folder,
+    store,
+    minutes: 1,
+    signal: controller.signal,
+    credentials: async () => ({ url: "http://127.0.0.1", token }),
+    recheck: async () => false,
+    log: (entry) => log.push(entry),
+    agent: {
+      name: "Stand-in",
+      async run({ prompt, session, onSession, onSaid, files, signal }) {
+        await onSession(session.id);
+        if (prompt.startsWith("Wait")) {
+          signal.throwIfAborted();
+          onSaid?.("**Partial**");
+          return new Promise<string>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason));
+          });
+        }
+        if (prompt.startsWith("Long")) return paragraphs.join("\n");
+        if (prompt.startsWith("Pause")) {
+          onSaid?.("**Paused**");
+          throw new AgentFailed("listener.cutOff");
+        }
+        if (!files || !session.started) throw new Error("Missing session");
+        await writeFile(join(folder, "private.pdf"), "private bytes");
+        await writeFile(
+          join(folder, files.manifest),
+          JSON.stringify({ path: "private.pdf" }),
+        );
+        return "**Continued**";
+      },
+    },
+  });
+  try {
+    await stream.until(() => !!store.data.scope);
+    const run = await ask("1", "11", "Wait");
+    await stream.until(() =>
+      stream
+        .of("state")
+        .some((s) => s.runs.some((r: { id: string }) => r.id === run)),
+    );
+    const long = await ask("2", "12", "Long");
+    await stream.until(() => stream.texts().length === 1);
+    expect(store.data.outbox.map((p) => [p.thread, p.ref, p.format])).toEqual(
+      [1, 2, 3].map((n) => ["12", `${long}.${n}`, "md"]),
+    );
+    const stop = await post(credential, "event", {
+      kind: "stop",
+      chat: to.id,
+      agent: "desk",
+      linkId,
+      run,
+    });
+    expect(stop.data).toEqual({ sent: true });
+    await stream.until(() => stream.texts().length === 3);
+    receipt.resolve();
+    await stream.until(() => stream.texts().length === 5);
+    const messages = () => stream.of("message");
+    expect(messages().map((p) => [p.thread, p.format, p.text])).toEqual([
+      ["12", "md", paragraphs[0]],
+      ["11", "md", "**Partial**"],
+      ["11", undefined, expect.stringContaining("Stopped")],
+      ["12", "md", paragraphs[1]],
+      ["12", "md", paragraphs[2]],
+    ]);
+    await ask("3", "13", "Pause");
+    await stream.until(
+      () => stream.texts().length === 7 && !store.data.outbox.length,
+    );
+    expect(messages()[5]).toMatchObject({
+      thread: "13",
+      format: "md",
+      text: "**Paused**",
+    });
+    expect(messages().filter((p) => p.resume)).toEqual([messages()[6]]);
+    expect(messages()[6].thread).toBe("13");
+    expect(messages()[6]).not.toHaveProperty("format");
+    const session = store.session("13").id;
+    vi.stubEnv("ZACK_LINE_FILES", "off");
+    const continued = await ask("4", "13", "continue");
+    await stream.until(() => stream.texts().length === 9);
+    expect(fileParts).toEqual([
+      ["13", `${continued}.1`],
+      ["13", `${continued}.file`],
+      ["13", `${continued}.2`],
+    ]);
+    expect(store.session("13").id).toBe(session);
+    expect(messages()[7]).toMatchObject({
+      thread: "13",
+      format: "md",
+      text: "**Continued**",
+    });
+    expect(messages()[8]).toMatchObject({
+      thread: "13",
+      text: expect.stringContaining("Files are off"),
+    });
+    expect(messages()[8]).not.toHaveProperty("format");
+    expect(log.join() + stream.state.raw).not.toMatch(
+      /private bytes|private\.pdf/,
+    );
+  } finally {
+    receipt.resolve();
+    controller.abort();
+    await ended;
+  }
+});
+
 it("keeps a file turn in its first thread for progress and both answer routes", async () => {
-  const desk = await listen(token, `${instance}&files=1&events=1`);
+  const desk = await listen(token, `${instance}&files=1&events=1&threads=1`);
   const stream = await listen(credential, "stream?files=1&events=1");
   const fields = { chat: to, linkId, ref: "9", thread: "12" };
   const route = await post(credential, "files/prepare", {
@@ -1000,11 +1189,24 @@ it("keeps a file turn in its first thread for progress and both answer routes", 
         replyTo,
         ref: `${replyTo}.1`,
         text: "Interrupted",
+        format: "md",
         resume: true,
       })
     ).status,
   ).toBe(200);
   await stream.until(() => stream.texts().length === 2);
   expect(stream.of("message").map((part) => part.thread)).toEqual(["12", "12"]);
-  expect(stream.of("message")[1].resume).toBe(true);
+  expect(stream.of("message")[0]).not.toHaveProperty("format");
+  expect(stream.of("message")[1]).toMatchObject({ resume: true, format: "md" });
+  expect(
+    (
+      await post(token, "agent/files/text", {
+        linkId,
+        replyTo,
+        ref: `${replyTo}.2`,
+        text: "x",
+        format: "html",
+      })
+    ).status,
+  ).toBe(422);
 });

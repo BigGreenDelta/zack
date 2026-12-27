@@ -286,3 +286,45 @@ it("sends no message for the page suggestions of a bulk import", async () => {
   expect(after).toHaveLength(1);
   expect(after[0].text).toContain("Seite ofen");
 });
+
+it("uses the current sign-in name when delivering a lost connection", async () => {
+  const agent = await callOp(as(leo), "agent.create", { handle: "fern" });
+  const clientId = "maple";
+  const client = "Codex on maple";
+  const db = database.db;
+  await db.insert(schema.oauthClient).values({
+    id: clientId,
+    clientId,
+    name: client,
+    redirectUris: [],
+  });
+  const [connection] = await db
+    .insert(schema.agentConnection)
+    .values({
+      clientId,
+      agentId: agent.id,
+      ownerId: leo.id,
+      scopes: [],
+      issuedAt: new Date().toISOString(),
+    })
+    .returning();
+  await db.insert(schema.inboxItem).values({
+    actorId: leo.id,
+    kind: "agent_connected",
+    action: "reconnect",
+    title: client,
+    meta: {
+      kind: "lost",
+      connectionId: connection.id,
+      client,
+      agentHandle: agent.handle,
+      since: new Date().toISOString(),
+    },
+  });
+  await callOp(as(leo), "connection.update", {
+    id: connection.id,
+    signInName: "Evening shift",
+  });
+  await scanAndDeliver();
+  expect(slack.replies("ULEO").at(-1)?.text).toContain("Evening shift (@fern)");
+});

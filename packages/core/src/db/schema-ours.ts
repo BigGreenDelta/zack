@@ -115,6 +115,7 @@ export const taskFieldValue = pgTable(
 export const ourEntities = [
   "task_field",
   "task_field_value",
+  "project_prefix",
   "project_grouping",
 ] as const;
 export type OurEntity = (typeof ourEntities)[number];
@@ -493,7 +494,15 @@ export const chore = pgTable(
     projects: uuid("projects").array().notNull(),
     request: jsonb("request").$type<import("../chores/types.ts").RequestData>(),
     state: text("state", {
-      enum: ["waiting", "leased", "provider", "answered", "done", "failed"],
+      enum: [
+        "waiting",
+        "leased",
+        "provider",
+        "answered",
+        "done",
+        "failed",
+        "obsolete",
+      ],
     })
       .notNull()
       .default("waiting"),
@@ -504,6 +513,10 @@ export const chore = pgTable(
     leaseEnd: time("lease_end"),
     attempts: integer("attempts").notNull().default(0),
     retried: boolean("retried").notNull().default(false),
+    reason: text("reason", {
+      enum: ["format", "program", "timeout", "changed", "access"],
+    }),
+    retryOf: uuid("retry_of"),
     finishedAt: time("finished_at"),
     answer: jsonb("answer"),
   },
@@ -546,6 +559,46 @@ export const choreAccess = pgTable(
   ],
 );
 
+/** The current setting. Its history and access level belong to the project. */
+export const projectPrefix = pgTable(
+  "ours_project_prefix",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    projectId: uuid("project_id")
+      .notNull()
+      .unique()
+      .references(() => project.id, { onDelete: "cascade" }),
+    prefix: text("prefix").notNull(),
+  },
+  (t) => [
+    check(
+      "ours_prefix_format",
+      sql`${t.prefix} collate "C" ~ '^[A-Z][A-Z0-9]{1,9}$'`,
+    ),
+  ],
+);
+
+// Permanent reservations deliberately outlive both records, even on hard
+// delete. Undo restores the same UUIDs and therefore the same numbers.
+export const prefixClaim = pgTable("ours_prefix_claim", {
+  prefix: text("prefix").primaryKey(),
+  projectId: uuid("project_id").notNull(),
+});
+
+export const taskNumber = pgTable(
+  "ours_task_number",
+  {
+    projectId: uuid("project_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    number: integer("number").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.taskId] }),
+    uniqueIndex("ours_number_once").on(t.projectId, t.number),
+  ],
+);
+
 /** Keep the reservation even if an unused agent is hard-deleted. */
 export const agentAlias = pgTable("ours_agent_alias", {
   handle: text("handle").primaryKey(),
@@ -559,4 +612,12 @@ export const connectionCli = pgTable("ours_connection_cli", {
     .primaryKey()
     .references(() => agentConnection.id, { onDelete: "cascade" }),
   version: text("version").notNull(),
+});
+
+/** A person's label never changes the OAuth client or its machine address. */
+export const signInName = pgTable("ours_sign_in_name", {
+  connectionId: uuid("connection_id")
+    .primaryKey()
+    .references(() => agentConnection.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
 });

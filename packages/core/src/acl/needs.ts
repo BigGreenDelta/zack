@@ -25,6 +25,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["session", "touch receive receipt"],
   ],
   edit: [
+    ["actor", "mentions"],
     ["draft", "save publish discard ask"],
     ["task", "create update status claim stand release assign decline block"],
     ["task", "unblock answer approve reject extend restore link unlink delete"],
@@ -70,7 +71,7 @@ const lists: Record<Need, [namespace: string, names: string][]> = {
     ["group", "create rename delete member"],
     ["agent", "rules"],
     ["line", "credential"],
-    ["ai", "chore_picks chore_request"],
+    ["ai", "chore_picks chore_request chore_retry"],
   ],
   none: [
     ["area", "set"],

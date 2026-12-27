@@ -4,6 +4,7 @@ import { mayEdit } from "../acl/recipients.ts";
 import { textDraft } from "../db/schema-ours.ts";
 import { conflict } from "../errors.ts";
 import { mergeMarkdown } from "../merge-markdown.ts";
+import { taskName } from "../task-keys.ts";
 import type { RunContext } from "./define.ts";
 import { mayReadDrafts } from "./draft-read.ts";
 import { cardChanged, remindDrafts } from "./draft-reminders.ts";
@@ -28,7 +29,7 @@ export async function finishDescription(
   const body = mergeMarkdown(draft.base, draft.text, task.body ?? "");
   if (body === null)
     conflict(
-      `Unpublished text conflicts with the published description of Z-${task.num}. Resolve the conflict in the task first.`,
+      `Unpublished text conflicts with the published description of ${await taskName(ctx.db, task)}. Resolve the conflict in the task first.`,
     );
   checkText(ctx, "body", body);
   await db.delete(textDraft).where(eq(textDraft.id, draft.id));

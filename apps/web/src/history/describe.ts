@@ -204,6 +204,11 @@ export function describe(
   const before = event.before as Snapshot | null;
   const after = event.after as Snapshot | null;
   const row = after ?? before ?? {};
+  if (
+    event.entity === "agent_connection" &&
+    typeof after?.signInName === "string"
+  )
+    return { text: t("webHistory.signInRenamed", { name: after.signInName }) };
   if (/^(group|access)\./.test(event.op))
     return describeGroups(event.op, before, after, language);
 
@@ -212,7 +217,9 @@ export function describe(
     return num ? { to: "task", num } : undefined;
   };
   const ref =
-    typeof row.num === "number" ? taskId(row.num) : t("webHistory.aTask");
+    typeof row.num === "number"
+      ? taskId(lookup.task(row.id ?? event.entityId) ?? row.num)
+      : t("webHistory.aTask");
   const task = (text: string, detail = str(row.title)): Description => ({
     text,
     detail: detail || undefined,
@@ -221,7 +228,7 @@ export function describe(
   const viaTask = (id: unknown, text: (ref: string) => string): Description => {
     const linked = lookup.task(id);
     return {
-      text: text(linked ? taskId(linked.num) : t("webHistory.aTaskDative")),
+      text: text(linked ? taskId(linked) : t("webHistory.aTaskDative")),
       detail: linked?.title,
       target: linked ? { to: "task", num: linked.num } : undefined,
     };
@@ -251,7 +258,7 @@ export function describe(
     return {
       detail: joinDetail(
         name,
-        linked && `${taskId(linked.num)} ${linked.title}`,
+        linked && `${taskId(linked)} ${linked.title}`,
         idea && `I-${idea.num} ${idea.title}`,
         project?.name,
       ),
@@ -504,8 +511,8 @@ export function describe(
     case "task.unlink": {
       const from = lookup.task(row.fromId);
       const to = lookup.task(row.toId);
-      const a = from ? taskId(from.num) : t("webHistory.aTask");
-      const b = to ? taskId(to.num) : t("webHistory.anotherTask");
+      const a = from ? taskId(from) : t("webHistory.aTask");
+      const b = to ? taskId(to) : t("webHistory.anotherTask");
       const removed = event.op === "task.unlink";
       const text =
         row.kind === "blocks"
@@ -884,6 +891,10 @@ export function describe(
     }
     case "actor.provision":
       return { text: t("webHistory.actorProvision") };
+    case "actor.mentions":
+      return {
+        text: t("webAgents.mentionsHistory", { handle: str(row.handle) }),
+      };
     case "actor.update":
       return {
         text: t("webHistory.actorUpdate", {
@@ -1160,7 +1171,8 @@ function describeKey(
         }),
       })
     : "";
-  const label = facts.machine && connectionName(facts.machine, language);
+  const label =
+    facts.machine && connectionName(facts.machine, language, facts.named);
   const machine = label
     ? facts.installation === false
       ? t("keyExtensions.reportedMachine", { machine: label })
@@ -1285,4 +1297,19 @@ function describeKey(
     default:
       return { text: t("webHistory.keyOther", { keys }) };
   }
+}
+
+/** A listener's audit event has the built-in author on the suggestion itself. */
+export function historyCredit(event: HistoryEvent, language: Language) {
+  if (
+    event.op === "doc.upkeep" &&
+    event.via === "system" &&
+    event.entity === "doc_suggestion" &&
+    !event.before &&
+    event.actorKind === "agent" &&
+    event.actor &&
+    event.after?.authorId &&
+    event.after.authorId !== event.actorId
+  )
+    return translator(language)("webAgents.aiWith", { agent: event.actor });
 }

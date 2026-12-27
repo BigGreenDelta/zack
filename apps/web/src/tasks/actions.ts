@@ -7,6 +7,7 @@ import { completeTick, playSound } from "../settings/sound";
 import { useMe } from "../shell/data";
 import { toast, undoToast } from "../ui/Toast";
 import { applyBatch, BatchRefusal, type TaskJob } from "./batch";
+import { taskIndexQuery } from "./key-index";
 import { dueWord, type Status, type TaskCard, taskId } from "./model";
 import { patchTaskCache, type TaskPatch } from "./queries";
 
@@ -82,6 +83,7 @@ export function useTaskActions() {
         return;
       }
       void client.invalidateQueries({ queryKey: opKey("task.list") });
+      void client.invalidateQueries({ queryKey: taskIndexQuery.queryKey });
       void client.invalidateQueries({
         predicate: (query) =>
           query.queryKey[0] === "op" &&
@@ -212,7 +214,7 @@ export function useTaskActions() {
             ? t("webTasks.partialUndo", { label: undoLabel })
             : undoLabel;
           entry.toastId = undoToast(
-            `${baseLabel}${task ? ` · ${taskId(task.num)}` : ""}`,
+            `${baseLabel}${task ? ` · ${taskId(task)}` : ""}`,
             () => void undoEntry(made),
           );
         }
@@ -248,6 +250,9 @@ export function useTaskActions() {
       run,
       batch: async (jobs: TaskJob[]) => {
         const { events, failures, changed } = await applyBatch(jobs, sendNow);
+        const keys = failures.length
+          ? (await client.query(taskIndexQuery).catch(() => null))?.byNum
+          : undefined;
         const label = failures.length
           ? t("taskSelection.failed", {
               changed: changed.length,
@@ -255,7 +260,7 @@ export function useTaskActions() {
               reason: failures
                 .map(
                   ({ num, error }) =>
-                    `${taskId(num)} · ${error instanceof BatchRefusal ? error.message : errorText(error, language)}`,
+                    `${taskId(keys?.[num] ?? num)} · ${error instanceof BatchRefusal ? error.message : errorText(error, language)}`,
                 )
                 .join(", "),
             })

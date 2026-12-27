@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { conflict } from "../errors.ts";
+import { taskName } from "../task-keys.ts";
 import { defineOp } from "./define.ts";
 import {
   clearTaskInbox,
@@ -29,8 +30,8 @@ const plan = defineOp({
     if (["done", "trash", "draft", "review"].includes(task.status))
       conflict(
         task.status === "review"
-          ? `Z-${task.num} is waiting for approval; approve or send it back first.`
-          : `Z-${task.num} is ${task.status}; reopen it first.`,
+          ? `${await taskName(ctx.db, task)} is waiting for approval; approve or send it back first.`
+          : `${await taskName(ctx.db, task)} is ${task.status}; reopen it first.`,
       );
     const holder =
       ctx.actor.kind === "agent" && ctx.actor.ownerId

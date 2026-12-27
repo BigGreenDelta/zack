@@ -4,15 +4,18 @@ import {
   inboxRoleSql,
   invokeOp,
   isAreaOn,
+  keyOf,
   type Language,
   languageOfActor,
   mayRead,
   mayReadPage,
   nobody,
+  readFor,
   requestArea,
   requestParticipant,
   resolvedWorkspaceLanguage,
   schema,
+  signInLabel,
   sourceDrafts,
   taskIsRecord,
 } from "@zack/core";
@@ -290,7 +293,12 @@ export async function runNotify(
       return true;
     const by = await actorById(runtime, event.actorId);
     const language = await languageOf(recipient);
+    const key = await readFor(db, recipient.id, (db) =>
+      keyOf(db, { num: Number(task?.num) }),
+    );
+    if (!key) return true;
     const ref = mrkdwnTask(config, {
+      key,
       ...task,
       title: task.title.slice(0, 200),
     });
@@ -330,9 +338,12 @@ export async function runNotify(
       lines = [
         t(language, "serverSlack.unblocked", { ...byWhom(by), task: ref }),
       ];
-      if (typeof blocker === "number")
+      const blockerKey =
+        typeof blocker === "number" &&
+        (await readFor(db, recipient.id, (db) => keyOf(db, { num: blocker })));
+      if (typeof blocker === "number" && blockerKey)
         lines.push(
-          `${t(language, "webTasks.commentBlocker")} · <${taskUrl(config, blocker)}|Z-${blocker}>`,
+          `${t(language, "webTasks.commentBlocker")} · <${taskUrl(config, blocker)}|${blockerKey}>`,
         );
       if (task.status === "todo" || task.status === "backlog")
         buttons = [
@@ -340,7 +351,9 @@ export async function runNotify(
             yes: t(language, "serverSlack.start"),
             op: "task.status",
             input: { id: task.num, status: "doing" },
-            label: t(language, "serverSlack.startedLabel", { num: task.num }),
+            label: t(language, "serverSlack.startedLabel", {
+              num: `Z-${task.num}`,
+            }),
             style: "primary",
           },
         ];
@@ -536,9 +549,15 @@ export async function runNotify(
       if (page?.docId && !(await mayReadPage(db, recipient.id, page.docId)))
         return true;
       const language = await languageOf(recipient);
+      const connection = item.meta?.connection ?? item.meta?.connectionId;
       const { title } = localizeInboxRow(
         { ...item, digestLines: null, digestSummary: null },
         language,
+        undefined,
+        undefined,
+        item.kind === "agent_connected" && typeof connection === "string"
+          ? await signInLabel(db, connection)
+          : null,
       );
       lines = [
         `${escapeSlack(title ?? "")} · <${config.appUrl}/inbox|${t(language, "serverSlack.openInZack")}>`,
@@ -587,8 +606,15 @@ export async function runNotify(
           return true;
       }
       const language = await languageOf(recipient);
-      const from = { ...byWhom(by), task: mrkdwnTask(config, task) };
       const id = task.num;
+      const key = await readFor(db, recipient.id, (db) =>
+        keyOf(db, { num: id }),
+      );
+      if (!key) return true;
+      const from = {
+        ...byWhom(by),
+        task: mrkdwnTask(config, { ...task, key }),
+      };
       switch (item.kind) {
         case "assigned":
           lines = [
@@ -623,7 +649,7 @@ export async function runNotify(
               no: t(language, "serverSlack.sendBack"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: t("de", "serverSlack.completedLabel", { num: id }),
+              label: t("de", "serverSlack.completedLabel", { num: `Z-${id}` }),
               style: "primary",
             },
           ];
@@ -661,7 +687,7 @@ export async function runNotify(
               no: t(language, "serverSlack.discard"),
               declineOp: "task.reject",
               declineInput: { id },
-              label: t("de", "serverSlack.acceptedLabel", { num: id }),
+              label: t("de", "serverSlack.acceptedLabel", { num: `Z-${id}` }),
               style: "primary",
             },
           ];
@@ -710,7 +736,7 @@ export async function runNotify(
               no: t(language, "serverSlack.discard"),
               declineOp: "suggestion.dismiss",
               declineInput: { id: comment.id },
-              label: t("de", "serverSlack.suggestionLabel", { num: id }),
+              label: t("de", "serverSlack.suggestionLabel", { num: `Z-${id}` }),
               style: "primary",
             },
           ];
@@ -732,7 +758,7 @@ export async function runNotify(
               no: t(language, "serverSlack.throwAway"),
               declineOp: "task.status",
               declineInput: { id, status: "trash" },
-              label: t("de", "serverSlack.extendedLabel", { num: id }),
+              label: t("de", "serverSlack.extendedLabel", { num: `Z-${id}` }),
             },
           ];
           break;
@@ -998,6 +1024,7 @@ export async function scanDigests(runtime: Runtime, now = new Date()) {
 }
 
 type TaskCard = {
+  key?: string;
   num: number;
   title: string;
   status: string;
@@ -1005,6 +1032,7 @@ type TaskCard = {
   blocker?: string | null;
 };
 type InboxCard = {
+  taskKey?: string;
   kind: string;
   task: number | null;
   title: string | null;
@@ -1111,7 +1139,7 @@ export function todayBlocks(
                 : item.kind;
               const title = escapeSlack(item.title ?? label);
               if (item.task != null)
-                return `• ${label}: ${mrkdwnTask(config, { num: item.task, title: item.title ?? "" })}`;
+                return `• ${label}: ${mrkdwnTask(config, { num: item.task, key: item.taskKey, title: item.title ?? "" })}`;
               if (item.requestId)
                 return `• ${label}: <${config.appUrl}/inbox?r=${item.requestId}|${title}>`;
               return `• ${label}: <${config.appUrl}/inbox|${title}>`;
@@ -1280,6 +1308,8 @@ export async function runUnfurl(
         };
         // The whole channel reads the card.
         if (!(await mayRead(runtime.db, nobody, "task", task.id))) continue;
+        const key = await readFor(runtime.db, nobody, (db) => keyOf(db, task));
+        if (!key) continue;
         const facts = [
           statusLabel(task.status, language),
           task.assignee
@@ -1295,7 +1325,7 @@ export async function runUnfurl(
               type: "section",
               text: {
                 type: "mrkdwn",
-                text: `*<${taskUrl(config, task.num)}|Z-${task.num}> ${escapeSlack(task.title)}*\n${facts.join(" · ")}${task.blocker ? `\n${t(language, "serverSlack.blockedBy", { blocker: escapeSlack(task.blocker) })}` : ""}`,
+                text: `*<${taskUrl(config, task.num)}|${key}> ${escapeSlack(task.title)}*\n${facts.join(" · ")}${task.blocker ? `\n${t(language, "serverSlack.blockedBy", { blocker: escapeSlack(task.blocker) })}` : ""}`,
               },
             },
           ],

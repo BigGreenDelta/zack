@@ -716,7 +716,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       detail: <RequestDetail row={row} why={why} />,
       from: { handle: row.from, kind: "agent" as const },
       // Its title is one click away; the headline is the question.
-      meta: row.task == null ? [] : [taskId(row.task)],
+      meta: row.task == null ? [] : [row.taskKey ?? taskId(row.task)],
       open: row.task == null ? undefined : () => openTask(row.task as number),
       items: [item],
     };
@@ -1107,10 +1107,10 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
           : [
               settled.taskTitle
                 ? t("inbox.linkedTask", {
-                    task: taskId(settled.task),
+                    task: settled.taskKey ?? taskId(settled.task),
                     title: settled.taskTitle,
                   })
-                : taskId(settled.task),
+                : (settled.taskKey ?? taskId(settled.task)),
             ],
       detail: pendingHandoff ? (
         <RequestDetail row={settled} why="" readOnly />

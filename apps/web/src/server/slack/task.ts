@@ -2,7 +2,9 @@ import {
   type Actor,
   Audit,
   actAs,
+  keyOf,
   operations,
+  readFor,
   schema,
   writeTransaction,
 } from "@zack/core";
@@ -86,5 +88,8 @@ export async function slackTask(
     return { task, events: audit.events };
   });
   runtime.bus.publish(result.events);
-  return result.task;
+  const task = result.task;
+  const key =
+    task && (await readFor(runtime.db, actor.id, (db) => keyOf(db, task)));
+  return task && key ? { ...task, key } : undefined;
 }

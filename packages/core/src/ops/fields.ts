@@ -10,10 +10,12 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { readFor } from "../acl/recipients.ts";
 import {
   actorHandle,
   mentionFallbacks,
   mentionName,
+  mentionPattern,
 } from "../agent-handles.ts";
 import * as s from "../db/schema.ts";
 import { forbidden, found, OpError, validation } from "../errors.ts";
@@ -21,7 +23,9 @@ import { markdownText } from "../markdown-text.ts";
 import { pageAddress } from "../page-addresses.ts";
 import { getConfiguredPush, sendPush } from "../push.ts";
 import { agentBodyRule } from "../rules.ts";
+import { findTask, keyOf, taskName, taskReference } from "../task-keys.ts";
 import { fieldLimits, type TextField, textLimit } from "../text-limits.ts";
+import { aiIdentity } from "./ai-actor.ts";
 import type { Actor, OpContext, RunContext } from "./define.ts";
 import { ownAgentDraftFor, sourceDrafts, taskIsRecord } from "./records.ts";
 import { rejectCredential } from "./request-text.ts";
@@ -29,7 +33,7 @@ import { rejectCredential } from "./request-text.ts";
 export const taskRef = z
   .union([
     z.number().int().positive().max(2147483647),
-    z.string().regex(/^(?:Z-)?\d{1,10}$/i),
+    z.string().regex(taskReference),
   ])
   .describe("Task number, e.g. Z-12.");
 export const ideaRef = z
@@ -176,8 +180,6 @@ export function workDay(ctx: OpContext, dueOn: string | null | undefined) {
   return dueOn && dueOn > day ? dueOn : day;
 }
 
-export const taskNo = (id: string | number) =>
-  Number(String(id).replace(/^Z-/i, ""));
 /**
  * Task numbers named in text (`Z-12`, `z-12`, up to a task number's ten
  * digits): the one reading of task references in prose.
@@ -189,11 +191,7 @@ export const taskNumsIn = (text: string) =>
 export const ideaNo = (id: string | number) =>
   Number(String(id).replace(/^I-/i, ""));
 export async function getTask(ctx: OpContext, id: string | number) {
-  const num = taskNo(id);
-  if (num < 1 || num > 2147483647)
-    validation("Use a valid task number, e.g. Z-12.");
-  const [row] = await ctx.db.select().from(s.task).where(eq(s.task.num, num));
-  return found(row, "Task");
+  return found(await findTask(ctx.db, id), "Task");
 }
 export async function getIdea(ctx: OpContext, id: string | number) {
   const num = ideaNo(id);
@@ -222,13 +220,13 @@ export async function getProject(ctx: OpContext, slug: string) {
       : "Project not found. There are no open projects; leave project out.",
   );
 }
+// Historical authors still resolve, but only teammates can receive work.
+const teammate = and(isNull(s.actor.disabledAt), sql`not ${aiIdentity}`);
 export async function getActor(ctx: OpContext, handle: string, active = true) {
   const [row] = await ctx.db
     .select()
     .from(s.actor)
-    .where(
-      and(actorHandle(handle), active ? isNull(s.actor.disabledAt) : undefined),
-    );
+    .where(and(actorHandle(handle), active ? teammate : undefined));
   return found(row, "Actor");
 }
 export async function getDoc(ctx: OpContext, slug: string) {
@@ -354,10 +352,12 @@ export async function notify(
             tag: `zack-task-${task.num}`,
           }));
       }
+      const ref = await readFor(db, actorId, (db) => keyOf(db, task));
+      if (!ref) return;
       await sendPush(db, push, actorId, (language) => ({
         title: t(language, pushTitles[kind]),
         body: [
-          `Z-${task.num} · ${task.title.slice(0, 200)}`,
+          `${ref} · ${task.title.slice(0, 200)}`,
           ...(kind === "answered" && task.answer
             ? [markdownText(task.answer).slice(0, 300)]
             : []),
@@ -433,18 +433,24 @@ export function pushTaskUpdate(
       });
       if (!reply) return;
     }
+    const [ref, blockerKey] = await readFor(db, actorId, (db) =>
+      keyOf(
+        db,
+        update.kind === "unblocked" ? [task, { num: update.blocker }] : [task],
+      ),
+    );
+    if (!ref) return;
     await sendPush(db, push, actorId, (language) => {
-      const ref = `Z-${task.num}`;
       const label = `${ref} · ${task.title.slice(0, 200)}`;
       const by = `@${ctx.actor.handle}`;
       const path = `/inbox?t=${task.num}`;
       const tag = `zack-task-${task.num}`;
       if (update.kind === "unblocked") {
-        const blocker = `${t(language, "webTasks.commentBlocker")} Z-${update.blocker}`;
+        const blocker = `${t(language, "webTasks.commentBlocker")} ${blockerKey}`;
         return {
           title: t(language, "push.unblocked"),
           body:
-            update.reason === "done"
+            update.reason === "done" && blockerKey
               ? `${label} — ${by} ${t(language, "webHistory.taskStatusDone", { ref: blocker })}`
               : label,
           path,
@@ -654,9 +660,8 @@ export async function addComment(
       : [],
   );
   const handles = new Set(
-    Array.from(
-      values.body.matchAll(/(?<![\w@.+-])@([a-z0-9][a-z0-9-]*)(?![\w-])/gi),
-      (match) => match[1].toLowerCase(),
+    Array.from(values.body.matchAll(mentionPattern), (match) =>
+      match[1].toLowerCase(),
     ),
   );
   const free = await mentionFallbacks(ctx.db, [...handles]);
@@ -666,9 +671,7 @@ export async function addComment(
     const [recipient] = await ctx.db
       .select()
       .from(s.actor)
-      .where(
-        and(actorHandle(mentionName(handle, free)), isNull(s.actor.disabledAt)),
-      );
+      .where(and(actorHandle(mentionName(handle, free)), teammate));
     if (!recipient) mentions?.unresolved.push(handle);
     else if (recipient.id !== ctx.actor.id && !mentioned.has(recipient.id)) {
       mentioned.add(recipient.id);
@@ -680,7 +683,7 @@ export async function addComment(
         !(await canSeeRequestTask({ ...ctx, actor: recipient }, task.id))
       )
         validation(
-          `@${handle} cannot see Z-${task.num}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
+          `@${handle} cannot see ${await taskName(ctx.db, task)}, so a mention would not reach it. Ask it without the task: request.handoff with form question and target ${handle}.`,
         );
       readers.delete(recipient.id);
       reachedPerson ||= recipient.kind === "human";

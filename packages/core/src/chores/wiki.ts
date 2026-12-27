@@ -8,6 +8,7 @@ import {
   wikiRequest,
 } from "../ai/memory.ts";
 import { noticeOwners } from "../ai/notice.ts";
+import { AiUnavailable } from "../ai/problem.ts";
 import { aiProvider } from "../ai/provider.ts";
 import { inUpkeepSlot } from "../ai/upkeep-slots.ts";
 import { isAreaOn } from "../areas.ts";
@@ -43,20 +44,26 @@ export async function cancelWaitingWiki(ctx: RunContext, day: string) {
   const rows = await asServer(ctx.db, () =>
     ctx.db
       .update(chore)
-      .set(closed("failed", ctx.now))
+      .set(closed("obsolete", ctx.now, "changed"))
       .where(
         and(
           eq(chore.state, "waiting"),
           sql`${chore.subject}->>'kind'='wiki' and ${chore.subject}->>'day'=${day}`,
         ),
       )
-      .returning({ job: chore.job }),
+      .returning({ job: chore.job, retryOf: chore.retryOf }),
   );
-  return rows.filter((row) => row.job === "memory.check").length;
+  return rows.filter((row) => row.job === "memory.check" && !row.retryOf)
+    .length;
 }
 
 /** Persist during the pass. Neither a listener nor a provider runs under its lock. */
-export async function scheduleWiki(ctx: RunContext, work: Work, day: string) {
+export async function scheduleWiki(
+  ctx: RunContext,
+  work: Work,
+  day: string,
+  retryOf?: string,
+) {
   return asServer(ctx.db, async () => {
     const { db } = ctx;
     const subject: Subject = {
@@ -83,7 +90,7 @@ export async function scheduleWiki(ctx: RunContext, work: Work, day: string) {
     if (existing) return false;
     const [row] = await db
       .insert(chore)
-      .values({ job, subject, request, projects })
+      .values({ job, subject, request, projects, retryOf })
       .returning();
     ctx.afterCommit.push((db) => runWiki(db, row.id));
     return true;
@@ -101,15 +108,19 @@ async function context(db: Db, now: Date, author?: Actor) {
 
 /** Recompute the citations with the page owner's present rights before sending
  * to either destination. A changed record makes the original request stale. */
-export async function currentWiki(db: Db, row: Chore, now: Date) {
+export async function wikiProblem(
+  db: Db,
+  row: Chore,
+  now: Date,
+): Promise<"changed" | null> {
   if (
     row.subject.kind !== "wiki" ||
     !row.request ||
     !(await isAreaOn(db, "wiki"))
   )
-    return false;
+    return "changed";
   const projects = await wikiProjects(db, row.subject, row.request.data);
-  if (!projects || projects.join() !== row.projects.join()) return false;
+  if (!projects || projects.join() !== row.projects.join()) return "changed";
   const input: WikiInput = JSON.parse(row.request.data);
   if ("sources" in input) {
     const [doc] = await db
@@ -120,9 +131,9 @@ export async function currentWiki(db: Db, row: Chore, now: Date) {
       JSON.stringify(await factSources(await context(db, now), doc)) !==
       JSON.stringify(input.sources)
     )
-      return false;
+      return "changed";
   }
-  return true;
+  return null;
 }
 
 export async function finishWiki(
@@ -131,6 +142,7 @@ export async function finishWiki(
   now: Date,
   value: MemoryJobOutput[MemoryJob] | null,
   author?: Actor,
+  failure: NonNullable<Chore["reason"]> = "program",
 ) {
   if (row.subject.kind !== "wiki" || !row.request) return;
   const { job, day, pages } = row.subject;
@@ -139,7 +151,14 @@ export async function finishWiki(
     db,
     await context(db, now, author),
     day,
-    { job, input, doc: pages[0], duplicate: pages[1] },
+    {
+      job,
+      input,
+      doc: pages[0],
+      duplicate: pages[1],
+      obsolete: failure === "changed",
+      retry: !!row.retryOf,
+    },
     value,
     undefined,
     author,
@@ -147,8 +166,12 @@ export async function finishWiki(
   await db
     .update(chore)
     .set({
-      ...closed(outcome === "failed" || !value ? "failed" : "done", now),
-      agentId: author?.id ?? null,
+      ...(outcome === "discarded"
+        ? closed("obsolete", now, "changed")
+        : outcome === "failed" || !value
+          ? closed("failed", now, failure)
+          : closed("done", now)),
+      agentId: author?.id ?? row.agentId,
     })
     .where(eq(chore.id, row.id));
 }
@@ -161,8 +184,10 @@ export async function runWiki(db: Db, id: string) {
     if (!row?.request || row.subject.kind !== "wiki") return;
     if (row.state !== "waiting" && Date.parse(row.leaseEnd ?? "") > +now)
       return;
-    if (row.attempts >= 3 || !(await currentWiki(tx, row, now)))
-      return finishWiki(tx, row, now, null);
+    const problem = await wikiProblem(tx, row, now);
+    if (problem) return finishWiki(tx, row, now, null, undefined, problem);
+    if (row.attempts >= 3)
+      return finishWiki(tx, row, now, null, undefined, "timeout");
     if (row.state !== "waiting") await release(tx, row, now);
     if (await choose(tx, row, now)) return;
     if (!aiProvider()) {
@@ -209,18 +234,26 @@ export async function runWiki(db: Db, id: string) {
   if (!reserved?.request || reserved.subject.kind !== "wiki") return;
   const { job } = reserved.subject;
   const input: WikiInput = JSON.parse(reserved.request.data);
+  let failure: "format" | "program" = "program";
   const result = await inUpkeepSlot(() => runMemoryJob(db, job, input)).catch(
-    () => null,
+    (error) => {
+      if (error instanceof AiUnavailable && error.problem === "invalid_output")
+        failure = "format";
+      return null;
+    },
   );
   await writeTransaction(db, async (tx) => {
     const [row] = await tx.select().from(chore).where(eq(chore.id, id));
     if (row?.state !== "provider" || row.leaseId !== reserved.leaseId) return;
     const now = new Date();
+    const problem = await wikiProblem(tx, row, now);
     await finishWiki(
       tx,
       row,
       now,
-      (await currentWiki(tx, row, now)) ? result : null,
+      problem ? null : result,
+      undefined,
+      problem ?? failure,
     );
   });
 }
@@ -230,7 +263,7 @@ export async function resumeWiki(db: Db) {
   await writeTransaction(db, (tx) =>
     tx
       .update(chore)
-      .set(closed("failed", new Date()))
+      .set(closed("obsolete", new Date(), "changed"))
       .where(
         and(
           inArray(chore.state, ["waiting", "leased", "answered"]),

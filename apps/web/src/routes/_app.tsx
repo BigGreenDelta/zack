@@ -16,16 +16,19 @@ import { AppShell } from "../shell/AppShell";
 import { areasQuery, placeArea, usePlaceVisible } from "../shell/areas";
 import { shellQueries, useMe } from "../shell/data";
 import { taskQuery } from "../tasks/queries";
+import { taskAddress } from "../tasks/task-link";
 import { openRequestsQuery, openWorkQuery } from "../team/use-desks";
 
-type AppSearch = { t?: number; settings?: true | SettingsSection };
+type AppSearch = { t?: number | string; settings?: true | SettingsSection };
 
 /** Every signed-in page: auth guard, shell data, the `?t=12` task panel. */
 export const Route = createFileRoute("/_app")({
   validateSearch: (search: Record<string, unknown>): AppSearch => {
-    const t = Number(String(search.t ?? "").replace(/^Z-/i, ""));
+    const ref = String(search.t ?? "");
+    const t = taskAddress(ref) ?? Number(ref);
     return {
-      t: Number.isInteger(t) && t > 0 ? t : undefined,
+      t:
+        typeof t === "string" || (Number.isInteger(t) && t > 0) ? t : undefined,
       settings: settingsSearch(search.settings),
     };
   },
@@ -33,12 +36,19 @@ export const Route = createFileRoute("/_app")({
   // signing out would show them again).
   headers: () => ({ "Cache-Control": "no-store" }),
   loaderDeps: ({ search }) => ({ t: search.t }),
-  beforeLoad: async ({ context, location, matches }) => {
+  beforeLoad: async ({ context, location, matches, search }) => {
     try {
       await context.queryClient.query({
         ...shellQueries.me,
         staleTime: Infinity,
       });
+      if (typeof search.t === "string")
+        throw redirect({
+          to: "/alle/$ref",
+          params: { ref: search.t },
+          search: {},
+          replace: true,
+        });
       const area = placeArea(location.pathname);
       const areas = await context.queryClient.query(areasQuery);
       if (area && areas.some((item) => item.id === area && !item.enabled))

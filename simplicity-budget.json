@@ -134,9 +134,9 @@
     }
   },
   "Operations": {
-    "limit": 198,
+    "limit": 202,
     "target": 80,
-    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, and the whole page tree.",
+    "why": "A recipient can return a handoff with its reason in one additional operation. Ours: the five of the Telegram line, what one person sees, the whole page tree, project grouping, a code-only task prefix preview, and trying a background check again.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
@@ -204,6 +204,8 @@
       "me": 1,
       "actor.list": 1,
       "actor.update": 1,
+      "actor.mentions_preview": 1,
+      "actor.mentions": 1,
       "agent.create": 1,
       "token.create": 1,
       "token.list": 1,
@@ -278,6 +280,7 @@
       "ai.chores": 1,
       "ai.chore_switch": 1,
       "ai.chore_picks": 1,
+      "ai.chore_retry": 1,
       "ai.chore_request": 1,
       "ai.chore_decide": 1,
       "request.ask": 1,
@@ -453,9 +456,9 @@
     }
   },
   "Operations / project": {
-    "limit": 17,
+    "limit": 18,
     "target": 11,
-    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping.",
+    "why": "Eight project operations, three for the timeline, five for fields and one app-only setting for grouping. The code-only prefix preview counts affected tasks.",
     "baseline": {
       "project.list": 1,
       "project.get": 1,
@@ -514,15 +517,17 @@
     }
   },
   "Operations / people": {
-    "limit": 19,
+    "limit": 21,
     "target": 12,
-    "why": "Make growth in this operation group an explicit decision. Ours: agent.rules, code-only, for the workspace owner.",
+    "why": "Make growth in this operation group an explicit decision. The signed-in app uses agent.rules for the workspace owner and actor.mentions_preview and actor.mentions for a read-only count and cleanup after a rename.",
     "baseline": {
       "language.get": 1,
       "language.set": 1,
       "me": 1,
       "actor.list": 1,
       "actor.update": 1,
+      "actor.mentions_preview": 1,
+      "actor.mentions": 1,
       "agent.create": 1,
       "token.create": 1,
       "token.list": 1,
@@ -882,14 +887,15 @@
     "baseline": {}
   },
   "Operations / ai": {
-    "limit": 6,
+    "limit": 7,
     "target": 1,
-    "why": "The app manages the AI budget, background work, opt-in, ordered choices, requests and decisions without adding agent tools.",
+    "why": "The app manages the AI budget, background work, opt-in, ordered choices, requests, decisions and retries without adding agent tools.",
     "baseline": {
       "ai.settings": 1,
       "ai.chores": 1,
       "ai.chore_switch": 1,
       "ai.chore_picks": 1,
+      "ai.chore_retry": 1,
       "ai.chore_request": 1,
       "ai.chore_decide": 1
     }

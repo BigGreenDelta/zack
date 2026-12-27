@@ -240,6 +240,29 @@ it("writes a correction in the language of the workspace", async () => {
     `According to Comment on Z-${task.num}: “We get booth C07.”`,
   );
   expect(suggestion.correction?.label).toBe(`Comment on Z-${task.num}`);
+  await callOp(ctx(1), "project.create", {
+    name: "Fair",
+    slug: "fair",
+    prefix: "FAIR",
+  });
+  await callOp(ctx(1), "task.update", { id: task.num, project: "fair" });
+  const current = await callOp(ctx(1), "doc.get", { slug: "spring-fair" });
+  expect(current.suggestions[0].reason).toContain("Comment on FAIR-1");
+  const preview = await callOp(ctx(1), "suggestion.preview", {
+    doc: "spring-fair",
+  });
+  expect(preview.suggestions[0].reason).toContain("Comment on FAIR-1");
+  await night(2);
+  const inbox = await callOp(ctx(2), "inbox.list", {});
+  expect(
+    inbox
+      .flatMap((row) => row.digestLines ?? [])
+      .some(
+        (line) =>
+          line.correction?.label === "Comment on FAIR-1" &&
+          line.label.includes("FAIR-1"),
+      ),
+  ).toBe(true);
   expect(sent).toContain('"label":"Letter (in “fair-notes”)"');
   const events = await database.db
     .select({ summary: schema.event.summary })

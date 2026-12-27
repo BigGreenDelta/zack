@@ -1,12 +1,19 @@
 [
   {
     "side": "web",
+    "branch": "AJIADb9/prefix-web",
+    "reason": "Desktop lacks project prefix settings and previews, task key labels, links and key lookup.",
+    "items": ["operation project.prefix"]
+  },
+  {
+    "side": "web",
     "branch": "AJIADb9/chores-server",
     "reason": "The native app does not yet manage workspace chores or answer access requests. Use the Agents page, Background AI settings and Inbox in the browser.",
     "items": [
       "operation ai.chores",
       "operation ai.chore_switch",
       "operation ai.chore_picks",
+      "operation ai.chore_retry",
       "operation ai.chore_request",
       "operation ai.chore_decide"
     ]

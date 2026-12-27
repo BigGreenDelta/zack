@@ -8,7 +8,7 @@
     "de": "Als Aufgabe anlegen"
   },
   "crm.taskCreated": {
-    "en": "Task Z-{num} created.",
-    "de": "Aufgabe Z-{num} erstellt."
+    "en": "Task {num} created.",
+    "de": "Aufgabe {num} erstellt."
   }
 }

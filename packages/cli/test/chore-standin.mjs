@@ -32,7 +32,7 @@ export async function chore(args, flag, text) {
   assert.equal(process.env.CLAUDE_CODE_DISABLE_ARTIFACT, "1");
   assert.equal(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1");
   assert(!args.join(" ").includes("private"));
-  assert(text.startsWith("private instructions\n\nprivate data"));
+  assert(text.includes("private instructions\n\nprivate data"));
   const tools = text.includes("empty") ? [] : ["StructuredOutput"];
   if (text.includes("extra")) tools.push("Bash");
   const plugins = ["agents-md", "telemetry", "privacy"].map((name) => ({
@@ -79,14 +79,17 @@ export async function chore(args, flag, text) {
     say({ type: "result", is_error: true, result: "Not signed in" });
     return;
   }
+  const answer = {
+    model: flag("--model"),
+    corrected: text.startsWith("private note"),
+  };
   say({
     type: "result",
     is_error: false,
     num_turns: 2,
     result: "ignored",
-    structured_output: {
-      model: flag("--model"),
-      corrected: text.endsWith("private note"),
-    },
+    structured_output: text.includes("string")
+      ? JSON.stringify(answer)
+      : answer,
   });
 }

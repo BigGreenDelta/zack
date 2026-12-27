@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   agentFolder,
   claudeAgent,
+  claudeArgs,
   codexAgent,
   codexArgs,
   execAgent,
@@ -127,7 +128,10 @@ it("tells the agent a lookup that Zack still has", () => {
 it("says in the lookup when it is cut, and what a limited agent sees", async () => {
   const lookup = async (count: number, own: object) => {
     const list = vi.fn(async ({ limit }: { limit: number }) =>
-      Array.from({ length: Math.min(count, limit) }, (_, num) => ({ num })),
+      Array.from({ length: Math.min(count, limit) }, (_, num) => ({
+        num,
+        key: "HOME-12",
+      })),
     );
     const zack = {
       me: async () => ({ ownerId: "p", ...own }),
@@ -137,6 +141,7 @@ it("says in the lookup when it is cut, and what a limited agent sees", async () 
     const run = new Function("zack", `return (async () => {${personTasks}})()`);
     const result = JSON.parse(JSON.stringify(await run(zack)));
     expect(list.mock.calls[0]?.[0]).toMatchObject({ assignee: "toni" });
+    if (count) expect(result.tasks[0]).toMatch(/^HOME-12 \|/);
     return { ...result, tasks: result.tasks.length };
   };
   const all = { person: "toni", moreThan100: false };
@@ -300,6 +305,24 @@ it.each([
   expect(Date.now() - begin).toBeLessThan(6_000);
 });
 
+it("asks both programs for Markdown only on a formatted line", () => {
+  const options = { folder, program: "test" };
+  const bridge = { command: "node", args: [] };
+  const session = { id: "abc", started: false };
+  for (const markdown of [false, true]) {
+    for (const args of [
+      claudeArgs(options, bridge, session, markdown),
+      codexArgs(options, bridge, session, [], markdown),
+    ]) {
+      expect(args.join(" ")).toContain(
+        markdown ? "normal Markdown" : "plain text without Markdown",
+      );
+      expect(args.join(" ")).toContain("leave other turn folders alone");
+      expect(args.join(" ")).toContain("read files again before editing");
+    }
+  }
+});
+
 it("starts Codex without the member's configuration", () => {
   const bridge = { command: "node", args: ["zack", "mcp"] };
   const session = { id: "abc", started: true };
@@ -328,6 +351,10 @@ it("checks its flags", async () => {
   await expect(run("--exec", "cat", "--minutes", "0")).rejects.toThrow(
     "--minutes",
   );
+  for (const value of ["0", "1.5", "9"])
+    await expect(run("--agent=claude", `--parallel=${value}`)).rejects.toThrow(
+      "--parallel",
+    );
   await expect(run("--what")).rejects.toThrow("Unknown flag");
   expect(parseLineArgs(["install", "--exec=a b=c"])).toMatchObject({
     words: ["install"],
@@ -468,7 +495,7 @@ it.each(["Claude", "Codex"])(
       expect(images).toEqual([inputs[0].path, inputs[3].path]);
       const result = chat.say(prompt, undefined, turn.files);
       if (run === "diagnostic") {
-        await expect(result).rejects.toMatchObject({ detail: "" });
+        await expect(result).rejects.toMatchObject({ detail: "exit 1" });
         await turn.close();
         continue;
       }
@@ -594,6 +621,27 @@ it("keeps safe failure details with progress enabled", async () => {
       [{ type: "turn.failed", error: { message: "limit reached" } }],
       options,
     ),
+  ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
+});
+
+it("recognizes sign-in and usage diagnostics without copying their text", async () => {
+  await expect(
+    replay(claudeAgent, [
+      init,
+      {
+        type: "result",
+        is_error: true,
+        result: "Not logged in. Please run /login for private input",
+      },
+    ]),
+  ).rejects.toMatchObject({ detail: "exit 0: Not signed in" });
+  await expect(
+    replay(codexAgent, [
+      {
+        type: "turn.failed",
+        error: { message: "429: usage limit for private input" },
+      },
+    ]),
   ).rejects.toMatchObject({ detail: "exit 0: limit reached" });
 });
 

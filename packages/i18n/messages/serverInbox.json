@@ -140,12 +140,12 @@
     "de": "„{title}“ laut {source} korrigieren?"
   },
   "serverInbox.digestMerge": {
-    "en": "Merge “{title}” with a duplicate page? (by @{author})",
-    "de": "„{title}“ mit einer Doppelseite zusammenführen? (von @{author})"
+    "en": "Merge “{title}” with a duplicate page? (by {author})",
+    "de": "„{title}“ mit einer Doppelseite zusammenführen? (von {author})"
   },
   "serverInbox.digestStand": {
-    "en": "Apply new current state for “{title}” from @{author}?",
-    "de": "Neuer Stand für „{title}“ von @{author} übernehmen?"
+    "en": "Apply new current state for “{title}” from {author}?",
+    "de": "Neuer Stand für „{title}“ von {author} übernehmen?"
   },
   "serverInbox.digestDraft": {
     "en": "Approve proposal “{title}” from @{author}?",
@@ -176,8 +176,8 @@
     "de": "{count, plural, other {# Links zeigen ins Leere, z. B. in „{doc}“.}}"
   },
   "serverInbox.digestDuplicatePair": {
-    "en": "Z-{a} and Z-{b} (“{title}”)",
-    "de": "Z-{a} und Z-{b} („{title}“)"
+    "en": "{a} and {b} (“{title}”)",
+    "de": "{a} und {b} („{title}“)"
   },
   "serverInbox.digestDuplicates": {
     "en": "Look similar: {pairs}.",

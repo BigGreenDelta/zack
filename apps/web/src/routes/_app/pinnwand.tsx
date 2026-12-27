@@ -190,11 +190,11 @@ function Card({
           </>
         )}
         <span className="ml-auto shrink-0 font-mono text-[12px] text-text-3">
-          {taskId(task.num)}
+          {taskId(task)}
         </span>
       </p>
       <a
-        href={`?t=${task.num}`}
+        href={`/tasks/${taskId(task)}`}
         draggable={false}
         data-row-open
         onClick={(e) => {

@@ -5,6 +5,7 @@ import { StoredText } from "../markdown/StoredText";
 import { useClassic } from "../settings/view";
 import { useActors, useMe, useProjects } from "../shell/data";
 import { type Actor, timeAgo } from "../tasks/model";
+import { taskAddress } from "../tasks/task-link";
 import { Avatar } from "../ui/Avatar";
 import { cx } from "../ui/cx";
 import { IconArrowRight, IconInbox } from "../ui/icons";
@@ -58,6 +59,7 @@ export function CardFrame({
   const projects = useProjects();
   const me = useMe();
   const sender = card.from ? actors.byHandle.get(card.from.handle) : undefined;
+  const listener = card.items[0]?.listener;
   const kind = sender?.kind ?? card.from?.kind ?? null;
   const agent = kind === "agent";
   const project = card.project ? projects.bySlug.get(card.project) : undefined;
@@ -292,6 +294,11 @@ export function CardFrame({
           {card.title}
         </h2>
 
+        {listener && (
+          <p className="relative -mt-1 text-meta text-text-2 wrap-anywhere">
+            {t("webAgents.aiWith", { agent: listener })}
+          </p>
+        )}
         {card.why && (!detailOpen || keyChoices) && (
           <p
             className={cx(
@@ -516,7 +523,7 @@ function Sub({
               {" · "}
             </span>
           )}
-          {card.open && /^Z-\d+$/.test(fact) ? (
+          {card.open && taskAddress(fact) ? (
             <button
               type="button"
               tabIndex={active ? 0 : -1}

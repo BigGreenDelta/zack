@@ -17,6 +17,7 @@ import { playSound } from "../settings/sound";
 import { shellQueries, useMe } from "../shell/data";
 import { useTaskActions } from "../tasks/actions";
 import { PickerCommand } from "../tasks/pickers";
+import { taskAddress } from "../tasks/task-link";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Dialog } from "../ui/Dialog";
@@ -955,7 +956,7 @@ export function Stack({
           />
         }
       />
-      {active?.open && !active.meta?.some((fact) => /^Z-\d+$/.test(fact)) && (
+      {active?.open && !active.meta?.some((fact) => taskAddress(fact)) && (
         <FooterButton
           label={t("webInbox.open")}
           keys={["O"]}

@@ -8,7 +8,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Door, startDoor } from "../test/line-door.ts";
 import { AgentFailed, type RunInput } from "./line-agents.ts";
 import { type lineTimings, runLine } from "./line-listener.ts";
@@ -55,6 +55,7 @@ async function start(
     folder?: string;
     take?: boolean;
     minutes?: number;
+    parallel?: number;
     token?: string;
     timings?: Partial<typeof lineTimings>;
   } = {},
@@ -77,6 +78,7 @@ async function start(
       },
     },
     minutes: options.minutes ?? 15,
+    parallel: options.parallel,
     take: options.take,
     credentials: async () => ({
       url: door.url,
@@ -1145,6 +1147,31 @@ it("retries a file after the server was away longer than the upload limit", asyn
   expect(await spool()).toEqual([]);
 });
 
+it("does not charge offline time to a slow_down wait", async () => {
+  door.files = "on";
+  door.broken.push(
+    { path: "files/answer", how: "slow_down" },
+    { path: "files/answer", how: "slow_down" },
+  );
+  telegram("Attach");
+  reply = attach;
+  const line = await start({
+    folder,
+    timings: { fileWait: 10_000, slowDown: 200 },
+  });
+  await until(() => calls("files/answer").length === 1);
+  door.away = 503;
+  door.drop();
+  await until(() => calls("stream").length >= 2);
+  const now = Date.now;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 11_000);
+  onTestFinished(() => clock.mockRestore());
+  door.away = undefined;
+  await until(() => door.answers.length && !line.store.data.outbox.length);
+  expect(door.uploads).toEqual([fileContents]);
+  expect(calls("files/answer")).toHaveLength(3);
+});
+
 it("keeps time spent on the file before a reconnect", async () => {
   door.files = "on";
   door.broken.push(
@@ -1222,6 +1249,21 @@ it.each([
   await until(() => door.answers.length === 2);
   expect(line.log.filter((entry) => entry === failure)).toHaveLength(2);
   expect(line.log.join()).not.toContain("private");
+});
+
+it("logs a fixed program failure reason without putting it in the answer", async () => {
+  door.files = "on";
+  reply = () => {
+    throw new AgentFailed("listener.claudeFailed", "exit 1: Not signed in");
+  };
+  album();
+  const line = await start({ folder });
+  await until(() => door.answers.length === 1);
+  expect(line.log).toContain(
+    "failed (listener.claudeFailed): exit 1: Not signed in",
+  );
+  expect(line.log.join()).not.toContain("private");
+  expect(texts().join()).not.toContain("exit 1");
 });
 
 it("logs only known connection refusal reasons", async () => {
@@ -1319,23 +1361,27 @@ it("stops just the named run once and answers what waited next", async () => {
   expect(runs[0].signal.aborted).toBe(false);
   door.event(id);
   door.event(id);
-  await until(() => door.answers.length >= 3);
+  await until(() => door.answers.length >= 4);
   expect(runs[0].signal.aborted).toBe(true);
   expect(runs).toHaveLength(2);
   expect(texts()).toEqual([
     speech,
-    "So far.\n\nStopped. Parts may be done already.",
+    "So far.",
+    "Stopped. Parts may be done already.",
     "Second answer",
   ]);
   expect(door.answers.map(({ replyTo, ref }) => [replyTo, ref])).toEqual([
     [id, `${id}.1`],
     [id, `${id}.2`],
+    [id, `${id}.3`],
     [waiting, `${waiting}.1`],
   ]);
   expect(store.data.done).toEqual([id, waiting]);
   for (const answer of door.answers)
     expect(answer).not.toHaveProperty("resume");
-  expect(calls("answer")).toHaveLength(3);
+  expect(
+    calls("answer").map(({ body }) => (body as { format?: string }).format),
+  ).toEqual(["md", "md", undefined, "md"]);
   expect(JSON.stringify(calls("event"))).not.toContain("So far.");
 });
 
@@ -1354,21 +1400,25 @@ it("keeps pieces and old messages in their own threads", async () => {
   door.confirmOnly = fifth;
   await start({ folder });
   await until(() => door.answers.length >= 5);
-  expect(door.answers.map((part) => part.replyTo)).toEqual([
+  const parents = door.answers.map((part) => part.replyTo);
+  expect(parents.filter((id) => id === first || id === third)).toEqual([
     first,
-    second,
     third,
+  ]);
+  expect(parents.filter((id) => id === second || id === fourth)).toEqual([
+    second,
     fourth,
-    fifth,
   ]);
-  expect(runs[0].prompt).toContain("Old first");
-  expect(runs[0].prompt).not.toContain("Old second");
-  expect(runs[1].prompt).toMatch(/Old second[\s\S]*More second/);
-  expect(runs.slice(2).map((input) => input.prompt)).toEqual([
-    `${long}\nEnd`,
-    "Separate",
-    "Outside",
-  ]);
+  expect(parents).toContain(fifth);
+  const prompts = new Map(
+    runs.map((run) => [run.env.ZACK_LINE_MESSAGE, run.prompt]),
+  );
+  expect(prompts.get(first)).toContain("Old first");
+  expect(prompts.get(first)).not.toContain("Old second");
+  expect(prompts.get(second)).toMatch(/Old second[\s\S]*More second/);
+  expect(prompts.get(third)).toEqual(`${long}\nEnd`);
+  expect(prompts.get(fourth)).toBe("Separate");
+  expect(prompts.get(fifth)).toBe("Outside");
 });
 
 it.each([true, false])(
@@ -1386,6 +1436,7 @@ it.each([true, false])(
       expect(body).toMatchObject({
         text: expect.stringContaining("I stopped after"),
       });
+      expect(body).not.toHaveProperty("format");
       if (events) expect(body).toHaveProperty("resume", true);
       else expect(body).not.toHaveProperty("resume");
     }
@@ -1403,6 +1454,42 @@ const states = () =>
         },
     )
     .filter(({ kind }) => kind === "state");
+
+it("replies to the original turn with Markdown before a plain /stop notice", async () => {
+  door.events = true;
+  door.files = "off";
+  const id = telegram("Wait");
+  reply = forever;
+  await start({ folder });
+  await until(() => runs.length);
+  runs[0].onSaid?.("**Partial**");
+  const command = telegram("/stop");
+  await until(() => door.answers.length >= 2);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: id,
+    format: "md",
+    text: "**Partial**",
+  });
+  expect(door.answers[1].replyTo).toBe(command);
+  expect(door.answers[1]).not.toHaveProperty("format");
+});
+
+it("keeps partial file answers separate from plain timeout notices", async () => {
+  door.events = true;
+  door.files = "on";
+  album();
+  reply = (input) => {
+    input.onSaid?.("**Partial**");
+    return forever(input);
+  };
+  await start({ folder, minutes: 0.005 });
+  await until(() => door.answers.length >= 2);
+  expect(runs[0].markdown).toBe(true);
+  const [speech, notice] = calls("files/text");
+  expect(speech.body).toMatchObject({ text: "**Partial**", format: "md" });
+  expect(notice.body).toMatchObject({ resume: true });
+  expect(notice.body).not.toHaveProperty("format");
+});
 
 it("can stop during the write that precedes the program start", async () => {
   door.events = true;
@@ -1508,7 +1595,7 @@ it("restarts the state sequence with an empty snapshot if work ended offline", a
     seq: 1,
     instance: line.store.data.instance,
     program: "claude",
-    caps: [],
+    caps: ["threads"],
     runs: [],
   });
   expect(states()[1]).toMatchObject({
@@ -1568,6 +1655,8 @@ it("ignores controls and sends no events to an older server", async () => {
   await until(() => door.answers.length);
   expect(calls("event")).toEqual([]);
   expect(texts()).toEqual(["Ready"]);
+  expect(calls("answer")[0].body).not.toHaveProperty("format");
+  expect(runs[0].markdown).toBe(false);
   expect(runs[0].signal.aborted).toBe(false);
 });
 
@@ -1600,4 +1689,208 @@ it("ends on a final sign-in refusal from the event route", async () => {
   door.event("unknown");
   expect((await ended)?.message).toContain("no longer accepts");
   expect(states().length).toBe(2);
+});
+
+it("fills free places in arrival order and announces each wait once across restart", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  reply = (input) =>
+    input.prompt.endsWith("Second")
+      ? Promise.race([forever(input), release.promise])
+      : forever(input);
+  const first = telegram("First", { thread: "1" });
+  const second = telegram("Second", { thread: "2" });
+  const third = telegram("Third", { thread: "3" });
+  const fourth = telegram("Fourth", { thread: "4" });
+  telegram("Follow up", { thread: "3" });
+  const line = await start({ folder, parallel: 2 });
+  await until(() => runs.length === 2 && door.answers.length === 2);
+  expect((await turns()).length).toBe(2);
+  const refs = () => door.answers.map((part) => part.ref);
+  expect(refs().sort()).toEqual([`${third}.waiting`, `${fourth}.waiting`]);
+  await line.stop();
+  await start({ folder, parallel: 2 });
+  await until(() => runs.length === 4);
+  const ids = () => runs.map((input) => input.env.ZACK_LINE_MESSAGE);
+  expect(ids().slice(2).sort()).toEqual([first, second]);
+  release.resolve("Done");
+  await until(() => runs.length === 5);
+  expect(ids()[4]).toBe(third);
+  door.event(first);
+  await until(() => runs.length === 6);
+  expect(ids()[5]).toBe(fourth);
+  expect(refs().filter((ref) => ref.endsWith(".waiting"))).toHaveLength(2);
+});
+
+it("resets a free thread even when all program slots are taken", async () => {
+  door.events = true;
+  door.files = "off";
+  reply = forever;
+  telegram("Busy", { thread: "1" });
+  const line = await start({ folder, parallel: 1 });
+  await until(() => runs.length === 1);
+  const previous = line.store.data.session.id;
+  const reset = telegram("/new");
+  await until(() => door.answers.some((part) => part.replyTo === reset));
+  expect(line.store.data.session.id).not.toBe(previous);
+  expect(runs).toHaveLength(1);
+  expect(runs[0].signal.aborted).toBe(false);
+});
+
+it("limits typed /stop and a waiting /new to their own thread", async () => {
+  door.events = true;
+  door.files = "off";
+  const release = Promise.withResolvers<string>();
+  const main = telegram("Main");
+  const topic = telegram("Topic", { thread: "1" });
+  const follow = telegram("Follow up");
+  telegram("Drop", { thread: "1" });
+  telegram("/new", { thread: "1" });
+  reply = async (input) => {
+    const id = input.env.ZACK_LINE_MESSAGE;
+    await input.onSession(input.session.id);
+    if (id === main) return Promise.race([release.promise, forever(input)]);
+    if (id === topic) return forever(input);
+    return "Ready";
+  };
+  await start({ folder });
+  await until(() => runs.length === 2);
+  const stop = telegram("/stop", { thread: "1" });
+  const next = telegram("Next", { thread: "1" });
+  await until(() => door.answers.length === 3);
+  expect(door.answers[0]).toMatchObject({
+    replyTo: stop,
+    text: expect.stringContaining("what was waiting"),
+  });
+  const run = (id: string) => runs.find((r) => r.env.ZACK_LINE_MESSAGE === id);
+  expect(run(main)?.signal.aborted).toBe(false);
+  expect(run(topic)?.signal.aborted).toBe(true);
+  expect(run(next)?.session.id).not.toBe(run(topic)?.session.id);
+  expect(run(next)?.session.id).not.toBe(run(main)?.session.id);
+  release.resolve("Done");
+  await until(() => door.answers.length === 5);
+  expect(run(follow)?.session).toEqual({
+    id: run(main)?.session.id,
+    started: true,
+  });
+  expect(runs).toHaveLength(4);
+});
+
+it("offers resume only to the thread that timed out", async () => {
+  door.events = true;
+  door.files = "off";
+  const slow = telegram("Slow", { thread: "1" });
+  const quick = telegram("Quick", { thread: "2" });
+  reply = (input) =>
+    input.env.ZACK_LINE_MESSAGE === slow ? forever(input) : "Ready";
+  await start({ folder, minutes: 0.02 });
+  await until(() => door.answers.length === 2);
+  expect(door.answers.find((a) => a.replyTo === slow)).toHaveProperty(
+    "resume",
+    true,
+  );
+  expect(door.answers.find((a) => a.replyTo === quick)).toMatchObject({
+    text: "Ready",
+  });
+  expect(door.answers.find((a) => a.replyTo === quick)).not.toHaveProperty(
+    "resume",
+  );
+});
+
+it("keeps order behind an upload while another thread sends its whole answer", async () => {
+  door.events = true;
+  door.files = "on";
+  door.broken.push({ path: "files/answer", how: "hang" });
+  const file = telegram("Attach", { thread: "1" });
+  const after = telegram("After", { thread: "1" });
+  const long = "y".repeat(5_000);
+  reply = (input) => {
+    switch (input.env.ZACK_LINE_MESSAGE) {
+      case file:
+        return attach(input);
+      case after:
+        return "After";
+      default:
+        return long;
+    }
+  };
+  await start({ folder, timings: { uploadLimit: 3_000 } });
+  await until(() => calls("files/answer").length === 1);
+  const other = telegram("Other", { thread: "2" });
+  await until(() => door.answers.length >= 2);
+  expect(door.aborted).toBe(0);
+  expect(texts().join("")).toBe(long);
+  await until(() => door.answers.length === 4);
+  expect(door.answers.map((a) => a.ref)).toEqual([
+    `${other}.1`,
+    `${other}.2`,
+    `${file}.1`,
+    `${after}.1`,
+  ]);
+  expect(texts()[2]).toContain("unavailable");
+  expect(await spool()).toEqual([]);
+});
+
+async function attachOwnFile(input: RunInput) {
+  const path = `${input.env.ZACK_LINE_MESSAGE}.pdf`;
+  await writeFile(join(folder, path), fileContents);
+  await writeFile(
+    join(folder, input.files?.manifest ?? ""),
+    JSON.stringify({ path }),
+  );
+  return "";
+}
+
+it("starts only two uploads and gives the next file its full time while text goes through", async () => {
+  door.files = "on";
+  door.events = true;
+  for (const thread of ["1", "2", "3"]) {
+    door.broken.push({ path: "files/answer", how: "holdReceipt" });
+    telegram("Attach", { thread });
+  }
+  reply = (input) =>
+    input.prompt.includes("Quick") ? "Ready" : attachOwnFile(input);
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  const line = await start({ folder, timings: { uploadLimit: 10_000 } });
+  await until(
+    () => door.receipts.length >= 2 && line.store.data.outbox.length === 3,
+  );
+  const quick = telegram("Quick", { thread: "4" });
+  await until(() => door.answers.some((part) => part.replyTo === quick));
+  expect(calls("files/answer")).toHaveLength(2);
+  now += 11_000;
+  door.receipts[0]();
+  await until(() => door.receipts.length === 3);
+  door.receipts[1]();
+  door.receipts[2]();
+  await until(() => !line.store.data.outbox.length);
+  expect(door.uploads).toEqual([fileContents, fileContents, fileContents]);
+});
+
+it("gives each simultaneous upload its own ten attempts", async () => {
+  door.files = "on";
+  door.events = true;
+  for (let i = 0; i < 21; i++)
+    door.broken.push({ path: "files/answer", how: "before" });
+  const ids = [
+    telegram("Attach", { thread: "1" }),
+    telegram("Attach", { thread: "2" }),
+  ];
+  reply = attachOwnFile;
+  await start({ folder });
+  await until(() => door.answers.length === 2);
+  for (const id of ids) {
+    expect(
+      calls("files/answer").filter(
+        (call) => (call.body as { replyTo: string }).replyTo === id,
+      ),
+    ).toHaveLength(10);
+    expect(door.answers.find((a) => a.replyTo === id)?.text).toContain(
+      "unavailable",
+    );
+  }
+  expect(await spool()).toEqual([]);
 });
