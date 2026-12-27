@@ -38,14 +38,14 @@ const ctx = (actor: Actor) => ({
 const settle = async () => {
   while (jobs.length) await jobs.shift();
 };
-const door = () => createChoreHandler(async () => ({ db: database.db }));
+const door = createChoreHandler(async () => ({ db: database.db }));
 async function post(
   actor: Actor,
   path: string,
   body: unknown,
   readonly = false,
 ) {
-  const response = await door()(
+  const response = await door(
     new Request(`https://example.test/api/v1/chores/${path}`, {
       method: "POST",
       headers: {
@@ -812,3 +812,12 @@ it("pauses for an hour when the reported usage reset is stale", async () => {
   expect(reset).toBeLessThanOrEqual(Date.now() + 3600_000);
   expect((await next(first)).status).toBe(204);
 });
+
+it("ends the earlier long poll when the same agent polls again", async () => {
+  const earlier = post(first, "next", { ...poll, wait: 10 });
+  await expect
+    .poll(async () => (await database.db.select().from(choreAgent)).length)
+    .toBe(1);
+  expect((await next(first)).status).toBe(204);
+  expect((await earlier).status).toBe(204);
+}, 5000);

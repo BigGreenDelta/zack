@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   authenticateTokenRecord,
   normalizeOpError,
@@ -32,7 +33,9 @@ const empty = (status: number) => new Response(null, { status, headers });
 /** Listener protocol uses plain JSON and empty 204/409 responses. No request
  * material or validation detail goes into logs or error bodies. */
 export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
+  const polls = new Map<string, AbortController>();
   return async (request: Request, path: string) => {
+    let cleanup: (() => void) | undefined;
     try {
       if (request.method !== "POST") return empty(405);
       const route = /^([0-9a-f-]{36})\/(answer|failed)$/.exec(path);
@@ -63,6 +66,17 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
           !(await listen(db, identity.actor, identity.connectionId ?? null)))
       )
         return Response.json(idle, { headers });
+      let signal = request.signal;
+      if (poll) {
+        const id = identity.actor.id;
+        const current = new AbortController();
+        polls.get(id)?.abort();
+        polls.set(id, current);
+        signal = AbortSignal.any([signal, current.signal]);
+        cleanup = () => {
+          if (polls.get(id) === current) polls.delete(id);
+        };
+      }
       const claim = (candidate: string | null) =>
         writeTransaction(db, async (tx) => {
           const now = new Date();
@@ -85,20 +99,23 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
             return poll ? idle : null;
           if (reply && route)
             return answerChore(tx, credential.actor, route[1], reply, now);
+          if (signal.aborted) return null;
           return candidate
             ? nextChore(tx, credential.actor, candidate, now)
             : null;
         });
       for (;;) {
         const candidate = poll ? await findChore(db, identity.actor) : null;
+        if (poll && signal.aborted) return empty(204);
         const result = route || candidate ? await claim(candidate) : null;
         if (result) return Response.json(result, { headers });
         if (route) return empty(409);
         const remaining = end - Date.now();
-        if (remaining <= 0 || request.signal.aborted) return empty(204);
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.min(1000, remaining)),
+        if (remaining <= 0 || signal.aborted) return empty(204);
+        await sleep(Math.min(1000, remaining), undefined, { signal }).catch(
+          () => undefined,
         );
+        if (signal.aborted) return empty(204);
       }
     } catch (error) {
       if (error instanceof SyntaxError || error instanceof z.ZodError)
@@ -113,6 +130,8 @@ export function createChoreHandler(runtime: () => Promise<RelayRuntime>) {
               ? 422
               : 500,
       );
+    } finally {
+      cleanup?.();
     }
   };
 }
