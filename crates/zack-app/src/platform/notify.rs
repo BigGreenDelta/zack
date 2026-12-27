@@ -146,7 +146,7 @@ pub(super) fn poll(s: &mut State) {
     let looking = s.shell.focused;
     let first = s.shell.notes.known.is_none();
     let next = s.shell.notes.next(&s.db.inbox, looking);
-    if first && s.live.is_some() {
+    if first && (s.live.is_some() || s.shell.rehearsal.due.is_some()) {
         // Asked once there is a workspace whose agents may need an answer, not at the first start.
         rune_notify::request_permission_with_options(PermissionOptions::new().sound(true), |p| {
             tracing::info!("notifications: {p:?}");
