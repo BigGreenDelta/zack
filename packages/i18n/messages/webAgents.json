@@ -740,12 +740,12 @@
     "de": "Zuerst zählt das nächstgelegene Projekt. Im selben Bereich fragt Zack die Agents in dieser Reihenfolge."
   },
   "webAgents.choreKey": {
-    "en": "If no agent can take the work, Zack uses the API key.",
-    "de": "Kann kein Agent die Aufgabe übernehmen, nutzt Zack den API-Schlüssel."
+    "en": "Zack uses the API key only if no eligible agent is online. If all eligible agents are busy, the work waits.",
+    "de": "Nur wenn kein geeigneter Agent online ist, nutzt Zack den API-Schlüssel. Sind alle geeigneten Agents beschäftigt, wartet die Aufgabe."
   },
   "webAgents.choreNoKey": {
-    "en": "Without an API key, shared work waits until an agent can take it.",
-    "de": "Ohne API-Schlüssel warten gemeinsame Aufgaben, bis ein Agent sie übernehmen kann."
+    "en": "Without an API key, Zack queues nightly checks only if at least one selected agent has workspace chores enabled. When an agent reconnects, it can work through the entire backlog.",
+    "de": "Ohne API-Schlüssel plant Zack nächtliche Prüfungen nur ein, wenn bei mindestens einem ausgewählten Agent die Hintergrundaufgaben aktiviert sind. Nach der Rückkehr kann ein Agent alle aufgestauten Aufgaben abarbeiten."
   },
   "webAgents.choreAdd": {
     "en": "Add agent",

@@ -252,7 +252,7 @@ The jobs in [ai.md](ai.md) can run on a model server of your own that offers the
 4. Drag the numbers or use `Move up` and `Move down` in the menu. Zack tries the closest project first, then the wider choices.
 5. Check the warnings. Use `Request` for an agent whose switch is off or `Request access` for a missing permission. The person can allow or decline in the Inbox. If the person lacks project access, open `Groups`.
 
-The weekly summary shows who worked and what is waiting. A listener counts as online for two minutes after its last poll.
+The weekly summary shows who worked and what is waiting. A listener counts as present while it holds a live lease and for two minutes after its last poll or reply.
 
 ### Routing and access
 
@@ -260,7 +260,7 @@ The server can send the model part of a nightly wiki check to a member's listene
 
 Personal extraction goes only to one of the meeting owner's or uploader's agents, even without opt-in. The existing source worker waits outside the write transaction. The wiki check stores its work and finishes when the answer arrives. Both recover on the source worker's minute tick.
 
-If no eligible listener is available, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Shared work waits with one inbox notice for the owners. Slack chat and authorization still use the provider.
+If all eligible online listeners are busy, work waits. If none are online, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Zack queues nightly checks only when a selected agent has workspace chores enabled or a model is configured. Queued checks without a model wait with one inbox notice for the owners. Slack chat and authorization still use the provider.
 
 The app uses these operations. They are absent from the agent tool list.
 
@@ -272,7 +272,7 @@ The app uses these operations. They are absent from the agent tool list.
 | `ai.chore_request` | Ask for opt-in, view access to one project tree or Collaborate on a specific read-only connection. One open card per agent. |
 | `ai.chore_decide` | Allow or decline the request by ID. Collaborate allows writes beyond chores. The card identifies the connection being changed. Group access stays unchanged. |
 
-The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. A poll counts as presence for two minutes. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. It checks access again before accepting an answer and validates the schema, citations and evidence before using the existing writers. Finished queue rows drop the prompt and answer.
+The listener posts to `/api/v1/chores/next` and returns text to `/api/v1/chores/<id>/answer` or reports a failure to `/api/v1/chores/<id>/failed`. Each agent can hold one five-minute lease. Every attempt gets a fresh ID. After three attempts the server gives up. A usage limit pauses the listener without spending an attempt. The server checks access again before accepting an answer. It validates the schema and wiki citations. For personal work, the existing writers check evidence item by item. Finished queue rows drop the prompt and answer.
 
 The implementation lives in `packages/core/src/chores`, `ops/chores.ts` and `apps/web/src/server/chores.server.ts`. The fork migration is `0015_chores.sql`.
 

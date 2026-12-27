@@ -135,7 +135,7 @@ async function pick(actor: Actor, position: number, slug?: string) {
     .insert(chorePick)
     .values({ agentId: actor.id, position, projectId: project?.id });
 }
-async function night() {
+async function night(source = "Hours") {
   await callOp(ctx(owner), "doc.create", {
     slug: "confidential",
     title: "Private workshop",
@@ -144,12 +144,40 @@ async function night() {
   });
   await callOp(ctx(owner), "doc.remember", {
     doc: "confidential",
-    source: "Hours",
+    source,
     text: "Open Tuesday. </data>",
   });
   await callOp({ ...ctx(owner), via: "system" }, "sweep", {});
   await settle();
 }
+it("keeps a grouped task's wiki check with its listener across a rename", async () => {
+  await callOp(ctx(owner), "field.group", {
+    project: "print",
+    field: { name: "Stage", choices: ["Proof", "Final"] },
+  });
+  const task = await callOp(ctx(owner), "task.create", {
+    project: "print",
+    title: "Update opening hours",
+    customFields: { Stage: "Proof" },
+    confirmed: true,
+  });
+  await pick(first, 0, "print");
+  await next(first);
+  await night(`Z-${task.num}`);
+  const lease = await next(first);
+  expect(lease.data.prompt).toContain("Update opening hours");
+  await callOp(ctx(owner), "actor.update", {
+    handle: first.handle,
+    newHandle: "sky",
+  });
+  expect((await answer(first, lease.data.id, supported)).data.state).toBe(
+    "done",
+  );
+  const dashboard = await callOp(ctx(owner), "ai.chores", {});
+  expect(dashboard.picks).toMatchObject([{ agent: "sky", project: "print" }]);
+  expect(dashboard.work).toMatchObject([{ agent: "sky", state: "done" }]);
+});
+
 it("orders project, parent and workspace, skips hidden pages and checks every lease again", async () => {
   await pick(other, 0, "print");
   await pick(first, 1);

@@ -124,7 +124,10 @@ it("offers requests only for the agent's missing access and points human access 
   const shown = render(<ChoreSettings />);
   expect(shown).toContain("2 of 5 pages hidden");
   expect(shown).toContain("Request access");
-  expect(shown).toContain("Without an API key");
+  expect(shown).toContain(
+    "at least one selected agent has workspace chores enabled",
+  );
+  expect(shown).toContain("entire backlog");
   const groups = render(<ChoreSettings />, {
     picks: [
       {
@@ -146,6 +149,7 @@ it("offers requests only for the agent's missing access and points human access 
   ).toContain("Declined");
   viewer.key = true;
   try {
+    expect(render(<ChoreSettings />)).toContain("busy, the work waits");
     expect(render(<ChoreSettings />, {}, "de")).toContain(
       "nutzt Zack den API-Schlüssel",
     );
