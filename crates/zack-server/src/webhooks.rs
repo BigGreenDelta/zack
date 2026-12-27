@@ -1,5 +1,5 @@
 //! Signed provider deliveries. The raw body is verified before it is parsed,
-//! and nothing a provider sends can decide, approve or answer anything. The one
+//! only a verified recipient can select a versioned answer. The one
 //! status change per event that an admin configured runs as an ordinary operation.
 use crate::{
     App, AppRef, Problem, auth, db, fields, html, json,
@@ -27,6 +27,10 @@ use zack_proto::{ErrorCode, Hint, Id, Input, IssueTransitionInput, Proof, Ref, R
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route(
+            "/slack",
+            routing::get(crate::slack::settings).post(crate::slack::save),
+        )
         .route("/api/slack/install", routing::get(install))
         .route("/api/slack/callback", routing::get(callback))
         .route("/api/slack/events", routing::post(events))
@@ -852,7 +856,7 @@ async fn slack_intake(
 ) -> Result<&'static str, Problem> {
     let mut tx = app.at_home().await?;
     let connectors: Vec<(Id, Id)> = sqlx::query_as(
-        "SELECT workspace_id,id FROM connectors WHERE provider='slack' AND enabled
+        "SELECT workspace_id,id FROM connectors WHERE workspace_id=zack_current_workspace() AND provider='slack' AND enabled
          AND archived_at IS NULL AND config->>'team_id'=$1 ORDER BY id",
     )
     .bind(team)
@@ -867,13 +871,41 @@ async fn slack_intake(
     };
     for (workspace, connector) in connectors {
         let mut tx = app.scoped(workspace, Id::nil()).await?;
+        let mut hint = None;
+        let uninstall = safe["type"] == "app_uninstalled";
+        if uninstall {
+            crate::slack::lock(&mut tx, workspace).await?;
+        }
         if let Intake::New(id) = intake(&mut tx, workspace, connector, delivery, body, safe).await?
         {
-            // Incoming Slack text never drives work, so intake is the whole job.
+            // An old uninstall must never disconnect a new installation.
+            if uninstall && let Some(at) = safe["at"].as_i64() {
+                let rev: Option<i64> = sqlx::query_scalar(
+                    "SELECT rev FROM connectors
+                    WHERE workspace_id=$1 AND id=$2 AND enabled AND slack_bot IS NOT NULL
+                      AND external_account_id=$3 AND updated_at<=to_timestamp($4)",
+                )
+                .bind(workspace)
+                .bind(connector)
+                .bind(team)
+                .bind(at as f64)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+                if let Some(rev) = rev {
+                    hint = Some(
+                        crate::slack::disable(&mut tx, workspace, connector, rev, "reconnect")
+                            .await?,
+                    );
+                }
+            }
             settle(&mut tx, workspace, id, "processed").await?;
             outcome = "accepted";
         }
         tx.commit().await.map_err(db)?;
+        if let Some(hint) = hint {
+            app.core.publish_hint(hint);
+        }
     }
     Ok(outcome)
 }
@@ -890,12 +922,16 @@ async fn events(State(app): AppRef, request: Request) -> Result<Response, Proble
     }
     let delivery = delivery_id(payload["event_id"].as_str())?;
     let team = payload["team_id"].as_str().ok_or(ErrorCode::InvalidInput)?;
-    let safe = object!({ "type": payload["event"]["type"].as_str(), "channel": payload["event"]["channel"].as_str() });
+    let safe = if payload["event"]["type"] == "app_uninstalled" {
+        object!({"type":"app_uninstalled","at":payload["event_time"].as_i64()})
+    } else {
+        object!({"type":"ignored"})
+    };
     Ok(status(
         slack_intake(&app, team, delivery, &body, &safe).await?,
     ))
 }
-/// A button press only leads back to the signed-in card.
+/// Legacy links never authorize an answer.
 async fn actions(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     #[derive(Deserialize)]
     struct Form {
@@ -914,9 +950,14 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
         .as_str()
         .or(payload["trigger_id"].as_str());
     let nonce = delivery_id(nonce)?;
+    if action["action_id"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("zack.answer."))
+    {
+        return answer_button(&app, team, nonce, &body, &payload).await;
+    }
     let subject: Option<Id> = action["value"].as_str().and_then(|v| v.parse().ok());
-    let safe =
-        object!({ "type": "action", "action": action["action_id"].as_str(), "subject": subject });
+    let safe = object!({ "type": "action", "subject": subject });
     let outcome = slack_intake(&app, team, &format!("action:{nonce}"), &body, &safe).await?;
     let (Some(subject), "accepted") = (subject, outcome) else {
         return Ok(status(outcome));
@@ -965,7 +1006,7 @@ async fn install(State(app): AppRef, request: Request) -> Response {
             "https://slack.com/oauth/v2/authorize",
             [
                 ("client_id", client),
-                ("scope", "chat:write,im:write"),
+                ("scope", crate::slack::SCOPES),
                 ("state", &state),
                 (
                     "redirect_uri",
@@ -984,8 +1025,7 @@ async fn install(State(app): AppRef, request: Request) -> Response {
     run.await
         .unwrap_or_else(|code: ErrorCode| Problem::from(code).into_response())
 }
-/// Validates and consumes the state. Exchanging the code needs a vault handle
-/// for the bot token, which no operation provides yet, so the page says so.
+/// Consume the state before exchanging the short-lived code.
 async fn callback(State(app): AppRef, request: Request) -> Response {
     #[derive(Deserialize)]
     struct Params {
@@ -1024,15 +1064,27 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
         if used != 1 {
             return Err(ErrorCode::Expired);
         }
-        Ok(params.error.is_none() && params.code.is_some())
+        if params.error.is_some() || params.code.is_none() {
+            return Ok(Some(false));
+        }
+        if app.config.slack_client_secret.is_none() {
+            return Ok(None);
+        }
+        crate::slack::exchange(&app, p, params.code.unwrap()).await?;
+        Ok(Some(true))
     };
     let (status, title, body) = match run.await {
-        Ok(true) => (
+        Ok(Some(true)) => (
+            200,
+            "Slack connected",
+            "Manage direct messages and quiet hours at /slack.",
+        ),
+        Ok(None) => (
             501,
             "Slack is not connected",
-            "This server cannot store the Slack bot token yet, so nothing is connected. An admin sets up the connector separately.",
+            "Ask the administrator to configure Slack OAuth on this server.",
         ),
-        Ok(false) => (
+        Ok(Some(false)) => (
             200,
             "Slack was not connected",
             "The request was canceled in Slack. Nothing changed.",
@@ -1049,4 +1101,114 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
         HeaderValue::from_static("zack_slack_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
     );
     reply
+}
+
+/// Intake, live card checks, the ordinary answer reducer and its wake signal
+/// commit together. The button names an option, never provider-supplied prose.
+async fn answer_button(
+    app: &App,
+    team: &str,
+    nonce: &str,
+    body: &[u8],
+    payload: &Value,
+) -> Result<Response, Problem> {
+    use zack_proto::{ErrorCode::*, Reply, RequestAnswerInput};
+    let action = &payload["actions"][0];
+    let (outbox, expected, digest, index) =
+        crate::slack::verify_answer(app, action["value"].as_str().ok_or(Forbidden)?)?;
+    let uid = payload["user"]["id"].as_str().ok_or(Forbidden)?;
+    let channel = payload["channel"]["id"].as_str().ok_or(Forbidden)?;
+    let ts = payload["container"]["message_ts"]
+        .as_str()
+        .ok_or(Forbidden)?;
+    if payload["type"] != "block_actions" || action["action_id"] != format!("zack.answer.{index}") {
+        return Err(Forbidden.into());
+    }
+    let ws = app.home().await?.ok_or(Forbidden)?;
+    let email = crate::slack::confirm(app, ws, outbox, team, uid).await?;
+    let mut tx = app.scoped(ws, Id::nil()).await?;
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(ws)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+    let row=sqlx::query(
+        "SELECT o.connector_id,r.id,r.rev,r.state,r.body,a.id AS person FROM notification_outbox o
+         JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
+         JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         JOIN requests r ON r.workspace_id=o.workspace_id AND o.item='request:'||r.id::text AND r.target_id=a.id
+         WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
+           AND NOT EXISTS(SELECT FROM removed_logins l WHERE l.workspace_id=a.workspace_id AND lower(l.email)=lower(a.verified_email))
+           AND lower(a.verified_email)=lower($5) AND o.dm=$6 AND o.provider_receipt=$7 AND o.status='sent'
+           AND r.kind='ask' AND r.archived_at IS NULL AND (r.issue_id IS NULL OR EXISTS(
+             SELECT FROM issues i WHERE i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.scope='workspace' AND i.archived_at IS NULL))")
+        .bind(ws).bind(outbox).bind(team).bind(uid).bind(email).bind(channel).bind(ts)
+        .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
+    let actor: Id = row.get("person");
+    let id: Id = row.get("id");
+    let card: Value = row.get("body");
+    let safe = object!({"type":"answer","request":id,"person":actor});
+    let Intake::New(delivery) = intake(
+        &mut tx,
+        ws,
+        row.get("connector_id"),
+        &format!("action:{nonce}"),
+        body,
+        &safe,
+    )
+    .await?
+    else {
+        return Ok(status("duplicate"));
+    };
+    if row.get::<i64, _>("rev") != expected
+        || !matches!(row.get::<&str, _>("state"), "pending" | "fallback")
+        || digest != sha256(card.to_string().as_bytes())
+    {
+        settle(&mut tx, ws, delivery, "ignored").await?;
+        tx.commit().await.map_err(db)?;
+        return Ok(status("stale"));
+    }
+    let text = card["options"][index].as_str().ok_or(Forbidden)?.to_owned();
+    crate::set_scope(&mut tx, ws, actor).await?;
+    // Give this signed action its own non-login audit identity. It is never
+    // exposed as an active installation and borrows no device credentials.
+    let connection = sqlx::query_scalar(
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)
+        VALUES($1,$2,'Slack answer','slack-action','') RETURNING id",
+    )
+    .bind(ws)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    let principal = Principal {
+        workspace: ws,
+        actor,
+        connection,
+        private: false,
+    };
+    let call = Call {
+        core: &app.core,
+        auth: principal,
+        idempotency_key: Some(nonce),
+    };
+    let input = RequestAnswerInput {
+        id,
+        expected: Rev::new(expected)?,
+        reply: Reply::Answer { text },
+    };
+    Input::RequestAnswer(Box::new(input.clone())).validate()?;
+    zack_core::requests::request_answer(&mut tx, call, input).await?;
+    sqlx::query("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND id=$2")
+        .bind(ws)
+        .bind(connection)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    settle(&mut tx, ws, delivery, "processed").await?;
+    let seq = frames::next_seq(&mut tx, ws).await?;
+    let hint = frames::hint(&mut tx, ws, seq).await?;
+    tx.commit().await.map_err(db)?;
+    app.core.publish_hint(hint);
+    Ok(status("answered"))
 }
