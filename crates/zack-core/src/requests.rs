@@ -2047,6 +2047,7 @@ pub async fn request_stop(
         .collect();
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
+    index::announce_request(tx, viewer.workspace, event, "edit", r.id, viewer.actor).await?;
     answer(tx, &viewer, r.id).await
 }
 

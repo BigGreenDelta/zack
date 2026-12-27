@@ -884,14 +884,16 @@ async fn announce(
     before: Option<&Issue>,
     after: &Issue,
 ) -> Result<(), ErrorCode> {
-    if after.assignee.is_some() && before.and_then(|b| b.assignee) != after.assignee {
+    if before.and_then(|b| b.assignee) != after.assignee {
         index::announce_issue(tx, workspace, event, "issue.assigned", after).await?;
     }
-    if before.map(|b| b.status) != Some(after.status) {
-        let name = match after.status {
-            Status::InReview => "issue.review",
-            Status::Done => "issue.done",
-            _ => return Ok(()),
+    if let Some(old) = before
+        && (old.status != after.status || old.scope != after.scope)
+    {
+        let name = if old.status != after.status && after.status == Status::Done {
+            "issue.done"
+        } else {
+            "edit"
         };
         index::announce_issue(tx, workspace, event, name, after).await?;
     }
