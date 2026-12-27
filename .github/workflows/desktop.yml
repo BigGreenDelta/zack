@@ -37,7 +37,7 @@ jobs:
         run: |
           cargo install $RUNE rune-cli
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==1.6.5
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==2.0.0
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: cargo build --locked --release -p zack-app -p zack-cli
       - run: scripts/desktop/package.sh macos target/release/zack-app target/release/zack

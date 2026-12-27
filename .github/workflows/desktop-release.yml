@@ -153,7 +153,7 @@ jobs:
             for f in zack-app zack; do lipo -create "arm/$f" "intel/$f" -output "in/$f"; done
             lipo -info in/zack-app
             python3 -m venv "$RUNNER_TEMP/venv"
-            "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==1.6.5
+            "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==2.0.0
             echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
             ;;
           windows) 7z e "built/zack-v2-$VERSION-x86_64-pc-windows-msvc.zip" -oin zack-app.exe -r ;;

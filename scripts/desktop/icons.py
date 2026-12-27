@@ -24,7 +24,7 @@ LINUX = "zack-app"
 GRID, PLATE = 1024, 824
 # (type, pixels) of an .icns: 16 to 512 points, each at 1x and 2x.
 ICNS = [
-    (b"icp4", 16), (b"ic11", 32), (b"icp5", 32), (b"ic12", 64), (b"ic07", 128),
+    (b"ic04", 16), (b"ic11", 32), (b"ic05", 32), (b"ic12", 64), (b"ic07", 128),
     (b"ic13", 256), (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024),
 ]
 ICO = [16, 20, 24, 32, 40, 48, 64, 256]
@@ -41,10 +41,41 @@ def scaled(im, size):
     return im if im.width == size else im.resize((size, size), Image.LANCZOS, reducing_gap=3.0)
 
 
+def packed(channel):
+    """The run lengths of .icns: up to 128 bytes as they are, or one byte 3 to 130 times."""
+    out, plain, i = bytearray(), bytearray(), 0
+
+    def flush():
+        for at in range(0, len(plain), 128):
+            part = plain[at:at + 128]
+            out.append(len(part) - 1)
+            out.extend(part)
+        plain.clear()
+
+    while i < len(channel):
+        n = 1
+        while n < 130 and i + n < len(channel) and channel[i + n] == channel[i]:
+            n += 1
+        if n >= 3:
+            flush()
+            out += bytes([n + 125, channel[i]])
+        else:
+            plain.extend(channel[i:i + n])
+        i += n
+    flush()
+    return bytes(out)
+
+
+def argb(im):
+    r, g, b, a = im.convert("RGBA").split()
+    return b"ARGB" + b"".join(packed(c.tobytes()) for c in (a, r, g, b))
+
+
 def icns(im):
     body = b""
     for kind, size in ICNS:
-        data = png(scaled(im, size))
+        # The two smallest at 1x have to be ARGB. Finder shows a PNG there as noise.
+        data = (argb if kind in (b"ic04", b"ic05") else png)(scaled(im, size))
         body += kind + struct.pack(">I", len(data) + 8) + data
     return b"icns" + struct.pack(">I", len(body) + 8) + body
 
