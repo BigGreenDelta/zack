@@ -3,6 +3,7 @@ import type { Db } from "../db/index.ts";
 import { resultRows } from "../db/index.ts";
 import type { RunContext } from "../ops/define.ts";
 import { active, online } from "./access.ts";
+import type { Chore } from "./types.ts";
 
 export async function candidates(ctx: RunContext) {
   return resultRows<{
@@ -144,12 +145,16 @@ export async function dashboard(ctx: RunContext) {
   const work = resultRows<{
     job: string;
     state: string;
+    reason: Chore["reason"];
+    attempts: number;
+    retried: boolean;
     agent: string | null;
     createdAt: string;
     finishedAt: string | null;
   }>(
     await db.execute(sql`
-    select c.job,c.state,a.handle agent,c.created_at "createdAt",c.finished_at "finishedAt"
+    select c.job,c.state,c.reason,c.attempts,(c.retried or c.retry_of is not null or c.attempts>1) retried,
+      a.handle agent,c.created_at "createdAt",c.finished_at "finishedAt"
       from ours_chore c left join actor a on a.id=c.agent_id
       where ((${owner} and c.subject->>'kind'='wiki') or c.subject->>'person'=${ctx.actor.id})
       and (c.finished_at is null or c.finished_at>=date_trunc('week',${ctx.now.toISOString()}::timestamptz,${ctx.tz ?? process.env.ZACK_TZ ?? "Europe/Berlin"}))

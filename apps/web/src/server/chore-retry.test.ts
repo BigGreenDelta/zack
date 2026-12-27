@@ -45,12 +45,13 @@ async function sweep() {
   await callOp({ ...ctx(), via: "system" }, "sweep", {});
   while (pending.length) await pending.shift();
 }
-async function queue(names = ["Kiln in hall"]) {
+async function queue(names = ["Kiln in hall"], project?: string) {
   for (const name of names)
     for (const n of [1, 2])
       await callOp(ctx(), "doc.create", {
         slug: `${name.toLowerCase().replaceAll(" ", "-")}-${n}`,
         title: `${name} ${n}`,
+        project,
         standMd: `Installed in 202${n}.`,
         kind: "entity",
       });
@@ -158,4 +159,69 @@ it("returns live leases on switch or scope removal and counts a dead computer", 
   at("02:05:01");
   await resumeWiki(database.db);
   expect(await rows()).toMatchObject([{ state: "waiting", attempts: 1 }]);
+});
+
+async function exhaust(reason: "program" | "timeout" | "format") {
+  for (let count = 1; count <= 3; count++) {
+    const lease = await next(a);
+    if (reason === "format") {
+      const path = `${lease.id}/answer`;
+      expect(await post(a, path, invalid)).toMatchObject({ state: "again" });
+      expect(await post(a, path, invalid)).toBe(409);
+    } else
+      expect(await post(a, `${lease.id}/failed`, { reason })).toEqual({
+        state: "done",
+      });
+  }
+}
+it.each(["program", "timeout", "format"] as const)(
+  "keeps only the %s code and try count on failure",
+  async (reason) => {
+    await queue();
+    await exhaust(reason);
+    expect(await rows()).toMatchObject([
+      { state: "failed", attempts: 3, reason, request: null, answer: null },
+    ]);
+    const { work } = await callOp(ctx(), "ai.chores", {});
+    expect(work).toMatchObject([{ state: "failed", reason, attempts: 3 }]);
+    expect(JSON.stringify(work)).not.toContain("private");
+  },
+);
+it("discards a changed page without reporting a failure", async () => {
+  await queue();
+  const lease = await next(a);
+  at("02:01:00");
+  await database.db.update(s.doc).set({ updatedAt: new Date().toISOString() });
+  expect(await post(a, `${lease.id}/answer`, valid)).toBe(409);
+  expect(await rows()).toMatchObject([
+    { state: "obsolete", reason: "changed", request: null },
+  ]);
+});
+
+it("records loss of access on the last try without using the answer", async () => {
+  await callOp(ctx(), "project.create", { slug: "print", name: "Print" });
+  await queue(undefined, "print");
+  for (let i = 0; i < 2; i++) {
+    const lease = await next(a);
+    await post(a, `${lease.id}/failed`, { reason: "program" });
+  }
+  const last = await next(a);
+  await callOp(ctx(), "access.limit", { agent: a.handle, projects: [] });
+  expect(await post(a, `${last.id}/answer`, valid)).toBe(409);
+  expect(await rows()).toMatchObject([
+    { state: "failed", reason: "access", request: null, attempts: 3 },
+  ]);
+});
+
+it("reconsiders failed pairs the following night without a manual retry", async () => {
+  await queue();
+  await exhaust("format");
+  vi.setSystemTime(new Date("2026-10-03T02:00:00Z"));
+  await sweep();
+  const jobs = await rows();
+  expect(jobs.map((r) => r.state).sort()).toEqual(["failed", "waiting"]);
+  expect(jobs[0].subject).toMatchObject({ kind: "wiki" });
+  expect(jobs[1].subject).toMatchObject({ kind: "wiki" });
+  if (jobs[0].subject.kind === "wiki" && jobs[1].subject.kind === "wiki")
+    expect(jobs[0].subject.pages).toEqual(jobs[1].subject.pages);
 });

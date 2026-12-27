@@ -673,7 +673,7 @@ it("lets a manual run replace waiting checks but protects active leases", async 
   await post(first, `${lease.data.id}/failed`, { reason: "limit" });
   expect((await force()).factCheck?.handedToAgents).toBe(1);
   expect(await db.select().from(chore)).toMatchObject([
-    { state: "failed", request: null },
+    { state: "obsolete", reason: "changed", request: null },
   ]);
 });
 

@@ -9,7 +9,7 @@ import { active, choose, seen } from "./access.ts";
 import { closed, release } from "./personal.ts";
 import type { Chore } from "./types.ts";
 import { validate } from "./validate.ts";
-import { currentWiki, finishWiki } from "./wiki.ts";
+import { finishWiki, wikiProblem } from "./wiki.ts";
 
 const leaseSeconds = 300;
 const done = { state: "done" } as const;
@@ -18,10 +18,15 @@ type Failure = {
   until?: string;
 };
 
-async function retry(db: Db, row: Chore, now: Date) {
+async function retry(
+  db: Db,
+  row: Chore,
+  now: Date,
+  reason: NonNullable<Chore["reason"]> = "timeout",
+) {
   if (row.subject.kind === "wiki" && row.attempts >= 3)
-    await finishWiki(db, row, now, null);
-  else await release(db, row, now);
+    await finishWiki(db, row, now, null, undefined, reason);
+  else await release(db, row, now, reason);
 }
 
 /** The choice just changed under the workspace lock. A remaining, wider
@@ -102,8 +107,10 @@ export async function nextChore(
     (await choose(db, row, now, { free: true })) !== actor.id
   )
     return null;
-  if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
-    await finishWiki(db, row, now, null);
+  const problem =
+    row.subject.kind === "wiki" && (await wikiProblem(db, row, now));
+  if (problem) {
+    await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
   // A different expired lease still occupies this agent's unique index entry.
@@ -163,12 +170,14 @@ export async function answerChore(
     await release(db, { ...row, attempts: row.attempts - 1 }, now);
     return done;
   }
-  if (!(await choose(db, row, now, { holder: actor.id }))) {
-    await retry(db, row, now);
+  const problem =
+    row.subject.kind === "wiki" && (await wikiProblem(db, row, now));
+  if (problem) {
+    await finishWiki(db, row, now, null, undefined, problem);
     return null;
   }
-  if (row.subject.kind === "wiki" && !(await currentWiki(db, row, now))) {
-    await finishWiki(db, row, now, null);
+  if (!(await choose(db, row, now, { holder: actor.id }))) {
+    await retry(db, row, now, "access");
     return null;
   }
   if ("reason" in input) {
@@ -184,7 +193,12 @@ export async function answerChore(
         })
         .where(eq(choreAgent.agentId, actor.id));
     }
-    await retry(db, row, now);
+    await retry(
+      db,
+      row,
+      now,
+      input.reason === "timeout" ? "timeout" : "program",
+    );
     return done;
   }
   if (!row.request) return null;
@@ -207,11 +221,11 @@ export async function answerChore(
         note: `${reply} Return one complete object matching the schema.`,
       } as const;
     }
-    if (row.subject.kind === "wiki") await retry(db, row, now);
+    if (row.subject.kind === "wiki") await retry(db, row, now, "format");
     else
       await db
         .update(chore)
-        .set(closed("failed", now))
+        .set(closed("failed", now, "format"))
         .where(eq(chore.id, row.id));
     return null;
   }

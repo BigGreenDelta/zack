@@ -745,6 +745,7 @@ export async function finishModelWork(
     input: ModelWork["input"];
     doc: Pick<Doc, "id" | "updatedAt">;
     duplicate?: Pick<Doc, "id" | "updatedAt">;
+    obsolete?: boolean;
   },
   result: MemoryJobOutput[MemoryJob] | null,
   fallback?: ModelWork["fallback"],
@@ -765,6 +766,7 @@ export async function finishModelWork(
     afterCommit: [],
   };
   const outcome = await (async (): Promise<FactOutcome> => {
+    if (work.obsolete) return "discarded";
     const [doc] = await tx
       .select()
       .from(s.doc)
@@ -1095,7 +1097,7 @@ async function writeMergeProposal(
     return "discarded";
   if (proposal.standMd === null) {
     await keepApart(run.db, day, doc.id, duplicate.id);
-    return "discarded";
+    return "supported";
   }
   await createDocSuggestion(
     run,

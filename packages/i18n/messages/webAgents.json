@@ -939,6 +939,38 @@
     "en": "Could not finish",
     "de": "Nicht abgeschlossen"
   },
+  "webAgents.choreFormat": {
+    "en": "Could not finish because the answers did not fit the format",
+    "de": "Nicht abgeschlossen, weil die Antworten nicht dem Format entsprachen"
+  },
+  "webAgents.choreProgram": {
+    "en": "Could not finish because the program failed",
+    "de": "Nicht abgeschlossen, weil das Programm fehlgeschlagen ist"
+  },
+  "webAgents.choreTimeout": {
+    "en": "Could not finish in time",
+    "de": "Nicht rechtzeitig abgeschlossen"
+  },
+  "webAgents.choreAccessLost": {
+    "en": "Could not finish because the agent lacked access",
+    "de": "Nicht abgeschlossen, weil dem Agent der Zugriff fehlte"
+  },
+  "webAgents.choreChanged": {
+    "en": "No longer needed",
+    "de": "Nicht mehr nötig"
+  },
+  "webAgents.choreRetried": {
+    "en": "Completed after retry",
+    "de": "Nach erneutem Versuch erledigt"
+  },
+  "webAgents.choreOneTry": {
+    "en": "1 try",
+    "de": "1 Versuch"
+  },
+  "webAgents.choreTries": {
+    "en": "{count} tries",
+    "de": "{count} Versuche"
+  },
   "webAgents.choreProvider": {
     "en": "API key",
     "de": "API-Schlüssel"

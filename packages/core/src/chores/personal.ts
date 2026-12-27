@@ -13,8 +13,13 @@ const attemptOf = (source: Source) =>
     sql`${chore.subject}->>'attempt'=${String(source.meta?.processingAttempt)}`,
     inArray(chore.state, ["waiting", "leased", "answered", "failed"]),
   );
-export const closed = (state: "done" | "failed", now: Date) => ({
+export const closed = (
+  state: "done" | "failed" | "obsolete",
+  now: Date,
+  reason: Chore["reason"] = null,
+) => ({
   state,
+  reason,
   finishedAt: now.toISOString(),
   request: null,
   answer: null,
@@ -22,12 +27,17 @@ export const closed = (state: "done" | "failed", now: Date) => ({
   leaseEnd: null,
 });
 
-export async function release(db: Db, row: Chore, now: Date) {
+export async function release(
+  db: Db,
+  row: Chore,
+  now: Date,
+  reason: Chore["reason"] = "timeout",
+) {
   await db
     .update(chore)
     .set(
       row.attempts >= 3 && row.subject.kind === "personal"
-        ? closed("failed", now)
+        ? closed("failed", now, reason)
         : {
             state: "waiting",
             attempts: row.attempts,
@@ -104,7 +114,10 @@ export function personalDelegate(
           (await choose(tx, row, now, { holder: row.agentId }))
         )
           return { value: row.answer, model: `agent:${row.agentId}` };
-        if (row.state === "leased") await release(tx, row, now);
+        if (row.state === "leased") {
+          await release(tx, row, now);
+          if (row.attempts >= 3) return null;
+        }
         if (
           row.state !== "answered" &&
           row.attempts < 3 &&
@@ -113,7 +126,7 @@ export function personalDelegate(
           return "wait";
         await tx
           .update(chore)
-          .set(closed("failed", now))
+          .set(closed("failed", now, "access"))
           .where(eq(chore.id, row.id));
         return null;
       });
@@ -152,7 +165,11 @@ export async function settlePersonal(db: Db, source: Source, using: boolean) {
     if (row.state !== "failed")
       await db
         .update(chore)
-        .set(closed(using && row.state === "answered" ? "done" : "failed", now))
+        .set(
+          using && row.state === "answered"
+            ? closed("done", now)
+            : closed("failed", now, "program"),
+        )
         .where(eq(chore.id, row.id));
   return author;
 }

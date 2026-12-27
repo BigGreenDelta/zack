@@ -9,6 +9,14 @@ export function PersonalChores() {
   return <ChoreActivity work={work} own />;
 }
 
+const outcomes = {
+  format: "webAgents.choreFormat",
+  program: "webAgents.choreProgram",
+  timeout: "webAgents.choreTimeout",
+  access: "webAgents.choreAccessLost",
+  changed: "webAgents.choreChanged",
+} as const;
+
 export function ChoreActivity({
   work,
   own = false,
@@ -38,11 +46,17 @@ export function ChoreActivity({
             : picked
               ? "webAgents.choreWaiting"
               : "webAgents.choreNoPicks"
-          : row.state === "failed"
-            ? "webAgents.choreFailed"
-            : row.state === "done"
-              ? "webAgents.choreDone"
-              : "webAgents.choreWorking";
+          : row.state === "obsolete"
+            ? outcomes.changed
+            : row.state === "failed"
+              ? row.reason
+                ? outcomes[row.reason]
+                : "webAgents.choreFailed"
+              : row.state === "done"
+                ? row.retried
+                  ? "webAgents.choreRetried"
+                  : "webAgents.choreDone"
+                : "webAgents.choreWorking";
         const by = waiting
           ? null
           : row.agent
@@ -62,6 +76,17 @@ export function ChoreActivity({
             <span className={waiting ? "text-bernstein" : "text-text-2"}>
               {by && <>{by} · </>}
               {t(state)}
+              {row.state === "failed" &&
+                row.reason !== "changed" &&
+                row.attempts > 0 && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {row.attempts === 1
+                      ? t("webAgents.choreOneTry")
+                      : t("webAgents.choreTries", { count: row.attempts })}
+                  </>
+                )}
             </span>
           </div>
         );
