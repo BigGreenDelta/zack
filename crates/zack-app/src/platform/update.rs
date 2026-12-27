@@ -274,6 +274,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     u.poll();
+    if proof() {
+        println!("update: {:?}", u.snapshot().state);
+    }
     let mut words = None;
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;

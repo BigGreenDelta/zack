@@ -3,12 +3,15 @@ name: Desktop release (v2)
 # A tag v2-desktop-<version> builds every platform and opens a DRAFT prerelease
 # on GitHub. A person publishes it. A manual run builds and stops there.
 #
-# This workflow never touches the v1 update channel: it uses no R2 credentials
-# and writes no latest.json. Files live only under their own v2-desktop-* tag.
+# It uses no R2 credentials and never touches the v1 update channel.
 #
-# Per release: zack-v2-<version>-<target>.tar.gz or .zip (app, plus CLI on Unix),
-# zack-<target> (bare CLI, the name crates/zack-server/src/install.sh downloads),
-# SHA256SUMS, and SHA256SUMS.sig when ZACK_V2_RELEASE_PRIVATE_KEY is set.
+# Per release, with names that never change (docs/DEPLOY.md lists them):
+# Zack.dmg, Zack-macos.zip, Zack-windows-x64-setup.exe, Zack-windows-x64.zip,
+# Zack-linux-x64.tar.gz, .tar.zst and .AppImage, zack-<target> (the bare CLI
+# /install.sh downloads), latest.json (what installed apps ask for updates),
+# SHA256SUMS with its signatures, and the older zack-v2-<version>-<target> archives.
+#
+# Every secret is optional. Without it the step says what is missing and goes on.
 on:
   push:
     tags: ["v2-desktop-*"]
@@ -24,6 +27,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: "1.100.1"
+  RUNE: --locked --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75
 
 jobs:
   version:
@@ -68,6 +72,8 @@ jobs:
         shell: bash
     env:
       TARGET: ${{ matrix.target }}
+      # Built in. Without it the app never looks for updates.
+      ZACK_UPDATE_PUBLIC_KEY: ${{ vars.ZACK_UPDATE_PUBLIC_KEY }}
       NAME: zack-v2-${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
@@ -105,22 +111,135 @@ jobs:
             dist/zack-${{ matrix.target }}
           if-no-files-found: error
 
+  # Turns the binaries into what people download, on the system they are for.
+  package:
+    needs: [version, build]
+    name: package-${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos, os: macos-latest }
+          - { system: windows, os: windows-2025 }
+          - { system: linux, os: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      SYSTEM: ${{ matrix.system }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo install $RUNE rune-cli
+      - uses: actions/download-artifact@v8
+        with:
+          path: built
+          pattern: zack-v2-*
+          merge-multiple: true
+      - name: Unpack the binaries
+        run: |
+          mkdir -p in
+          one() { tar -xzf "built/zack-v2-$VERSION-$1.tar.gz" -C "$2" --strip-components 1; }
+          case $SYSTEM in
+          macos)
+            mkdir arm intel
+            one aarch64-apple-darwin arm
+            one x86_64-apple-darwin intel
+            for f in zack-app zack; do lipo -create "arm/$f" "intel/$f" -output "in/$f"; done
+            lipo -info in/zack-app
+            python3 -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild==1.6.5
+            echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+            ;;
+          windows) 7z e "built/zack-v2-$VERSION-x86_64-pc-windows-msvc.zip" -oin zack-app.exe -r ;;
+          linux)
+            one x86_64-unknown-linux-gnu in
+            tool=https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+            mkdir -p "$RUNNER_TEMP/bin"
+            curl -fsSL "$tool" -o "$RUNNER_TEMP/bin/appimagetool.run"
+            chmod +x "$RUNNER_TEMP/bin/appimagetool.run"
+            printf '#!/bin/sh\nexec "%s" --appimage-extract-and-run "$@"\n' "$RUNNER_TEMP/bin/appimagetool.run" > "$RUNNER_TEMP/bin/appimagetool"
+            chmod +x "$RUNNER_TEMP/bin/appimagetool"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+            ;;
+          esac
+      # A temporary keychain. A run without these secrets signs ad hoc.
+      - name: Apple certificate
+        if: matrix.system == 'macos' && startsWith(github.ref, 'refs/tags/v2-desktop-')
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$CERTIFICATE" ] || [ -z "$IDENTITY" ]; then
+            echo "::warning::No Apple certificate. Zack.app is signed ad hoc and macOS asks before it opens a browser download."
+            exit 0
+          fi
+          umask 077
+          chain=$RUNNER_TEMP/zack.keychain-db secret=$(openssl rand -hex 16)
+          security create-keychain -p "$secret" "$chain"
+          security set-keychain-settings -lut 3600 "$chain"
+          security unlock-keychain -p "$secret" "$chain"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/zack.p12"
+          security import "$RUNNER_TEMP/zack.p12" -k "$chain" -P "$PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/zack.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$secret" "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          echo "APPLE_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          if [ -z "$NOTARY_KEY" ]; then
+            echo "::warning::No notary key. Zack.app is signed but not notarized."
+            exit 0
+          fi
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "APPLE_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "APPLE_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "APPLE_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID"
+          } >> "$GITHUB_ENV"
+      - name: Package
+        run: |
+          chmod +x in/*
+          if [ "$SYSTEM" = windows ]; then
+            scripts/desktop/package.sh windows in/zack-app.exe
+          else
+            scripts/desktop/package.sh "$SYSTEM" in/zack-app in/zack
+          fi
+      - name: Forget the certificate
+        if: always() && matrix.system == 'macos'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/zack.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.system }}
+          path: dist/
+          if-no-files-found: error
+
   manifest:
-    needs: build
+    needs: [build, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: zack-v2-*
+          pattern: "{zack-v2,package}-*"
           merge-multiple: true
       - name: Write the SHA-256 manifest
         working-directory: dist
         run: |
-          files=(zack-*)
-          # Four archives and three bare CLIs.
-          test "${#files[@]}" = 7
+          files=(zack-* Zack*)
+          # Four archives, three bare CLIs and the seven packages.
+          printf '%s\n' "${files[@]}"
+          test "${#files[@]}" = 14
           sha256sum "${files[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@v7
@@ -136,11 +255,42 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: actions/download-artifact@v8
         with:
           name: release-files
           path: dist
+      # What installed apps read. The key is not the release key: this one signs updates only.
+      - name: Sign the update feed
+        env:
+          ZACK_UPDATE_KEY: ${{ secrets.ZACK_UPDATE_PRIVATE_KEY }}
+          PUBLIC: ${{ vars.ZACK_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [ -z "$ZACK_UPDATE_KEY" ] || [ -z "$PUBLIC" ]; then
+            echo "::warning::ZACK_UPDATE_PRIVATE_KEY or ZACK_UPDATE_PUBLIC_KEY is not set. This release has no latest.json, so apps do not update themselves."
+            exit 0
+          fi
+          cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
+          at=https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME
+          target() { printf -- '--target\n%s=dist/%s@%s/%s\n' "$1" "$2" "$at" "$2"; }
+          mapfile -t targets < <(
+            target darwin-aarch64 Zack-macos.zip
+            target darwin-x86_64 Zack-macos.zip
+            target windows-x86_64 Zack-windows-x64.zip
+            target linux-x86_64-zst Zack-linux-x64.tar.zst
+            target linux-x86_64-appimage Zack-linux-x64.AppImage
+          )
+          # Rising, so an old signed file can never pass for a new one.
+          rune-update-sign manifest --app zack --artifact desktop --channel stable \
+            --version "$VERSION" --sequence "$GITHUB_RUN_NUMBER" "${targets[@]}" \
+            --key-env ZACK_UPDATE_KEY -o dist/latest.json
+          (cd dist && sha256sum latest.json >> SHA256SUMS)
       # An Ed25519 key of its own, never the v1 update key.
       - name: Sign the manifest
         env:
@@ -155,14 +305,17 @@ jobs:
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/release.pem"
           openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" \
             -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+          # The same for a stock Mac, whose openssl cannot check Ed25519 but whose ssh-keygen can.
+          if [ -x scripts/sshsig.sh ]; then
+            scripts/sshsig.sh "$RUNNER_TEMP/release.pem" dist/SHA256SUMS
+          fi
       # `create` fails when the release exists, so no file is ever replaced.
       - name: Open a draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag --draft --prerelease --latest=false \
             --title "Zack v2 desktop $VERSION" \
-            --notes "The app is not code-signed. Check downloads against SHA256SUMS."
+            --notes "Check downloads against SHA256SUMS."

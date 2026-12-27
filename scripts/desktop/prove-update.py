@@ -24,7 +24,7 @@ import time
 PORT = 47811
 MAC = sys.platform == "darwin"
 ARCH = {"arm64": "aarch64", "aarch64": "aarch64"}.get(platform.machine(), "x86_64")
-KEY = f"{'darwin' if MAC else 'linux'}-{ARCH}"
+KEY = f"darwin-{ARCH}" if MAC else f"linux-{ARCH}-zst"
 
 
 def sh(*cmd, **kw):

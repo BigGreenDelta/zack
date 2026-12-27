@@ -205,14 +205,49 @@ Keep v1 stopped, with its database and volume, for at least 30 days. Then take a
 
 ## Desktop and CLI releases
 
-A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-release.yml](../.github/workflows/desktop-release.yml) and opens a **draft** prerelease on GitHub. A person publishes it. It has no access to the v1 R2 bucket and writes no `latest.json`, so installed v1 apps cannot be updated by accident.
+A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-release.yml](../.github/workflows/desktop-release.yml) and opens a **draft** prerelease on GitHub. A person publishes it. The workflow has no access to the v1 R2 bucket, and v1 apps read another feed with another key.
 
 | File | Content |
 |---|---|
-| `zack-v2-<version>-<target>.tar.gz` or `.zip` | `zack-app`, plus `zack` on Linux and macOS |
+| `Zack.dmg` | macOS 13 or newer, Apple silicon and Intel. `Zack.app` and a link to Applications |
+| `Zack-macos.zip` | The same `Zack.app`, for scripts and for updates |
+| `Zack-windows-x64-setup.exe` | Installer for one person, without administrator rights. Start menu, uninstall, `zack://` |
+| `Zack-windows-x64.zip` | The app alone, and what an installed Windows app updates from |
+| `Zack-linux-x64.tar.gz` | `Zack/bin`, `Zack/share`. `Zack/bin/zack-app --install-linux` installs it for one person, `--uninstall-linux` removes it |
+| `Zack-linux-x64.AppImage` | The app in one file |
+| `Zack-linux-x64.tar.zst`, `latest.json` | For the updater only |
 | `zack-<target>` | The bare command that `/install.sh` downloads |
+| `zack-v2-<version>-<target>.tar.gz` or `.zip` | The older archives with the bare binaries |
 | `SHA256SUMS`, `SHA256SUMS.sig` | Checksums, and their Ed25519 signature when the key is set |
+
+The names carry no version, so links and scripts stay the same. Every push that touches the app also runs [desktop.yml](../.github/workflows/desktop.yml): it installs and uses the packages on a real Mac and a real Windows, and keeps pictures of both.
+
+### Secrets of the release workflow
+
+Settings › Secrets and variables › Actions. Each one is optional. What is missing is named as a warning in the run.
+
+| Name | Kind | What it is |
+|---|---|---|
+| `ZACK_V2_RELEASE_PRIVATE_KEY` | secret | Ed25519 key in PEM. Signs `SHA256SUMS` for `/install.sh` |
+| `ZACK_UPDATE_PRIVATE_KEY` | secret | Ed25519 seed, base64. Signs `latest.json` |
+| `ZACK_UPDATE_PUBLIC_KEY` | **variable** | Its public half, base64. Built into the app. Without it the app never looks for updates |
+| `APPLE_CERTIFICATE_P12` | secret | "Developer ID Application" certificate with its private key, exported as `.p12`, then base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | secret | The password of that `.p12` |
+| `APPLE_SIGN_IDENTITY` | secret | `Developer ID Application: <name> (<team id>)` |
+| `APPLE_NOTARY_KEY_P8` | secret | App Store Connect API key, the text of the `.p8` file. Role: Developer |
+| `APPLE_NOTARY_KEY_ID` | secret | Its key id |
+| `APPLE_NOTARY_ISSUER_ID` | secret | The issuer id shown above the list of keys |
+
+```sh
+cargo install --locked --git https://github.com/anomalyco/rune --rev <rev in Cargo.toml> rune-update --bin rune-update-sign --features manifest-sign
+rune-update-sign keygen --out update.seed      # prints the public key
+base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
+```
+
+- **Keep the update key.** An installed app trusts only the key it was built with. Lose it, and every person has to install Zack again by hand.
+- **Updates come from the release GitHub calls "Latest"**, at `releases/latest/download/latest.json`. A prerelease never is. After trying a release, clear "Set as a pre-release" and choose "Set as the latest release". Until then installed apps stay as they are.
+- Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
 - **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. `/download` offers exactly what the workflow builds: the app for four targets, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.
 - For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
-- The app is not signed by Apple or Microsoft, so both systems warn when it opens.
+- The Windows app is not signed, so SmartScreen warns the first time.
