@@ -41,10 +41,12 @@ import {
 import { lineSessions } from "./line-sessions.ts";
 import {
   cancelQuestions,
+  childOwner,
   type LineMessage,
   type LineScope,
   type LineStore,
   newSession,
+  ownerAlive,
   type Part,
   type Queued,
 } from "./line-state.ts";
@@ -245,6 +247,8 @@ export async function runLine(options: LineOptions) {
       })
     : undefined;
   sessions?.migrate();
+  for (const [id, owner] of Object.entries(data.children))
+    if (!ownerAlive(owner)) delete data.children[id];
   async function workFolder(thread?: string) {
     if (!sessions) return;
     const session = store.session(thread);
@@ -257,7 +261,11 @@ export async function runLine(options: LineOptions) {
   // Keep the choices even if the interrupted program does not write them again.
   if (workspace) {
     for (const head of data.queue) {
-      if (!head.questionTurn) continue;
+      if (
+        !head.questionTurn ||
+        ownerAlive(data.children[store.session(head.thread).id])
+      )
+        continue;
       const name = head.questionTurn;
       const list = await workFolder(head.thread)
         .then((files) => files?.recover(name))
@@ -273,7 +281,12 @@ export async function runLine(options: LineOptions) {
   const keepFiles = new Set(
     data.outbox.flatMap(({ file }) => (file && alive(file) ? [file.key] : [])),
   );
-  await workspace?.sweep(keepFiles);
+  const protectedTurns = new Set(
+    data.queue.flatMap((head) =>
+      head.questionTurn ? [head.questionTurn] : [],
+    ),
+  );
+  await workspace?.sweep(keepFiles, protectedTurns);
   if (sessions) {
     const swept = new Set<string>();
     for (const session of [data.session, ...Object.values(data.sessions)]) {
@@ -281,7 +294,7 @@ export async function runLine(options: LineOptions) {
       try {
         await sessions.check(session);
         const project = await openLineFiles(session.place.path, options.home);
-        await project.sweep(keepFiles);
+        await project.sweep(keepFiles, protectedTurns);
         swept.add(session.place.path);
       } catch {
         /* No longer an allowed project. */
@@ -848,6 +861,8 @@ export async function runLine(options: LineOptions) {
     };
 
     async function run() {
+      while (ownerAlive(data.children[session.id]))
+        await sleep(200, undefined, { signal: stop });
       for (const message of messages) {
         if (!hasFiles(message)) continue;
         const error = checkAlbum(message);
@@ -861,6 +876,15 @@ export async function runLine(options: LineOptions) {
       )
         throw new AgentFailed("listener.codexLost");
       const directory = await workFolder(head.thread);
+      if (directory && head.questionTurn) {
+        const name = head.questionTurn;
+        const list = await directory.recover(name).catch(() => undefined);
+        await store.change(() => {
+          if (list) head.recovered = list;
+          delete head.questionTurn;
+        });
+        await directory.clean(name);
+      }
       if (directory && !native) turn = await directory.start();
       const files =
         enabled && head.linkId && !summary ? turn?.files : undefined;
@@ -907,7 +931,7 @@ export async function runLine(options: LineOptions) {
       if (ask) prompts.push(askInstruction(ask.questionPath));
       const prompt = summary ?? prompts.join("\n\n");
       const interrupted = head.runs > 0;
-      await sessions?.check(session);
+      await sessions?.check(session, sessionsEnabled, interrupted);
       await store
         .change(() => {
           if (ask) head.questionTurn = ask.questionPath.split("/")[0];
@@ -922,52 +946,73 @@ export async function runLine(options: LineOptions) {
       const formatted = !!events && !native;
       if (usageEnabled && head.from === "telegram" && head.linkId)
         current.usage = turnUsage();
-      const result = await agent.run({
-        cwd: session.place?.path,
-        usage: current.usage,
-        command: native,
-        model: head.model,
-        effort: head.effort,
-        markdown: formatted,
-        followUps:
-          accepting && formatted
-            ? (write, closed) => feed(write, closed).catch(fail)
-            : undefined,
-        onReplay: retry.length ? () => taken(retry.flat()) : undefined,
-        onAnswered: (text) => {
-          if (formatted) markdown = text;
-        },
-        prompt: native
-          ? head.text
-          : interrupted && !summary
-            ? `${cutOffNote}\n\n${prompt}`
-            : prompt,
-        files,
-        session: { ...session },
-        onSaid: (text) => {
-          if (!native && !stop.aborted && workspace) current.said.push(text);
-        },
-        onStep: (step) => {
-          if (native || stop.aborted || !events) return;
-          // A summary can quote the name or caption of an attachment.
-          if (!current.scoped) events.step(current.id, step);
-          else if (!step.said)
-            events.step(current.id, { name: step.name, text: "" });
-        },
-        onSession: async (id) => {
-          if (!stop.aborted && store.session(head.thread) === session)
-            await store.change(() => {
-              sessions?.remember(session, id, head);
-              session.id = id;
-              session.started = true;
-            });
-        },
-        signal: stop,
-        env: {
-          ZACK_LINE_SESSION: session.id,
-          ZACK_LINE_MESSAGE: current.id,
-        },
-      });
+      const invoke = (cwd?: string) =>
+        agent.run({
+          cwd,
+          project: session.place?.path,
+          beforeInput: async (pid) => {
+            if (stop.aborted) return;
+            await store
+              .change(() => {
+                data.children[session.id] = childOwner(pid);
+              })
+              .catch((error) => {
+                fail(error);
+                throw error;
+              });
+          },
+          usage: current.usage,
+          command: native,
+          model: head.model,
+          effort: head.effort,
+          markdown: formatted,
+          followUps:
+            accepting && formatted
+              ? (write, closed) => feed(write, closed).catch(fail)
+              : undefined,
+          onReplay: retry.length ? () => taken(retry.flat()) : undefined,
+          onAnswered: (text) => {
+            if (formatted) markdown = text;
+          },
+          prompt: native
+            ? head.text
+            : interrupted && !summary
+              ? `${cutOffNote}\n\n${prompt}`
+              : prompt,
+          files,
+          session: { ...session },
+          onSaid: (text) => {
+            if (!native && !stop.aborted && workspace) current.said.push(text);
+          },
+          onStep: (step) => {
+            if (native || stop.aborted || !events) return;
+            // A summary can quote the name or caption of an attachment.
+            if (!current.scoped) events.step(current.id, step);
+            else if (!step.said)
+              events.step(current.id, { name: step.name, text: "" });
+          },
+          onSession: async (id) => {
+            if (!stop.aborted && store.session(head.thread) === session)
+              await store.change(() => {
+                if (id !== session.id && data.children[session.id]) {
+                  data.children[id] = data.children[session.id];
+                  delete data.children[session.id];
+                }
+                sessions?.remember(session, id, head);
+                session.id = id;
+                session.started = true;
+              });
+          },
+          signal: stop,
+          env: {
+            ZACK_LINE_SESSION: session.id,
+            ZACK_LINE_MESSAGE: current.id,
+          },
+        });
+      const result =
+        session.place && directory
+          ? await directory.runHere(session.place.stamp, invoke)
+          : await invoke();
       stop.throwIfAborted();
       if (expired()) return own("line.fileExpired");
       if (formatted) markdown = result;
@@ -1028,7 +1073,14 @@ export async function runLine(options: LineOptions) {
         }
       }
     } finally {
-      if (session.draft && sessions && store.session(head.thread) === session)
+      if (!ownerAlive(data.children[session.id]))
+        delete data.children[session.id];
+      if (
+        session.draft &&
+        sessions &&
+        !ownerAlive(data.children[session.id]) &&
+        store.session(head.thread) === session
+      )
         await sessions.applyTitle(session);
       if (!questions) await closeTurn();
       clearTimeout(timer);

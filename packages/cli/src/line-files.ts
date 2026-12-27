@@ -545,13 +545,16 @@ export async function openLineFiles(folder: string, home: string) {
     return data;
   }
 
-  async function sweep(keep: ReadonlySet<string>) {
+  async function sweep(
+    keep: ReadonlySet<string>,
+    protectedTurns?: ReadonlySet<string>,
+  ) {
     await checkRoot(state);
     for (const entry of await readdir(state.path)) {
       const temp = entry.endsWith(".tmp");
       const name = temp ? entry.slice(0, -4) : entry;
       const key = name.slice(5);
-      if (!uuid.test(key)) continue;
+      if (!uuid.test(key) || protectedTurns?.has(name)) continue;
       // Leave the record for another attempt. Other turns still need clearing.
       if (name.startsWith("turn-") && !temp)
         await clean(name).catch(() => undefined);
@@ -575,7 +578,18 @@ export async function openLineFiles(folder: string, home: string) {
       await checkRoot(state).catch(refused);
       await rm(join(state.path, spool(key)), { force: true }).catch(refused);
     },
-    sweep: (keep: ReadonlySet<string>) => sweep(keep).catch(refused),
+    sweep: (keep: ReadonlySet<string>, protectedTurns?: ReadonlySet<string>) =>
+      sweep(keep, protectedTurns).catch(refused),
+    clean: (name: string) => {
+      if (!name.startsWith("turn-") || !uuid.test(name.slice(5))) refused();
+      return clean(name).catch(refused);
+    },
+    runHere: async <T>(stamp: string, run: (cwd: string) => Promise<T>) => {
+      if (stamp !== savedId(work.info)) refused();
+      return inDirectory(work, async (path, dir) =>
+        run(dir ? `/proc/${process.pid}/fd/${dir.fd}` : path),
+      );
+    },
   };
 }
 

@@ -13,6 +13,7 @@ import {
   cancelQuestions,
   type LineStore,
   newSession,
+  ownerAlive,
   type Place,
   type Session,
 } from "./line-state.ts";
@@ -60,7 +61,10 @@ export function lineSessions(options: Options) {
   const owner = (id: string) =>
     active().find(([, session]) => session.id === id)?.[0];
   const occupied = (thread: string) =>
-    options.busy(thread) || data.queue.some((m) => (m.thread ?? "") === thread);
+    options.busy(thread) ||
+    ownerAlive(data.children[store.session(thread).id]) ||
+    data.queue.some((m) => (m.thread ?? "") === thread) ||
+    data.outbox.some((part) => !!part.file && (part.thread ?? "") === thread);
 
   // The bot can create a new topic between listing and opening. Remember
   // only where to recheck a displayed id, never its title or transcript.
@@ -113,7 +117,6 @@ export function lineSessions(options: Options) {
       ...(external && { terminal: true }),
       ...(pick.model && { model: pick.model }),
       ...(pick.effort && { effort: pick.effort }),
-      ...(codex && !old && { lock: session.id }),
     };
   }
 
@@ -185,7 +188,11 @@ export function lineSessions(options: Options) {
 
   async function change(thread: string, selected?: Place, id?: string) {
     const other = id ? owner(id) : undefined;
-    if (occupied(thread) || (other !== undefined && occupied(other)))
+    if (
+      (id && ownerAlive(data.children[id])) ||
+      occupied(thread) ||
+      (other !== undefined && occupied(other))
+    )
       return busy;
     await store.change(() => {
       if (other !== undefined && other !== thread)
@@ -274,7 +281,9 @@ export function lineSessions(options: Options) {
     const other = owner(id);
     if (
       request.what !== "history" &&
-      (occupied(thread) || (other !== undefined && occupied(other)))
+      (ownerAlive(data.children[id]) ||
+        occupied(thread) ||
+        (other !== undefined && occupied(other)))
     )
       return busy;
     const item = await lookup(
@@ -300,8 +309,12 @@ export function lineSessions(options: Options) {
     );
   }
 
-  async function check(session: Session) {
+  async function check(session: Session, verify = false, interrupted = false) {
     const record = owns(session.id);
+    if (
+      active().some(([, other]) => other !== session && other.id === session.id)
+    )
+      throw new AgentFailed("listener.notStarted");
     if (
       !(await valid(session.place)) ||
       (record && record.folder !== folderOf(session)) ||
@@ -310,10 +323,20 @@ export function lineSessions(options: Options) {
       throw new AgentFailed("listener.codexLost");
     if (
       session.started &&
-      (record?.terminal || session.place) &&
+      (verify || record?.terminal || session.place) &&
       !(await lookup(folderOf(session), session.id))
     )
       throw new AgentFailed("listener.codexLost");
+    // The child may have made the file just before its init was lost.
+    if (
+      interrupted &&
+      !session.started &&
+      data.program === "Claude Code" &&
+      (await transcript(folderOf(session), session.id))
+    ) {
+      remember(session, session.id);
+      session.started = true;
+    }
   }
   async function applyTitle(session: Session) {
     const { id, draft } = session;

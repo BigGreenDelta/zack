@@ -99,7 +99,6 @@ export type Remembered = LinePick & {
   at: string;
   title?: string;
   terminal?: true;
-  lock?: string;
 };
 
 export type LineData = {
@@ -111,6 +110,7 @@ export type LineData = {
   program?: string;
   sessions: Record<string, Session>;
   library: Record<string, Remembered>;
+  children: Record<string, Owner>;
   queue: Queued[];
   outbox: Part[];
   /** Ids only: an answered message that comes again is not run again. */
@@ -123,6 +123,7 @@ export type LineData = {
 // their queue, even between receiving it and confirming it to the server.
 export type SavedLine = Partial<LineData> & {
   projectSessions?: Record<string, Session>;
+  projectQuestions?: Record<string, OpenQuestions>;
   projectQueue?: [number, Queued][];
   threadQueue?: [number, Queued][];
   threadOutbox?: Part[];
@@ -136,11 +137,17 @@ function serialize(data: LineData) {
   const projectSessions: Record<string, Session> = {};
   const sessions = { ...data.sessions };
   for (const [key, session] of Object.entries(sessions)) {
-    if (!session.place) continue;
+    const program = key.slice(0, key.lastIndexOf(":"));
+    if (!session.place && !data.library[`${program}:${session.id}`]?.terminal)
+      continue;
     projectSessions[key] = session;
     delete sessions[key];
   }
-  if (data.session.place) projectSessions[""] = data.session;
+  if (
+    data.session.place ||
+    data.library[`${data.program}:${data.session.id}`]?.terminal
+  )
+    projectSessions[""] = data.session;
   const queue = data.queue.filter((message, index) => {
     const key = message.thread ? `${data.program}:${message.thread}` : "";
     if (projectSessions[key]) projectQueue.push([index, message]);
@@ -148,9 +155,23 @@ function serialize(data: LineData) {
     else return true;
     return false;
   });
+  let scope = data.scope;
+  const projectQuestions: Record<string, OpenQuestions> = {};
+  if (scope?.questions) {
+    scope = { ...scope, questions: { ...scope.questions } };
+    for (const [thread, value] of Object.entries(scope.questions ?? {})) {
+      const key = thread ? `${data.program}:${thread}` : "";
+      if (projectSessions[key]) {
+        projectQuestions[thread] = value;
+        if (scope.questions) delete scope.questions[thread];
+      }
+    }
+  }
   return JSON.stringify({
     ...data,
-    session: data.session.place ? undefined : data.session,
+    scope,
+    projectQuestions,
+    session: projectSessions[""] ? undefined : data.session,
     sessions,
     projectSessions,
     projectQueue,
@@ -227,6 +248,15 @@ export class LineStore {
     const projects = saved.projectSessions ?? {};
     const main = projects[""];
     delete projects[""];
+    if (
+      saved.scope &&
+      saved.projectQuestions &&
+      Object.keys(saved.projectQuestions).length
+    )
+      saved.scope.questions = {
+        ...saved.scope.questions,
+        ...saved.projectQuestions,
+      };
     const store = new LineStore(path, {
       instance: saved.instance ?? randomUUID(),
       scope: saved.scope,
@@ -235,6 +265,7 @@ export class LineStore {
         saved.program ?? (await readJson(join(home, "status.json")))?.program,
       sessions: { ...saved.sessions, ...projects },
       library: saved.library ?? {},
+      children: saved.children ?? {},
       queue,
       outbox: [...(saved.outbox ?? []), ...(saved.threadOutbox ?? [])],
       done: saved.done ?? [],
@@ -309,9 +340,10 @@ export function cancelQuestions(data: LineData, thread?: string) {
 
 const bootedAt = () => Date.now() - uptime() * 1000;
 type Owner = { pid: number; booted: number };
+export const childOwner = (pid: number): Owner => ({ pid, booted: bootedAt() });
 
 /** Is the listener that wrote this lock still there? */
-export function ownerAlive(owner: Owner | null) {
+export function ownerAlive(owner: Owner | null | undefined) {
   // After a restart of the computer or container a number is somebody else's.
   if (
     !owner ||

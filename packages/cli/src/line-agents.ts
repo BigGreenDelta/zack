@@ -44,6 +44,8 @@ export type FollowUps = (
 
 export type RunInput = LinePick & {
   cwd?: string;
+  project?: string;
+  beforeInput?: (pid: number) => Promise<void>;
   command?: boolean;
   usage?: ReturnType<typeof turnUsage>;
   followUps?: FollowUps;
@@ -217,6 +219,7 @@ export async function runProgram(
   args: string[],
   options: {
     cwd: string;
+    beforeInput?: RunInput["beforeInput"];
     env: NodeJS.ProcessEnv;
     input: string;
     keepOpen?: boolean;
@@ -250,11 +253,9 @@ export async function runProgram(
     stderr = (stderr + chunk).slice(-2_000);
   });
   child.stdin?.on("error", () => undefined);
-  if (options.keepOpen) child.stdin?.write(options.input);
-  else child.stdin?.end(options.input);
   try {
     onStart(child, stop);
-    const code = await new Promise<number | null>((resolve, reject) => {
+    const exited = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
       // "close" waits for everybody who holds the pipes, and a child in a
@@ -263,6 +264,17 @@ export async function runProgram(
         grace = setTimeout(() => resolve(code), lastOutput);
       });
     });
+    // A restart can now see the child even if the listener dies just
+    // after sending the first byte. Install exit handlers before the save.
+    if (options.beforeInput && child.pid) {
+      exited.catch(() => undefined);
+      await options.beforeInput(child.pid);
+    }
+    if (!options.signal.aborted) {
+      if (options.keepOpen) child.stdin?.write(options.input);
+      else child.stdin?.end(options.input);
+    }
+    const code = await exited;
     options.signal.throwIfAborted();
     return { code, stderr };
   } finally {
@@ -511,6 +523,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       args,
       {
         cwd: input.cwd ?? options.folder,
+        beforeInput: input.beforeInput,
         env: { ...claudeEnv(), ...input.env },
         input: input.followUps
           ? message(input.prompt, input.onReplay)
@@ -702,10 +715,8 @@ export function codexArgs(
     ...set("shell_environment_policy.inherit", "core"),
     ...set("shell_environment_policy.ignore_default_excludes", false),
     ...set("project_doc_max_bytes", 0),
-    ...set(
-      `projects.${JSON.stringify(options.folder)}.trust_level`,
-      "untrusted",
-    ),
+    "-c",
+    `projects={${JSON.stringify(options.folder)}={trust_level="untrusted"}}`,
     ...set(
       "developer_instructions",
       markdown ? markdownInstruction : lineInstruction,
@@ -746,7 +757,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
     const ended = await runProgram(
       options.program,
       codexArgs(
-        { ...options, folder: input.cwd ?? options.folder, ...pick },
+        { ...options, folder: input.project ?? options.folder, ...pick },
         bridge,
         input.session,
         input.files?.images,
@@ -754,6 +765,7 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       ),
       {
         cwd: input.cwd ?? options.folder,
+        beforeInput: input.beforeInput,
         env: {
           ...agentEnv(["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"], {}),
           ...input.env,
