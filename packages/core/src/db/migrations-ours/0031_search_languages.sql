@@ -197,7 +197,7 @@ BEGIN
   RETURN QUERY
   WITH found AS (
     SELECT f.i, f.w, max(f.p) p FROM unnest(hit_ids, hit_words, hit_parts) f(i, w, p)
-    WHERE f.i <> ALL (hidden) GROUP BY f.i, f.w
+    WHERE NOT EXISTS (SELECT FROM unnest(hidden) h WHERE h = f.i) GROUP BY f.i, f.w
   ), rare AS (
     SELECT n::int w, ln(1 + (total + 0.5) / (greatest(count(f.i), 1) + 0.5))::real r
     FROM generate_subscripts(words, 1) n LEFT JOIN found f ON f.w = n GROUP BY n
