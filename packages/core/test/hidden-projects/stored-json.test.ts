@@ -100,6 +100,7 @@ const decisions: Record<string, Decision> = {
   // Only the group streams use these after checking both links.
   "ours_line_work.input": "server",
   "ours_line_work.answer": "server",
+  "ours_line_work.used": "server",
   "ours_text_draft.help_until": "row",
   "playbook.steps": "row",
   "portfolio_suggestion.base": "names",
