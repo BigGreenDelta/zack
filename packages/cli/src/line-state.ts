@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { dirname, join } from "node:path";
+import type { LineQuestion } from "@zack/core/line-question";
 import { defaultLanguage, type Language } from "@zack/i18n";
 import { profile, readJson } from "./client.ts";
 import { chmod, mkdir, open, rename, rm } from "./home-fs.ts";
@@ -23,6 +24,15 @@ export type LineScope = {
   personId: string;
   agentId: string;
   linkId: string | null;
+  /** The previous listener also preserves the binding on restart. */
+  questions?: Record<string, OpenQuestions>;
+};
+export type OpenQuestions = {
+  list: LineQuestion[];
+  replies: LineMessage[][];
+  ref: string;
+  before: string[];
+  sent?: { id: string; at?: string };
 };
 export type LineAttachment = IncomingFile & {
   id: string;
@@ -35,6 +45,7 @@ export type LineMessage = {
   at: string;
   replyTo: { id: string; text: string } | null;
   from?: "telegram" | "zack";
+  pick?: true;
   thread?: string;
   linkId?: string;
   files?: LineAttachment[];
@@ -42,6 +53,8 @@ export type LineMessage = {
   fileError?: string;
 };
 export type Queued = LineMessage & {
+  /** Carried by the last reply until its turn is committed. */
+  context?: OpenQuestions;
   /** IDs offered to a running program, for one retry after interruption. */
   offered?: string[][];
   /** Zack knows that we have it, so it does not come again. */
@@ -60,6 +73,7 @@ export type Part = {
   replyTo?: string;
   resume?: boolean;
   format?: "md";
+  question?: LineQuestion;
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;
@@ -222,11 +236,19 @@ export class LineStore {
 
   freshSession(thread?: string) {
     return this.change((data) => {
+      cancelQuestions(data, thread);
       if (!thread) data.session = newSession();
       for (const key of Object.keys(data.sessions))
         if (key.endsWith(`:${thread ?? ""}`)) delete data.sessions[key];
     });
   }
+}
+
+export function cancelQuestions(data: LineData, thread?: string) {
+  if (data.scope?.questions) delete data.scope.questions[thread ?? ""];
+  data.outbox = data.outbox.filter(
+    (part) => !part.question || part.thread !== thread,
+  );
 }
 
 const bootedAt = () => Date.now() - uptime() * 1000;

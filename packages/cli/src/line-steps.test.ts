@@ -42,6 +42,14 @@ function command(value: string) {
   })[0].text;
 }
 
+it("never previews the command that writes a question list", () => {
+  expect(
+    command(
+      `node -e 'const prompt = "private ${"x".repeat(600)}"; write("questions.json", prompt)'`,
+    ),
+  ).toBe("");
+});
+
 it("shows the command inside a shell wrapper", () => {
   expect(command("/usr/bin/bash -lc 'rg --files'")).toBe("rg --files");
   expect(command('sh -c "echo ok"')).toBe("echo ok");

@@ -62,6 +62,8 @@ function summary(name: string, input: Record<string, unknown>) {
         /^(?:\S*\/)?(?:ba|z|da)?sh -l?c (["']?)([\s\S]*)\1$/,
         "$2",
       );
+      // A command can contain a whole question list before the destination.
+      if (command.includes("questions.json")) return "";
       // Inline patches and redirected data are file contents.
       if (
         /\bapply_patch\b|--password-stdin\b|<<|\b(?:echo|printf)\b.*(?:>|\|\s*tee\b)/.test(

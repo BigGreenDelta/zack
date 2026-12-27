@@ -1767,6 +1767,7 @@ it.each(["answer", "files/text"])(
     await desk.until(() => desk.texts().length === 2);
     expect(desk.of("message")[1]).toMatchObject({
       text: pick.text,
+      pick: true,
       thread: "37",
       replyTo: { id: sent.data.id, text },
     });

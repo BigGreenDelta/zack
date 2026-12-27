@@ -1069,6 +1069,9 @@ export async function forAgent(
           data: {
             id: row.id,
             text: content(row).text,
+            ...(options?.events &&
+              row.metadata.via === fromTelegram &&
+              row.metadata.ref?.startsWith("pick.") && { pick: true }),
             at: row.createdAt,
             from: row.metadata.via === fromTelegram ? "telegram" : "zack",
             ...extra,

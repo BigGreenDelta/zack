@@ -7,6 +7,7 @@ export const maxTaken = 32;
 
 // Commands stay in order, even ones only a newer listener knows.
 export const command = (message: Queued) =>
+  !message.pick &&
   !hasFiles(message) &&
   /^\/\w+(?:@\w+)?(?:\s|$)/.test(message.text.trimStart());
 
