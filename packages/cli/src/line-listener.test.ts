@@ -480,7 +480,8 @@ it("tells the person in one sentence when a run fails, and goes on", async () =>
     expect.stringContaining("without an answer in words"),
     "Fine.",
   ]);
-  expect(line.log).toContain("failed");
+  expect(line.log).toContain("failed (listener.programFailed)");
+  expect(line.log).toContain("failed (listener.notStarted)");
   expect(line.log.join()).not.toContain("why");
 });
 
@@ -1201,9 +1202,12 @@ it("keeps the words of an answer whose file is refused", async () => {
 });
 
 it.each([
-  new AgentFailed("listener.programFailed", "private detail"),
-  new Error("private detail"),
-])("keeps program diagnostics out of the listener log (%s)", async (error) => {
+  [
+    "listener.moreTools",
+    new AgentFailed("listener.moreTools", "private detail"),
+  ],
+  ["listener.notStarted", new Error("private detail")],
+] as const)("logs only the fixed failure key (%s)", async (key, error) => {
   door.files = "on";
   reply = () => {
     throw error;
@@ -1211,12 +1215,22 @@ it.each([
   album();
   const line = await start({ folder });
   await until(() => door.answers.length === 1);
-  expect(line.log).toContain("failed");
+  const failure = `failed (${key})`;
+  expect(line.log).toContain(failure);
   expect(line.log.join()).not.toContain("private");
   telegram("Plain");
   await until(() => door.answers.length === 2);
-  expect(line.log.filter((entry) => entry === "failed")).toHaveLength(2);
+  expect(line.log.filter((entry) => entry === failure)).toHaveLength(2);
   expect(line.log.join()).not.toContain("private");
+});
+
+it("logs only known connection refusal reasons", async () => {
+  door.refuse = { status: 403, reason: "private detail" };
+  const { log } = await start();
+  await until(() => log.includes("Zack refused the connection"));
+  door.refuse = { status: 409, reason: "slow_down" };
+  await until(() => log.includes("Zack refused the connection (slow_down)"));
+  expect(log.join()).not.toContain("private");
 });
 
 it("logs a refused text answer without its words or a parentless retry", async () => {
@@ -1225,7 +1239,7 @@ it("logs a refused text answer without its words or a parentless retry", async (
   telegram("Private question");
   const line = await start({ folder });
   await until(() => calls("answer").length && !line.store.data.outbox.length);
-  expect(line.log).toContain("Zack refused a part of an answer");
+  expect(line.log).toContain("Zack refused a part of an answer (unknown)");
   expect(line.log.join()).not.toContain("Private question");
   expect(calls("answer")).toHaveLength(1);
 });

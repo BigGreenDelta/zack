@@ -125,6 +125,28 @@ const finals: Record<string, () => RemoteError> = {
     ),
 };
 
+// A server can send arbitrary text in place of a line reason.
+const knownReasons = new Set([
+  ...Object.keys(finals),
+  "credential",
+  "not_linked",
+  "not_yours",
+  "refused",
+  "code",
+  "unknown",
+  "no_agent",
+  "files_unavailable",
+  "files_off",
+  "file_size",
+  "file_expired",
+  "slow_down",
+  "settled",
+  "input",
+  "internal",
+]);
+const reasonForLog = (reason: string) =>
+  knownReasons.has(reason) ? ` (${reason})` : "";
+
 async function refusal(response: Response): Promise<Error> {
   const body = await lineJson(response);
   if (response.status >= 500 || response.status === 429)
@@ -631,18 +653,17 @@ export async function runLine(options: LineOptions) {
     } catch (error) {
       if (error instanceof Refused) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
-      } else if (error instanceof AgentFailed) {
-        text = own(error.sentence);
-        resume = error.sentence === "listener.cutOff";
-        // Program diagnostics can quote a prompt or a step.
-        if (!stop.aborted) log("failed");
       } else {
-        text = own(
-          hasFiles(head) && !head.runs
-            ? "line.fileInvalid"
-            : "listener.notStarted",
-        );
-        if (!stop.aborted) log("failed");
+        const sentence =
+          error instanceof AgentFailed
+            ? error.sentence
+            : hasFiles(head) && !head.runs
+              ? "line.fileInvalid"
+              : "listener.notStarted";
+        text = own(sentence);
+        resume = sentence === "listener.cutOff";
+        // Program diagnostics can quote a prompt or a step.
+        if (!stop.aborted) log(`failed (${sentence})`);
       }
     } finally {
       // A refusal during cleanup must not lose the answer or run it again.
@@ -868,7 +889,8 @@ export async function runLine(options: LineOptions) {
             part.replyTo = undefined;
           });
           continue;
-        } else if (!part.file) log("Zack refused a part of an answer");
+        } else if (!part.file)
+          log(`Zack refused a part of an answer${reasonForLog(reason)}`);
       }
       if (data.outbox[0] !== part) continue;
       await store.change((state) => {
@@ -1159,7 +1181,7 @@ export async function runLine(options: LineOptions) {
         }
       } catch (error) {
         if (!signal.aborted && error instanceof Refused)
-          log("Zack refused the connection");
+          log(`Zack refused the connection${reasonForLog(error.reason)}`);
         if (error instanceof NetworkError) why = ` ${error.message}`;
       } finally {
         clearInterval(watchdog);
