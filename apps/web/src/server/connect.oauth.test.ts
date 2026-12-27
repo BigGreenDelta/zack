@@ -1455,6 +1455,14 @@ it("cannot select a non-CLI connection with the REST via header", async () => {
     machine: "Cedar desk",
     installation: true,
   });
+  await callOp(human, "connection.update", {
+    id: target?.id ?? "",
+    signInName: "Codex on maple",
+  });
+  const refreshed = await callOp(human, "request.list", { id: reviewId });
+  expect(refreshed.requests[0]?.approval?.review?.card?.machine).toBe(
+    "Codex on maple",
+  );
   await callOp(human, "request.answer", { id: reviewId, verdict: "yes" });
   const pickup = { names: [bundle], machine: "cedar-box" };
   expect((await post("key.fetch", caller.access_token, pickup, "cli")).ok).toBe(

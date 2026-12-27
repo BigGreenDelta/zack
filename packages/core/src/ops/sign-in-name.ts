@@ -1,7 +1,13 @@
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import { workspaceOwners } from "../acl/rights.ts";
 import type { Db } from "../db/index.ts";
-import { agentConnection, type Change, event } from "../db/schema.ts";
+import {
+  agentConnection,
+  type Change,
+  event,
+  keyLease,
+  type request,
+} from "../db/schema.ts";
 import { signInName } from "../db/schema-ours.ts";
 import { conflict, forbidden, found } from "../errors.ts";
 import type { OpContext, RunContext } from "./define.ts";
@@ -96,4 +102,46 @@ export async function undoRename(ctx: RunContext, change: Change, id: string) {
   );
   const result = await ctx.audit.flush("Reverted a sign-in rename.", id);
   return { id: found(result, "Event").id, revertsId: id };
+}
+
+/** Refresh display fields on the selected cards without changing the frozen approval. */
+export async function refreshKeyNames(
+  db: Db,
+  rows: (typeof request.$inferSelect)[],
+) {
+  const cards = rows.flatMap(({ id, approval }) =>
+    approval?.review?.card ? [{ id, card: approval.review.card }] : [],
+  );
+  if (!cards.length) return;
+  const prior = cards.flatMap(({ card }) =>
+    card.items.flatMap((item) => (item.prior ? [item.prior] : [])),
+  );
+  const names = await db
+    .select({
+      id: keyLease.id,
+      review: keyLease.reviewId,
+      name: signInName.name,
+    })
+    .from(keyLease)
+    .innerJoin(signInName, eq(keyLease.connectionId, signInName.connectionId))
+    .where(
+      or(
+        inArray(
+          keyLease.reviewId,
+          cards.map(({ id }) => id),
+        ),
+        inArray(
+          keyLease.id,
+          prior.map(({ id }) => id),
+        ),
+      ),
+    );
+  for (const { id, card } of cards) {
+    const label = names.find((row) => row.review === id);
+    if (label) card.machine = label.name;
+  }
+  for (const release of prior) {
+    const label = names.find((row) => row.id === release.id);
+    if (label) release.machine = label.name;
+  }
 }
