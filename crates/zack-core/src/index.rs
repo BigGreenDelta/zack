@@ -33,9 +33,11 @@ async fn enqueue(
     sqlx::query(
         "INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,
                                         recipient,item,commit_seq,status,reason)
-         SELECT c.workspace_id,e.id,c.id,a.id::text,jsonb_build_object('event',$4::text),
-                a.id,$3,e.sync_seq,CASE WHEN w.slack_active THEN 'pending' ELSE 'skipped' END,
-                CASE WHEN NOT w.slack_active THEN 'disabled' END
+         SELECT c.workspace_id,e.id,c.id,a.id::text||':'||$3,jsonb_build_object('event',$4::text),
+                a.id,$3,e.sync_seq,CASE WHEN w.slack_active AND (cardinality(w.slack_people)=0 OR a.id=ANY(w.slack_people))
+                  THEN 'pending' ELSE 'skipped' END,
+                CASE WHEN NOT w.slack_active THEN 'disabled'
+                  WHEN cardinality(w.slack_people)>0 AND NOT a.id=ANY(w.slack_people) THEN 'not_enabled' END
          FROM connectors c JOIN workspaces w ON w.id=c.workspace_id
          JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
          JOIN actors a ON a.workspace_id=w.id AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
@@ -132,26 +134,83 @@ pub async fn announce_issue(
     enqueue(tx, workspace, event, item, "edit", &[]).await
 }
 
-pub async fn announce_request(
+/// Use the same approval signals that address the inbox. Opening a handoff
+/// is not a decision. Its release, after an agent claims it, is.
+pub(crate) async fn announce_request(
     tx: &mut Tx<'_>,
     workspace: Id,
     event: Id,
-    name: &str,
     request: Id,
-    recipient: Id,
+    signal: Option<(SignalKind, &[Id])>,
 ) -> Result<(), ErrorCode> {
     let item = format!("request:{request}");
-    let people=sqlx::query_scalar(
-        "SELECT $3::uuid FROM requests WHERE workspace_id=$1 AND id=$2 AND
-          (($4='request.opened' AND kind='ask' AND state='pending' AND target_id=$3 AND requester_id<>$3)
-          OR ($4='request.answered' AND requester_id=$3 AND
-             ((kind='ask' AND state='answered') OR (kind='handoff' AND state='delivered'))))"
-    ).bind(workspace).bind(request).bind(recipient).bind(name).fetch_all(&mut **tx).await.map_err(db)?;
-    if !people.is_empty() {
-        enqueue(tx, workspace, event, item.clone(), name, &people).await?;
+    match signal {
+        Some((SignalKind::Approval, [recipient])) => {
+            let people = sqlx::query_scalar(
+                "SELECT $3::uuid FROM requests WHERE workspace_id=$1 AND id=$2 AND
+                  ((kind IN ('ask','takeover','key') AND state='pending' AND target_id=$3)
+                   OR (kind='handoff' AND state='pending_release'))",
+            )
+            .bind(workspace)
+            .bind(request)
+            .bind(recipient)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            if !people.is_empty() {
+                enqueue(
+                    tx,
+                    workspace,
+                    event,
+                    item.clone(),
+                    "request.opened",
+                    &people,
+                )
+                .await?;
+            }
+        }
+        Some((SignalKind::Outcome | SignalKind::Answer, to)) => {
+            let people=sqlx::query_scalar(
+                "SELECT requester_id FROM requests WHERE workspace_id=$1 AND id=$2 AND requester_id=ANY($3)
+                  AND ((kind='ask' AND state='answered') OR (kind='handoff' AND state='delivered'))"
+            ).bind(workspace).bind(request).bind(to).fetch_all(&mut **tx).await.map_err(db)?;
+            if !people.is_empty() {
+                enqueue(
+                    tx,
+                    workspace,
+                    event,
+                    item.clone(),
+                    "request.answered",
+                    &people,
+                )
+                .await?;
+            }
+        }
+        _ => {}
     }
-    if name != "request.opened" {
-        enqueue(tx, workspace, event, item, "edit", &[]).await?;
+    enqueue(tx, workspace, event, item, "edit", &[]).await
+}
+
+pub(crate) async fn redact_questions(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    event: Id,
+    issue: Id,
+) -> Result<(), ErrorCode> {
+    let requests:Vec<Id>=sqlx::query_scalar("SELECT id FROM requests r WHERE workspace_id=$1 AND issue_id=$2
+        AND EXISTS(SELECT FROM notification_outbox o WHERE o.workspace_id=$1 AND o.item='request:'||r.id::text
+         AND o.status IN ('sent','pending','claimed'))")
+        .bind(workspace).bind(issue).fetch_all(&mut **tx).await.map_err(db)?;
+    for request in requests {
+        enqueue(
+            tx,
+            workspace,
+            event,
+            format!("request:{request}"),
+            "edit",
+            &[],
+        )
+        .await?;
     }
     Ok(())
 }

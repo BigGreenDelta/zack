@@ -6,7 +6,7 @@ use crate::access::{
 };
 use crate::auth::{mac, process_key};
 use crate::sync::{Audience, Frame, batch_changed};
-use crate::{Call, Core, Deadline, Tx, human_of, index, request_visible};
+use crate::{Call, Core, Deadline, Tx, human_of, request_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
@@ -1351,14 +1351,13 @@ pub async fn request_ask(
         deadline: next.deadline,
     };
     let r = insert(tx, &viewer, new, next.state).await?;
-    opened(tx, call, &viewer, "request.ask", &r, to.id).await?;
+    opened(tx, call, "request.ask", &r, to.id).await?;
     project(tx, &viewer, &r).await
 }
 /// Address a fresh card to one person.
 async fn opened(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    viewer: &Viewer,
     op: &str,
     r: &Record,
     recipient: Id,
@@ -1373,16 +1372,7 @@ async fn opened(
         vec![recipient],
         None,
     );
-    frame.stage(tx, call.auth).await?;
-    index::announce_request(
-        tx,
-        viewer.workspace,
-        event,
-        "request.opened",
-        r.id,
-        recipient,
-    )
-    .await
+    frame.stage(tx, call.auth).await
 }
 
 /// Ask for the keys of a handoff in the requester's name, bound to one installation.
@@ -1522,10 +1512,6 @@ pub async fn request_handoff(
         None,
     );
     frame.stage(tx, call.auth).await?;
-    if let Some(target) = r.target {
-        index::announce_request(tx, viewer.workspace, event, "request.opened", r.id, target)
-            .await?;
-    }
     project(tx, &viewer, &r).await
 }
 
@@ -1621,9 +1607,6 @@ pub async fn request_claim(
         );
     }
     frame.stage(tx, call.auth).await?;
-    if !released {
-        index::announce_request(tx, viewer.workspace, event, "request.opened", r.id, owner).await?;
-    }
     project(tx, &viewer, &r).await
 }
 
@@ -1779,17 +1762,6 @@ pub async fn request_answer(
         frame.signal(event, kind, r.subject(), text, to, None);
     }
     frame.stage(tx, call.auth).await?;
-    if !live(r.state) {
-        index::announce_request(
-            tx,
-            viewer.workspace,
-            event,
-            "request.answered",
-            r.id,
-            r.requester,
-        )
-        .await?;
-    }
     project(tx, &viewer, &r).await
 }
 async fn snooze(
@@ -1901,7 +1873,7 @@ pub async fn request_takeover(
         deadline: None,
     };
     let r = insert(tx, &viewer, new, next.state).await?;
-    opened(tx, call, &viewer, "request.takeover", &r, viewer.owner).await?;
+    opened(tx, call, "request.takeover", &r, viewer.owner).await?;
     project(tx, &viewer, &r).await
 }
 
@@ -1992,15 +1964,6 @@ pub async fn request_deliver(
         None,
     );
     frame.stage(tx, call.auth).await?;
-    index::announce_request(
-        tx,
-        viewer.workspace,
-        event,
-        "request.answered",
-        r.id,
-        r.requester,
-    )
-    .await?;
     result(tx, &viewer, &r).await
 }
 
@@ -2047,7 +2010,6 @@ pub async fn request_stop(
         .collect();
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
-    index::announce_request(tx, viewer.workspace, event, "edit", r.id, viewer.actor).await?;
     answer(tx, &viewer, r.id).await
 }
 
@@ -2106,7 +2068,6 @@ pub(crate) async fn sweep(
         connection: None,
     };
     frame.stage(tx, origin).await?;
-    index::announce_request(tx, workspace, event, "request.answered", r.id, r.requester).await?;
     Ok(true)
 }
 
