@@ -1396,3 +1396,45 @@ it("lets Codex ask, stops an unfinished list and continues only after the final 
   line.child.kill("SIGTERM");
   expect(await line.ended).toBe(0);
 }, 60000);
+
+it("keeps every answer and addition after a kill if the file of an earlier answer is gone", async () => {
+  door.question = true;
+  topic("4", "Ask twice");
+  const line = launchThreads();
+  await until(() => door.answers.length === 2);
+  sendFile("4", false);
+  await until(() => door.answers.length === 3);
+  const last = topic("4", "Tomorrow. Hold here");
+  await attempt(last);
+  const added = topic("4", "More");
+  await until(() => taken(last)?.includes(added));
+  line.child.kill("SIGKILL");
+  await line.ended;
+  door.broken.push({ path: "files/get", how: "unknown" });
+  launchThreads();
+  const again = await attempt(last, 1);
+  expect(again.prompt).toMatch(/Tomorrow\. Hold here[\s\S]*More/);
+  await release(last);
+  await until(() => answered(last));
+  expect(answered(last)?.text).toBe("Done");
+}, 60_000);
+
+it("keeps the questions of a finished answer even if a late round fails", async () => {
+  door.question = true;
+  launchThreads();
+  await until(() => door.connected());
+  const first = topic(
+    "1",
+    "Ask twice. Hold here. Drain after result. Fail late",
+  );
+  await attempt(first);
+  topic("1", "Late");
+  await additions(first, 1);
+  await release(first);
+  await until(() => door.answers.length === 3);
+  expect(answered(first)?.text).toBe("Done");
+  expect(door.answers[2]).toMatchObject({
+    replyTo: first,
+    question: { prompt: "When?" },
+  });
+}, 60_000);

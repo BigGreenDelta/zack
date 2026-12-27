@@ -790,9 +790,9 @@ export async function runLine(options: LineOptions) {
               return own("line.fileExpired");
             try {
               await fetchInputs(turn, prior, stop);
-            } catch (error) {
+            } catch {
+              // A missing file must not cost the other answers.
               stop.throwIfAborted();
-              if (error instanceof Refused && stale(error.reason)) throw error;
               return own("line.fileInvalid");
             }
           })
@@ -923,9 +923,13 @@ export async function runLine(options: LineOptions) {
               : "listener.notStarted";
         text = own(sentence);
         resume = sentence === "listener.cutOff";
-        // A finished answer keeps its file too.
-        if (markdown && !stop.aborted)
+        // A finished answer keeps its file and its questions too.
+        if (markdown && !stop.aborted) {
           file = await turn?.snapshot().catch(() => undefined);
+          questions = head.questionTurn
+            ? await turn?.questions().catch(() => undefined)
+            : head.recovered;
+        }
         // Program diagnostics can quote a prompt or a step.
         if (!stop.aborted) {
           const detail = error instanceof AgentFailed ? error.logDetail : "";
@@ -1384,7 +1388,7 @@ export async function runLine(options: LineOptions) {
     const scope: LineScope | undefined =
       capable && personId && agentId && streamProfile
         ? { server: streamProfile.url, personId, agentId, linkId: next ?? null }
-        : old && { ...old, linkId: null };
+        : old && { ...old, linkId: null, questions: undefined };
     const changed = old && old.linkId !== (next ?? null);
     const keep = (id?: string) => !!old && !!next && id === next;
     const dropped = data.queue.filter(

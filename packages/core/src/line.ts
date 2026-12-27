@@ -406,6 +406,8 @@ export async function repeated(
   senderId: string,
   marks: Record<string, string>,
   recipientId?: string,
+  // A question or pick can still be waiting for its receipt days later.
+  anyAge = marks.ref.startsWith("pick."),
 ) {
   const since = new Date(+ctx.now - repeatDays * 86_400_000).toISOString();
   const [row] = await ctx.db
@@ -415,11 +417,9 @@ export async function repeated(
       and(
         eq(s.relayMessage.senderId, senderId),
         recipientId ? eq(s.relayMessage.recipientId, recipientId) : undefined,
-        // A question or pick can still be waiting for its receipt days later.
-        or(
-          sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
-          sql`${s.relayMessage.metadata} ? '_line'`,
-        ),
+        anyAge
+          ? undefined
+          : sql`${s.relayMessage.createdAt} > ${since}::timestamptz`,
         sql`${s.relayMessage.metadata} @> ${JSON.stringify(marks)}::text::jsonb`,
       ),
     )
@@ -692,6 +692,7 @@ export function sendToPerson(
       agent.id,
       { via: fromListener, ref: input.ref },
       person.id,
+      !!input.question,
     );
     if (before && (!onLink(before, link?.id) || before.metadata.files))
       throw new LineError("unknown", "Message not found.");
