@@ -53,6 +53,7 @@ export type Part = {
   /** Older listeners only know this field. Keep scoped answers out of it. */
   text: string;
   replyTo?: string;
+  resume?: boolean;
   linkId?: string;
   scopedText?: string;
   file?: SpoolFile;

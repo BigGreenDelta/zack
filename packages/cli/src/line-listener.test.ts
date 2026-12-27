@@ -181,16 +181,20 @@ it("takes up a message again after a crash between confirming and answering", as
 });
 
 it("gives up on a message that was cut off three times", async () => {
+  door.events = true;
+  door.files = "off";
   reply = forever;
-  door.say("Crash");
+  telegram("Crash", { thread: "17" });
   for (let i = 1; i <= 3; i += 1) {
-    const line = await start();
+    const line = await start({ folder });
     await until(() => runs.length === i);
+    expect(line.store.data.queue[0].thread).toBe("17");
     await line.stop();
   }
-  await start();
+  await start({ folder });
   await until(() => door.answers.length === 1);
   expect(texts()[0]).toContain("cut off three times");
+  expect(door.answers[0]).toHaveProperty("resume", true);
   expect(runs).toHaveLength(3);
 });
 
@@ -1243,6 +1247,61 @@ it("stops just the named run once and answers what waited next", async () => {
     [waiting, `${waiting}.1`],
   ]);
   expect(store.data.done).toEqual([id, waiting]);
+  for (const answer of door.answers)
+    expect(answer).not.toHaveProperty("resume");
   expect(calls("answer")).toHaveLength(3);
   expect(JSON.stringify(calls("event"))).not.toContain("So far.");
 });
+
+it("keeps pieces and old messages in their own threads", async () => {
+  door.events = true;
+  door.files = "off";
+  const at = new Date(Date.now() - 26 * 60 * 60_000).toISOString();
+  const first = telegram("Old first", { thread: "1", at });
+  telegram("Old second", { thread: "2", at });
+  const second = telegram("More second", { thread: "2", at });
+  const long = "x".repeat(2100);
+  telegram(long, { thread: "1" });
+  const third = telegram("End", { thread: "1" });
+  const fourth = telegram("Separate", { thread: "2" });
+  const fifth = telegram("Outside");
+  door.confirmOnly = fifth;
+  await start({ folder });
+  await until(() => door.answers.length >= 5);
+  expect(door.answers.map((part) => part.replyTo)).toEqual([
+    first,
+    second,
+    third,
+    fourth,
+    fifth,
+  ]);
+  expect(runs[0].prompt).toContain("Old first");
+  expect(runs[0].prompt).not.toContain("Old second");
+  expect(runs[1].prompt).toMatch(/Old second[\s\S]*More second/);
+  expect(runs.slice(2).map((input) => input.prompt)).toEqual([
+    `${long}\nEnd`,
+    "Separate",
+    "Outside",
+  ]);
+});
+
+it.each([true, false])(
+  "offers to resume timed out text and files only with events (%s)",
+  async (events) => {
+    door.events = events;
+    door.files = "on";
+    telegram("Wait");
+    album();
+    reply = forever;
+    await start({ folder, minutes: 0.002 });
+    await until(() => door.answers.length >= 2);
+    for (const path of ["answer", "files/text"]) {
+      const body = calls(path)[0].body;
+      expect(body).toMatchObject({
+        text: expect.stringContaining("I stopped after"),
+      });
+      if (events) expect(body).toHaveProperty("resume", true);
+      else expect(body).not.toHaveProperty("resume");
+    }
+  },
+);

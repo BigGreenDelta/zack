@@ -33,6 +33,7 @@ import {
   oldPrompt,
   pieceLength,
   plainPrompt,
+  sameConversation,
   splitAnswer,
 } from "./line-text.ts";
 import {
@@ -428,15 +429,23 @@ export async function runLine(options: LineOptions) {
   async function finish(
     messages: Queued[],
     answer: string,
-    file?: SpoolFile,
-    refused = false,
+    {
+      file,
+      unsafe,
+      resume,
+    }: {
+      file?: SpoolFile;
+      unsafe?: boolean;
+      resume?: boolean;
+    } = {},
   ) {
     const parent = messages[messages.length - 1];
     const outgoing = parts(
       parent,
       answer,
-      hasFiles(parent) || !!file || refused,
+      hasFiles(parent) || !!file || unsafe,
     );
+    if (resume && outgoing.length) outgoing[outgoing.length - 1].resume = true;
     if (file) {
       expire(file);
       outgoing.push({
@@ -609,6 +618,7 @@ export async function runLine(options: LineOptions) {
     }
 
     let text: string;
+    let resume = false;
     try {
       text = await run();
     } catch (error) {
@@ -616,6 +626,7 @@ export async function runLine(options: LineOptions) {
         text = stale(error.reason) ? "" : own(fileNotice(error.reason));
       } else if (error instanceof AgentFailed) {
         text = own(error.sentence);
+        resume = error.sentence === "listener.cutOff";
         log(hasFiles(head) ? "failed" : `failed: ${error.detail}`);
       } else {
         text = own(
@@ -643,12 +654,12 @@ export async function runLine(options: LineOptions) {
         return;
       }
       file = undefined;
-      text =
-        expired() || deadline?.aborted
-          ? own("line.fileExpired")
-          : t(data.language, "listener.tooLong", { minutes: options.minutes });
+      resume = !expired() && !deadline?.aborted;
+      text = resume
+        ? t(data.language, "listener.tooLong", { minutes: options.minutes })
+        : own("line.fileExpired");
     }
-    await finish(messages, text, file, unsafe);
+    await finish(messages, text, { file, unsafe, resume });
     ended(current);
   }
 
@@ -666,7 +677,7 @@ export async function runLine(options: LineOptions) {
       if (
         !next.confirmed ||
         hasFiles(next) ||
-        next.linkId !== head.linkId ||
+        !sameConversation(head, next) ||
         lineCommandIn(next.text) ||
         gap > timings.apart ||
         (next.replyTo && next.replyTo.id !== head.replyTo?.id)
@@ -677,6 +688,9 @@ export async function runLine(options: LineOptions) {
     return pieces;
   }
 
+  const cutOff = (messages: Queued[]) =>
+    finish(messages, own("listener.cutOff"), { resume: true });
+
   async function workLoop() {
     while (!signal.aborted) {
       const [head] = data.queue;
@@ -685,7 +699,7 @@ export async function runLine(options: LineOptions) {
         continue;
       }
       if (hasFiles(head)) {
-        if (head.runs >= 3) await finish([head], own("listener.cutOff"));
+        if (head.runs >= 3) await cutOff([head]);
         else await answer([head]);
         continue;
       }
@@ -698,13 +712,13 @@ export async function runLine(options: LineOptions) {
           (m) =>
             !m.confirmed ||
             hasFiles(m) ||
-            m.linkId !== head.linkId ||
+            !sameConversation(head, m) ||
             !isOld(m),
         );
         const old = data.queue.slice(0, next < 0 ? undefined : next);
         const asked = old.filter((m) => !lineCommandIn(m.text));
         const spent = asked.filter((m) => m.runs >= 3);
-        if (spent.length) await finish(spent, own("listener.cutOff"));
+        if (spent.length) await cutOff(spent);
         else if (asked.length) await answer(old, oldPrompt(asked));
         else
           await store.change((state) => {
@@ -720,7 +734,7 @@ export async function runLine(options: LineOptions) {
         // Stopped, by the person or the computer, while this waited.
         if (!ready || signal.aborted || data.queue[0] !== head) continue;
         if (head.runs >= 3) {
-          await finish(pieces, own("listener.cutOff"));
+          await cutOff(pieces);
           continue;
         }
         await answer(pieces);
@@ -732,11 +746,12 @@ export async function runLine(options: LineOptions) {
 
   async function deliver(part: Part) {
     const { linkId, replyTo, ref, file, scopedText, text } = part;
+    const resume = events && part.resume ? { resume: true } : {};
     if (!file && scopedText === undefined) {
       await receipt(
         await post(
           "answer",
-          { replyTo, ref, text },
+          { replyTo, ref, text, ...resume },
           linkId ? link.signal : signal,
         ),
       );
@@ -748,7 +763,7 @@ export async function runLine(options: LineOptions) {
       await receipt(
         await post(
           "files/text",
-          { linkId, replyTo, ref, text: scopedText },
+          { linkId, replyTo, ref, text: scopedText, ...resume },
           stop,
         ),
       );
@@ -1100,6 +1115,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            thread: row.thread ?? undefined,
             linkId: row.linkId ?? undefined,
             files: row.files,
             expiresAt: row.expiresAt,
