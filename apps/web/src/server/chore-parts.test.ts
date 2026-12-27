@@ -457,6 +457,59 @@ it("starts a half read chat again when its agent may no longer read it", async (
   expect(await row(id)).toMatchObject({ agentId: null, subject: { part: 0 } });
 });
 
+it("starts a half read part again when its agent was not seen for a day", async () => {
+  await allowed(3);
+  const one = await save(1, { text: "The wood kiln burns.\n".repeat(4000) });
+  await nothing(bob, await next(bob));
+  await save(2);
+  await save(3);
+  const away = async (hours: number) => {
+    await database.db
+      .update(choreAgent)
+      .set({ seenAt: new Date(Date.now() - hours * 3600_000).toISOString() })
+      .where(eq(choreAgent.agentId, bob.id));
+    await resumeSources({ db: database.db });
+  };
+  // An hour changes nothing: Bob keeps his place, the others wait.
+  await away(1);
+  expect(await row(one.id)).toMatchObject({
+    agentId: bob.id,
+    subject: { part: 1 },
+  });
+  expect(await next(tess)).toBeNull();
+  await away(25);
+  expect(await row(one.id)).toMatchObject({
+    agentId: null,
+    subject: { part: 0 },
+  });
+  // Tess reads it from its start, then the later parts follow.
+  for (const [title, part] of [
+    ["chat-a 1", 1],
+    ["chat-a 1", 2],
+    ["chat-a 2", 2],
+    ["chat-a 3", 3],
+  ] as const) {
+    const lease = await next(tess);
+    expect(lease?.title).toBe(title);
+    if (part === 1) expect(lease?.text).toMatch(/^The wood kiln burns/);
+    await nothing(tess, lease);
+  }
+  expect((await row(one.id)).state).toBe("done");
+  expect(await next(tess)).toBeNull();
+});
+
+it("goes on with a half read part when its agent is back within the hour", async () => {
+  const one = await save(1, { text: "The wood kiln burns.\n".repeat(4000) });
+  await nothing(bob, await next(bob));
+  await database.db
+    .update(choreAgent)
+    .set({ seenAt: new Date(Date.now() - 3600_000).toISOString() })
+    .where(eq(choreAgent.agentId, bob.id));
+  await resumeSources({ db: database.db });
+  expect(await title(bob)).toBe("chat-a 1");
+  expect((await row(one.id)).subject).toMatchObject({ part: 1 });
+});
+
 it("keeps the pages of a very long chat within a limit and names them all", async () => {
   const one = await save(1);
   await nothing(bob, await next(bob));

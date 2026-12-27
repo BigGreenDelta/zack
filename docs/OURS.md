@@ -297,7 +297,7 @@ The code: `packages/core/src/chores/saved.ts`, `apps/web/src/wiki/saved`, and in
 - After the last part everything is filed at once with `doc.import`, as that agent, each fact with `source:<id>`. Until then the facts stay on the chore, so a repeated part or a restart files nothing twice. New pages follow what the person chose for their agents' new pages on the Agents page: drafts, or published at once, each with a note that takes it back. The server tells `doc.import` that a filing chore calls it, so any other import still makes drafts. Undoing takes back only what the chat added: a new page goes to the archive when nothing else is on it, no fact from elsewhere, no text, no change by anybody. Otherwise it stays without the facts of this chat. That holds for the entry of the chore, the one of the import and the note in the Inbox (`ops/import-undo.ts`).
 - At the daily limit for new pages the rest waits on the chore and the Agents page says so. The server files it the next day without asking the agent again.
 - After three failed tries at one part the chore stops and its person can choose `Try again` in the History. It goes on from that part.
-- A half read source starts again with another agent when its own is gone, switched off or may no longer read it.
+- A half read source starts again with another agent when its own is gone, was not seen for a day, is switched off or may no longer read it. With a single agent that was away that long, it is read again from its start.
 - A source of a closed project is only filed on pages of that project.
 
 The app uses these operations. They are absent from the agent tool list.

@@ -128,7 +128,7 @@ async function pagesFor(
         or(
           eq(s.doc.draft, false),
           eq(s.doc.createdBy, agent),
-          // A draft another agent of this person made from the same chat.
+          // A draft another agent made from the same chat.
           inArray(s.doc.id, [...chat.keys()]),
         ),
         home ? eq(s.doc.projectId, home) : undefined,
@@ -530,7 +530,8 @@ export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
         row: chore,
         source: s.source.id,
         stays: sql<boolean>`exists (select 1 from actor a join actor p on p.id=a.owner_id
-          join ours_chore_agent c on c.agent_id=a.id where a.id=${chore.agentId} and ${active} and ${chosen})`,
+          join ours_chore_agent c on c.agent_id=a.id where a.id=${chore.agentId} and ${active} and ${chosen}
+          and c.seen_at > ${new Date(+now - 86_400_000).toISOString()})`,
       })
       .from(chore)
       .leftJoin(
@@ -553,7 +554,8 @@ export async function resumeFiling(db: Db, bus?: EventBus): Promise<void> {
         row.state === "waiting" &&
         row.subject.kind === "file" &&
         row.subject.part > 0 &&
-        // Gone, switched off, or no longer allowed to read this source.
+        // Gone, not seen for a day, switched off, or no longer allowed to
+        // read this source.
         (!stays ||
           (await selectAgent(tx, row, now, { holder: row.agentId ?? "" }))
             .reason === "access")
