@@ -730,6 +730,13 @@ it("rejects invalid combinations before starting the command", async () => {
   await expect(
     run("--agent=claude", "--own-setup", "--permission-mode=--tools"),
   ).rejects.toThrow("Unknown Claude Code permission mode");
+  for (const flags of [
+    ["--agent=claude"],
+    ["--agent=codex", "--own-setup", "--allow-broader-permissions"],
+  ])
+    await expect(run(...flags, "--approvals")).rejects.toThrow(
+      "--approvals needs --agent claude --own-setup",
+    );
 });
 
 it("uses personal Claude settings only with both the switch and a private turn", async () => {
@@ -1085,4 +1092,93 @@ for await (const line of createInterface({input:process.stdin})) {
     expect(await send(text)).toBe(`Message from your person:\n${text}`);
   expect(await send("/review", false)).toBe("Message from your person:");
   expect(await send("/review", true, true)).toBe("Message from your person:");
+});
+
+it("lets the person answer only in an ordinary private turn with the own setup", async () => {
+  const shim = join(home, "asks.mjs");
+  await writeFile(
+    shim,
+    `#!/usr/bin/env node
+import {createInterface} from "node:readline";
+const args = process.argv.slice(2);
+const say = (value) => console.log(JSON.stringify(value));
+const end = (result) => say({type:"result",is_error:false,result});
+const flags = ["--permission-prompts","--permission-prompt-tool","--input-format","--disallowedTools"]
+  .map((name) => args.includes(name) ? args[args.indexOf(name) + 1] : null);
+let commands;
+if (!args.includes("--input-format")) {
+  const mode = args.includes("--restricted") ? "dontAsk" : "default";
+  say({type:"system",subtype:"init",permissionMode:mode,tools:["Read"]});
+  end(JSON.stringify(flags));
+  process.exit(0);
+}
+for await (const line of createInterface({input:process.stdin})) {
+  const row = JSON.parse(line);
+  if (row.type === "control_request") {
+    commands = true;
+    say({type:"control_response",response:{request_id:row.request_id,subtype:"success",response:{commands:[{name:"sample",source:"user"}]}}});
+  } else if (row.type === "control_response")
+    end(JSON.stringify([...flags, commands, row.response.response]));
+  else {
+    say({type:"system",subtype:"init"});
+    say({type:"control_request",request_id:"1",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"make"}}});
+  }
+}`,
+    { mode: 0o755 },
+  );
+  const onPermission = vi.fn(async () => "allow" as const);
+  const run = async (more: object, ownSetup = true) => {
+    const agent = await claudeAgent({
+      folder,
+      program: shim,
+      ownSetup,
+      commands: true,
+    });
+    return JSON.parse(
+      await agent.run({
+        privateChat: true,
+        prompt: "hello",
+        env: {},
+        signal: AbortSignal.timeout(5000),
+        session: { id: crypto.randomUUID(), started: false },
+        onSession: async () => {},
+        onPermission,
+        ...more,
+      }),
+    );
+  };
+  const allowed = { behavior: "allow", updatedInput: { command: "make" } };
+  const waits = "Monitor,ScheduleWakeup,CronCreate";
+  const host = [
+    "host",
+    "stdio",
+    "stream-json",
+    // The same tools as without a host.
+    `${waits},AskUserQuestion,EnterPlanMode,ExitPlanMode`,
+  ];
+  expect(await run({})).toEqual([...host, null, allowed]);
+  expect(await run({ ownCommand: "/sample" })).toEqual([
+    ...host,
+    true,
+    allowed,
+  ]);
+  expect(onPermission).toHaveBeenCalledTimes(2);
+  expect(onPermission).toHaveBeenCalledWith({
+    tool: "Bash",
+    input: { command: "make" },
+    signal: expect.any(AbortSignal),
+  });
+  for (const [more, denied] of [
+    [{ onPermission: undefined }, waits],
+    [{ schedule: true }, `${waits},AskUserQuestion`],
+    [{ command: true, prompt: "/compact" }, waits],
+  ] as const)
+    expect(await run(more)).toEqual(["none", null, null, denied]);
+  expect((await run({ privateChat: false })).slice(0, 3)).toEqual([
+    "none",
+    null,
+    null,
+  ]);
+  expect((await run({}, false)).slice(0, 3)).toEqual(["none", null, null]);
+  expect(onPermission).toHaveBeenCalledTimes(2);
 });

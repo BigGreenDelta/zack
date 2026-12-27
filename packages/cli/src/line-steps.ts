@@ -37,6 +37,22 @@ const assignment =
 const passwordFlag =
   /(\bcurl\b.*?[ \t]-[a-zA-Z]*?[ub]|\b(?:sshpass|mysql(?:dump|admin)?|7z|(?:docker|podman)[ \t]+login)\b.*?[ \t]-p|\bredis-cli\b.*?[ \t]-a|\bopenssl\b.*?[ \t]-k).*/g;
 
+const credentialUrl = /:\/\/[^/\s:@]*:[^\s@]*@/g;
+const privateKey =
+  /-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]{0,48}PRIVATE KEY-----|$)/gi;
+
+/** The same masks over a whole call, line by line. */
+export function hideSecrets(text: string) {
+  return text
+    .replace(privateKey, "***")
+    .replace(credentialUrl, "://***@")
+    .replace(/:\/\/[^/\s@]+@/g, "://***@")
+    .replace(/^.*--password-stdin\b.*$/gm, "***")
+    .replace(passwordFlag, "$1***")
+    .replace(assignment, "$1***")
+    .replace(token, "***");
+}
+
 export const mentionsInbox = (text: string) =>
   text.includes(".telegram-inbox") || /\d{8}-\d{6}-/.test(text);
 
@@ -50,7 +66,7 @@ function preview(text: string, limit = 120, spoken = false) {
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
   const masked = line
     .replace(/-----BEGIN [\w ]{0,48}PRIVATE KEY-----[\s\S]*/i, "***")
-    .replace(/:\/\/[^/\s@:]*:[^\s@]*@/g, "://***@");
+    .replace(credentialUrl, "://***@");
   return (
     spoken
       ? masked

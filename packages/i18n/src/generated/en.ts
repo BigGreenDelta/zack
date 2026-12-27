@@ -863,6 +863,7 @@ On Windows or without a shell, read ${p.origin}/setup.md. Never ask me for a pas
   "listener.newConversation": "New conversation. I no longer know the old one.",
   "listener.newInOwnFolder": "New conversation. I cannot use the project folder from here, so this goes on in my own folder.",
   "listener.noWords": "I finished, but without an answer in words.",
+  "listener.notAllowed": "A tool did not get permission, so it did not run.",
   "listener.notStarted": "I could not answer: my program could not be started on the computer. The reason is in the log of zack line.",
   "listener.nothingRuns": "Nothing is running.",
   "listener.ownFolder": "Agent's own folder",

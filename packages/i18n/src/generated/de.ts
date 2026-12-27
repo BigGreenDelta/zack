@@ -863,6 +863,7 @@ Unter Windows oder ohne Shell lies ${p.origin}/setup.md. Frag nie nach einem Pas
   "listener.newConversation": "Neues Gespräch. Das alte kenne ich nicht mehr.",
   "listener.newInOwnFolder": "Neues Gespräch. Den Projektordner kann ich von hier aus nicht benutzen, darum geht es in meinem eigenen Ordner weiter.",
   "listener.noWords": "Ich bin fertig, aber ohne eine Antwort in Worten.",
+  "listener.notAllowed": "Ein Werkzeug wurde nicht erlaubt und lief deshalb nicht.",
   "listener.notStarted": "Ich konnte nicht antworten: Mein Programm ließ sich auf dem Computer nicht starten. Der Grund steht im Log von zack line.",
   "listener.nothingRuns": "Es läuft gerade nichts.",
   "listener.ownFolder": "Eigener Ordner des Agenten",

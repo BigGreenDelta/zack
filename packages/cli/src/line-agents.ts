@@ -17,6 +17,7 @@ import { Usage } from "./commands.ts";
 import { bridgeCommand } from "./connect-harnesses.ts";
 import { chmod, mkdir } from "./home-fs.ts";
 import { claudeHome, codexHome } from "./hook-events.ts";
+import { type AskPermission, claudePermissions } from "./line-approvals.ts";
 import { codexSettings } from "./line-codex-settings.ts";
 import type { TurnFiles } from "./line-files.ts";
 import {
@@ -59,6 +60,8 @@ export type RunInput = LinePick & {
   followUps?: FollowUps;
   onReplay?: () => void;
   onDenied?: () => void;
+  /** Asks the person before a call that would be refused without them. */
+  onPermission?: AskPermission;
   /** Finished answers to keep if a later round fails. */
   onAnswered?: (text: string) => void;
   prompt: string;
@@ -106,6 +109,7 @@ export type AgentOptions = LinePick & {
   commands?: boolean;
   ownSetup?: boolean;
   permissionMode?: string;
+  approvals?: boolean;
   web?: WebServer;
 };
 
@@ -468,7 +472,9 @@ export function claudeArgs(
           "Monitor",
           "ScheduleWakeup",
           "CronCreate",
-          ...(schedule ? ["AskUserQuestion"] : []),
+          ...(schedule || options.approvals ? ["AskUserQuestion"] : []),
+          // Only a host that answers makes Claude Code offer these.
+          ...(options.approvals ? ["EnterPlanMode", "ExitPlanMode"] : []),
           ...(web ? ["WebFetch"] : []),
         ].join(","),
       ]
@@ -506,12 +512,14 @@ export function claudeArgs(
     "--verbose",
     ...limits,
     "--permission-prompts",
-    "none",
+    ...(options.approvals
+      ? ["host", "--permission-prompt-tool", "stdio"]
+      : ["none"]),
     "--mcp-config",
     JSON.stringify({ mcpServers }),
     "--no-chrome",
     "--append-system-prompt",
-    instruction(markdown, options.ownSetup, schedule),
+    instruction(markdown, options.ownSetup, schedule, options.approvals),
     ...(schedule ? ["--no-session-persistence"] : []),
     ...(model ? ["--model", model] : []),
     ...(options.effort ? ["--effort", options.effort] : []),
@@ -605,11 +613,14 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
       !input.followUps &&
       !input.files &&
       claudeCommand(input.prompt);
+    const approve =
+      ownSetup && !command && !input.schedule ? input.onPermission : undefined;
     const args = claudeArgs(
       {
         ...options,
         commands: command,
         ownSetup,
+        approvals: !!approve,
         ...picked(choices, options, input, true),
       },
       bridge,
@@ -654,7 +665,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         ? claudeDraft(input.onLive)
         : undefined;
     if (draft) args.push("--include-partial-messages");
-    if (input.followUps || lookup)
+    if (input.followUps || lookup || approve)
       args.push("--input-format", "stream-json", "--replay-user-messages");
     let denied = false;
     let wrongMode = false;
@@ -677,10 +688,10 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               request_id: lookup,
               request: { subtype: "initialize" },
             })}\n`
-          : input.followUps
+          : input.followUps || approve
             ? message(input.prompt, input.onReplay)
             : literal(input.prompt),
-        keepOpen: !!input.followUps || !!lookup,
+        keepOpen: !!input.followUps || !!lookup || !!approve,
         signal: input.signal,
       },
       (child, stop) => {
@@ -693,7 +704,17 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         };
         pipe?.once("error", () => closed.abort());
         child.once("exit", () => closed.abort());
+        const permission =
+          approve &&
+          claudePermissions(
+            approve,
+            (row) => {
+              if (pipe?.writable) pipe.write(`${JSON.stringify(row)}\n`);
+            },
+            AbortSignal.any([closed.signal, input.signal]),
+          );
         jsonLines(child, input, (row) => {
+          if (permission?.(row)) return;
           if (
             lookup &&
             row.type === "control_response" &&
@@ -705,9 +726,10 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
               text &&
               row.response.subtype === "success" &&
               offeredCommand(text, row.response.response?.commands);
-            pipe.end(
+            pipe.write(
               offered ? message(text, undefined, true) : message(input.prompt),
             );
+            if (!approve) pipe.end();
             return;
           }
           input.usage?.claude(row, !input.session.started);
@@ -719,7 +741,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             compacted = true;
           if (row.type === "result") {
             // EOF drains messages that arrived just before the result.
-            if (input.followUps && !closed.signal.aborted) {
+            if ((input.followUps || approve) && !closed.signal.aborted) {
               closed.abort();
               pipe?.end();
             }
@@ -802,7 +824,9 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         typeof result.result === "string"
       )
         return [...answers, result.result].filter(Boolean).join("\n\n");
-      throw new AgentFailed("listener.permissionDenied");
+      throw new AgentFailed(
+        approve ? "listener.notAllowed" : "listener.permissionDenied",
+      );
     }
     if (
       began &&
