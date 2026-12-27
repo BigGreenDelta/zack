@@ -59,6 +59,16 @@ export const agentEventInput = z.union([
       .max(8),
   }),
   z.object({
+    kind: z.literal("live"),
+    instance,
+    run,
+    text: z
+      .string()
+      .min(1)
+      .max(4000)
+      .regex(/^[^\p{Cs}]*$/u),
+  }),
+  z.object({
     kind: z.literal("steps"),
     instance,
     run,
@@ -109,11 +119,12 @@ export type LineSteps = Destination & {
   steps: z.output<typeof step>[];
 };
 
-type Steps = Pick<LineSteps, "run" | "steps">;
+type Steps = Pick<LineSteps, "run" | "steps"> | { run: string; text: string };
 export type AgentFeed = {
   agentId: string;
   memberId: string;
   recent: number[];
+  live?: Map<string, number>;
   asks?: Map<string, Pending>;
   seq: number;
   state?: Pick<LineState, "linkId" | "program" | "caps" | "choices" | "runs">;
@@ -178,6 +189,22 @@ export async function agentEvent(
     delete pending.forward;
     return { sent: await forward(feed, undefined, { body, pending }) };
   }
+  if (input.kind === "live") {
+    const { run, text } = input;
+    const bot = lineOpen.bot;
+    if (
+      !feed.live ||
+      !bot?.live ||
+      !running(feed, run) ||
+      now - (feed.live.get(run) ?? 0) < 1000
+    )
+      return { sent: false };
+    feed.live.set(run, now);
+    const clean = scrubSecrets(text)
+      .slice(0, 4000)
+      .replace(/\p{Cs}/gu, "");
+    return { sent: (await bot.forward?.(feed, { run, text: clean })) ?? false };
+  }
   if (input.kind === "steps") {
     const { run, steps } = input;
     if (!running(feed, run)) return { sent: false };
@@ -226,6 +253,9 @@ export async function agentEvent(
   // A newer state or a replacement may have arrived during the reads.
   if (!current(feed) || seq <= feed.seq) return { sent: false };
   feed.seq = seq;
+  if (feed.live)
+    for (const id of feed.live.keys())
+      if (!runs.some((run) => run.id === id)) feed.live.delete(id);
   feed.state = {
     linkId: one.link.id,
     program,
@@ -264,6 +294,8 @@ export async function forBot(
     linkId: one.link.id,
     agent: { handle: agent.handle, name: agent.name },
   };
+  if (steps && "text" in steps)
+    return { name: "live", data: { ...destination, ...steps } };
   return steps
     ? { name: "steps", data: { ...destination, ...steps } satisfies LineSteps }
     : { name: "state", data: { ...destination, ...state } satisfies LineState };

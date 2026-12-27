@@ -324,6 +324,7 @@ export async function runLine(options: LineOptions) {
     connectedMs + (ready ? performance.now() - readyAt : 0);
   let enabled = false;
   let sets = false;
+  let live = false;
   let telegram: string | undefined;
   let questionsEnabled = false;
   let usageEnabled = false;
@@ -987,6 +988,7 @@ export async function runLine(options: LineOptions) {
             return;
           // The program can read a file as soon as it lands in the folder.
           current.scoped = true;
+          events.discardLive(current.id);
           try {
             await fetchInputs(turn, next, reading);
           } catch {
@@ -1173,6 +1175,23 @@ export async function runLine(options: LineOptions) {
               : prompt,
           files,
           session: { ...session },
+          onLive:
+            live &&
+            !native &&
+            !summary &&
+            !head.context &&
+            !head.pick &&
+            messages.every((m) => m.live && privateChat(m) && !hasFiles(m))
+              ? (text) => {
+                  if (
+                    live &&
+                    !stop.aborted &&
+                    !files?.inputs.length &&
+                    privateChat(head)
+                  )
+                    events?.live(current.id, text);
+                }
+              : undefined,
           onSaid: (text) => {
             if (!native && !stop.aborted && workspace) current.said.push(text);
           },
@@ -1817,6 +1836,7 @@ export async function runLine(options: LineOptions) {
     files?: number;
     sets?: number;
     events?: number;
+    live?: number;
     question?: number;
     used?: number;
     sessions?: number;
@@ -1884,6 +1904,7 @@ export async function runLine(options: LineOptions) {
       /^[1-9]\d{0,19}$/.test(chat)
         ? chat
         : undefined;
+    live = row.events === 1 && row.live === 1;
     sets = !!workspace && row.events === 1 && row.sets === 1;
     sessionsEnabled = !!sessions && row.events === 1 && row.sessions === 1;
     usageEnabled = !!workspace && row.events === 1 && row.used === 1;
@@ -2108,6 +2129,7 @@ export async function runLine(options: LineOptions) {
           query.set("files", "1");
           query.set("events", "1");
           query.set("threads", "1");
+          query.set("live", "1");
           if (groups) {
             query.set("work", "1");
             query.set("workEvents", "1");
@@ -2199,6 +2221,7 @@ export async function runLine(options: LineOptions) {
             text: row.text,
             at: String(row.at),
             from: row.from,
+            ...(row.live === true && { live: true }),
             ...(row.chat === "private" && { chat: "private" }),
             ...(row.from === "telegram" && {
               model: modelName.safeParse(row.model).data,

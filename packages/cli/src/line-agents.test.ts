@@ -587,7 +587,10 @@ const init = {
 async function replay(
   make: typeof claudeAgent,
   rows: object[],
-  callbacks: Pick<Parameters<LineAgent["run"]>[0], "onStep" | "onSaid"> = {},
+  callbacks: Pick<
+    Parameters<LineAgent["run"]>[0],
+    "onStep" | "onSaid" | "onLive"
+  > = {},
 ) {
   const path = join(home, "rows.mjs");
   await writeFile(
@@ -971,3 +974,53 @@ it.each([true, false])(
     }
   },
 );
+
+it("only streams main visible deltas, restarting at each answer", async () => {
+  const onLive = vi.fn();
+  const start = { type: "stream_event", event: { type: "message_start" } };
+  const block = {
+    type: "stream_event",
+    event: {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "text" },
+    },
+  };
+  const delta = (text: string, type = "text_delta") => ({
+    type: "stream_event",
+    event: { type: "content_block_delta", index: 0, delta: { type, text } },
+  });
+  const rows = [
+    init,
+    start,
+    block,
+    delta("A"),
+    delta("secret", "thinking_delta"),
+    { ...delta("nested"), parent_tool_use_id: "tool" },
+    delta("B"),
+    start,
+    block,
+    delta(`${"C".repeat(3999)}😀`),
+    { type: "result", is_error: false, result: "Final" },
+  ];
+  expect(await replay(claudeAgent, rows, { onLive })).toBe("Final");
+  expect(onLive.mock.calls).toEqual([["A"], ["AB"], ["C".repeat(3999)]]);
+  onLive.mockClear();
+  const item = (text: string, phase: string) => ({
+    type: "agent_message",
+    text,
+    phase,
+  });
+  expect(
+    await replay(
+      codexAgent,
+      [
+        { type: "item.updated", item: item("first", "partial_answer") },
+        { type: "item.completed", item: item("aside", "commentary") },
+        { type: "item.completed", item: item("Final", "final_answer") },
+      ],
+      { onLive },
+    ),
+  ).toBe("Final");
+  expect(onLive.mock.calls).toEqual([["first"], ["Final"]]);
+});

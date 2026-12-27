@@ -248,3 +248,47 @@ export function codexSteps(row: unknown): Step[] {
       return [];
   }
 }
+
+export function draftText(text: string) {
+  return text.slice(0, 4000).replace(/\p{Cs}/gu, "");
+}
+
+/** Only the main assistant's visible text, from the latest model response. */
+export function claudeDraft(show: (text: string) => void) {
+  let text = "";
+  let block: number | undefined;
+  return (row: unknown) => {
+    if (
+      !object(row) ||
+      row.type !== "stream_event" ||
+      row.parent_tool_use_id != null ||
+      !object(row.event)
+    )
+      return;
+    const event = row.event;
+    if (event.type === "message_start") {
+      text = "";
+      block = undefined;
+    }
+    if (event.type === "content_block_start") {
+      block =
+        typeof event.index === "number" &&
+        object(event.content_block) &&
+        event.content_block.type === "text"
+          ? event.index
+          : undefined;
+    }
+    if (
+      event.type !== "content_block_delta" ||
+      block === undefined ||
+      block !== event.index ||
+      !object(event.delta) ||
+      event.delta.type !== "text_delta" ||
+      typeof event.delta.text !== "string" ||
+      text.length >= 4000
+    )
+      return;
+    text = (text + event.delta.text).slice(0, 4000);
+    if (text) show(draftText(text));
+  };
+}

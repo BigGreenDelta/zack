@@ -28,10 +28,12 @@ import {
 } from "./line-model.ts";
 import {
   answerLimit,
+  claudeDraft,
   claudeSteps,
   claudeText,
   codexSteps,
   codexText,
+  draftText,
   type Step,
 } from "./line-steps.ts";
 import { instruction, slashPrefix } from "./line-text.ts";
@@ -64,6 +66,7 @@ export type RunInput = LinePick & {
   /** The session exists now; another id if the program chose its own. */
   onSession: (id: string) => Promise<void>;
   onStep?: (step: Step) => void;
+  onLive?: (text: string) => void;
   onSaid?: (text: string) => void;
   signal: AbortSignal;
   env: Record<string, string>;
@@ -628,6 +631,11 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
         message: { role: "user", content: literal(content) },
       })}\n`;
     }
+    const draft =
+      input.onLive && !input.schedule && !input.files?.inputs.length
+        ? claudeDraft(input.onLive)
+        : undefined;
+    if (draft) args.push("--include-partial-messages");
     if (input.followUps)
       args.push("--input-format", "stream-json", "--replay-user-messages");
     let denied = false;
@@ -721,6 +729,7 @@ export async function claudeAgent(options: AgentOptions): Promise<LineAgent> {
             if (!closed.signal.aborted)
               feeding = input.followUps?.(write, closed.signal);
           } else if (began && !result) {
+            if (!input.files?.inputs.length) draft?.(row);
             if (input.onSaid)
               for (const text of claudeText(row)) {
                 if (input.signal.aborted) return;
@@ -973,6 +982,16 @@ export async function codexAgent(options: AgentOptions): Promise<LineAgent> {
       (child) =>
         jsonLines(child, input, (row) => {
           input.usage?.codex(row, pick.model);
+          if (
+            input.onLive &&
+            !input.schedule &&
+            !input.files?.inputs.length &&
+            (row.type === "item.updated" || row.type === "item.completed") &&
+            row.item?.phase !== "commentary"
+          ) {
+            const text = codexText(row.item);
+            if (text) input.onLive(draftText(text));
+          }
           if (
             row.type === "thread.started" &&
             typeof row.thread_id === "string"

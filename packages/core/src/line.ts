@@ -188,6 +188,7 @@ export async function lineSeen(
 // ----------------------------------------------------- who is connected now
 
 type Open = {
+  live?: boolean;
   workFiles?: boolean;
   workQuestions?: boolean;
   workJobs?: boolean;
@@ -338,6 +339,7 @@ export const listAgents = async (
 /** A place in a conversation: everything up to it is confirmed. */
 export type Place = { at: string; id: string };
 export type LineProjection = {
+  live?: boolean;
   events?: boolean;
   threads?: boolean;
   files: boolean;
@@ -1152,6 +1154,9 @@ export async function forAgent(
             at: row.createdAt,
             from: row.metadata.via === fromTelegram ? "telegram" : "zack",
             ...extra,
+            ...(options?.live &&
+              extra.chat === "private" &&
+              !row.metadata.files && { live: true }),
             ...(options?.events &&
               telegramThread(row) && { thread: row.metadata.thread }),
             // The notice of a private answer says nothing about what it quotes.

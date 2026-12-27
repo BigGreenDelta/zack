@@ -186,3 +186,30 @@ it("renews group runs every 15 seconds without private fields", async () => {
   });
   events.close();
 });
+
+it("coalesces live text per announced run and forgets it on end", async () => {
+  const { events, runs, post } = setup();
+  runs.push(run, { ...run, id: "two" });
+  events.changed();
+  events.live(run.id, "a");
+  events.live(run.id, "ab");
+  events.live("two", "other");
+  await vi.advanceTimersByTimeAsync(252);
+  const drafts = () => post.mock.calls.map(([body]) => body).slice(1);
+  expect(drafts()).toEqual([
+    { kind: "live", instance: "here", run: "one", text: "ab" },
+    { kind: "live", instance: "here", run: "two", text: "other" },
+  ]);
+  events.live(run.id, "abc");
+  events.live(run.id, "abcd");
+  await vi.advanceTimersByTimeAsync(990);
+  expect(drafts()).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(drafts().at(-1)).toMatchObject({ text: "abcd" });
+  events.live(run.id, "gone");
+  runs.shift();
+  events.changed();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(JSON.stringify(drafts())).not.toContain("gone");
+  events.close();
+});

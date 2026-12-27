@@ -2084,3 +2084,40 @@ it("shows command output in the DM, including replies from an older server", asy
   expect(old?.body).toBe(text);
   expect(old?.metadata).not.toHaveProperty("_line");
 });
+
+it("negotiates live text at both ends, limits it by run and never replays it", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  const flags = `instance=${instance}&take=1&files=1&events=1&threads=1&live=1`;
+  const desk = await agentStream("desk", flags);
+  await liveBot();
+  const plain = await ask("1");
+  await desk.until(() => desk.of("message").length === 1);
+  expect(desk.of("message")[0].live).toBeUndefined();
+  await emit(snapshot(1, plain));
+  const sendLive = (run: string, text = "draft") =>
+    emit({ kind: "live", instance, run, text });
+  expect((await sendLive(plain)).data.sent).toBe(false);
+  const stream = await listen(credential, "stream?events=1&live=1");
+  expect(stream.of("ready")[0].live).toBe(1);
+  const run = await ask("2");
+  await desk.until(() => desk.of("message").length === 2);
+  expect(desk.of("message")[1].live).toBe(true);
+  expect((await sendLive(run)).data.sent).toBe(false);
+  await emit(snapshot(2, run));
+  expect((await sendLive(run, "token=abcdefghijk")).data.sent).toBe(true);
+  expect((await sendLive(run)).data.sent).toBe(false);
+  await stream.until(() => stream.of("live").length === 1);
+  expect(stream.of("live")[0]).toEqual({
+    chat: chat(miasChat),
+    linkId,
+    agent: { handle: "desk", name: actors.desk.name },
+    run,
+    text: "[redacted]",
+  });
+  const again = await listen(credential, "stream?events=1&live=1");
+  await again.until(() => again.of("state").length === 1);
+  expect(again.of("live")).toHaveLength(0);
+  await liveDesk();
+  await emit(snapshot(1, run));
+  expect((await sendLive(run)).data.sent).toBe(false);
+});

@@ -722,6 +722,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
       workQuestions,
       workJobs,
       events: wantsEvents(request),
+      live: wantsEvents(request) && query.get("live") === "1",
       files: files && enabled,
       close: () => stream.close(),
     };
@@ -737,6 +738,7 @@ function botStream(ctx: LineContext, request: Request, credential: string) {
         heartbeatMs: lineHeartbeat.ms,
         ...(mine.files && { files: 1 }),
         ...(mine.events && { events: 1 }),
+        ...(mine.live && { live: 1 }),
         ...(work && { work: 1, workEvents: 1 }),
         ...(workFiles && { workFiles: 1 }),
         ...(workQuestions && { workQuestions: 1 }),
@@ -795,6 +797,7 @@ async function agentStream(
   const files = wantsFiles(request);
   const enabled = filesEnabled();
   const events = files && wantsEvents(request);
+  const live = events && query.get("live") === "1";
   const threads = events && query.get("threads") === "1";
   const work = events && wantsWork(request);
   const workEvents = work && query.get("workEvents") === "1";
@@ -827,6 +830,7 @@ async function agentStream(
           agentId: agent.id,
           memberId: person.id,
           recent: [],
+          ...(live && { live: new Map<string, number>() }),
           seq: 0,
           valid: () => stillValid().catch(() => false),
           stop(event, expected) {
@@ -882,6 +886,7 @@ async function agentStream(
         ...(files && enabled && { files: 1 }),
         ...(events && {
           events: 1,
+          ...(live && { live: 1 }),
           question: 1,
           used: 1,
           sessions: 1,
@@ -926,6 +931,7 @@ async function agentStream(
           place,
           {
             events,
+            live: live && lineOpen.bot?.live,
             threads,
             files,
             enabled,

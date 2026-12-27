@@ -2579,3 +2579,33 @@ it("Stop cancels a converter and still lets the next turn run", async () => {
   expect(await readdir(join(folder, ".telegram-inbox", "42"))).toHaveLength(1);
   expect(line.log.join()).not.toMatch(/private|convert a document/);
 });
+
+it("offers live text only for opted-in private text and never saves drafts", async () => {
+  door.files = "on";
+  door.events = door.live = door.sets = true;
+  const result = Promise.withResolvers<string>();
+  reply = (input) =>
+    runs.length === 1
+      ? Promise.race([result.promise, forever(input)])
+      : "Finished";
+  const id = telegram("Question", { chat: "private", live: true });
+  telegram("No opt-in", { chat: "private" });
+  album([input()], { chat: "private", live: true });
+  door.say("Other", { live: true });
+  const { log } = await start({ folder });
+  await until(() => runs.length);
+  runs[0].onLive?.("unfinished");
+  try {
+    await until(() =>
+      calls("event").some(
+        ({ body }) => body.kind === "live" && body.run === id,
+      ),
+    );
+    expect(JSON.stringify(await saved())).not.toContain("unfinished");
+  } finally {
+    result.resolve("Finished");
+  }
+  await until(() => runs.length === 4);
+  expect(runs.slice(1).every((m) => !m.onLive)).toBe(true);
+  expect(JSON.stringify([log, door.answers])).not.toContain("unfinished");
+});
