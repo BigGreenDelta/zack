@@ -899,8 +899,7 @@ it("does not take a new person's answer for a repeated one", async () => {
   expect((await answer()).id).not.toBe(first.id);
 });
 
-it("leaves web push to Telegram only while the bot is there", async () => {
-  await connect("mia", miasChat);
+async function watchPush() {
   await database.db.insert(schema.pushSubscription).values({
     actorId: actors.mia.id,
     endpoint: "https://web.push.apple.com/invented",
@@ -914,6 +913,12 @@ it("leaves web push to Telegram only while the bot is there", async () => {
     origin: "https://zack.example.test",
     send: pushed,
   };
+  return pushed;
+}
+
+it("leaves web push to Telegram only while the bot is there", async () => {
+  await connect("mia", miasChat);
+  const pushed = await watchPush();
   const stream = await listen(credential, "stream");
   await post(tokens.desk, "agent/answer", { ref: "1", text: "One" });
   await quiet();
@@ -1712,6 +1717,7 @@ it.each(["answer", "files/text"])(
     const desk = await liveDesk();
     expect(desk.of("ready")[0]).toMatchObject({ question: 1, used: 1 });
     const id = await ask();
+    const pushed = await watchPush();
     const prompt = "private-choice".repeat(50);
     const question = {
       header: "Day",
@@ -1784,18 +1790,41 @@ it.each(["answer", "files/text"])(
     const { readRelayMessage } = await import(
       "../../../../packages/core/src/relay"
     );
-    for (const key of [sent.data.id, chosen.data.id]) {
-      const row = await readRelayMessage(ctx("mia"), actors.mia.id, key);
-      expect(row?.body).toBe("?");
-      expect(row?.metadata).not.toHaveProperty("_line");
+    const replyTo = chosen.data.id;
+    const reply = await post(tokens.desk, "agent/files/text", {
+      linkId,
+      replyTo,
+      ref: `${replyTo}.1`,
+      text: "After the tap",
+      used,
+    });
+    for (const [key, body] of [
+      [sent.data.id, text],
+      [chosen.data.id, pick.text],
+      [reply.data.id, "After the tap"],
+    ]) {
+      for (const [who, actor] of Object.entries(actors)) {
+        const row = await readRelayMessage(ctx(who), actor.id, key);
+        if (who === "mia" || who === "desk") {
+          expect(row?.body).toBe(body);
+          expect(row?.metadata).not.toHaveProperty("_line");
+          expect(JSON.stringify(row)).not.toMatch(/At dawn|sample-model/);
+        } else expect(row).toBeNull();
+      }
     }
+    expect(pushed).not.toHaveBeenCalled();
+    const signals = await database.db.select().from(schema.agentSignal);
+    expect(signals.length).toBeGreaterThan(0);
+    expect(JSON.stringify(signals)).not.toMatch(
+      /private-choice|Early, Late|After the tap/,
+    );
     await database.db.execute(
       sql`update relay_message set created_at = created_at - interval '3 days'`,
     );
     expect((await send(input)).data.id).toBe(sent.data.id);
     expect((await bot("send", pick)).data.id).toBe(chosen.data.id);
     expect(JSON.stringify([logged, events])).not.toMatch(
-      /private-choice|Early, Late|sample-model/,
+      /private-choice|Early, Late|After the tap|sample-model/,
     );
   },
 );
@@ -1865,4 +1894,36 @@ it("checks picks, replays choices and keeps usage off generic messages", async (
   );
   expect(row?.body).toBe("Reply");
   expect(JSON.stringify([row, logged])).not.toContain("reported-model");
+});
+
+it("shows command output in the DM, including replies from an older server", async () => {
+  const { linkId } = (await connect("mia", miasChat)).settings;
+  await liveDesk();
+  const replyTo = await ask();
+  const pushed = await watchPush();
+  const text = "Usage for this session";
+  const used = { ms: 5, model: "sample-model" };
+  const sent = await post(tokens.desk, "agent/files/text", {
+    linkId,
+    replyTo,
+    ref: `${replyTo}.1`,
+    text,
+    used,
+  });
+  const { readRelayMessage } = await import(
+    "../../../../packages/core/src/relay"
+  );
+  const read = () => readRelayMessage(ctx("mia"), actors.mia.id, sent.data.id);
+  expect((await read())?.body).toBe(text);
+  await database.db
+    .update(schema.relayMessage)
+    .set({
+      body: "?",
+      metadata: { via: "line", _line: JSON.stringify({ text, used }) },
+    })
+    .where(eq(schema.relayMessage.id, sent.data.id));
+  const old = await read();
+  expect(pushed).not.toHaveBeenCalled();
+  expect(old?.body).toBe(text);
+  expect(old?.metadata).not.toHaveProperty("_line");
 });

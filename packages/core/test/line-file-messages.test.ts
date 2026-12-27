@@ -25,7 +25,7 @@ import {
   sendLineFiles,
 } from "../src/line-file-messages.ts";
 import { deleteExpiredLineFiles, lineFileBytes } from "../src/line-files.ts";
-import { dmChannel, sendRelayMessage } from "../src/relay.ts";
+import { dmChannel, readRelayMessage, sendRelayMessage } from "../src/relay.ts";
 
 let test: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -382,6 +382,11 @@ it("requires capable peers only for new files and commits one answer per ref", a
   expect(await answerLineText(ctx, listener, text(sent.id))).toEqual(words);
   expect(events).toHaveLength(3);
   expect(JSON.stringify(events)).not.toMatch(/private|Scoped/);
+  for (const viewer of [agent, linked.member]) {
+    const row = await readRelayMessage(ctx, viewer.id, words.id);
+    expect(row?.body).toBe("Scoped answer");
+    expect(JSON.stringify(row)).not.toMatch(/_line|private/);
+  }
   const page = await forMember(db, linked, placeOf(link), options);
   expect(page.messages.map(({ data }) => data)).toMatchObject([
     {
