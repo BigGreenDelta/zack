@@ -201,7 +201,11 @@ it("commits an ordered album and publishes one notice after binding, even on con
     /private|0123456789/,
   );
   expect(await aboutMessage(db, linked, dm.id)).toMatchObject({ ref: "9" });
-  const page = await forAgent(db, listener, place, options);
+  const page = await forAgent(db, listener, place, {
+    ...options,
+    events: true,
+  });
+  expect(page.messages[0].data.chat).toBe("private");
   expect(page.messages.map((m) => m.data)).toMatchObject([
     {
       id: dm.id,

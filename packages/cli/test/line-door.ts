@@ -1,6 +1,8 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { LineMessage as Message } from "../src/line-state.ts";
+import type { LineMessage } from "../src/line-state.ts";
+
+type Message = Omit<LineMessage, "chat"> & { chat?: "private" | "group" };
 
 export type Answer = {
   text: string;
@@ -30,6 +32,7 @@ export async function startDoor() {
     requestedFiles: false,
     events: false,
     sets: false,
+    chat: undefined as Message["chat"],
     telegram: undefined as string | undefined,
     question: false,
     sessions: false,
@@ -103,6 +106,7 @@ export async function startDoor() {
         text,
         at: new Date().toISOString(),
         replyTo: null,
+        chat: door.chat,
         ...more,
       };
       messages.push(message);

@@ -190,6 +190,9 @@ it.runIf(process.platform === "linux")(
       "--agent",
       "claude",
       "--parallel=8",
+      "--own-setup",
+      "--permission-mode",
+      "plan",
       "--projects",
       home,
       "--no-own-sessions",
@@ -212,6 +215,8 @@ it.runIf(process.platform === "linux")(
     expect(unit).toContain('"--no-inbox"');
     expect(unit).toContain('"--convert=convert-example --markdown"');
     expect(unit).toContain('"--parallel=8"');
+    expect(unit).toContain('"--own-setup"');
+    expect(unit).toContain('"--permission-mode=plan"');
     expect(unit).toContain("KillMode=control-group");
     expect(unit).toContain(`"PATH=${join(home, "bin")}:`);
     expect(unit).not.toContain(door.token);
@@ -1788,57 +1793,70 @@ it("keeps Codex totals with the conversation across moves, reset and restart", a
   );
 }, 60_000);
 
-it("runs commands and collects file answers in the chosen folder", async () => {
-  door.sessions = door.used = door.question = true;
-  const root = join(home, "work");
-  const cwd = join(root, "Sample");
-  await mkdir(cwd, { recursive: true });
-  await writeFile(join(home, "record"), "");
-  const line = launchThreads("--projects", root);
-  await until(() => snapshots().length);
-  const thread = "4";
-  expect(await liveAsk("folder", { name: "Sample", thread })).toMatchObject({
-    ok: true,
-  });
-  const first = topic(thread, "Ask twice");
-  await until(() => door.answers.length === 2);
-  const { session } = await attempt(first);
-  expect(door.answers[1]).toMatchObject({
-    question: { prompt: "When?" },
-    used: measured,
-  });
-  sendFile(thread, false);
-  await until(() => door.answers.length === 3);
-  const last = topic(thread, "Tomorrow");
-  await until(() => answered(last));
-  expect(await attempt(last)).toMatchObject({
-    session,
-    cwd,
-    prompt: expect.stringMatching(
-      /When\?[\s\S]*private caption[\s\S]*Tomorrow/,
-    ),
-  });
-  for (const prompt of ["/usage", "/context", "/compact"]) {
-    const id = topic(thread, prompt);
-    await until(() => answered(id));
-    expect(await attempt(id)).toMatchObject({
-      session,
-      cwd,
-      prompt,
-      safe: true,
-      restricted: true,
-      streaming: false,
+it.each([false, true])(
+  "runs commands and collects file answers in the chosen folder with own setup %s",
+  async (own) => {
+    door.chat = "private";
+    door.sets = true;
+    door.telegram = "1234";
+    door.sessions = door.used = door.question = true;
+    const root = join(home, "work");
+    const cwd = join(root, "Sample");
+    await mkdir(cwd, { recursive: true });
+    await writeFile(join(home, "record"), "");
+    const line = launchThreads(
+      "--projects",
+      root,
+      ...(own ? ["--own-setup"] : []),
+    );
+    await until(() => snapshots().length);
+    const thread = "4";
+    expect(await liveAsk("folder", { name: "Sample", thread })).toMatchObject({
+      ok: true,
     });
-    expect(answered(id)).toMatchObject({ used: measured });
-    if (prompt === "/context")
-      expect(answered(id)).toHaveProperty("format", "md");
-    else expect(answered(id)).not.toHaveProperty("format");
-  }
-  expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
-  expect(line.output() + JSON.stringify(door.calls)).not.toMatch(
-    /private caption|private bytes|private\.pdf/,
-  );
-}, 60_000);
+    const first = topic(thread, "Ask twice");
+    await until(() => door.answers.length === 2);
+    const { session } = await attempt(first);
+    expect(door.answers[1]).toMatchObject({
+      question: { prompt: "When?" },
+      used: measured,
+    });
+    sendFile(thread, false);
+    await until(() => door.answers.length === 3);
+    const last = topic(thread, "Tomorrow");
+    await until(() => answered(last));
+    expect(await attempt(last)).toMatchObject({
+      session,
+      own,
+      cwd,
+      prompt: expect.stringMatching(
+        /When\?[\s\S]*private caption[\s\S]*Tomorrow/,
+      ),
+    });
+    for (const prompt of ["/usage", "/context", "/compact"]) {
+      const id = topic(thread, prompt);
+      await until(() => answered(id));
+      expect(await attempt(id)).toMatchObject({
+        session,
+        cwd,
+        prompt,
+        own,
+        safe: !own,
+        restricted: !own,
+        streaming: false,
+      });
+      expect(answered(id)).toMatchObject({ used: measured });
+      if (prompt === "/context")
+        expect(answered(id)).toHaveProperty("format", "md");
+      else expect(answered(id)).not.toHaveProperty("format");
+    }
+    expect(door.calls.filter((c) => c.path === "answer")).toEqual([]);
+    expect(line.output() + JSON.stringify(door.calls)).not.toMatch(
+      /private caption|private bytes|private\.pdf/,
+    );
+  },
+  60_000,
+);
 
 it("selects an existing folder, moves a conversation and keeps it private across CLI restarts", async () => {
   door.sessions = true;
@@ -2136,4 +2154,125 @@ it("replays the pending part of a file set after a kill and ignores Stop after t
       .filter((call) => call.path === "files/answer")
       .map((call) => call.body),
   ).toMatchObject([1, 1, 2, 3].map((n) => ({ set: { n, of: 3 } })));
+}, 60000);
+
+it.each(["claude", "codex"])(
+  "uses the same %s session across setup changes only for the linked private chat",
+  async (agent) => {
+    door.events = door.sets = door.used = true;
+    door.files = "on";
+    door.chat = "private";
+    const start = (own: boolean) =>
+      zack(
+        "line",
+        "--agent",
+        agent,
+        "--no-chores",
+        "--program",
+        fileURLToPath(new URL("../test/thread-standin.mjs", import.meta.url)),
+        ...(agent === "codex" ? ["--allow-broader-permissions"] : []),
+        ...(own ? ["--own-setup"] : []),
+      );
+    let session: string | undefined;
+    for (const own of [false, true, false]) {
+      const line = start(own);
+      const id = topic("7", "Continue here");
+      await until(() => answered(id));
+      const run = await attempt(id);
+      expect(run).toMatchObject({
+        own,
+        resumed: !!session,
+        session: session ?? expect.any(String),
+      });
+      session = run.session;
+      if (own) {
+        expect(line.output()).toContain("can run commands on this computer");
+        expect(answered(id)).toMatchObject({ private: true, format: "md" });
+        door.chat = undefined;
+        const older = topic("8", "Older server");
+        const app = door.say("From the app", { from: "zack", chat: "private" });
+        const group = door.say("Group", {
+          from: "telegram",
+          thread: "9",
+          linkId: door.linkId ?? undefined,
+          chat: "group",
+        });
+        for (const next of [older, app, group]) {
+          await until(() => answered(next));
+          expect((await attempt(next)).own).toBe(false);
+        }
+        door.chat = "private";
+      }
+      line.child.kill("SIGTERM");
+      expect(await line.ended).toBe(0);
+    }
+  },
+  90000,
+);
+
+it("keeps private steps generic, takes private additions and refuses an unconfirmed permission", async () => {
+  door.chat = "private";
+  door.sets = door.used = true;
+  const line = launchThreads("--own-setup", "--permission-mode", "acceptEdits");
+  const first = door.say("Show steps. Hold here. Denied", {
+    from: "telegram",
+    thread: "3",
+    linkId: door.linkId ?? undefined,
+    model: "sonnet",
+    effort: "high",
+  });
+  expect(await attempt(first)).toMatchObject({
+    own: true,
+    model: "sonnet",
+    effort: "high",
+    permissionMode: "acceptEdits",
+    streaming: true,
+  });
+  const added = topic("3", "One more");
+  await until(() => taken(first)?.includes(added));
+  const steps = () =>
+    door.calls.filter((c) => c.path === "event").map((c) => c.body);
+  await until(() =>
+    steps().some((body) => (body as { kind: string }).kind === "steps"),
+  );
+  expect(steps()).toContainEqual(
+    expect.objectContaining({
+      steps: [
+        { name: "Bash", text: "" },
+        { name: "Tool", text: "" },
+      ],
+    }),
+  );
+  door.chat = undefined;
+  const unknown = topic("3", "Another chat");
+  await until(() => door.taken().includes(unknown));
+  await release(first);
+  await until(() => answered(unknown));
+  expect((await attempt(unknown)).own).toBe(false);
+  expect(door.answers.filter((a) => a.replyTo === first)).toMatchObject([
+    { private: true, text: "Done", format: "md" },
+    {
+      private: true,
+      text: expect.stringContaining("refused permission"),
+      used: measured,
+    },
+  ]);
+  door.chat = "private";
+  for (const [prompt, answer] of [
+    ["Noisy hook", "Done"],
+    ["Broken hook", "Claude Code"],
+    ["Wrong mode", "permission mode"],
+    ["/other", "Done"],
+  ]) {
+    const next = topic("3", prompt);
+    await until(() => answered(next));
+    expect(answered(next)?.text).toContain(answer);
+    if (prompt === "/other")
+      expect((await attempt(next)).prompt).not.toMatch(/^\//);
+  }
+  expect(
+    line.output() + JSON.stringify(steps()) + JSON.stringify(door.answers),
+  ).not.toContain("hidden");
+  line.child.kill("SIGTERM");
+  expect(await line.ended).toBe(0);
 }, 60000);
