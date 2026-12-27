@@ -733,7 +733,7 @@ it("scans past a full page of revoked turns on both streams without acknowledgin
   }
 });
 
-it.each(["agent/taken", "agent/answer"])(
+it.each(["agent/taken", "agent/answer", "agent/event"])(
   "rechecks a revoked listener after reading %s",
   async (path) => {
     const body = new ReadableStream(
@@ -741,9 +741,18 @@ it.each(["agent/taken", "agent/answer"])(
         async pull(controller) {
           await database.db.execute(sql`delete from api_token`);
           const input =
-            path === "agent/taken"
-              ? { id: randomUUID() }
-              : { ref: "1", text: "reply" };
+            path === "agent/event"
+              ? {
+                  kind: "state",
+                  instance: "file-test",
+                  seq: 1,
+                  program: "codex",
+                  caps: [],
+                  runs: [],
+                }
+              : path === "agent/taken"
+                ? { id: randomUUID() }
+                : { ref: "1", text: "reply" };
           controller.enqueue(Buffer.from(JSON.stringify(input)));
           controller.close();
         },
@@ -830,35 +839,59 @@ it("waits while a returning listener confirms an older message", async () => {
   expect((await ask()).data).toEqual({ agentId });
 });
 
-it("allows one upload per agent before taking a shared place", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const pending = new ReadableStream(
-    {
-      async pull(controller) {
-        entered.resolve();
-        await release.promise;
-        controller.close();
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  const place = vi.spyOn(turns, "uploadPlace");
+it("lets an agent replace its own stalled upload without waiting for a disconnect", async () => {
+  await agent();
+  const stream = await bot();
+  const { messageId } = await sendAlbum();
   const send = (who: string, data: BodyInit) =>
-    upload(who, "agent/files/answer", answer(randomUUID()), data);
-  const first = send(token, pending);
-  try {
-    await entered.promise;
-    await refusal(await send(token, "second"), 409, "slow_down");
-    expect(place).toHaveBeenCalledTimes(1);
-    await refusal(await send(other, "other"), 404, "unknown");
-    expect(place).toHaveBeenCalledTimes(2);
-  } finally {
-    release.resolve();
-    await first;
-  }
-  await refusal(await send(token, "again"), 404, "unknown");
-  expect(place).toHaveBeenCalledTimes(3);
+    upload(who, "agent/files/answer", answer(messageId), data);
+  const stall = async () => {
+    const entered = Promise.withResolvers<void>();
+    const cancelled = vi.fn();
+    const response = send(
+      token,
+      new ReadableStream(
+        {
+          pull() {
+            entered.resolve();
+          },
+          cancel: cancelled,
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+    await Promise.race([
+      entered.promise,
+      response.then((r) => {
+        throw new Error(`Upload refused before reading: ${r.status}`);
+      }),
+    ]);
+    return { cancelled, response };
+  };
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const first = await stall();
+  await refusal(await send(other, "other"), 404, "unknown");
+  expect(first.cancelled).not.toHaveBeenCalled();
+  const second = await stall();
+  await refusal(await first.response, 409, "slow_down");
+  expect(first.cancelled).toHaveBeenCalledOnce();
+  // The first upload's cleanup must leave the second one cancellable.
+  const final = await send(token, "replacement");
+  expect(final.status).toBe(200);
+  await refusal(await second.response, 409, "slow_down");
+  expect(second.cancelled).toHaveBeenCalledOnce();
+  expect(logged).not.toHaveBeenCalled();
+  await stream.until(() => stream.texts().length === 1);
+  const [reply] = stream.of("message");
+  await bytes(
+    await request(credential, "files/get", {
+      linkId,
+      chat: to,
+      messageId: reply.id,
+      id: reply.files[0].id,
+    }),
+    "replacement",
+  );
 });
 
 it("does not log a client hanging up during an upload as a server fault", async () => {
@@ -912,3 +945,66 @@ it.each(["files/get", "agent/files/get"])(
     expect(logged).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a file turn in its first thread for progress and both answer routes", async () => {
+  const desk = await listen(token, `${instance}&files=1&events=1`);
+  const stream = await listen(credential, "stream?files=1&events=1");
+  const fields = { chat: to, linkId, ref: "9", thread: "12" };
+  const route = await post(credential, "files/prepare", {
+    ...fields,
+    parts: ["9"],
+  });
+  expect(route.data).toEqual({ agentId });
+  const uploaded = await upload(
+    credential,
+    "files/put",
+    { ...meta(), ...fields },
+    "private bytes",
+  );
+  const { id } = (await uploaded.json()).data;
+  const album = {
+    ...fields,
+    agentId,
+    items: [{ id, part: "9", caption: "private caption", forwarded: false }],
+  };
+  const replyTo = (await post(credential, "files/send", album)).data.id;
+  expect(
+    (await post(credential, "files/send", { ...album, thread: "13" })).data.id,
+  ).toBe(replyTo);
+  await desk.until(() => desk.texts().length === 1);
+  expect(desk.of("message")[0].thread).toBe("12");
+  const startedAt = new Date().toISOString();
+  await post(token, "agent/event", {
+    kind: "state",
+    seq: 1,
+    instance: "file-test",
+    program: "codex",
+    caps: [],
+    runs: [{ id: replyTo, startedAt, thread: "13" }],
+  });
+  await stream.until(() => stream.of("state").length === 1);
+  expect(stream.of("state")[0].runs).toEqual([
+    { id: replyTo, startedAt, thread: "12", ref: "9" },
+  ]);
+  expect(stream.state.raw).not.toMatch(
+    /private caption|private bytes|private\.pdf/,
+  );
+  expect(
+    (await upload(token, "agent/files/answer", answer(replyTo), "result"))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await post(token, "agent/files/text", {
+        linkId,
+        replyTo,
+        ref: `${replyTo}.1`,
+        text: "Interrupted",
+        resume: true,
+      })
+    ).status,
+  ).toBe(200);
+  await stream.until(() => stream.texts().length === 2);
+  expect(stream.of("message").map((part) => part.thread)).toEqual(["12", "12"]);
+  expect(stream.of("message")[1].resume).toBe(true);
+});
