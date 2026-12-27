@@ -53,12 +53,19 @@ suite("history describe", () => {
     };
     const say = (failed: boolean) =>
       describeHistory(
-        makeEvent({ op: "chore.done", chore: { ...chore, failed } }),
+        makeEvent({
+          op: "chore.done",
+          entity: "source",
+          entityId: "s1",
+          after: {},
+          chore: { ...chore, failed },
+        }),
         emptyLookup,
         "en",
       );
     expect(say(false).text).toBe("finished a background chore");
     expect(say(false).detail).toContain("Kiln talk");
+    expect(say(false).target).toEqual({ to: "saved", id: "s1" });
     expect(say(true).text).toBe("tried a background chore");
   });
 

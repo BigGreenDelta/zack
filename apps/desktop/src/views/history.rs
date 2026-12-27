@@ -713,7 +713,10 @@ fn target(
         return Some(desktop::Target::Task(num));
     }
     if let Some(chore) = &event.chore {
-        return chore["pages"][0]["slug"].as_str().map(|slug| desktop::Target::Doc(slug.into()));
+        let page = chore["pages"][0]["slug"].as_str().map(|slug| desktop::Target::Doc(slug.into()));
+        // Without a page it leads to the chat itself.
+        let chat = || event.entity_id.clone().filter(|_| event.entity == "source" && chore["title"].is_string());
+        return page.or_else(|| chat().map(desktop::Target::Saved));
     }
     let row = if event.after.is_object() {
         &event.after
@@ -1354,6 +1357,11 @@ mod tests {
             assert!(detail.contains(part), "{detail}");
         }
         assert!(matches!(target(&entry, &said, &Snapshot::default()), Some(desktop::Target::Doc(slug)) if slug == "kiln"));
+        entry.entity_id = Some("s-1".into());
+        if let Some(chore) = &mut entry.chore {
+            chore["pages"] = json!([]);
+        }
+        assert!(matches!(target(&entry, &said, &Snapshot::default()), Some(desktop::Target::Saved(id)) if id == "s-1"));
     }
 
     #[test]

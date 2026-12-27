@@ -753,9 +753,28 @@ const lineOf = async (chat: string, op = "chore.done") => {
 const white = "Tin glaze is white.";
 const green = "Ash is green.";
 
-it.each(["chore.done", "doc.import"])(
-  "takes back only one of two chats on a new page, in both orders (%s)",
-  async (op) => {
+/** Ada lets her agents publish new pages at once. */
+const publishing = () =>
+  database.db
+    .update(s.actor)
+    .set({
+      capabilityProfile: {
+        description: "",
+        tags: [],
+        allowed: [],
+        newPages: "publish",
+      },
+    })
+    .where(eq(s.actor.id, ada.id));
+
+it.each([
+  ["chore.done", "draft"],
+  ["doc.import", "draft"],
+  ["chore.done", "published"],
+])(
+  "takes back only one of two chats on a new page, in both orders (%s, %s)",
+  async (op, mode) => {
+    if (mode === "published") await publishing();
     await chatA();
     await chatB();
     // The chat that made the page first: the page stays for the other one.
@@ -886,37 +905,31 @@ it("rejects a chat's new page in the review without what others put on it", asyn
 });
 
 it("takes a published page back from the Inbox without what others put on it", async () => {
+  await publishing();
   await chatA();
-  // What the Inbox undoes is an entry of the page itself, published at once.
-  const [page] = await database.db
-    .select()
-    .from(s.doc)
-    .where(eq(s.doc.slug, "glazes"));
-  const [entry] = await database.db
-    .select()
-    .from(s.event)
-    .where(eq(s.event.op, "doc.import"));
-  await database.db
-    .update(s.event)
-    .set({
-      entity: "doc",
-      entityId: page.id,
-      changes: entry.changes.map((change) =>
-        change.entity === "doc"
-          ? { ...change, after: { ...change.after, draft: false } }
-          : change,
-      ),
-    })
-    .where(eq(s.event.id, entry.id));
-  await callOp(ctx(ada), "doc.verify", { slug: "glazes" });
   await chatB();
-  const { id } = await undo(entry.id);
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  const card = cards.find(({ kind }) => kind === "doc_change");
+  const { id } = await undo(String(card?.meta?.eventId));
   expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
   await undo(id);
   expect(await glazes()).toMatchObject({
     archived: false,
     facts: [green, white],
   });
+});
+
+it("asks again what is on the page when its return from the Inbox is undone", async () => {
+  await publishing();
+  await chatA();
+  const cards = await callOp(ctx(ada), "inbox.list", {});
+  const card = cards.find(({ kind }) => kind === "doc_change");
+  const first = await undo(String(card?.meta?.eventId));
+  expect((await glazes()).archived).toBe(true);
+  const back = await undo(first.id);
+  await chatB();
+  await undo(back.id);
+  expect(await glazes()).toMatchObject({ archived: false, facts: [green] });
 });
 
 it("leaves days, ids and origins alone when a code looks like a part of them", async () => {

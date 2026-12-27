@@ -284,6 +284,7 @@ export function describe(
     return {
       text: t(failed ? "webHistory.choreTried" : "webHistory.choreDone"),
       detail: joinDetail(jobLabelKey[job] ? t(jobLabelKey[job]) : job, title),
+      target: title ? savedTarget : undefined,
     };
   }
   if (event.entity === "workspace_settings" && "agentRules" in row)
