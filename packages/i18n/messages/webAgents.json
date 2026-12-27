@@ -20,8 +20,12 @@
     "de": "{count} übrig."
   },
   "webAgents.mentionsOthers": {
-    "en": "{count, plural, one {# is in someone else's comment. A workspace owner can replace it.} other {# are in comments by others. A workspace owner can replace them.}}",
-    "de": "{count, plural, one {# steht in einem fremden Kommentar.} other {# stehen in fremden Kommentaren.}} Wer den Arbeitsbereich besitzt, kann sie ersetzen."
+    "en": "{count, plural, one {# is in someone else's comment.} other {# are in comments by others.}}",
+    "de": "{count, plural, one {# steht in einem fremden Kommentar.} other {# stehen in fremden Kommentaren.}}"
+  },
+  "webAgents.mentionsOwner": {
+    "en": "A workspace owner can replace mentions in those comments.",
+    "de": "Wer den Arbeitsbereich besitzt, kann Erwähnungen in diesen Kommentaren ersetzen."
   },
   "webAgents.mentionsDenied": {
     "en": "{count, plural, one {# is in a record you cannot edit.} other {# are in records you cannot edit.}}",

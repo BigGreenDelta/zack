@@ -7,7 +7,7 @@ import { toast } from "../ui/Toast";
 const preview = opQuery("actor.mentions_preview", {});
 
 /** All visible cards share one scan, including after a partial replacement. */
-export function OldHandles({ id }: { id: string }) {
+export function OldHandles({ id, agent }: { id: string; agent?: boolean }) {
   const t = useT();
   const client = useQueryClient();
   const row = useQuery(preview).data?.find((item) => item.id === id);
@@ -26,6 +26,7 @@ export function OldHandles({ id }: { id: string }) {
   const reasons = [
     left ? t("webAgents.mentionsLeft", { count: left }) : "",
     row.others ? t("webAgents.mentionsOthers", { count: row.others }) : "",
+    row.others && agent ? t("webAgents.mentionsOwner") : "",
     row.denied ? t("webAgents.mentionsDenied", { count: row.denied }) : "",
     row.typing ? t("webAgents.mentionsTyping", { count: row.typing }) : "",
     row.uncertain

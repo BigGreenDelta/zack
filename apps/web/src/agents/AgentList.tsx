@@ -28,9 +28,9 @@ import { Menu } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import { AgentDraftLimit } from "./AgentDraftLimit";
 import { AgentProfile } from "./AgentProfile";
-import { OldHandles } from "./OldHandles";
 import { PersonalChores } from "./ChoreActivity";
 import { ChoreSwitch } from "./ChoreSwitch";
+import { OldHandles } from "./OldHandles";
 import { allAgentsQuery } from "./queries";
 import { Tokens } from "./Tokens";
 import { WorkerDelivery } from "./Workers";
@@ -188,7 +188,7 @@ export function AgentList({ requested }: { requested: boolean }) {
                 ]}
               />
             </header>
-            <OldHandles id={agent.id} />
+            <OldHandles id={agent.id} agent />
             <AgentProjects agent={agent.handle} />
             {agent.ownerId === me.id && <ChoreSwitch id={agent.id} />}
             {!agent.disabledAt && me.kind === "human" && (
