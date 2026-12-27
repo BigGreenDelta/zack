@@ -1,6 +1,6 @@
 import { useT } from "../i18n";
 import { useOpenTask } from "../shell/shell-state";
-import { taskId } from "../tasks/model";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import type { InboxItem } from "./model";
 
 const link =
@@ -25,6 +25,7 @@ export function PickList({
   /** The row ids ticked from now on. */
   onPick: (ids: string[]) => void;
 }) {
+  const keyFor = useTaskKeyLookup();
   const t = useT();
   const openTask = useOpenTask();
   const toggle = (id: string) =>
@@ -80,7 +81,7 @@ export function PickList({
                 className={`${link} shrink-0 text-text-2`}
                 onClick={() => openTask(row.task as number)}
               >
-                {t("webInbox.open")} · {taskId(row.task)}
+                {t("webInbox.open")} · {keyFor(row.task)}
               </button>
             )}
           </li>

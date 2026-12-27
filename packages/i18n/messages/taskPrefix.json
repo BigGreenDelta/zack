@@ -1,4 +1,8 @@
 {
+  "taskPrefix.depends": {
+    "en": "Waiting for {key}",
+    "de": "Wartet auf {key}"
+  },
   "taskPrefix.label": {
     "en": "Task prefix",
     "de": "Aufgabenkürzel"

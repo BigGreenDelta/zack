@@ -698,7 +698,7 @@ export function ComposerForm({
       const owner = task.assigneeId
         ? actors.byId.get(task.assigneeId)
         : undefined;
-      const params = { taskId: taskId(task.num) };
+      const params = { taskId: taskId(task) };
       const message =
         task.status === "backlog"
           ? t("capture.createdBacklog", params)

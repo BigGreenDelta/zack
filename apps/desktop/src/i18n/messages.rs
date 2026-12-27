@@ -482,7 +482,7 @@ pub fn crm_step_of<T0: std::fmt::Display>(v_name: T0) -> String { crm_step_of_in
 pub fn crm_step_to_task_in(l: Lang) -> &'static str { match l { Lang::En => "Create as task", Lang::De => "Als Aufgabe anlegen" } }
 pub fn crm_step_to_task() -> &'static str { crm_step_to_task_in(lang()) }
 #[allow(unused_variables)]
-pub fn crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task Z-".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe Z-".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
+pub fn crm_task_created_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Task ".to_string(), v_num.to_string(), " created.".to_string()].concat(), Lang::De => ["Aufgabe ".to_string(), v_num.to_string(), " erstellt.".to_string()].concat() } }
 pub fn crm_task_created<T0: std::fmt::Display>(v_num: T0) -> String { crm_task_created_in(lang(), v_num) }
 pub fn dates_just_now_in(l: Lang) -> &'static str { match l { Lang::En => "just now", Lang::De => "gerade eben" } }
 pub fn dates_just_now() -> &'static str { dates_just_now_in(lang()) }
@@ -12841,6 +12841,9 @@ pub fn task_prefix_change<T0: std::fmt::Display>(v_count: i64, v_prefix: T0) -> 
 pub fn task_prefix_default_in(l: Lang) -> &'static str { match l { Lang::En => "Leave blank to use Z numbers.", Lang::De => "Für Z-Nummern leer lassen." } }
 pub fn task_prefix_default() -> &'static str { task_prefix_default_in(lang()) }
 #[allow(unused_variables)]
+pub fn task_prefix_depends_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Waiting for ".to_string(), v_key.to_string()].concat(), Lang::De => ["Wartet auf ".to_string(), v_key.to_string()].concat() } }
+pub fn task_prefix_depends<T0: std::fmt::Display>(v_key: T0) -> String { task_prefix_depends_in(lang(), v_key) }
+#[allow(unused_variables)]
 pub fn task_prefix_example_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Example: ".to_string(), v_key.to_string()].concat(), Lang::De => ["Beispiel: ".to_string(), v_key.to_string()].concat() } }
 pub fn task_prefix_example<T0: std::fmt::Display>(v_key: T0) -> String { task_prefix_example_in(lang(), v_key) }
 #[allow(unused_variables)]
@@ -18623,7 +18626,7 @@ pub fn web_time_bearbeiten() -> &'static str { web_time_bearbeiten_in(lang()) }
 pub fn web_time_bei_nachfragen_in<T0: std::fmt::Display>(l: Lang, v_person: T0) -> String { match l { Lang::En => ["Ask @".to_string(), v_person.to_string()].concat(), Lang::De => ["Bei @".to_string(), v_person.to_string(), " nachfragen".to_string()].concat() } }
 pub fn web_time_bei_nachfragen<T0: std::fmt::Display>(v_person: T0) -> String { web_time_bei_nachfragen_in(lang(), v_person) }
 #[allow(unused_variables)]
-pub fn web_time_bei_zin_arbeit_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => ["Z-".to_string(), v_num.to_string(), " is in progress. These entries stay as they are until the invoice number is recorded.".to_string()].concat(), Lang::De => ["Bei Z-".to_string(), v_num.to_string(), " in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.".to_string()].concat() } }
+pub fn web_time_bei_zin_arbeit_in<T0: std::fmt::Display>(l: Lang, v_num: T0) -> String { match l { Lang::En => [v_num.to_string(), " is in progress. These entries stay as they are until the invoice number is recorded.".to_string()].concat(), Lang::De => ["Bei ".to_string(), v_num.to_string(), " in Arbeit: diese Einträge bleiben, wie sie sind, bis die Rechnungsnummer eingetragen ist.".to_string()].concat() } }
 pub fn web_time_bei_zin_arbeit<T0: std::fmt::Display>(v_num: T0) -> String { web_time_bei_zin_arbeit_in(lang(), v_num) }
 pub fn web_time_beschreibung_erforderlich_in(l: Lang) -> &'static str { match l { Lang::En => "Require description", Lang::De => "Beschreibung erforderlich" } }
 pub fn web_time_beschreibung_erforderlich() -> &'static str { web_time_beschreibung_erforderlich_in(lang()) }
@@ -18893,8 +18896,9 @@ pub fn web_time_keine_zeit_auf_aufgaben() -> &'static str { web_time_keine_zeit_
 #[allow(unused_variables)]
 pub fn web_time_keine_zeit_erfasst_am_in<T0: std::fmt::Display>(l: Lang, v_value: T0) -> String { match l { Lang::En => ["No time logged on ".to_string(), v_value.to_string()].concat(), Lang::De => ["Keine Zeit erfasst am ".to_string(), v_value.to_string()].concat() } }
 pub fn web_time_keine_zeit_erfasst_am<T0: std::fmt::Display>(v_value: T0) -> String { web_time_keine_zeit_erfasst_am_in(lang(), v_value) }
-pub fn web_time_kommentar_zu_z_in(l: Lang) -> &'static str { match l { Lang::En => "Comment on Z-", Lang::De => "Kommentar zu Z-" } }
-pub fn web_time_kommentar_zu_z() -> &'static str { web_time_kommentar_zu_z_in(lang()) }
+#[allow(unused_variables)]
+pub fn web_time_kommentar_zu_z_in<T0: std::fmt::Display>(l: Lang, v_key: T0) -> String { match l { Lang::En => ["Comment on ".to_string(), v_key.to_string()].concat(), Lang::De => ["Kommentar zu ".to_string(), v_key.to_string()].concat() } }
+pub fn web_time_kommentar_zu_z<T0: std::fmt::Display>(v_key: T0) -> String { web_time_kommentar_zu_z_in(lang(), v_key) }
 pub fn web_time_kommentieren_in(l: Lang) -> &'static str { match l { Lang::En => "Comment", Lang::De => "Kommentieren" } }
 pub fn web_time_kommentieren() -> &'static str { web_time_kommentieren_in(lang()) }
 pub fn web_time_kosten_in(l: Lang) -> &'static str { match l { Lang::En => "Cost", Lang::De => "Kosten" } }

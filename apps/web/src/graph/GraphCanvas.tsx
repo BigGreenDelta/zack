@@ -1,3 +1,4 @@
+import { useTaskKeyLookup } from "../tasks/key-index";
 import "@xyflow/react/dist/base.css";
 import "./graph.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -56,8 +57,9 @@ const TaskNodeView = memo(function TaskNodeView({
 }: NodeProps<TaskNode>) {
   const t = useT();
   const { task, num, assignee, me } = data;
+  const keyFor = useTaskKeyLookup(!task || !!task.blockedBy?.length);
   const draft = task?.status === "draft";
-  const blocker = task ? blockerText(t, task) : null;
+  const blocker = task ? blockerText(t, task, keyFor) : null;
   return (
     <div
       className={cx(
@@ -88,7 +90,7 @@ const TaskNodeView = memo(function TaskNodeView({
         </div>
         <div className="flex items-center gap-2">
           <span className="shrink-0 font-mono whitespace-nowrap text-[11px] text-text-3">
-            {taskId(num)}
+            {task ? taskId(task) : keyFor(num)}
           </span>
           {blocker && (
             <span className="min-w-0 truncate text-[11px] text-warn">
@@ -286,6 +288,7 @@ export default function GraphCanvas({
 }) {
   const t = useT();
   const { data: open = noTasks } = useQuery(openTasksQuery);
+  const keyFor = useTaskKeyLookup(links.length > 0);
   const actors = useActors();
   const me = useMe();
   const client = useQueryClient();
@@ -370,13 +373,13 @@ export default function GraphCanvas({
       if (!target || !(await unlink(target))) return;
       offerUndo(
         t("webGraph.verknuepfungEntfernt", {
-          taskId: taskId(target.from),
-          taskId2: taskId(target.to),
+          taskId: keyFor(target.from),
+          taskId2: keyFor(target.to),
         }),
         () => link(target.from, target.to, target.kind),
       );
     },
-    [links, unlink, link, offerUndo, t],
+    [links, unlink, link, offerUndo, t, keyFor],
   );
   const onConnect = useCallback(
     async ({ source, target }: Connection) => {
@@ -387,11 +390,11 @@ export default function GraphCanvas({
       // The server normalizes the direction of "relates", for unlink too.
       const label =
         newKind === "blocks"
-          ? t("webGraph.blockedTask", { from: taskId(from), to: taskId(to) })
-          : t("webGraph.linkedTasks", { from: taskId(from), to: taskId(to) });
+          ? t("webGraph.blockedTask", { from: keyFor(from), to: keyFor(to) })
+          : t("webGraph.linkedTasks", { from: keyFor(from), to: keyFor(to) });
       offerUndo(label, () => unlink({ id: "", from, to, kind: newKind }));
     },
-    [link, unlink, newKind, offerUndo, t],
+    [link, unlink, newKind, offerUndo, t, keyFor],
   );
 
   const computed = useMemo(() => {

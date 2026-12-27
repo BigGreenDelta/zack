@@ -60,6 +60,7 @@ import { RunAcknowledgement, TaskRunHistory } from "./AgentRuns";
 import { useTaskActions } from "./actions";
 import { onBlockerRequest, takeBlockerRequest } from "./blocker-request";
 import { DictateButton } from "./Dictate";
+import { useTaskKeyLookup } from "./key-index";
 import {
   blockerText,
   decisionLabel,
@@ -75,6 +76,7 @@ import {
   expiryPhrase,
   showsSides,
   type TaskDetail,
+  taskId,
 } from "./model";
 import {
   CommentComposer,
@@ -205,6 +207,7 @@ function Banner({
 }
 
 function PanelContent({ task }: { task: TaskDetail }) {
+  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const language = useLanguage();
   const me = useMe();
@@ -508,7 +511,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
           {
             label: t("webTasks.logTime"),
             icon: <IconClock size={14} />,
-            onSelect: () => timer.openLine(`Z-${task.num} `),
+            onSelect: () => timer.openLine(`${taskId(task)} `),
           },
         ]
       : []),
@@ -541,7 +544,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
   ];
 
   const startable = ["todo", "backlog", "doing"].includes(task.status);
-  const blocker = blockerText(t, task);
+  const blocker = blockerText(t, task, keyFor);
   const statusText =
     (blocker || task.decision?.stage === "waiting") && !closed
       ? t("webViews.blocked")
@@ -1145,7 +1148,7 @@ function PanelContent({ task }: { task: TaskDetail }) {
                             label={t("webTasks.logTime")}
                             onClick={() => {
                               setAddOpen(false);
-                              timer.openLine(`Z-${task.num} `);
+                              timer.openLine(`${taskId(task)} `);
                             }}
                           />
                         )}

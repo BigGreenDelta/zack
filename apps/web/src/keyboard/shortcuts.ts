@@ -1,4 +1,5 @@
 import type { PlainKey } from "@zack/i18n";
+import { taskId } from "../tasks/model";
 
 export type ShortcutGroup =
   | "general"
@@ -393,5 +394,5 @@ export function bindTaskCopy(
 }
 
 export function taskReference(task: { num: number; title: string }) {
-  return `Z-${task.num} ${task.title}`;
+  return `${taskId(task)} ${task.title}`;
 }

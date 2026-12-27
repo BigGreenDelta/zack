@@ -14,6 +14,7 @@ import {
 import { type Translate, useLanguage, useT } from "../i18n";
 import { errorText, op, opQuery } from "../lib/api";
 import { useMe, useProjects } from "../shell/data";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { cx } from "../ui/cx";
 import { IconClock, IconPin, IconPlay, IconPlus } from "../ui/icons";
@@ -33,7 +34,7 @@ export const phraseOf = (entry: Entry) =>
   `${[
     duration(entry.seconds),
     entry.task
-      ? `Z-${entry.task.num}`
+      ? taskId(entry.task)
       : entry.project
         ? `#${entry.project.slug}`
         : "",
@@ -407,7 +408,7 @@ export function TimeLine({
                 {choice.kind === "project"
                   ? t("labels.fieldProject")
                   : choice.kind === "task"
-                    ? `Z-${choice.task?.num}`
+                    ? choice.task && taskId(choice.task)
                     : t("webTime.zuletzt")}
               </span>
             </button>

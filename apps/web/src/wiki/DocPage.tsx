@@ -13,7 +13,7 @@ import { useLanguage, useT } from "../i18n";
 import { useShortcut } from "../keyboard/registry";
 import { ApiError, errorText, op, opKey } from "../lib/api";
 import { useActors, useProjects, useWorkspaceLanguage } from "../shell/data";
-import { timeAgo } from "../tasks/model";
+import { taskId, timeAgo } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -372,7 +372,7 @@ function DocView({
           linkItem(
             `task-${task.num}`,
             t("webWiki.tasksGroup"),
-            `Z-${task.num} ${task.title}`,
+            `${taskId(task)} ${task.title}`,
             `/?t=${task.num}`,
             "☐",
           ),

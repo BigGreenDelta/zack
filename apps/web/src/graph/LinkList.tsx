@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { openTasksQuery } from "../projects/data";
 import { useActors, useMe } from "../shell/data";
 import { useOpenTask } from "../shell/shell-state";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText } from "../tasks/labels";
 import { type TaskCard, taskId } from "../tasks/model";
 import { Avatar } from "../ui/Avatar";
@@ -13,11 +14,12 @@ import { ringState, StateRing } from "../ui/StateRing";
 type Link = OpOutput<"task.links">[number];
 
 function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
+  const keyFor = useTaskKeyLookup(!task || !!task.blockedBy?.length);
   const t = useT();
   const open = useOpenTask();
   const actors = useActors();
   const me = useMe();
-  const blocker = task ? blockerText(t, task) : null;
+  const blocker = task ? blockerText(t, task, keyFor) : null;
   const assignee = task?.assignee
     ? actors.byHandle.get(task.assignee)
     : undefined;
@@ -38,7 +40,7 @@ function LinkedTask({ num, task }: { num: number; task?: TaskCard }) {
         </span>
         <span className="mt-0.5 flex items-center gap-2 text-meta text-text-2">
           <span className="shrink-0 font-mono text-[12.5px] whitespace-nowrap">
-            {taskId(num)}
+            {task ? taskId(task) : keyFor(num)}
           </span>
           {blocker && (
             <span className="min-w-0 truncate text-bernstein">{blocker}</span>

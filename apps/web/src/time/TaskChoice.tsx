@@ -3,11 +3,18 @@ import { useDeferredValue, useId, useState } from "react";
 import { useT } from "../i18n";
 import { opQuery } from "../lib/api";
 import { useProjects } from "../shell/data";
+import { useTaskKeyLookup } from "../tasks/key-index";
+import { taskId } from "../tasks/model";
 import { Bead } from "../ui/Bead";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 
-export type Choice = { project?: string; task?: number; label: string };
+export type Choice = {
+  project?: string;
+  task?: number;
+  key?: string;
+  label: string;
+};
 export function TaskChoice({
   value,
   onChange,
@@ -24,6 +31,7 @@ export function TaskChoice({
   label?: string;
 }) {
   const t = useT();
+  const keyFor = useTaskKeyLookup(!!value?.task && !value.key);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -50,6 +58,7 @@ export function TaskChoice({
         .filter((item) => !project || item.project === project)
         .map((item) => ({
           task: item.num,
+          key: taskId(item),
           project: item.project ?? undefined,
           label: item.title,
         }));
@@ -65,7 +74,7 @@ export function TaskChoice({
         {value.project && <Bead hue={projects.hue(value.project)} />}
         {value.task && (
           <span className="font-mono text-meta text-text-3">
-            Z-{value.task}
+            {value.key ?? keyFor(value.task)}
           </span>
         )}
         <span className="flex-1 truncate">{value.label}</span>
@@ -143,7 +152,7 @@ export function TaskChoice({
               onClick={() => pick(choice)}
             >
               {choice.task ? (
-                <span className="font-mono text-text-3">Z-{choice.task}</span>
+                <span className="font-mono text-text-3">{choice.key}</span>
               ) : (
                 <Bead
                   hue={

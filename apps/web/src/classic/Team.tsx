@@ -11,6 +11,7 @@ import { useActors, useMe, useProjects } from "../shell/data";
 import { PageColumn, PageHeader } from "../shell/PageHeader";
 import { useOpenTask } from "../shell/shell-state";
 import { TeamRuns } from "../tasks/AgentRuns";
+import { useTaskKeyLookup } from "../tasks/key-index";
 import { blockerText } from "../tasks/labels";
 import type { Actor, TaskCard, TaskFilter } from "../tasks/model";
 import { usePanelStep } from "../tasks/panel-step";
@@ -589,6 +590,7 @@ function TaskLine({
   tone?: "warn";
   prefix?: string;
 }) {
+  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const multi = useListSelection();
   const openTask = useOpenTask();
@@ -604,7 +606,7 @@ function TaskLine({
       });
   }, [task, lifts, multi]);
   const project = task.project ? projects.bySlug.get(task.project) : undefined;
-  const blocker = blockerText(t, task);
+  const blocker = blockerText(t, task, keyFor);
   return (
     <button
       ref={ref}

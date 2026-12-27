@@ -8,6 +8,7 @@ import { ActorName, Avatar } from "../ui/Avatar";
 import { Bead } from "../ui/Bead";
 import { Chip } from "../ui/Chip";
 import { ringState, StateRing } from "../ui/StateRing";
+import { useTaskKeyLookup } from "./key-index";
 import {
   blockerText,
   priorityKey,
@@ -15,7 +16,7 @@ import {
   statusKey,
   weightKey,
 } from "./labels";
-import { dueLabel, showsSides, type TaskDetail, taskId } from "./model";
+import { dueLabel, showsSides, type TaskDetail } from "./model";
 import { Comments } from "./panel/Comments";
 import { History } from "./panel/History";
 import { hasStand, TaskStand } from "./panel/Stand";
@@ -35,6 +36,9 @@ export function ViewTask({
   task: TaskDetail;
   header: ReactNode;
 }) {
+  const keyFor = useTaskKeyLookup(
+    !!task.links.length || !!task.blockedBy?.length,
+  );
   const t = useT();
   const language = useLanguage();
   const me = useMe();
@@ -47,7 +51,7 @@ export function ViewTask({
     ? actors.byHandle.get(task.assignee)
     : undefined;
   const closed = task.status === "done" || task.status === "trash";
-  const blocker = blockerText(t, task);
+  const blocker = blockerText(t, task, keyFor);
   const others = task.links.map((link) =>
     link.from === task.num ? link.to : link.from,
   );
@@ -155,7 +159,7 @@ export function ViewTask({
                 onClick={() => openTask(num)}
                 className="press rounded-control px-1.5 font-mono text-meta text-text-2 underline underline-offset-4 outline-none hover-fine:text-text focus-visible:outline-solid pointer-coarse:min-h-11"
               >
-                {taskId(num)}
+                {keyFor(num)}
               </button>
             ))}
           </section>

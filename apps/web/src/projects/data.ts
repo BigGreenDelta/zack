@@ -9,7 +9,8 @@ import { revertEvents, useUndo } from "../history/undo";
 import { useLanguage, useT } from "../i18n";
 import { errorText, op, opKey, opQuery, opWithEvents } from "../lib/api";
 import { shellQueries } from "../shell/data";
-import type { Project, Side, Status, TaskCard, Tier } from "../tasks/model";
+import { taskIndexQuery } from "../tasks/key-index";
+import type { Project, Side, Tier } from "../tasks/model";
 import { toast, undoVisibleToast } from "../ui/Toast";
 
 import {
@@ -22,32 +23,12 @@ import {
 /** Every open task (drafts included); used by the graph. */
 export const openTasksQuery = opQuery("task.list", { limit: 500 });
 
-const allStatuses: Status[] = [
-  "draft",
-  "backlog",
-  "todo",
-  "doing",
-  "review",
-  "done",
-  "trash",
-];
-
-/**
- * Task numbers and titles by id, for records that point at a task by its
- * UUID (comments and links in the history).
- */
-export const taskIndexQuery = opQuery("task.list", {
-  statuses: allStatuses,
-  limit: 500,
-});
+export { taskIndexQuery };
 export function useTaskIndex() {
-  const { data } = useQuery(taskIndexQuery);
+  const { data, error } = useQuery(taskIndexQuery);
   return useMemo(
-    () =>
-      new Map<string, Pick<TaskCard, "num" | "title">>(
-        (data ?? []).map((task) => [task.id, task]),
-      ),
-    [data],
+    () => new Map(Object.entries((!error && data?.byId) || {})),
+    [data, error],
   );
 }
 
@@ -98,6 +79,7 @@ export function useProjectActions() {
     const settle = (tasks = false) => {
       const list = client.invalidateQueries({ queryKey: projectsKey });
       if (tasks) {
+        void client.invalidateQueries({ queryKey: taskIndexQuery.queryKey });
         void client.invalidateQueries({ queryKey: opKey("task.list") });
         void client.invalidateQueries({ queryKey: opKey("task.get") });
       }

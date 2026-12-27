@@ -6,6 +6,7 @@ import { cx } from "../ui/cx";
 import { IconMic } from "../ui/icons";
 import { type RingState, ringState, StateRing } from "../ui/StateRing";
 import { useSwipe } from "../ui/useSwipe";
+import { useTaskKeyLookup } from "./key-index";
 import { blockerText } from "./labels";
 import {
   type Actor,
@@ -113,13 +114,14 @@ export function useRow({
   onBacklog,
 }: TaskRowProps) {
   const multi = useListSelection();
+  const keyFor = useTaskKeyLookup(!!task.blockedBy?.length);
   const t = useT();
   const language = useLanguage();
   const time = useAreaOn("time");
   const draft = task.status === "draft";
   const done = leaving || task.status === "done";
   // Blocked outranks urgent: nothing can move until the reason is gone.
-  const blocker = done ? null : blockerText(t, task);
+  const blocker = done ? null : blockerText(t, task, keyFor);
   const ring = needsYou && !done ? "review" : ringState(task);
   const today = isoDate(new Date());
   const expiring =

@@ -140,7 +140,7 @@ export function Links({
                 className="min-w-0 flex-1 truncate rounded-[4px] py-1 text-left text-text outline-none hover-fine:underline focus-visible:outline-solid"
               >
                 <span className="mr-1.5 shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
-                  {taskId(link.other)}
+                  {taskId(other ?? link.other)}
                 </span>
                 {other?.title ?? ""}
               </button>
@@ -247,7 +247,7 @@ function LinkSearch({
             className="flex h-8 items-center gap-2 rounded-control px-2.5 text-meta text-text outline-none data-[selected=true]:bg-contrast/[0.07] pointer-coarse:h-11"
           >
             <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3">
-              {taskId(result.num)}
+              {taskId(result)}
             </span>
             <span className="truncate">{result.title}</span>
           </Command.Item>

@@ -22,7 +22,8 @@ import { toDate } from "../projects/time";
 import { useActors, useMe } from "../shell/data";
 import { pageScroller } from "../shell/scroller";
 import { useOpenTask } from "../shell/shell-state";
-import { isoDate, type Project, taskId } from "../tasks/model";
+import { useTaskKeyLookup } from "../tasks/key-index";
+import { isoDate, type Project } from "../tasks/model";
 import { ActorName } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -99,6 +100,7 @@ function EntryDetail({
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
+  const keyFor = useTaskKeyLookup(!!taskNum);
   const openTask = useOpenTask();
   const { mayEdit } = useRights();
   const actors = useActors();
@@ -158,7 +160,7 @@ function EntryDetail({
             onClick={() => openTask(taskNum)}
             className="rounded-[4px] font-mono text-[12px] text-text-2 outline-none hover-fine:text-text hover-fine:underline focus-visible:outline-solid"
           >
-            {t("webTimeline.oeffnen", { taskId: taskId(taskNum) })}
+            {t("webTimeline.oeffnen", { taskId: keyFor(taskNum) })}
           </button>
         )}
         {mayEdit(entry.project) && (
@@ -201,6 +203,7 @@ const Row = memo(function Row({
   onRemove,
   onMeasure,
 }: RowProps) {
+  const keyFor = useTaskKeyLookup(!!taskNum);
   const { dayMonth, dayMonthYear } = useFormat();
   const day = toDate(entry.at);
   const shortDate =
@@ -290,7 +293,7 @@ const Row = memo(function Row({
           )}
           {taskNum !== undefined && (
             <span className="shrink-0 font-mono whitespace-nowrap text-[12px] text-text-3 max-sm:hidden">
-              {taskId(taskNum)}
+              {keyFor(taskNum)}
             </span>
           )}
         </span>

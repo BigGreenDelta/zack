@@ -5,6 +5,7 @@ import { part } from "../lib/part";
 import { useOpenTask } from "../shell/shell-state";
 import { Sheet } from "../ui/Dialog";
 import { taskId } from "./model";
+import { useTask } from "./queries";
 
 const PanelBody = part(() => import("./TaskPanel").then((m) => m.PanelBody));
 
@@ -15,13 +16,16 @@ export function TaskPanel() {
   const openTask = useOpenTask();
   const [shown, setShown] = useState(search.t);
   if (search.t !== undefined && search.t !== shown) setShown(search.t);
+  const task = useTask(shown);
   return (
     <Sheet
       open={search.t !== undefined}
       onOpenChange={(open) => !open && openTask(undefined)}
       title={
         shown
-          ? t("webTasks.taskTitle", { taskId: taskId(shown) })
+          ? t("webTasks.taskTitle", {
+              taskId: taskId(task.error ? shown : (task.data ?? shown)),
+            })
           : t("webTasks.task")
       }
       onClosed={() => {
