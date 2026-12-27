@@ -217,7 +217,7 @@ export async function answerChore(
       await db.update(chore).set({ retried: true }).where(eq(chore.id, row.id));
       return { state: "again", note: retryNote } as const;
     }
-    if (row.subject.kind === "wiki") await finishWiki(db, row, now, null);
+    if (row.subject.kind === "wiki") await retry(db, row, now);
     else
       await db
         .update(chore)

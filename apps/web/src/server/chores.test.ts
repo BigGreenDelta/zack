@@ -714,3 +714,19 @@ it("does not take the global write lock to poll another agent's queue", async ()
     queries.filter((query) => query.includes("pg_advisory_xact_lock")),
   ).toEqual([]);
 });
+
+it("offers a wiki check to the next pick after two unusable answers", async () => {
+  await pick(first, 0);
+  await pick(second, 1);
+  await next(first);
+  await next(second);
+  await night();
+  const lease = await next(first);
+  expect((await answer(first, lease.data.id, {})).data.state).toBe("again");
+  expect((await answer(first, lease.data.id, {})).status).toBe(409);
+  expect((await next(first)).status).toBe(204);
+  const retry = await next(second);
+  expect((await answer(second, retry.data.id, supported)).data.state).toBe(
+    "done",
+  );
+});
