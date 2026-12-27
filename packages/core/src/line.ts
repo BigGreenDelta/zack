@@ -11,6 +11,11 @@ import * as ours from "./db/schema-ours.ts";
 import { OpError } from "./errors.ts";
 import { Audit, EventBus } from "./events.ts";
 import { languageOfActor } from "./language.ts";
+import {
+  type LineFileDescriptor,
+  LineFileError,
+  lineFileMetadata,
+} from "./line-files.ts";
 import type { Actor, OpContext } from "./ops/define.ts";
 import {
   dmChannel,
@@ -596,12 +601,19 @@ export function sendToPerson(
       .select()
       .from(ours.telegramLink)
       .where(eq(ours.telegramLink.actorId, person.id));
+    const parent = input.replyTo
+      ? await messageById(ctx.db, input.replyTo)
+      : undefined;
+    if (parent && !onLink(parent, link?.id))
+      throw new LineError("unknown", "Message not found.");
     const before = await repeated(
       ctx,
       agent.id,
       { via: fromListener, ref: input.ref },
       person.id,
     );
+    if (before && (!onLink(before, link?.id) || before.metadata.files))
+      throw new LineError("unknown", "Message not found.");
     const { id } =
       before ??
       (await store(
@@ -610,7 +622,12 @@ export function sendToPerson(
         agent,
         person.id,
         fromListener,
-        input,
+        {
+          text: input.text,
+          ref: input.ref,
+          replyTo: input.replyTo,
+          link: parent?.metadata.via === fromTelegram ? link?.id : undefined,
+        },
       ));
     return { id, linked: !!link };
   });
@@ -645,13 +662,15 @@ export async function forMember(
   return {
     full: rows.length === pageSize,
     scan: scanned(rows, after),
-    messages: rows.map((row) => {
+    messages: (
+      await project(db, rows, parents, member.id, "out", options, link.id)
+    ).map(({ row, parent, extra }) => {
       const agent = byId.get(row.senderId) as LineAgent;
-      const parent = parents.get(row.replyToId ?? "");
       return {
         place: { at: row.createdAt, id: row.id },
         data: {
           chat: chatOf(link),
+          ...extra,
           id: row.id,
           agent: brief(agent),
           several: listened.length > 1 || agent.id !== current?.id,
@@ -664,6 +683,100 @@ export async function forMember(
       };
     }),
   };
+}
+
+type Extra = {
+  linkId?: string;
+  files?: LineFileDescriptor[];
+  expiresAt?: string;
+  fileError?: "files_off" | "file_expired";
+};
+
+/** Read attachments with server access only after readFor selected the DMs. */
+async function project(
+  db: Db,
+  rows: Message[],
+  parents: Map<string, Message>,
+  memberId: string,
+  direction: "in" | "out",
+  options?: LineProjection,
+  chatLink?: string,
+) {
+  const messages: { row: Message; parent?: Message; extra: Extra }[] = [];
+  if (!rows.length) return messages;
+  const [member] = await db
+    .select({ linkId: ours.telegramLink.id })
+    .from(s.actor)
+    .leftJoin(
+      ours.telegramLink,
+      and(
+        eq(ours.telegramLink.actorId, s.actor.id),
+        eq(ours.telegramLink.kind, "private"),
+      ),
+    )
+    .where(and(eq(s.actor.id, memberId), eq(s.actor.kind, "human"), active));
+  if (!member || (chatLink && chatLink !== member.linkId)) return messages;
+  const { linkId } = member;
+  const incoming = direction === "in";
+  const agents = await ownAgents(db, memberId);
+  const now = options?.now ?? new Date();
+  for (const row of rows) {
+    const agentId = incoming ? row.recipientId : row.senderId;
+    if (
+      !agentId ||
+      !agents.some((one) => one.id === agentId) ||
+      row.channel !== dmChannel(memberId, agentId) ||
+      !onLink(row, linkId)
+    )
+      continue;
+    const via = row.metadata.via === (incoming ? fromTelegram : fromListener);
+    const candidate = parents.get(row.replyToId ?? "");
+    const parent =
+      candidate?.channel === row.channel && onLink(candidate, linkId)
+        ? candidate
+        : undefined;
+    // Older answers carried their link only on the Telegram parent.
+    if (!incoming && via && candidate && !parent) continue;
+    const extra: Extra = {};
+    const scoped =
+      via &&
+      (row.metadata.link ||
+        (!incoming && parent?.metadata.via === fromTelegram));
+    if (scoped && linkId && options?.files) {
+      if (options.linkId !== undefined && options.linkId !== linkId) continue;
+      extra.linkId = linkId;
+      if (row.metadata.files === "1") {
+        if (!options.enabled) {
+          extra.files = [];
+          extra.fileError = "files_off";
+        } else {
+          try {
+            Object.assign(
+              extra,
+              await lineFileMetadata(
+                { db, now },
+                { memberId, agentId, direction, linkId, messageId: row.id },
+              ),
+            );
+          } catch (error) {
+            if (error instanceof LineError && error.reason === "unknown")
+              continue;
+            if (
+              !(
+                error instanceof LineFileError &&
+                error.reason === "file_expired"
+              )
+            )
+              throw error;
+            extra.files = [];
+            extra.fileError = error.reason;
+          }
+        }
+      }
+    }
+    messages.push({ row, parent, extra });
+  }
+  return messages;
 }
 
 function scanned(rows: Message[], after: Place) {
@@ -684,7 +797,9 @@ async function repliedTo(db: Db, rows: Message[]) {
 /** Telegram's number of a message that came from this very chat. */
 const telegramRef = ({ metadata }: Message, link: Link) =>
   metadata.via === fromTelegram && metadata.link === link.id
-    ? metadata.ref
+    ? metadata.files === "1"
+      ? metadata.parts.split(",")[0]
+      : metadata.ref
     : null;
 
 /** What `taken` and `away` say about a message; nothing for one from elsewhere. */
@@ -714,7 +829,11 @@ export async function delivered(
 ) {
   const message = await messageById(ctx.db, id);
   const agents = (await ownAgents(ctx.db, member.id)).map(({ id }) => id);
-  if (message?.recipientId !== member.id || !agents.includes(message.senderId))
+  if (
+    message?.recipientId !== member.id ||
+    !agents.includes(message.senderId) ||
+    !onLink(message, link.id)
+  )
     throw new LineError("unknown", "There is no such message in this chat.");
   await whileLinked(ctx, link, async (ctx) => {
     await ctx.db.execute(
@@ -807,19 +926,21 @@ export async function forAgent(
   return {
     full: rows.length === pageSize,
     scan: scanned(rows, after),
-    messages: rows.map((row) => {
-      const parent = parents.get(row.replyToId ?? "");
-      return {
-        place: { at: row.createdAt, id: row.id },
-        data: {
-          id: row.id,
-          text: row.body,
-          at: row.createdAt,
-          from: row.metadata.via === fromTelegram ? "telegram" : "zack",
-          replyTo: parent ? { id: parent.id, text: parent.body } : null,
-        },
-      };
-    }),
+    messages: (await project(db, rows, parents, person.id, "in", options)).map(
+      ({ row, parent, extra }) => {
+        return {
+          place: { at: row.createdAt, id: row.id },
+          data: {
+            id: row.id,
+            text: row.body,
+            at: row.createdAt,
+            from: row.metadata.via === fromTelegram ? "telegram" : "zack",
+            ...extra,
+            replyTo: parent ? { id: parent.id, text: parent.body } : null,
+          },
+        };
+      },
+    ),
   };
 }
 
