@@ -201,7 +201,7 @@ An agent works for the person who owns it. It does its own work alone. What belo
 
 | Agent does | Alone | Otherwise |
 |---|---|---|
-| finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done` | `forbidden` |
+| finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done`, under the same conditions. Moving it there directly needs evidence too | `forbidden` |
 | create an issue | in the workspace. A private one needs the private grant | draft for its person |
 | change title or body | only this agent wrote them, or `commit` is explicitly `true` and its person owns the issue | suggestion |
 | take an issue from somebody else's side | never | suggestion to them |
@@ -211,8 +211,11 @@ An agent works for the person who owns it. It does its own work alone. What belo
 The owner restricts an agent with an explicit `false` in its policy: `commit` for all of the table, `complete` for finishing alone. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
 
 - The issue itself, also through a fact taken from it, is no evidence that it is done. It may carry the reason to cancel it.
+- Evidence proves only the step it came with: handing in for review, finishing or canceling. The same text counts again if it is sent again. What an issue was created on, or a note on another move, is no proof. Accepting a review keeps what was handed in, reopening clears the proof, and undoing that brings it back.
 - `proof.by` says whose word the evidence is. `pull_request`: GitHub reported the linked pull request as merged. `person`: a person moved the issue to where it is, or wrote the cited comment or answer on this issue. `agent`: anything else.
 - A second open proposal of the same author with the same op, source, title and base revision answers `invalid_transition` and names the first one. A change without a title counts as the same if the whole patch is.
+- A proposal for a version that is gone cannot be accepted. `proposal.resolve` answers `stale_revision` without a `current_rev`. Reject it and ask for a fresh one.
+- A refusal names the wrong field first. Only if every field is right and the write has to wait for a person does it ask for `evidence`.
 - Canceling signals `outcome` to the creator, the assignee and the people behind them.
 
 ## Errors
