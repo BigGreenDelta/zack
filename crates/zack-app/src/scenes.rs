@@ -1,4 +1,4 @@
-//! Named still states for `--scene`. Each one is reached through the same actions a person would use.
+//! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
 use crate::model::{Ask, AskKind, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
@@ -112,7 +112,7 @@ fn projects(s: &mut State, t: PTab) {
 
 /// The first screen, without a workspace behind it.
 fn welcome(s: &mut State, step: Step) {
-    let t = s.t;
+    let t = s.t.clone();
     *s = State::welcome(Some("https://zack.example".into()), None);
     s.t = t;
     if let Some(w) = &mut s.welcome {

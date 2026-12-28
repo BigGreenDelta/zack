@@ -1,9 +1,11 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::look::Look;
 use crate::model::*;
 use crate::signin::{self, Step};
+use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
-use crate::theme::{Accent, Bead, Theme, Tokens};
+use crate::theme::{Accent, Bead, Theme};
 use crate::{demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
@@ -297,6 +299,10 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
+    /// The last day of a project, counted as in [`Timeline`].
+    Target(String, i32),
+    /// Which one of these issues to open: title, anchor, issues.
+    DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
@@ -323,6 +329,9 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    /// 0 solid to 100 clear.
+    Glass(u8),
+    Sounds,
     Team,
     Mini,
     Undo {
@@ -479,12 +488,12 @@ pub fn left(min: i64) -> String {
 /// Stands in an empty address field.
 pub const SERVER: &str = "https://zack.example.com";
 
-/// The state before, the item, the writes it sent, or what was done to whole wiki pages instead.
-type Undo = (Option<Db>, Option<String>, Vec<String>, Vec<wiki::Did>);
+/// What a change touched, the item, the writes it sent, or what was done to whole wiki pages instead.
+type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
-    pub t: Tokens,
+    pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
     pub item: Option<String>,
@@ -509,6 +518,9 @@ pub struct State {
     pub open: Option<String>,
     pub proj: Option<String>,
     pub ptab: PTab,
+    pub span: Span,
+    /// The end of a project while it is dragged.
+    pub drag: Option<(String, i32)>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
@@ -534,6 +546,10 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The last change came from the pointer, so motion is allowed.
     pub pointer: bool,
+    /// The card in the hand.
+    pub lift: Option<String>,
+    /// The issue that was just dropped, and the column it was dropped on.
+    pub landing: Option<(String, St)>,
     pub drop_on: Option<St>,
     pub contacts: Contacts,
 
@@ -605,6 +621,8 @@ pub struct State {
     undo: Vec<Undo>,
     /// Handled cards that were put away. Their receipts still arrive.
     dismissed: HashSet<String>,
+    /// The agents that were on the page before the last news, from top to bottom.
+    roster: Vec<String>,
     /// The newest change was a key change, which has no undo.
     guard: Option<Final>,
     seq: u32,
@@ -614,7 +632,21 @@ pub struct State {
     sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
+    /// The switch in the theme popover.
+    pub sounds: bool,
+    /// Where a sound goes. Nowhere, unless this is the app itself.
+    pub play: fn(Sound),
+    /// When the workspace came up, and when a waiting agent was last heard.
+    loaded: Option<f64>,
+    rang: Option<f64>,
+    /// The agent that connected while you watched. Its row fades in, once.
+    pub newcomer: Option<String>,
+    /// The question that follows the one you just answered with the pointer. It steps in, once.
+    pub stepping: Option<String>,
 }
+/// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
+/// the workspace is still catching up.
+const RING: f64 = 10.0;
 
 type PalRow = Result<PalItem, &'static str>;
 #[derive(Clone, Debug)]
@@ -671,7 +703,7 @@ impl State {
                 .collect(),
             access: HashMap::new(),
             db,
-            t: Tokens::new(theme, accent),
+            t: Look::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
             from: String::new(),
@@ -687,6 +719,8 @@ impl State {
             open: None,
             proj: None,
             ptab: PTab::Overview,
+            span: Span::OPENS,
+            drag: None,
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
@@ -704,6 +738,8 @@ impl State {
             sure: None,
             toast: None,
             pointer: false,
+            lift: None,
+            landing: None,
             drop_on: None,
             contacts: Contacts::default(),
             reply: HashMap::new(),
@@ -749,6 +785,7 @@ impl State {
             shell: Default::default(),
             undo: vec![],
             dismissed: HashSet::new(),
+            roster: vec![],
             guard: None,
             seq: demo::LAST_NUMBER,
             ids: 0,
@@ -757,6 +794,12 @@ impl State {
             sight: Default::default(),
             chord: None,
             prefs: None,
+            sounds: true,
+            play: |_| {},
+            loaded: None,
+            rang: None,
+            newcomer: None,
+            stepping: None,
         };
         s.cur = s.first();
         s.wiki_sync();
@@ -799,63 +842,92 @@ impl State {
         s.live = Some(handle);
         s
     }
-    /// Remember theme and accent on this device.
+    /// Remember theme, accent and the sound switch on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut w = text.split_whitespace();
-            let theme = w.next().and_then(Theme::parse).unwrap_or(self.t.theme);
-            let accent = w
-                .next()
-                .and_then(Accent::parse)
-                .unwrap_or(self.t.accent_name);
-            self.t = Tokens::new(theme, accent);
+            self.t = self.t.parse(&text);
+            self.sounds = !text.split_whitespace().any(|w| w == "silent");
         }
         self.prefs = Some(path);
+        self.play = crate::sound::play;
         self
     }
 
     // ── Reading ────────────────────────────────────────────────────────────
 
+    /// Whether the current screen is about this issue.
+    pub fn shows(&self, i: &Issue) -> bool {
+        let d = &self.db;
+        match (self.screen, &self.proj) {
+            (Screen::My, _) => {
+                !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
+            }
+            (Screen::Projects, Some(p)) => {
+                i.project == *p && (!d.project(p).is_some_and(|p| p.product) || i.side == self.side)
+            }
+            (Screen::Projects, None) => d.in_cycle.contains(&i.id),
+            _ => {
+                d.matches(i, &self.filter)
+                    && (self.view != "Active" || !matches!(i.st, St::Done | St::Backlog))
+            }
+        }
+    }
     /// The issues the current screen is about.
     pub fn pool(&self) -> Vec<&Issue> {
-        let d = &self.db;
-        d.issues
-            .iter()
-            .filter(|i| match (self.screen, &self.proj) {
-                (Screen::My, _) => {
-                    !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
-                }
-                (Screen::Projects, Some(p)) => {
-                    i.project == *p
-                        && (!d.project(p).is_some_and(|p| p.product) || i.side == self.side)
-                }
-                (Screen::Projects, None) => d.in_cycle.contains(&i.id),
-                _ => {
-                    d.matches(i, &self.filter)
-                        && (self.view != "Active" || !matches!(i.st, St::Done | St::Backlog))
-                }
-            })
+        self.db.issues.iter().filter(|i| self.shows(i)).collect()
+    }
+    /// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
+    pub fn by_state(&self) -> [Vec<usize>; 6] {
+        let mut out: [Vec<usize>; 6] = Default::default();
+        let all = self.db.issues.iter().enumerate();
+        for (n, i) in all.filter(|(_, i)| self.shows(i)) {
+            if let Some(at) = St::ORDER.iter().position(|st| *st == i.st) {
+                out[at].push(n);
+            }
+        }
+        out
+    }
+    /// Issues in the order they are drawn, folded groups left out.
+    pub fn ordered(&self) -> Vec<&Issue> {
+        let folds = |st: St| self.fold.contains(&st) && (!self.is_board() || st == St::Done);
+        let groups = St::ORDER.into_iter().zip(self.by_state());
+        groups
+            .filter(|(st, _)| !folds(*st))
+            .flat_map(|(_, group)| group)
+            .map(|n| &self.db.issues[n])
             .collect()
     }
-    /// Issue IDs in the order they are drawn, folded groups left out.
+    /// The IDs of [`State::ordered`].
     pub fn order(&self) -> Vec<String> {
-        let pool = self.pool();
-        St::ORDER
-            .into_iter()
-            .filter(|s| !(self.fold.contains(s) && (!self.is_board() || *s == St::Done)))
-            .flat_map(|s| {
-                pool.iter()
-                    .filter(move |i| i.st == s)
-                    .map(|i| i.id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        self.ordered().into_iter().map(|i| i.id.clone()).collect()
     }
     fn first(&self) -> String {
-        self.order().into_iter().next().unwrap_or_default()
+        self.ordered()
+            .first()
+            .map_or_else(String::new, |i| i.id.clone())
     }
     pub fn is_board(&self) -> bool {
         self.board && matches!(self.screen, Screen::Issues | Screen::My)
+    }
+    pub fn on_roadmap(&self) -> bool {
+        self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
+    }
+    /// The middle of the roadmap never leaves the days on which something is planned.
+    pub fn show_span(&mut self, mut to: Span) {
+        let db = &self.db;
+        let ends = db.projects.iter().flat_map(|p| {
+            let marks = p.ms.iter().map(|m| m.day);
+            marks.chain(p.to).chain([p.from])
+        });
+        let due = db.issues.iter().filter_map(|i| Some(i.due.as_ref()?.day));
+        let (first, last) = ends
+            .chain(due)
+            .fold((0, Span::OPENS.days as i32), |(a, b), d| {
+                (a.min(d), b.max(d))
+            });
+        let half = to.days / 2.0;
+        to.from = to.from.clamp(first as f32 - half, last as f32 - half);
+        self.span = to;
     }
     pub fn is_list(&self) -> bool {
         matches!(self.screen, Screen::Issues | Screen::My)
@@ -930,14 +1002,13 @@ impl State {
     /// An ordinary change: one undo step.
     fn change(&mut self, msg: impl Into<String>, f: impl FnOnce(&mut Db)) {
         self.kept = None;
+        let before = self.db.changed(f);
         self.undo
-            .push((Some(self.db.clone()), self.item.clone(), vec![], vec![]));
+            .push((Some(before), self.item.clone(), vec![], vec![]));
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.guard = None;
-        f(&mut self.db);
-        self.db.derive();
         let msg = msg.into();
         if !msg.is_empty() {
             self.say(msg, ToastAct::Undo);
@@ -970,15 +1041,11 @@ impl State {
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
     fn finally(&mut self, f: impl Fn(&mut Db)) {
-        for db in self
-            .undo
-            .iter_mut()
-            .filter_map(|u| u.0.as_mut())
-            .chain([&mut self.db])
-        {
+        let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             f(db);
-            db.derive();
         }
+        self.db.derive();
     }
     /// Queue the matching server operation. Does nothing in the demo.
     fn send(&mut self, op: &str, remote: Option<Remote>, input: Value) {
@@ -1164,9 +1231,11 @@ impl State {
             });
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
+        self.sound(Sound::Answer);
         if grant && ask.kind == AskKind::Handoff {
             self.after(2.6, Timer::LiveEvents);
         }
+        self.stepping = next.clone().filter(|_| self.pointer);
         self.item = next;
         self.reply.remove(id);
     }
@@ -1372,7 +1441,7 @@ impl State {
                 "Assign to",
                 d.who
                     .iter()
-                    .filter(|w| w.human || d.agent(&w.id).is_some())
+                    .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1387,7 +1456,7 @@ impl State {
                 "Lead",
                 d.who
                     .iter()
-                    .filter(|w| w.human)
+                    .filter(|w| !w.gone && w.human)
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1477,10 +1546,11 @@ impl State {
         let (old_title, old_desc, remote) = self.inspector_base.as_ref()?;
         let (title, desc) = (self.title_edit.text.trim(), self.desc_edit.text.trim_end());
         let mut patch = json!({});
-        if !title.is_empty() && title != old_title {
+        // Compared the way they were cut above, or looking at a text that ends in a blank edits it.
+        if !title.is_empty() && title != old_title.trim() {
             patch["title"] = json!(title);
         }
-        if desc != old_desc {
+        if desc != old_desc.trim_end() {
             patch["body"] = json!(desc);
         }
         let on = remote.as_ref().map(|r| json!([r.id, r.rev]));
@@ -1639,7 +1709,7 @@ impl State {
         }
         let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
         let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
-        for db in old.chain([&mut self.db]) {
+        for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
             db.quiet.retain(|q| q.id != card || q.made.is_none());
         }
     }
@@ -1718,9 +1788,7 @@ impl State {
             && let Some(p) = self.refused_proofs.pop_front()
         {
             if p.op == "issue.create" {
-                let text =
-                    |k: &str| TextEdit::new(p.input["fields"][k].as_str().unwrap_or_default());
-                (self.draft.title, self.draft.desc) = (text("title"), text("body"));
+                self.draft = self.issue_draft(&p.input["fields"]);
             } else if p.op == "project.save" && p.base_rev == "0" {
                 self.draft = self.project_draft(&p.input);
             }
@@ -1826,7 +1894,7 @@ impl State {
                 Final::Decision => self.warn("This is final and has no undo.", ToastAct::None),
             };
         }
-        let Some((db, item, keys, pages)) = self.undo.pop() else {
+        let Some((before, item, keys, pages)) = self.undo.pop() else {
             return;
         };
         if !pages.is_empty() {
@@ -1841,8 +1909,9 @@ impl State {
             live.undo(keys);
             return self.say("Undo requested", ToastAct::None);
         }
-        if let Some(db) = db {
-            let pages = std::mem::replace(&mut self.db, db).pages;
+        if let Some(before) = before {
+            let pages = self.db.pages.to_vec();
+            self.db.rewind(before);
             self.keep_pages(pages);
         }
         self.item = item;
@@ -1879,11 +1948,20 @@ impl State {
         self.follow_inspector();
         self.repair_contacts();
     }
+    /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
+    /// where it is, and a new agent goes below.
+    pub fn agents(&self) -> Vec<&Agent> {
+        let mut all: Vec<_> = self.db.agents.iter().collect();
+        let place = |a: &&Agent| self.roster.iter().position(|id| *id == a.id);
+        all.sort_by_key(|a| place(a).unwrap_or(self.roster.len()));
+        all
+    }
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
         keep_handled(&mut db, &self.db, &self.dismissed);
         shown::keep_ticks(&self.db, &mut db);
+        self.roster = self.agents().iter().map(|a| a.id.clone()).collect();
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1919,11 +1997,12 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini) = (self.t, self.mini);
+        (s.t, s.mini) = (self.t.clone(), self.mini);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
         s.prefs = self.prefs.take();
+        (s.sounds, s.play) = (self.sounds, self.play);
         s.live = self.live.take();
         s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
@@ -1931,21 +2010,27 @@ impl State {
         *self = s;
     }
 
-    fn set_theme(&mut self, theme: Theme, accent: Accent) {
-        self.t = Tokens::new(theme, accent);
+    fn set_look(&mut self, look: Look) {
+        self.t = look;
+        self.save_prefs();
+    }
+    fn save_prefs(&self) {
+        let silent = if self.sounds { "" } else { " silent" };
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(
-                p,
-                format!("{} {}\n", theme.id(), accent.name().to_lowercase()),
-            ) {
+            if let Err(e) = std::fs::write(p, format!("{}{silent}\n", self.t.text())) {
                 tracing::warn!("theme not saved: {e}");
             }
         }
     }
 
+    pub fn sound(&self, sound: Sound) {
+        if self.sounds {
+            (self.play)(sound);
+        }
+    }
     /// Where an option leads that opens a question on the server's own page.
     pub fn page_of(&self, id: &str, choice: usize) -> Option<String> {
         let ask = self.ask(id)?;
@@ -2024,6 +2109,8 @@ impl State {
             self.page.clone(),
             self.field(),
         );
+        self.newcomer = None;
+        self.stepping = None;
         let comment = matches!(act, Act::EditComment(_));
         let confirm = matches!(act, Act::Sure(Some(_))) && !self.pointer;
         let jump = match &act {
@@ -2031,6 +2118,7 @@ impl State {
             _ => None,
         };
         self.apply(act);
+        self.landed();
         let field = self.field();
         if let Some(key) = self.contacts.focus.take() {
             tx.focus_when_shown(key, false);
@@ -2057,6 +2145,7 @@ impl State {
         // What somebody left half-typed anywhere is on the disk from here on.
         self.refresh_drafts();
         if let Some(Overlay::Menu(m)) = &self.ov {
+            // Only rows in sight are built, and a menu needs its row to stand beside.
             tx.scroll_into_view(m.anchor.clone());
         } else if !beside
             && self.beside()
@@ -2086,6 +2175,18 @@ impl State {
         }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
+    }
+    /// A dropped card is heard once it stands in its new column. Some columns ask something first.
+    fn landed(&mut self) {
+        if self.ov.is_some() {
+            return;
+        }
+        let Some((id, st)) = self.landing.take() else {
+            return;
+        };
+        if self.db.issue(&id).is_some_and(|i| i.st == st) {
+            self.sound(Sound::Drop);
+        }
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -2120,24 +2221,34 @@ impl State {
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let newcomer = self.newcomer.clone();
         let mut changed = false;
         if let Some(k) = self.scene_scroll.take() {
             tx.instant();
             tx.scroll_key_to(k, 20.0);
             changed = true;
         }
-        let (due, later) = std::mem::take(&mut self.timers)
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
             .into_iter()
             .partition(|t| t.0 <= now);
         self.timers = later;
-        for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
-            changed |= self.fire(t);
+        if !due.is_empty() {
+            let before = self.known();
+            for (_, t) in due {
+                changed |= self.fire(t);
+            }
+            self.arrived(&before, now);
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
         let caret = self.before_caret();
-        let heard = self.hear();
-        changed |= heard;
+        let news = self.drain();
+        let heard = self.receive(news, now);
+        if heard {
+            // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
+            tx.instant();
+            changed = true;
+        }
         changed |= self.finish_fields();
         self.keep_typing();
         self.offer_dialog();
@@ -2146,6 +2257,9 @@ impl State {
         self.follow_menu(heard, tx);
         self.after_caret(caret, tx);
         changed |= self.keep_hint();
+        if self.newcomer != newcomer {
+            crate::views::motion::unasked(tx);
+        }
         self.arm(tx);
         changed
     }
@@ -2178,6 +2292,9 @@ impl State {
         let steps = self.welcome.as_ref().and_then(|w| w.running.as_ref());
         let news = steps.map(signin::Handle::drain).unwrap_or_default();
         let changed = !news.is_empty();
+        if changed {
+            tx.instant();
+        }
         for n in news {
             match n {
                 signin::News::Step(step) => {
@@ -2199,11 +2316,26 @@ impl State {
         }
         changed
     }
+    fn drain(&mut self) -> Vec<sync::News> {
+        self.live.as_mut().map(|l| l.drain()).unwrap_or_default()
+    }
     /// What the worker says since the last time. True if there was something.
     pub(crate) fn hear(&mut self) -> bool {
+        let news = self.drain();
+        self.take_in(news)
+    }
+    /// The same while the window is open: what came in by itself is heard.
+    pub fn receive(&mut self, news: Vec<sync::News>, now: f64) -> bool {
+        let known = self.known();
+        let heard = self.take_in(news);
+        if heard {
+            self.arrived(&known, now);
+        }
+        heard
+    }
+    fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        let news = self.live.as_mut().map(|l| l.drain()).unwrap_or_default();
         let changed = !news.is_empty();
         for n in news {
             match n {
@@ -2257,6 +2389,10 @@ impl State {
                     stale,
                     restored,
                 } => {
+                    // A write a restored server never saw is no refusal.
+                    if !restored {
+                        self.sound(Sound::Refused);
+                    }
                     self.forget_write(&write.key);
                     self.take_back(&write);
                     if write.op != "issue.create"
@@ -2308,21 +2444,8 @@ impl State {
                         }
                         self.warn(text, ToastAct::None);
                     } else if write.op == "issue.create" {
-                        let f = &write.input["fields"];
-                        let mut d = draft();
+                        let mut d = self.issue_draft(&write.input["fields"]);
                         d.replaces = Some(write.key);
-                        d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
-                        d.desc = TextEdit::new(f["body"].as_str().unwrap_or_default());
-                        d.private = f["scope"] == "private";
-                        d.prio = PRIORITY_WIRE
-                            .iter()
-                            .position(|v| f["priority"] == *v)
-                            .unwrap_or(0) as u8;
-                        // One that is gone keeps its place, so the dialog can say so.
-                        let who = f["assignee"].as_str().unwrap_or_default();
-                        d.who = self.db.person(who).map_or(who, |w| &w.id).into();
-                        let project = f["project"].as_str().unwrap_or_default();
-                        d.project = self.db.project(project).map_or(project, |p| &p.id).into();
                         if self.ov.is_none() {
                             self.draft = d;
                             self.ov = Some(Overlay::NewIssue);
@@ -2365,6 +2488,35 @@ impl State {
         }
         self.after_news(before, closed);
         changed
+    }
+    /// The questions and the agents there are.
+    fn known(&self) -> [HashSet<String>; 2] {
+        let asks = self.db.inbox.iter().map(|a| a.id.clone());
+        let agents = self.db.agents.iter().map(|a| a.id.clone());
+        [asks.collect(), agents.collect()]
+    }
+    /// Say what came in by itself: a question somebody else asks you, an agent that connected.
+    fn arrived(&mut self, [asks, agents]: &[HashSet<String>; 2], now: f64) {
+        if self.db.who.is_empty() {
+            return;
+        }
+        // The first load is not news, and neither is what a sleeping computer catches up on.
+        let up = *self.loaded.get_or_insert(now);
+        if self.live.is_some() && now < up + RING {
+            return;
+        }
+        let mut new = self.db.agents.iter().filter(|a| !agents.contains(&a.id));
+        if let (Some(a), None) = (new.next(), new.next()) {
+            self.newcomer = Some(a.id.clone());
+            self.sound(Sound::Connected);
+        }
+        let me = &self.db.me;
+        let mut new = self.db.inbox.iter().filter(|a| !asks.contains(&a.id));
+        let waits = new.any(|a| a.asked == *me && a.from != *me);
+        if waits && self.rang.is_none_or(|at| now >= at + RING) {
+            self.rang = Some(now);
+            self.sound(Sound::Waiting);
+        }
     }
     /// Scenes are still pictures: nothing in them expires.
     pub fn freeze(&mut self) {
@@ -2428,12 +2580,8 @@ impl State {
             }
             Timer::Quiet => self.shows_quiet(),
             Timer::Lease => {
-                for db in self
-                    .undo
-                    .iter_mut()
-                    .filter_map(|u| u.0.as_mut())
-                    .chain([&mut self.db])
-                {
+                let old = self.undo.iter_mut().filter_map(|u| u.0.as_mut());
+                for db in old.map(|b| &mut b.rows).chain([&mut self.db]) {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 }
@@ -2454,6 +2602,8 @@ impl State {
                     human: false,
                     boss: db.me.clone(),
                     short: "cs".into(),
+                    gone: false,
+                    client: String::new(),
                     remote: None,
                 });
             }
@@ -2468,7 +2618,7 @@ impl State {
                     target: None,
                     heard: None,
                 };
-                db.agents.insert(0, a);
+                db.agents.push(a);
             }
         });
         self.guard = guard;
@@ -2565,7 +2715,8 @@ impl State {
         };
         let before = self.before_news();
         let mut s = Self::live(handle);
-        (s.t, s.mini, s.ids) = (self.t, self.mini, self.ids);
+        (s.t, s.mini, s.ids) = (self.t.clone(), self.mini, self.ids);
+        (s.sounds, s.play) = (self.sounds, self.play);
         s.prefs = self.prefs.take();
         s.shell = std::mem::take(&mut self.shell);
         *self = s;
@@ -3024,6 +3175,7 @@ impl State {
                     kind: AskKind::Single,
                     from: me.clone(),
                     to: String::new(),
+                    asked: me.clone(),
                     at: "now".into(),
                     q: text.clone(),
                     cx: "You parked this question here. The issue continues once you answer it."
@@ -3138,7 +3290,7 @@ impl State {
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
-                if !self.order().contains(&self.cur) {
+                if !self.ordered().iter().any(|i| i.id == self.cur) {
                     self.cur = self.first();
                 }
             }
@@ -3228,12 +3380,37 @@ impl State {
                     return;
                 };
                 self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    db.projects
-                        .iter_mut()
-                        .filter(|x| x.id == p.id)
-                        .for_each(|x| x.health = h);
+                    if let Some(x) = db.projects.row(|x| x.id == p.id) {
+                        x.health = h;
+                    }
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
+            }
+            Act::Target(id, day) => {
+                let Some(p) = self.db.project(&id).cloned() else {
+                    return;
+                };
+                let date = self.db.timeline.date(day);
+                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
+                    let all = db.projects.iter_mut();
+                    all.filter(|x| x.id == id).for_each(|x| {
+                        x.to = Some(day);
+                        x.target = date.format("%b %-d %Y").to_string();
+                    });
+                });
+                let input = json!({"target_date": date.to_string()});
+                self.send("project.save", p.remote, input);
+            }
+            Act::DueMenu(title, anchor, ids) => {
+                let issues = ids.iter().filter_map(|id| self.db.issue(id));
+                let items = issues.map(|i| MenuItem {
+                    glyph: Glyph::Ring(i.st),
+                    text: format!("{} {}", i.number(), i.title),
+                    on: false,
+                    act: Act::Open(i.lasting().into()),
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, &title, &anchor, items);
             }
             Act::Facts => self.facts = !self.facts,
             Act::Jump(k) => {
@@ -3381,8 +3558,15 @@ impl State {
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
             }
-            Act::Theme(t) => self.set_theme(t, self.t.accent_name),
-            Act::Accent(a) => self.set_theme(self.t.theme, a),
+            Act::Theme(t) => self.set_look(Look::new(t, self.t.accent_name)),
+            Act::Sounds => {
+                self.sounds = !self.sounds;
+                self.save_prefs();
+                // Turning it on says what it sounds like.
+                self.sound(Sound::Answer);
+            }
+            Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Glass(to) => self.set_look(self.t.with_glass(to)),
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
@@ -3510,10 +3694,12 @@ impl State {
                 }
             }
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
+                let heard = (self.sounds, self.play);
                 *self = Self::mock();
                 (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
+                (self.sounds, self.play) = heard;
             }
             Act::Connect => {
                 // Nobody is signed in there, so an address stays in this window and on no disk.
@@ -3530,10 +3716,12 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t, self.prefs.take());
+                let (t, prefs) = (self.t.clone(), self.prefs.take());
                 let shell = std::mem::take(&mut self.shell);
+                let heard = (self.sounds, self.play);
                 *self = Self::demo();
                 (self.t, self.prefs, self.shell) = (t, prefs, shell);
+                (self.sounds, self.play) = heard;
             }
             Act::Retry(key) => {
                 let mut reviewed = None;
@@ -3672,6 +3860,7 @@ impl State {
         self.seq += 1;
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
+        self.sound(Sound::Answer);
         self.settled(format!("Approved as {new}"), |db| {
             db.inbox.retain(|a| format!("draft-{}", a.id) != id);
             if let Some(i) = db.issue_mut(id) {
@@ -3718,10 +3907,10 @@ impl State {
         let used: Vec<Bead> = self.db.projects.iter().map(|p| p.bead).collect();
         let target = chrono::NaiveDate::parse_from_str(&d.target, "%b %d %Y").ok();
         let day = match d.target.as_str() {
-            "Jan 30" => 90,
-            "Feb 27" => 118,
-            "Mar 27" => 146,
-            _ => target.map_or(0, |date| {
+            "Jan 30" => Some(90),
+            "Feb 27" => Some(118),
+            "Mar 27" => Some(146),
+            _ => target.map(|date| {
                 self.db.timeline.today
                     + (date - chrono::Local::now().date_naive()).num_days() as i32
             }),
@@ -3941,6 +4130,16 @@ impl State {
                 "Shift V",
             ),
         ]);
+        v.push(c(
+            if self.sounds {
+                "Turn sounds off"
+            } else {
+                "Turn sounds on"
+            },
+            &icons::PALETTE,
+            Act::Sounds,
+            "",
+        ));
         v.extend(Theme::ALL.map(|t| {
             c(
                 &format!("Theme: {}", t.name()),

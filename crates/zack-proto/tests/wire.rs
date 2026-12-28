@@ -86,8 +86,8 @@ fn patches_distinguish_omission_and_clear() {
 #[test]
 fn registry_is_closed_and_complete() {
     let ops = list_ops(None, None, false);
-    assert_eq!(ops.len(), 58);
-    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 33), (Kind::Destructive, 4)] {
+    assert_eq!(ops.len(), 57);
+    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 32), (Kind::Destructive, 4)] {
         assert_eq!(ops.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in &ops {
@@ -106,7 +106,7 @@ fn registry_is_closed_and_complete() {
         );
     }
     let public = list_ops(None, None, true);
-    assert_eq!(public.len(), 55);
+    assert_eq!(public.len(), 54);
     let delivery = public.iter().find(|o| o.name == "request.deliver").unwrap();
     assert!(
         !to_string(&delivery.input_schema)
@@ -310,6 +310,26 @@ fn receipts_and_lines_are_optional() {
     assert_eq!(
         to_value(from_value::<SessionBeatInput>(beat.clone()).unwrap()).unwrap(),
         beat
+    );
+    // A released program names none, a newer one does.
+    let mut told = beat;
+    told["client"] = json!("codex");
+    assert_eq!(
+        to_value(from_value::<SessionBeatInput>(told.clone()).unwrap()).unwrap(),
+        told
+    );
+    // The agent's own record carries one short word, and nothing at all where none is known.
+    let agent = json!({"id":Id::nil(),"rev":"1","name":"build-01","handle":"build-01",
+        "kind":"agent","capabilities":[],"enabled":true,"targets":[],"sessions":[],"keys":[]});
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(agent.clone()).unwrap()).unwrap(),
+        agent
+    );
+    let mut used = agent;
+    used["client"] = json!("claude");
+    assert_eq!(
+        to_value(from_value::<ActorDetail>(used.clone()).unwrap()).unwrap(),
+        used
     );
     let brief =
         json!({"actor":Id::nil(),"through":"0","open":[],"unread":[],"changes":[],"more":false});

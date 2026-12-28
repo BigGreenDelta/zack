@@ -3,6 +3,10 @@
 mod agents;
 mod home;
 mod keys;
+pub(crate) mod mark;
+mod people;
+mod phone;
+pub(crate) mod push;
 
 use crate::{
     App, AppRef, Problem,
@@ -78,10 +82,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
-        .route(
-            "/issues/{id}",
-            routing::get(home::issue).post(home::issue_post),
-        )
+        .merge(people::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -93,6 +94,9 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .merge(files())
+        .merge(phone::routes())
+        .merge(push::routes())
+        .route("/marks/{file}", routing::get(mark::file))
         .route("/connect", routing::get(connect_front).post(connect_typed))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
@@ -349,6 +353,17 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    title: String,
+    text: String,
+    project: String,
+    assignee: String,
+    priority: String,
+    /// Who opened the form.
+    by: String,
+    /// Where a browser takes notifications, and the keys it reads them with.
+    endpoint: String,
+    key: String,
+    secret: String,
     agent: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
@@ -356,6 +371,7 @@ struct Form {
     code: String,
     collection: String,
     name: String,
+    role: String,
     value: Option<zack_proto::Secret>,
     /// The ticked options of a question, `on0` and so on.
     #[serde(flatten)]
@@ -383,6 +399,8 @@ struct SignIn<'a> {
     intro: &'a str,
     /// The front door also offers another code and the way to get the app.
     front: bool,
+    /// Hidden fields: what somebody typed before they had to sign in.
+    kept: String,
 }
 impl SignIn<'_> {
     fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
@@ -433,17 +451,19 @@ impl SignIn<'_> {
         form: &str,
     ) -> Response {
         let mut body = format!(
-            "{LOGO}{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{form}</form>",
+            "{LOGO}{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{}{form}</form>",
             note(message),
             self.intro,
-            esc(self.path)
+            esc(self.path),
+            self.kept
         );
         if self.front {
             body.push_str(home::GET_ZACK);
         }
         let head = social(app, "Sign in to Zack");
         let card = format!("<article class=\"card\">{body}</article>");
-        let mut reply = document(status, "Sign in", "", &head, &card);
+        let limit = PAGE_LIMIT + self.kept.len();
+        let mut reply = sized(limit, status, "Sign in", "", &head, &card);
         reply.headers_mut().insert(
             header::SET_COOKIE,
             auth::set_cookie(app, &auth::cookie_name(app, PRE_COOKIE), pre, 3600),
@@ -479,6 +499,7 @@ impl SignIn<'_> {
                     Err(ErrorCode::InvalidInput) => {
                         self.show(app, parts, 400, Some("Enter a complete email address."))
                     }
+                    Err(ErrorCode::Unavailable) if !crate::mail::ready(app) => people::no_mail(),
                     Err(code) => failed(code),
                 }
             }
@@ -659,7 +680,7 @@ fn device_intro(device: &Device) -> String {
         return out;
     }
     let acts = match &p.agent {
-        Some(agent) => format!("{}, your agent", cut(agent, 120)),
+        Some(agent) => format!("{}{}, your agent", mark::one(agent), cut(agent, 120)),
         None => "You. It can approve and decide in your name".into(),
     };
     let scopes: Vec<&str> = p
@@ -845,6 +866,7 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
                 path: &path,
                 intro: CONNECT_INTRO,
                 front: false,
+                kept: String::new(),
             }
             .show(&app, &parts, 200, None),
         })
@@ -867,6 +889,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
                 path: &path,
                 intro: CONNECT_INTRO,
                 front: false,
+                kept: String::new(),
             }
             .post(&app, &parts, &form)
             .await);
@@ -1006,6 +1029,9 @@ struct Decision {
     context: Vec<String>,
     requester: String,
     receiver: Option<String>,
+    /// The words the logos go by, none for a person.
+    requester_tool: Option<String>,
+    receiver_tool: Option<String>,
     /// Who gets the values of the keys.
     gets: Option<Recipient>,
     issue: Option<Issue>,
@@ -1029,6 +1055,8 @@ struct Decision {
     /// Who decided about the keys: this person, or the name of another approver.
     by: Option<Decider>,
     expires: Option<Time>,
+    /// An answer that was not taken.
+    typed: String,
 }
 enum Decider {
     You,
@@ -1250,13 +1278,23 @@ fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
         _ => format!("Publish the page “{title}”?"),
     }
 }
-async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, ErrorCode> {
-    sqlx::query_scalar("SELECT name FROM actors WHERE workspace_id=$1 AND id=$2")
+/// The name, and for an agent what its logo goes by: the program it was last at work in, else
+/// the name.
+async fn actor(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+) -> Result<(String, Option<String>), ErrorCode> {
+    sqlx::query_as("SELECT name,CASE WHEN kind='agent' THEN coalesce(policy->>'client',name) END FROM actors WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
         .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(db)
+}
+/// An agent's name starts with the logo of its tool, a person's with nothing.
+fn logo(tool: Option<&str>) -> String {
+    tool.map(mark::one).unwrap_or_default()
 }
 
 /// Which cards person $2 may decide, by the rules of Core. The card and the list on the home page
@@ -1346,7 +1384,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         "key" => Kind::Key,
         _ => return Ok(None),
     };
-    let requester = actor_name(&mut tx, workspace, row.get("requester_id")).await?;
+    let (requester, requester_tool) = actor(&mut tx, workspace, row.get("requester_id")).await?;
     let worker: Option<Id> = row
         .get::<Option<Id>, _>("claimed_by")
         .or(row.get("target_id"));
@@ -1360,7 +1398,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         question: String::new(),
         context: vec![],
         requester,
+        requester_tool,
         receiver: None,
+        receiver_tool: None,
         gets: None,
         issue: None,
         keys: vec![],
@@ -1376,6 +1416,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         gone_on: false,
         by: None,
         expires: row.get("deadline"),
+        typed: String::new(),
     };
     if found.withheld {
         return Ok(Some(found));
@@ -1386,7 +1427,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         found.state = "fallback".into();
     }
     if let (Kind::Handoff, Some(worker)) = (kind, worker) {
-        found.receiver = Some(actor_name(&mut tx, workspace, worker).await?);
+        let (name, tool) = actor(&mut tx, workspace, worker).await?;
+        (found.receiver, found.receiver_tool) = (Some(name), tool);
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(&format!(
@@ -1394,6 +1436,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
+                    CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool,
                     (SELECT bool_or(t.kind='human') FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
                       AND t.enabled AND t.archived_at IS NULL AND lower(t.name)=lower(a.name)) AS twin
              FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
@@ -1436,6 +1479,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 // key.grant compares against the batch, not its request row.
                 found.rev = batch.get("rev");
                 found.receiver = Some(batch.get("name"));
+                found.receiver_tool = batch.get("tool");
                 found.context.push(batch.get("reason"));
                 if matches!(found.state.as_str(), "approved" | "rejected") {
                     found.by = decider(&mut tx, workspace, me, id).await?;
@@ -1677,7 +1721,7 @@ async fn proposal(
     id: Id,
 ) -> Result<Option<(Decision, Draft)>, ErrorCode> {
     let row = sqlx::query(
-        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author FROM proposals p
+        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author,CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool FROM proposals p
          JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.author_id
          WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL",
     )
@@ -1751,7 +1795,9 @@ async fn proposal(
         question: proposal_question(op, &title, input["status"].as_str()),
         context: vec![],
         requester: row.get("author"),
+        requester_tool: row.get("tool"),
         receiver: None,
+        receiver_tool: None,
         gets: None,
         issue,
         keys: vec![],
@@ -1771,6 +1817,7 @@ async fn proposal(
         gone_on: false,
         by: None,
         expires: row.get("expires_at"),
+        typed: String::new(),
     };
     Ok(Some((found, draft)))
 }
@@ -1816,7 +1863,8 @@ fn card(
     };
     let _ = write!(
         out,
-        "<div class=\"top\"><b>{}</b><span>{why}</span>",
+        "<div class=\"top\"><b>{}{}</b><span>{why}</span>",
+        logo(d.requester_tool.as_deref()),
         cut(&d.requester, 80)
     );
     if let Some(issue) = &d.issue {
@@ -1839,13 +1887,15 @@ fn card(
         out.insert_str(words, &d.words(part(CARD.saturating_sub(out.len()))));
         let card = format!("<article class=\"card\">{out}</article>");
         let limit = if full { WHOLE + PAGE_LIMIT } else { PAGE_LIMIT };
-        sized(limit, status, "Decision", "", "", &card)
+        sized(limit + 6 * d.typed.len(), status, "Decision", "", "", &card)
     };
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
             out,
-            "<div class=\"route\"><b>{}</b><span>to</span><b>{}</b>",
+            "<div class=\"route\"><b>{}{}</b><span>to</span><b>{}{}</b>",
+            logo(d.requester_tool.as_deref()),
             cut(&d.requester, 80),
+            logo(d.receiver_tool.as_deref()),
             cut(receiver, 80)
         );
         out.push_str("</div>");
@@ -1992,7 +2042,12 @@ fn card(
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
-            out.push_str("<label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\" maxlength=\"4000\"></textarea></label>");
+            let _ = write!(
+                out,
+                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
+                caller.principal.actor,
+                tagless(&d.typed)
+            );
             out.push_str(&button("", "answer", "Send answer"));
         }
         // A question has no button that says no.
@@ -2027,6 +2082,7 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
                 path: &path,
                 intro: APPROVE_INTRO,
                 front: false,
+                kept: String::new(),
             }
             .show(&app, &parts, 200, None));
         };
@@ -2130,15 +2186,22 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
     let run = async {
         let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
         let path = format!("/approve/{id}");
-        let (parts, form) = submitted(&app, request).await?;
+        let (mut parts, form) = submitted(&app, request).await?;
+        let typed = form.answer.replace("\r\n", "\n");
         let Some(caller) = person(&app, &parts).await? else {
-            return Ok(SignIn {
+            let door = SignIn {
                 path: &path,
                 intro: APPROVE_INTRO,
                 front: false,
-            }
-            .post(&app, &parts, &form)
-            .await);
+                kept: form.kept(),
+            };
+            let draw = async |caller: &Caller, message: &str| {
+                let found = decision(&app, caller, id).await?;
+                let mut found = found.ok_or(ErrorCode::NotFound)?;
+                found.typed.clone_from(&typed);
+                Ok(card(&app, caller, &found, false, 200, Some(message)))
+            };
+            return phone::back_in(&app, &mut parts, &form, door, draw).await;
         };
         let full = form.all.is_some();
         let from = |full| csrf_valid(&app, &holder(&caller), &view(&path, full), &form.csrf);
@@ -2161,7 +2224,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if let Some(handoff) = handoff {
             return Ok(redirect(&format!("/approve/{handoff}")));
         }
-        let current = current.ok_or(ErrorCode::NotFound)?;
+        let mut current = current.ok_or(ErrorCode::NotFound)?;
+        current.typed.clone_from(&typed);
         // Nobody decides about something that is hidden from them.
         if current.withheld {
             return Ok(withheld(403));
@@ -2195,31 +2259,22 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         let input = match command(&current, &form) {
             Ok(Some(input)) => input,
             Ok(None) => return Err(ErrorCode::InvalidInput),
-            Err(_) => return again(400, "Pick an option or write an answer first."),
+            Err(_) => {
+                let wrong = phone::too_long(form.answer.trim(), 4_000);
+                let first = "Pick an option or write an answer first.";
+                return again(400, wrong.as_deref().unwrap_or(first));
+            }
         };
         if !auth::burn(&app, workspace, "csrf", &spent, TimeDelta::minutes(61)).await? {
             first_tap(&app, &caller, id, form.rev).await?;
             return Ok(redirect(&path));
         }
-        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-        let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
-        let deadline = Deadline::now() + DEADLINE;
-        match api::run(
-            &app,
-            &caller,
-            op,
-            input,
-            Some(key),
-            deadline,
-            api::Source::Rest(None),
-        )
-        .await
-        {
+        match phone::write(&app, &caller, &form, input).await {
             Ok(_) => Ok(redirect(&path)),
             Err(code) => {
-                let latest = decision(&app, &caller, id)
-                    .await?
-                    .ok_or(ErrorCode::NotFound)?;
+                let latest = decision(&app, &caller, id).await?;
+                let mut latest = latest.ok_or(ErrorCode::NotFound)?;
+                latest.typed = typed;
                 let message = match code {
                     ErrorCode::StaleRevision => {
                         "This changed while you decided. Here is the current version, nothing was decided."
@@ -2486,7 +2541,9 @@ mod tests {
             question: String::new(),
             context: vec![],
             requester: String::new(),
+            requester_tool: None,
             receiver: None,
+            receiver_tool: None,
             gets: None,
             issue: None,
             keys: vec!["pay/KEY".into()],
@@ -2502,6 +2559,7 @@ mod tests {
             gone_on: false,
             by: None,
             expires: None,
+            typed: String::new(),
         };
         let press = |d: &Decision, action: &str, minutes| {
             command(

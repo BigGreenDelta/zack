@@ -368,7 +368,7 @@ fn rows_become_the_six_states() {
     let st = |id: &str| db.issue(id).unwrap().st;
     // An open question wins over in_progress, an open blocker over todo.
     assert_eq!((st("Z-42"), st("Z-44")), (St::Needs, St::Blocked));
-    assert_eq!(db.me, "leo");
+    assert_eq!((&*db.me, &*db.inbox[0].asked), ("leo", "leo"));
     assert_eq!(
         db.inbox[0].opts[0].label, "Germany",
         "the recommended answer comes first"
@@ -447,7 +447,8 @@ fn asks_among(more: Vec<Row>) -> Vec<Ask> {
     rows.retain(|r| r.kind != "request");
     rows.push(row("label", G1, "2", json!({"id": G1, "name": "money"})));
     rows.extend(more);
-    project(rows, today(), Some(U1.parse().unwrap())).inbox
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    db.inbox.to_vec()
 }
 fn asks(more: Row) -> Vec<Ask> {
     asks_among(vec![more])
@@ -4200,7 +4201,7 @@ fn said(s: &State) -> &str {
 fn an_empty_workspace_offers_to_connect_an_agent() {
     let (_fake, _device, mut ui) = with_lena();
     ui.update(|s, tx| {
-        (s.db.inbox, s.db.quiet) = (vec![], vec![]);
+        (s.db.inbox, s.db.quiet) = (vec![].into(), vec![].into());
         s.run(Act::Go(Screen::Inbox), tx);
     });
     let offered = |ui: &mut Window| words(ui).iter().any(|w| w == "Connect an agent");

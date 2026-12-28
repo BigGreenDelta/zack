@@ -1157,6 +1157,25 @@ fn a_refused_private_issue_comes_back_private() {
         wait(&mut ui, way, stored);
     }
 }
+/// The same for an agent. Its new issue comes back with the evidence, in a window without the form.
+#[test]
+fn refused_evidence_of_a_private_issue_keeps_it_private() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    refuse(&fake, "issue.create");
+    run(&mut ui, Act::New("Salaries".into()));
+    run(&mut ui, Act::DraftMenu(crate::state::Prop::Private));
+    run(&mut ui, Act::Create);
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| s.ov.is_some());
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the evidence", |s| s.ov.is_some());
+    run(&mut ui, Act::CloseOverlay);
+    assert!(matches!(ui.state.ov, Some(Overlay::NewIssue)));
+    assert_eq!(ui.state.draft.title.text, "Salaries");
+    assert!(ui.state.draft.private);
+}
 /// What somebody types about the draft of an agent belongs to the issue it becomes.
 #[test]
 fn a_comment_on_a_draft_waits_for_its_issue() {

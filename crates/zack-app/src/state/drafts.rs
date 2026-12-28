@@ -448,6 +448,26 @@ impl State {
                 _ => None,
             })
     }
+    /// The form of a new issue that was not taken.
+    pub(super) fn issue_draft(&self, f: &Value) -> Draft {
+        let s = |k: &str| f[k].as_str().unwrap_or_default();
+        let prio = PRIORITY_WIRE.iter().position(|v| s("priority") == *v);
+        // One that is gone keeps its place, so the dialog can say so.
+        let project = self.db.project(s("project"));
+        Draft {
+            title: text(f, "title"),
+            desc: text(f, "body"),
+            private: s("scope") == "private",
+            prio: prio.unwrap_or(0) as u8,
+            who: self
+                .db
+                .person(s("assignee"))
+                .map_or(s("assignee"), |w| &w.id)
+                .into(),
+            project: project.map_or(s("project"), |p| &p.id).into(),
+            ..draft()
+        }
+    }
     /// The form of a new project that was not taken.
     pub(super) fn project_draft(&self, input: &Value) -> Draft {
         let mut d = draft();

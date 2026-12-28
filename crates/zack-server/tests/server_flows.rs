@@ -24,14 +24,14 @@ use tokio::{
 };
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON};
-use zack_server::{
-    ServerConfig, auth::proof_message, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT,
-};
+use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proof};
+use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
 #[path = "flows/key_doors.rs"]
 mod key_doors;
+#[path = "flows/phone.rs"]
+mod phone;
 #[path = "flows/visibility.rs"]
 mod visibility;
 
@@ -469,7 +469,7 @@ fn prove(
         Utc::now().timestamp().to_string(),
         keys::b64(&keys::random::<16>()),
     );
-    let message = proof_message(method, target, body, token, &time, &nonce);
+    let message = proof::message(method, target, body, token, &time, &nonce);
     let proof = keys::b64(key.sign(message.as_bytes()).as_ref());
     [
         ("x-zack-timestamp", time),
@@ -556,7 +556,7 @@ async fn health_tells_the_truth() {
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
     // A queued write can occupy every request slot. Readiness still checks the database.
@@ -605,7 +605,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null} });
+        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -734,7 +734,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "request.ask",
     "request.takeover",
     "request.wait",
-    "request.ack",
     "key.list",
     "key.get",
     "connector.list",
@@ -1335,7 +1334,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2918, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2904, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
@@ -2437,7 +2436,7 @@ async fn proofs_are_fresh_exact_and_single_use() {
         .is(401);
     let mut old = prove(&device.key, "GET", path, b"", token);
     old[0].1 = (Utc::now().timestamp() - 61).to_string();
-    let message = proof_message("GET", path, b"", token, &old[0].1, &old[1].1);
+    let message = proof::message("GET", path, b"", token, &old[0].1, &old[1].1);
     old[2].1 = keys::b64(device.key.sign(message.as_bytes()).as_ref());
     send(path, old).await.is(401);
 }
@@ -2466,24 +2465,51 @@ async fn fresh_and_cached_tokens_need_only_one_slot() {
 async fn v1_api_tokens_still_work() {
     let lab = Lab::new().await;
     let (owner, _) = lab.owner().await;
-    let token = lab.v1_token(owner).await;
-    let ask = |token: String| {
+    let agent: Id = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'old','old','agent',$2) RETURNING id",
+    )
+    .bind(lab.ws)
+    .bind(owner)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let token = lab.v1_token(agent).await;
+    let ask = |token: &str| {
         let request =
             Request::get("/api/v1/ops").header("authorization", format!("Bearer {token}"));
         lab.send(request.body(Body::empty()).unwrap())
     };
-    ask(token.clone()).await.is(200);
-    let mut wrong = token.clone();
-    wrong.pop();
-    wrong.push('!');
-    ask(wrong).await.is(401);
-    ask("zk_short".into()).await.is(401);
-    sqlx::query("UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1")
-        .bind(lab.ws)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    ask(token).await.is(401);
+    ask(&token).await.is(200);
+    let last = if token.ends_with('0') { '1' } else { '0' };
+    let near = format!("{}{last}", &token[..token.len() - 1]);
+    let odd = format!("{}!", &token[..token.len() - 1]);
+    for bad in [&near, &odd, "zk_", "zk_short", "ghp_x"] {
+        ask(bad).await.is(401);
+    }
+    // Every way out closes the door, also for the agents of a removed person.
+    for (off, on) in [
+        (
+            "UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1",
+            "UPDATE api_tokens SET revoked_at=NULL WHERE workspace_id=$1",
+        ),
+        (
+            "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND kind='agent'",
+            "UPDATE actors SET enabled=true WHERE workspace_id=$1",
+        ),
+        (
+            "INSERT INTO removed_logins(workspace_id,email) SELECT $1,verified_email FROM actors WHERE workspace_id=$1 AND role='owner'",
+            "DELETE FROM removed_logins WHERE workspace_id=$1",
+        ),
+    ] {
+        for (sql, status) in [(off, 401), (on, 200)] {
+            sqlx::query(sql)
+                .bind(lab.ws)
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+            ask(&token).await.is(status);
+        }
+    }
 }
 
 /// A client learns which connection its own credential stands for, whatever its kind.
@@ -2956,6 +2982,98 @@ async fn rest_operations_answer_with_exact_codes() {
     let other = format!("/api/v1/ops?kind=read&cursor={cursor}");
     device.read(&lab, &other).await.is(410);
     device.read(&lab, "/nowhere").await.is(404);
+}
+
+/// The agent's record in a sync reply, snapshot or delta. The last one wins.
+fn record(reply: &Value, id: &str) -> Option<Value> {
+    match reply {
+        Value::Object(fields) if reply["kind"] == "actor" && reply["id"] == id => {
+            fields.get("data").cloned()
+        }
+        Value::Object(fields) => fields.values().rev().find_map(|v| record(v, id)),
+        Value::Array(items) => items.iter().rev().find_map(|v| record(v, id)),
+        _ => None,
+    }
+}
+
+/// One machine, one agent, two programs: its record names the one last at work, for its logo. A
+/// person gets none, and only agents carry a logo on the server pages.
+#[tokio::test]
+async fn the_agent_carries_the_program_it_was_last_at_work_in() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "build-01", "zack-cli").await;
+    let agent = device.text("actor_id").to_owned();
+    let beat = async |who: &Device, session: Id, state: &str, client: Option<&str>| {
+        let mut input = json!({"session_id":session,"state":state,"listener":true});
+        if let Some(client) = client {
+            input["client"] = json!(client);
+        }
+        let key = format!("beat-{}", Id::new_v4());
+        who.op(&lab, "session.beat", input, &key).await.status
+    };
+    let sync = async |since: &str| {
+        let path = format!("/api/v1/sync?since={since}&limit=500");
+        device.read(&lab, &path).await.is(200).json()
+    };
+    let now = async |id: &str| record(&sync("0").await, id).unwrap()["client"].clone();
+    let (codex, claude) = (Id::new_v4(), Id::new_v4());
+
+    // A released program sends none.
+    assert_eq!(beat(&device, codex, "idle", None).await, 200);
+    assert_eq!(now(&agent).await, Value::Null);
+    let first = sync("0").await;
+    let epoch = first["epoch"].as_str().unwrap();
+    let since = format!("{}&epoch={epoch}", first["high_water"].as_str().unwrap());
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    // A replica that is already there learns it too.
+    assert_eq!(
+        record(&sync(&since).await, &agent).unwrap()["client"],
+        "codex"
+    );
+    assert_eq!(beat(&device, claude, "working", Some("claude")).await, 200);
+    // Neither an unchanged heartbeat of the other window nor its end is a use of it.
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(beat(&device, codex, "idle", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "claude");
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "codex");
+    // Only the three programs can be named, so nothing from outside is kept.
+    for bad in ["newtool", "<script>", &"x".repeat(400)] {
+        assert_eq!(beat(&device, claude, "working", Some(bad)).await, 400);
+    }
+    let app = lab.connect(&cookie, "laptop", "zack-app").await;
+    assert_eq!(
+        beat(&app, Id::new_v4(), "working", Some("codex")).await,
+        200
+    );
+    assert_eq!(now(&mara.to_string()).await, Value::Null);
+
+    // The pages draw it, though the agent's name says nothing. A person called like a tool gets
+    // no logo.
+    let id = Id::new_v4();
+    let ask = json!({"id":id,"to":mara,"question":"Ship it?",
+        "deadline":Utc::now() + TimeDelta::minutes(60)});
+    device
+        .op(&lab, "request.ask", ask, "tool-ask-00000001")
+        .await
+        .is(200);
+    let mark = "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>";
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains(&format!("<b>{mark}build-01</b>")));
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(home.body.contains(&format!("{mark}From build-01")));
+    let agents = lab.get("/agents", &cookie).await.is(200);
+    assert!(agents.body.contains(&format!("<b>{mark}build-01</b>")));
+    sqlx::query("UPDATE actors SET kind='human',owner_id=NULL WHERE id=$1")
+        .bind(agent.parse::<Id>().unwrap())
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains("<b>build-01</b>"));
+    let drawing = lab.get("/marks/codex.svg", "").await.is(200);
+    assert_eq!(drawing.header("content-type"), "image/svg+xml");
 }
 
 #[tokio::test]
@@ -3531,8 +3649,15 @@ async fn home_shows_only_what_this_person_may_see() {
     let key = p.batch["id"].as_str().unwrap();
 
     let link = |kind: &str, id: &dyn std::fmt::Display| format!("href=\"/{kind}/{id}\"");
-    let page = lab.get("/", &p.cookie).await.is(200);
-    check_page("home, signed in", &page);
+    let front = async |cookie: &str| {
+        let mut all = lab.get("/", cookie).await.is(200);
+        check_page("home, signed in", &all);
+        for path in ["/find", "/find?show=wiki"] {
+            all.body += &lab.get(path, cookie).await.is(200).body;
+        }
+        all
+    };
+    let page = front(&p.cookie).await;
     for text in [
         link("approve", &key),
         link("approve", &open),
@@ -3543,6 +3668,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("wiki", &"mine"),
         "Give Codex 1 key?".into(),
         "Ship it?".into(),
+        "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
         "Z-1 · Payments".into(),
         "Shared &lt;work&gt;".into(),
@@ -3578,7 +3704,7 @@ async fn home_shows_only_what_this_person_may_see() {
         let card = lab.get(&format!("/approve/{id}"), &p.cookie).await.is(200);
         assert!(card.body.contains("name=\"action\""), "{id}");
     }
-    let page = lab.get("/", &theirs).await.is(200);
+    let page = front(&theirs).await;
     assert!(page.body.contains("NOORSECRET for noor") && page.body.contains("NOORSECRET issue"));
     assert!(!page.body.contains("MARASECRET") && !page.body.contains(key));
 
@@ -3647,7 +3773,7 @@ async fn home_shows_only_what_this_person_may_see() {
         .unwrap();
     lab.put_page(noor, "mine", "Shared by noor", "workspace", "x")
         .await;
-    let page = lab.get("/", &p.cookie).await.is(200);
+    let page = lab.get("/find?show=wiki", &p.cookie).await.is(200);
     assert!(page.body.contains(&link("wiki", &mine)));
     let page = lab.get(&format!("/wiki/{mine}"), &p.cookie).await.is(200);
     assert!(page.body.contains("MARASECRET text"));
@@ -3696,13 +3822,22 @@ async fn read_only_pages_stay_small_whatever_they_hold() {
     }
     let home = lab.get("/", &cookie).await.is(200);
     check_page("home, hostile", &home);
-    assert_eq!(home.body.matches(" more in the Zack app.").count(), 3);
+    assert!(home.body.contains(" more in the Zack app."));
+    for path in ["/find", "/find?show=wiki", "/find?q=body"] {
+        check_page("find, hostile", &lab.get(path, &cookie).await.is(200));
+    }
     let open = lab.get(&format!("/issues/{issue}"), &cookie).await.is(200);
     check_page("issue, hostile", &open);
-    assert!(open.body.contains("older in the Zack app."));
+    assert!(open.body.contains(" older</a>"));
     let wiki = lab.get("/wiki/p25", &cookie).await.is(200);
     check_page("wiki page, hostile", &wiki);
     assert!(wiki.body.contains("This is not all of it."));
+    // Whoever asks for all of it gets a longer page.
+    for path in ["/wiki/p25".to_owned(), format!("/issues/{issue}")] {
+        let short = lab.get(&path, &cookie).await.is(200).body.len();
+        let all = lab.get(&format!("{path}?all=1"), &cookie).await.is(200);
+        assert!(all.body.len() > 3 * short && all.body.contains("</html>"));
+    }
 }
 
 #[tokio::test]
@@ -3997,7 +4132,9 @@ async fn a_handoff_is_released_with_its_key() {
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
     // The route says who, the sentence below it says where.
-    assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
+    assert!(page.body.contains(
+        "<span>to</span><b><i class=\"mk mk-claudecode\" aria-hidden=\"true\"></i>Claude</b></div>"
+    ));
     lab.get(&path, &noor).await.is(404);
     // The key card itself defers to the handoff.
     let batch = "SELECT key_batch_id FROM requests WHERE workspace_id=$1 AND kind='handoff'";
