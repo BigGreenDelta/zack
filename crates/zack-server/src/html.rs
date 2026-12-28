@@ -1,5 +1,6 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+mod agents;
 mod home;
 
 use crate::{
@@ -62,6 +63,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
         )
+        .route("/agents", routing::get(agents::show).post(agents::save))
         // The address of v1.
         .route(
             "/desktop-app",
@@ -217,6 +219,7 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    agent: Option<Id>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
