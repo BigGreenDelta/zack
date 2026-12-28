@@ -435,10 +435,10 @@ impl Waker {
         let mut desk = self.desk(&seat)?;
         // Where it lives can have changed since an earlier wake-up.
         desk.seat = ready.last().map_or(desk.seat, |ask| ask.seat.clone());
-        if let Some(wake) = desk.wake.clone() {
-            if let Some(wait) = self.follow(&mut desk, wake).await? {
-                return Ok(wait);
-            }
+        if let Some(wake) = desk.wake.clone()
+            && let Some(wait) = self.follow(&mut desk, wake).await?
+        {
+            return Ok(wait);
         }
         self.ended(&mut desk)?;
         let owed = self.report(&mut desk).await? || !desk.started.is_empty();
