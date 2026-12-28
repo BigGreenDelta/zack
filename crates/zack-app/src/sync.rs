@@ -2016,18 +2016,13 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "contact.save" | "note.save" if at.is_none() => {
+            "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 rows.push(Row {
-                    kind: if p.op == "note.save" {
-                        "contact_note"
-                    } else {
-                        "contact"
-                    }
-                    .into(),
+                    kind: store::replacement(&p.op).unwrap_or_default().into(),
                     id: id.into(),
                     rev: "0".into(),
                     data,
@@ -2191,7 +2186,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         .enumerate()
     {
         let d = &r.data;
-        let id = s(&d["slug"]);
+        // A new one has no short name before the server gave it one.
+        let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
         let mut ms: Vec<(NaiveDate, String)> = all("milestone")
@@ -2296,7 +2292,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let d = &r.data;
         let id = d["number"]
             .as_u64()
-            .map_or_else(|| "New".to_string(), |n| format!("Z-{n}"));
+            .map_or_else(|| r.id.clone(), |n| format!("Z-{n}"));
         ids.insert(r.id.clone(), id.clone());
         let mut i = Issue::new(
             &id,
@@ -2335,6 +2331,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         );
         fill(fields, &mut i);
         i.draft = true;
+        i.becomes = [&input["input"]["id"], &input["id"]]
+            .into_iter()
+            .find_map(Value::as_str)
+            .unwrap_or_default()
+            .into();
         i.who = person(&r.data["author"]);
         i.remote = remote(r);
         db.issues.push(i);

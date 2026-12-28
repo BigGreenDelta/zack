@@ -197,7 +197,7 @@ fn inline(s: &State, src: &str, style: TextStyle, base: rune::Color) -> El {
     }
     for (at, id) in chips {
         let Some(i) = s.db.issue(&id) else { continue };
-        let words = rune::text::measure(&i.id, &[], num(MEDIUM), None).0
+        let words = rune::text::measure(i.number(), &[], num(MEDIUM), None).0
             + rune::text::measure(&i.title, &[], MEDIUM, None).0;
         let slot = InlineBox::new((words + 14.0 + 12.0 + 16.0).min(560.0).ceil(), 24.0)
             .align(InlineAlign::TextCenter);

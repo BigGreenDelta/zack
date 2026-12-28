@@ -546,6 +546,13 @@ fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El 
         .mt(8.0)
         .on_edit(|s: &mut State| &mut s.draft.desc)
 }
+/// Somebody who left the workspace while the draft waited has no name here.
+fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
+    match s.db.person(id) {
+        None if !id.is_empty() => "Choose a person",
+        _ => s.db.name(id),
+    }
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -557,7 +564,11 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            project.map_or("No project", |p| &p.name),
+            match project {
+                Some(p) => &p.name,
+                None if d.project.is_empty() => "No project",
+                None => "Choose a project",
+            },
         ))
         .child(prop(
             s,
@@ -565,7 +576,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             prio(t, d.prio),
             PRIORITY[d.prio as usize],
         ))
-        .child(prop(s, Prop::Who, badge(s, &d.who), s.db.name(&d.who)));
+        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -600,7 +611,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
     let props = row()
         .mt(8.0)
         .gap(6.0)
-        .child(prop(s, Prop::Lead, badge(s, &d.lead), s.db.name(&d.lead)))
+        .child(prop(s, Prop::Lead, badge(s, &d.lead), person(s, &d.lead)))
         .child(prop(
             s,
             Prop::Target,
@@ -746,7 +757,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
             .map(|name| format!("Note for {name}")),
-        _ => current.map(|i| format!("{}  {}", i.id, i.title)),
+        _ => current.map(|i| format!("{}  {}", i.number(), i.title)),
     };
     let missing = (p.is_save() && row.is_none()) || (p.op == "issue.update" && current.is_none());
     let heading = subject.map_or_else(
@@ -965,12 +976,11 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
-    let note = para(
-        format!("{issue} waits in your inbox until you answer."),
-        BODY,
-        t.ink3,
-    )
-    .mt(6.0);
+    let note = match s.db.issue(issue) {
+        Some(i) => format!("{} waits in your inbox until you answer.", i.called()),
+        None => format!("{GONE} Your question is kept."),
+    };
+    let note = para(note, BODY, t.ink3).mt(6.0);
     let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
         t,
         Kind::Primary,
@@ -1165,6 +1175,14 @@ pub fn toast(s: &State) -> Option<El> {
             "Undo",
             "Z",
             Act::Undo { sure: true },
+        )),
+        ToastAct::Continue => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Continue",
+            "",
+            Act::Resume(usize::MAX),
         )),
         ToastAct::Vault => {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);

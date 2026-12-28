@@ -98,6 +98,14 @@ fn lands(device: &Device, what: &str, f: impl Fn(&str) -> bool) {
         std::thread::sleep(Wait::from_millis(5));
     }
 }
+/// The same without a connection: the list is the one from the disk.
+fn died_offline(device: &Device, ui: Window) -> Window {
+    drop(ui);
+    let mut ui = window(device);
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| s.db.issue("Z-42").is_some());
+    ui
+}
 /// The app is gone without a chance to save anything.
 fn died(device: &Device, ui: Window) -> Window {
     drop(ui);
@@ -113,11 +121,14 @@ fn typed_into(ui: &mut Window, open: Act, field: fn(&mut State) -> &mut TextEdit
     run(ui, open);
     assert_eq!(field(&mut ui.state).text, "", "somebody else's words");
     assert!(!button(ui, "Discard draft"), "nothing was kept yet");
-    // A person types, so the field has the caret.
+    types(ui, words);
+    assert_eq!(field(&mut ui.state).text, words);
+}
+/// A person types, so the field has the caret.
+fn types(ui: &mut Window, words: &str) {
     for c in words.chars() {
         press(ui, Key::Text(c.to_string()));
     }
-    assert_eq!(field(&mut ui.state).text, words);
 }
 fn comes_back(ui: &mut Window, open: Act, field: fn(&mut State) -> &mut TextEdit, what: &str) {
     run(ui, open);
@@ -429,7 +440,15 @@ fn arrived(ui: &mut Window, fake: &Mutex<Fake>, op: &str, count: usize) -> Vec<V
         let hits = f.seen.iter().filter(|s| s.line.ends_with(op));
         hits.map(|s| s.body.clone()).collect()
     };
-    wait(ui, op, |s| s.queued == 0 && bodies().len() == count);
+    let end = Instant::now() + Wait::from_secs(10);
+    while ui.state.queued > 0 || bodies().len() != count {
+        ui.update(|s, tx| _ = s.poll(0.0, tx));
+        let said = ui.state.toast.as_ref().map(|t| t.text.clone());
+        let queued = ui.state.queued;
+        let late = Instant::now() > end;
+        assert!(!late, "{op}: {:?}, {queued} waiting, {said:?}", bodies());
+        std::thread::sleep(Wait::from_millis(5));
+    }
     bodies()
 }
 fn a_page(ui: &mut Window) {
@@ -516,6 +535,309 @@ fn two_versions_of_the_same_words_both_wait() {
         let sent = arrived(&mut ui, &fake, op, 2);
         assert!(sent[0].to_string().contains("AnotherWay"), "{op}");
         assert!(sent[1].to_string().contains("OneWay"), "{op}");
+    }
+}
+
+/// Without a connection somebody adds issues. Returns their lasting IDs. The server knows none of them.
+fn added(ui: &mut Window, fake: &Mutex<Fake>, titles: &[&str]) -> Vec<String> {
+    fake.lock().unwrap().down = true;
+    let add = |title: &&str| {
+        run(ui, Act::New((*title).into()));
+        run(ui, Act::Create);
+        wait(ui, title, |s| {
+            s.db.issues.iter().any(|i| i.title == **title)
+        });
+        let i = ui.state.db.issues.iter().find(|i| i.title == **title);
+        assert_eq!(i.unwrap().number(), "New", "{title}");
+        i.unwrap().remote.clone().unwrap().id
+    };
+    titles.iter().map(add).collect()
+}
+/// The server is back and has numbered them, from Z-7 on.
+fn numbered(ui: &mut Window, fake: &Mutex<Fake>, ids: &[String]) {
+    let mut f = fake.lock().unwrap();
+    for (n, id) in ids.iter().enumerate() {
+        let title = &ui.state.db.issue(id).unwrap().title;
+        let data = json!({"id": id, "rev": "1", "creator": U1, "updated_at": AT, "number": 7 + n,
+            "title": title, "status": "todo", "priority": "none", "scope": "workspace"});
+        f.more.push(row("issue", id, "1", data));
+    }
+    f.rev += 1;
+    f.down = false;
+    drop(f);
+    round_now(ui);
+    let last = format!("Z-{}", 6 + ids.len());
+    wait(ui, "the numbers", |s| {
+        s.queued == 0 && s.db.issues.iter().any(|i| i.id == last)
+    });
+}
+/// A question typed for a new issue belongs to that issue, whatever it is called when it is sent, and
+/// whatever else is new as well.
+#[test]
+fn a_question_finds_its_issue_after_it_got_a_number() {
+    for (closed, restarted) in [(false, false), (true, false), (true, true), (false, true)] {
+        let what = format!("closed: {closed}, restarted: {restarted}");
+        let (origin, fake) = serve();
+        // Whoever asks is the one who answers, so the workspace has to know them.
+        let me = uuid::Uuid::from_u128(2).to_string();
+        let data = json!({"kind": "human", "name": "Me", "handle": "me"});
+        fake.lock().unwrap().more = vec![row("actor", &me, "1", data)];
+        let device = Device::new(&origin);
+        let mut ui = desk(&device);
+        let ids = added(&mut ui, &fake, &["Another", "Mine", "Third"]);
+        run(&mut ui, needs(&ids[1]));
+        assert!(on_screen(&mut ui, "“Mine” waits in your inbox"), "{what}");
+        types(&mut ui, WORDS);
+        if closed {
+            run(&mut ui, Act::CloseOverlay);
+            lands(&device, &what, |d| d.contains(WORDS) && d.contains(&ids[1]));
+            // The others are "New" too.
+            run(&mut ui, needs(&ids[0]));
+            assert_eq!(ui.state.question.text, "", "{what}");
+            run(&mut ui, Act::CloseOverlay);
+        }
+        if restarted {
+            assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+            ui = died_offline(&device, ui);
+        }
+        numbered(&mut ui, &fake, &ids);
+        if closed {
+            for other in ["Z-7", "Z-9"] {
+                run(&mut ui, needs(other));
+                assert_eq!(ui.state.question.text, "", "{what}: {other}");
+                run(&mut ui, Act::CloseOverlay);
+            }
+            run(&mut ui, needs("Z-8"));
+        }
+        assert_eq!(ui.state.question.text, WORDS, "{what}");
+        assert!(on_screen(&mut ui, "Z-8 waits in your inbox"), "{what}");
+        press(&mut ui, Key::Enter);
+        ui.frame(0.5);
+        let said = ui.state.toast.as_ref().map(|t| t.text.clone());
+        assert!(!ui.state.holding(), "{what}: {said:?}");
+        let sent = arrived(&mut ui, &fake, "request.ask", 1);
+        assert_eq!(sent[0]["issue"], *ids[1], "{what}");
+        assert_eq!(sent[0]["question"], WORDS, "{what}");
+        assert_eq!(sent[0]["to"], *me, "{what}");
+        lands(&device, &what, str::is_empty);
+    }
+}
+/// The issue is gone. Its question is not sent without it, and not lost.
+#[test]
+fn a_question_without_its_issue_stays() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    let ids = added(&mut ui, &fake, &["Mine"]);
+    numbered(&mut ui, &fake, &ids);
+    run(&mut ui, needs("Z-7"));
+    types(&mut ui, WORDS);
+    {
+        let mut f = fake.lock().unwrap();
+        (f.more, f.deleted) = (vec![], ids.clone());
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "the issue to go", |s| {
+        s.db.issue(&ids[0]).is_none()
+    });
+    for restarted in [false, true] {
+        if restarted {
+            run(&mut ui, Act::CloseOverlay);
+            ui = died(&device, ui);
+            ui.update(|s, tx| {
+                s.run(Act::Palette, tx);
+                s.query = TextEdit::new("half thought");
+            });
+            let at = first_of(&ui.state, "Continue question");
+            run(&mut ui, Act::PaletteRun(at));
+        }
+        press(&mut ui, Key::Enter);
+        ui.frame(0.5);
+        assert!(toasted(&ui.state, "not in your workspace now"));
+        assert_eq!(ui.state.question.text, WORDS);
+        assert!(ui.state.holding(), "the dialog closed");
+        lands(&device, "kept", |d| d.contains(WORDS));
+    }
+    round_now(&mut ui);
+    let f = fake.lock().unwrap();
+    assert!(!f.seen.iter().any(|s| s.line.ends_with("request.ask")));
+}
+/// What is open about a new issue stays open and about it: the issue with its comment, a menu with
+/// the issues that block it.
+#[test]
+fn what_is_open_about_a_new_issue_follows_it_to_its_number() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    let ids = added(&mut ui, &fake, &["Another", "Mine"]);
+    run(&mut ui, Act::Open(ids[1].clone()));
+    ui.update(|s, _| s.comment = TextEdit::new(WORDS));
+    ui.update(|s, tx| {
+        s.run(Act::Pick(ids[1].clone()), tx);
+        s.run(
+            Act::Status(vec![ids[1].clone()], crate::model::St::Blocked),
+            tx,
+        );
+    });
+    let at = |s: &State| match &s.ov {
+        Some(Overlay::Menu(m)) => m.items.iter().position(|i| i.text.ends_with("Another")),
+        _ => None,
+    };
+    let at = at(&ui.state).expect("no menu");
+    numbered(&mut ui, &fake, &ids);
+    let s = &ui.state;
+    assert_eq!((s.open.as_deref(), &*s.cur), (Some("Z-8"), "Z-8"));
+    assert!(s.sel.contains("Z-8") && s.sel.len() == 1);
+    assert_eq!(s.comment.text, WORDS);
+    run(&mut ui, Act::MenuRun(at));
+    let sent = arrived(&mut ui, &fake, "issue.relate", 1);
+    assert_eq!([&sent[0]["id"], &sent[0]["to"]], [&*ids[0], &*ids[1]]);
+    run(&mut ui, Act::Comment);
+    let sent = arrived(&mut ui, &fake, "issue.comment", 1);
+    assert_eq!([&sent[0]["issue"], &sent[0]["body"]], [&*ids[1], WORDS]);
+    assert_eq!(ui.state.comment.text, "");
+}
+/// An issue for a project that is as new as the issue, and one for a project that is gone.
+#[test]
+fn a_new_issue_keeps_its_project_or_says_that_it_is_gone() {
+    for restarted in [false, true] {
+        let (origin, fake) = serve();
+        let device = Device::new(&origin);
+        let mut ui = desk(&device);
+        fake.lock().unwrap().down = true;
+        run(&mut ui, Act::NewProject);
+        ui.update(|s, _| s.draft.title = TextEdit::new("Moon"));
+        run(&mut ui, Act::CreateProject);
+        ui.frame(0.5);
+        wait(&mut ui, "the project", |s| {
+            s.queued == 1 && s.db.projects.iter().any(|p| p.name == "Moon")
+        });
+        let new = ui.state.db.projects.iter().find(|p| p.name == "Moon");
+        let id = new.unwrap().remote.clone().unwrap().id;
+        let of = |s: &State, project: &str| s.db.lasting_project(project) == id;
+        let open = ui.state.proj.clone().unwrap();
+        assert!(of(&ui.state, &open), "it is not open");
+        run(&mut ui, Act::New("Land".into()));
+        assert!(of(&ui.state, &ui.state.draft.project));
+        if restarted {
+            run(&mut ui, Act::CloseOverlay);
+            lands(&device, "the draft", |d| d.contains(&id));
+            ui = died_offline(&device, ui);
+        }
+        let moon = |name: &str, archived| {
+            let data = json!({"id": id, "rev": "1", "archived": archived, "slug": name, "name": "Moon",
+                "health": "unknown", "tier": "produkt", "lead_id": U1});
+            row("project", &id, "1", data)
+        };
+        {
+            let mut f = fake.lock().unwrap();
+            (f.more, f.down) = (vec![moon("luna", false)], false);
+            f.rev += 1;
+        }
+        round_now(&mut ui);
+        wait(&mut ui, "its short name", |s| {
+            s.queued == 0 && s.db.projects.iter().any(|p| p.id == "luna")
+        });
+        if restarted {
+            run(&mut ui, Act::New(String::new()));
+        } else {
+            assert_eq!(ui.state.proj.as_deref(), Some("luna"));
+        }
+        assert_eq!(ui.state.draft.project, "luna");
+
+        // Somebody archives it while the dialog is open.
+        for (rev, archived) in [(2, true), (3, false)] {
+            let mut f = fake.lock().unwrap();
+            f.more = vec![moon("apollo", archived)];
+            f.more[0].rev = format!("{rev}");
+            f.more[0].data["rev"] = json!(f.more[0].rev);
+            f.rev += 1;
+            drop(f);
+            round_now(&mut ui);
+            wait(&mut ui, "the change", |s| {
+                s.db.project(&id).is_none() == archived
+            });
+            if archived {
+                assert!(on_screen(&mut ui, "Choose a project"));
+                run(&mut ui, Act::Create);
+                assert!(toasted(&ui.state, "This project is not in your workspace"));
+                assert!(ui.state.holding() && ui.state.draft.title.text == "Land");
+            }
+        }
+        run(&mut ui, Act::Create);
+        let sent = arrived(&mut ui, &fake, "issue.create", 1);
+        assert_eq!(sent[0]["fields"]["project"], id, "restarted: {restarted}");
+    }
+}
+/// What somebody types about the draft of an agent belongs to the issue it becomes.
+#[test]
+fn a_comment_on_a_draft_waits_for_its_issue() {
+    let (origin, fake) = serve();
+    let proposal = |state: &str, rev: &str| {
+        let data = json!({"id": R1, "rev": rev, "kind": "draft", "state": state, "author": A1, "reviewer": U1,
+            "op": "issue.create", "expires_at": "2027-12-27T09:00:00Z",
+            "input": {"id": I9, "mode": "draft", "fields": {"title": "Drafted"}}});
+        row("proposal", R1, rev, data)
+    };
+    fake.lock().unwrap().more = vec![proposal("pending", "1")];
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    run(&mut ui, Act::Open(I9.into()));
+    let draft = format!("draft-{R1}");
+    assert_eq!(ui.state.open.as_ref(), Some(&draft));
+    ui.update(|s, _| s.comment = TextEdit::new(WORDS));
+    run(&mut ui, Act::Comment);
+    assert!(toasted(&ui.state, "Approve the draft first"));
+    assert_eq!(ui.state.comment.text, WORDS);
+    lands(&device, "the comment", |d| d.contains(WORDS));
+    // Somebody approves it on another device.
+    {
+        let mut f = fake.lock().unwrap();
+        let data = json!({"id": I9, "rev": "1", "creator": A1, "updated_at": AT, "number": 9,
+            "title": "Drafted", "status": "todo", "priority": "none", "scope": "workspace"});
+        f.more = vec![proposal("accepted", "2"), row("issue", I9, "1", data)];
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "the issue", |s| s.open.as_deref() == Some("Z-9"));
+    assert_eq!(ui.state.comment.text, WORDS);
+    run(&mut ui, Act::Comment);
+    let sent = arrived(&mut ui, &fake, "issue.comment", 1);
+    assert_eq!([&sent[0]["issue"], &sent[0]["body"]], [I9, WORDS]);
+}
+
+/// "Kept" is said once it is on the disk. A disk that takes nothing closes no dialog.
+#[test]
+fn a_dialog_stays_open_until_the_disk_has_its_text() {
+    for (name, open, field) in DIALOGS {
+        for (way, close) in WAYS {
+            let what = format!("{name}, {way}");
+            let (_fake, device, mut ui) = open_window();
+            ui.hooks.on_key_capture = Some(crate::keys::capture);
+            wait(&mut ui, "a list", |s| s.current);
+            run(&mut ui, open());
+            ui.update(|s, _| *field(s) = TextEdit::new(WORDS));
+            ui.frame(0.5);
+            let screen = ui.state.screen;
+            let disk = full_disk(&device);
+            close(&mut ui);
+            ui.frame(1.0);
+            assert!(ui.state.holding(), "{what}: closed");
+            assert_eq!(field(&mut ui.state).text, WORDS, "{what}");
+            assert_eq!(ui.state.screen, screen, "{what}: something else opened");
+            assert!(toasted(&ui.state, "The dialog stays open"), "{what}");
+            assert!(!toasted(&ui.state, "kept"), "{what}");
+            disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
+                .unwrap();
+            run(&mut ui, Act::CloseOverlay);
+            assert!(ui.state.ov.is_none(), "{what}");
+            assert!(stored(&device).contains(WORDS), "{what}: said too early");
+            // The notice leads back.
+            assert!(button(&mut ui, "Continue"), "{what}");
+            run(&mut ui, Act::Resume(usize::MAX));
+            assert_eq!(field(&mut ui.state).text, WORDS, "{what}");
+        }
     }
 }
 

@@ -226,7 +226,7 @@ pub enum Act {
     CloseOverlay,
     /// Throws away what the open dialog holds.
     DropDraft,
-    /// Opens the n-th dialog somebody closed with text in it.
+    /// Opens the n-th dialog somebody closed with text in it, or the last one.
     Resume(usize),
     ThemePicker,
     CheckUpdates,
@@ -269,7 +269,11 @@ pub enum ToastAct {
     Vault,
     Comment(String),
     Retry(String),
+    /// Opens the dialog that just closed with text in it.
+    Continue,
 }
+/// What a dialog is about is not here. Nothing is sent without it.
+pub(crate) const GONE: &str = "This issue is not in your workspace now.";
 /// The first screen and the sign-in behind it.
 pub struct Welcome {
     pub step: Step,
@@ -321,6 +325,10 @@ enum Kept {
     /// As in [`State::laid`].
     Draft(Value),
 }
+
+const APPROVE: &str = "Approve the draft first.";
+const NO_PROJECT: &str = "This project is not in your workspace now. Choose another one.";
+const NO_PERSON: &str = "This person is not in your workspace now. Choose somebody else.";
 
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
@@ -833,6 +841,16 @@ impl State {
     fn remote(&self, issue: &str) -> Option<Remote> {
         self.db.issue(issue).and_then(|i| i.remote.clone())
     }
+    /// What a new issue is called until the server gave it a number, and who it is there from the
+    /// start. The sample counts by itself.
+    fn new_issue_id(&self) -> (String, Option<Remote>) {
+        if self.live.is_none() {
+            return (format!("Z-{}", self.seq), None);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let rev = "0".into();
+        (id.clone(), Some(Remote { id, rev }))
+    }
     /// Server ID behind a handle, project or person key.
     fn person_id(&self, id: &str) -> Value {
         self.db
@@ -957,19 +975,20 @@ impl State {
         note: impl Fn(&Db, &Issue) -> String,
         f: impl Fn(&mut Issue),
     ) -> Vec<String> {
+        let drafts = ids.iter().any(|i| self.db.issue(i).is_some());
         let ids: Vec<String> = ids
             .iter()
             .filter(|i| self.db.issue(i).is_some_and(|i| !i.draft))
             .cloned()
             .collect();
         if ids.is_empty() {
-            self.say("Approve the draft first", ToastAct::None);
+            self.say(if drafts { APPROVE } else { GONE }, ToastAct::None);
             return ids;
         }
         let what = if ids.len() > 1 {
             format!("{} issues", ids.len())
         } else {
-            ids[0].clone()
+            self.db.called(&ids[0])
         };
         let me = self.db.me.clone();
         let list = ids.clone();
@@ -1123,9 +1142,9 @@ impl State {
         if patch == json!({}) {
             return;
         }
-        let number = i.number().to_string();
+        let name = i.called();
         let remote = remote.clone();
-        self.change(format!("{number} edited"), |db| {
+        self.change(format!("{name} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
                 if patch.get("title").is_some() {
                     i.title = title;
@@ -1174,9 +1193,64 @@ impl State {
     pub(crate) fn deciding(&self) -> bool {
         matches!(self.ov, Some(Overlay::Conflict(_)))
     }
-    /// What an issue is called for good. Its number changes once the server has it.
-    fn thread(&self, id: &str) -> String {
-        self.remote(id).map_or_else(|| id.to_string(), |r| r.id)
+    /// What came from a menu, a dialog, a link or a draft names an issue by its lasting ID. From here on
+    /// it has the one of this moment.
+    fn named(&self, act: Act) -> Act {
+        let id = |id: String| self.db.issue(&id).map_or(id, |i| i.id.clone());
+        let all = |ids: Vec<String>| ids.into_iter().map(id).collect();
+        let project = |id: String| self.db.project(&id).map_or(id, |p| p.id.clone());
+        match act {
+            Act::Answer(i) => Act::Answer(id(i)),
+            Act::Open(i) => Act::Open(id(i)),
+            Act::Pick(i) => Act::Pick(id(i)),
+            Act::PickTo(i) => Act::PickTo(id(i)),
+            Act::PropMenu(p, i) => Act::PropMenu(p, id(i)),
+            Act::Status(i, v) => Act::Status(all(i), v),
+            Act::Priority(i, v) => Act::Priority(all(i), v),
+            Act::Assign(i, v) => Act::Assign(all(i), v),
+            Act::Move(i, v) => Act::Move(all(i), project(v)),
+            Act::OpenProject(p) => Act::OpenProject(project(p)),
+            Act::Block(a, b) => Act::Block(id(a), id(b)),
+            Act::Ask(i) => Act::Ask(id(i)),
+            Act::Approve(i) => Act::Approve(id(i)),
+            Act::Discard(i) => Act::Discard(id(i)),
+            Act::UndoActivity(i, n) => Act::UndoActivity(id(i), n),
+            Act::EditComment(i) => Act::EditComment(id(i)),
+            act => act,
+        }
+    }
+    /// Everything on screen that names something in the workspace names the same thing in the new
+    /// picture of it: a new issue got its number, a draft became an issue, somebody renamed a project.
+    fn follow(&mut self, old: &Db) {
+        let new = &self.db;
+        let issue = |id: &mut String| {
+            let lasting = old.lasting_issue(id);
+            *id = new.issue(&lasting).map_or(lasting, |i| i.id.clone());
+        };
+        let project = |id: &mut String| {
+            let lasting = old.lasting_project(id);
+            *id = new.project(&lasting).map_or(lasting, |p| p.id.clone());
+        };
+        let person = |id: &mut String| {
+            let lasting = old.lasting_person(id);
+            *id = new.person(&lasting).map_or(lasting, |w| w.id.clone());
+        };
+        issue(&mut self.cur);
+        self.open.iter_mut().for_each(issue);
+        if let Some(Overlay::Peek { id }) = &mut self.ov {
+            issue(id);
+        }
+        self.sel = std::mem::take(&mut self.sel)
+            .into_iter()
+            .map(|mut id| {
+                issue(&mut id);
+                id
+            })
+            .collect();
+        self.proj.iter_mut().for_each(project);
+        project(&mut self.draft.project);
+        person(&mut self.draft.who);
+        person(&mut self.draft.lead);
     }
 
     fn commit_block(&mut self) {
@@ -1350,7 +1424,10 @@ impl State {
             .is_none_or(|o| matches!(o, Overlay::Conflict(_)));
         if let Some(Kept::Draft(v)) = &self.kept {
             let v = v.clone();
-            self.lay_all();
+            if !self.lay_all() {
+                self.kept = Some(Kept::Draft(v));
+                return;
+            }
             if let Some(Overlay::Conflict(current)) = self.ov.take() {
                 self.conflicts.push_front(*current);
             }
@@ -1438,7 +1515,8 @@ impl State {
         }
         // What somebody types in goes away. The words are sent while Zack still knows where they
         // belong, and come back as a refused edit if the server has no place for them either.
-        if self.open.as_ref().is_some_and(|id| db.issue(id).is_none()) {
+        let open = self.open.as_ref().map(|id| self.db.lasting_issue(id));
+        if open.is_some_and(|id| db.issue(&id).is_none()) {
             self.commit_inspector();
         }
         if self.editing.is_some() && db.page(&self.page).is_none() {
@@ -1456,7 +1534,8 @@ impl State {
                 std::mem::take(&mut self.desc_edit),
             )
         });
-        self.db = db;
+        let old = std::mem::replace(&mut self.db, db);
+        self.follow(&old);
         let known = |id: &String| {
             self.db.inbox.iter().any(|a| a.id == *id) || self.db.quiet.iter().any(|q| q.id == *id)
         };
@@ -1753,27 +1832,18 @@ impl State {
                             .iter()
                             .position(|v| f["priority"] == *v)
                             .unwrap_or(0) as u8;
-                        d.who = self
-                            .db
-                            .who
-                            .iter()
-                            .find(|w| w.remote.as_ref().is_some_and(|r| f["assignee"] == r.id))
-                            .map(|w| w.id.clone())
-                            .unwrap_or_default();
-                        d.project = self
-                            .db
-                            .projects
-                            .iter()
-                            .find(|p| p.remote.as_ref().is_some_and(|r| f["project"] == r.id))
-                            .map(|p| p.id.clone())
-                            .unwrap_or_default();
+                        // One that is gone keeps its place, so the dialog can say so.
+                        let who = f["assignee"].as_str().unwrap_or_default();
+                        d.who = self.db.person(who).map_or(who, |w| &w.id).into();
+                        let project = f["project"].as_str().unwrap_or_default();
+                        d.project = self.db.project(project).map_or(project, |p| &p.id).into();
                         if self.ov.is_none() {
                             self.draft = d;
                             self.ov = Some(Overlay::NewIssue);
                             self.brought = true;
                             self.say(text, ToastAct::None);
                         } else {
-                            self.laid.push(drafts::laid(drafts::dialog("issue", &d)));
+                            self.laid.push(drafts::laid(self.dialog_of("issue", &d)));
                             self.say(
                                 "Not saved. Open New issue to edit your draft.",
                                 ToastAct::None,
@@ -2052,9 +2122,10 @@ impl State {
         if !stays && self.deciding() {
             return self.say("Finish or close this dialog first", ToastAct::None);
         }
-        if !stays {
-            self.lay_all();
+        if !stays && !self.lay_all() {
+            return;
         }
+        let act = self.named(act);
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
@@ -2201,7 +2272,10 @@ impl State {
                 if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.change(
-                        format!("Closed without an answer. {} is blocked.", a.issue),
+                        format!(
+                            "Closed without an answer. {} is blocked.",
+                            self.db.called(&a.issue)
+                        ),
                         |db| {
                             db.inbox.retain(|x| x.id != id);
                             if let Some(i) = db.issue_mut(&a.issue) {
@@ -2235,7 +2309,7 @@ impl State {
                 }
                 self.commit_inspector();
                 self.drop_emptied();
-                let thread = self.thread(&id);
+                let thread = self.db.lasting_issue(&id);
                 if self.comment_on != thread {
                     let text = std::mem::take(&mut self.comment);
                     let of = std::mem::replace(&mut self.comment_on, thread);
@@ -2314,6 +2388,10 @@ impl State {
                 }
             }
             Act::Assign(ids, who) => {
+                let to = self.person_id(&who);
+                if self.live.is_some() && !who.is_empty() && to.is_null() {
+                    return self.say(NO_PERSON, ToastAct::None);
+                }
                 let name = self.db.name(&who).to_string();
                 let done = self.set(
                     &ids,
@@ -2323,13 +2401,16 @@ impl State {
                         i.who = who.clone();
                     },
                 );
-                let to = self.person_id(&who);
                 for id in done {
                     let r = self.remote(&id);
                     self.send("issue.update", r, json!({"patch": {"assignee": to}}));
                 }
             }
             Act::Move(ids, p) => {
+                let to = self.project_id(&p);
+                if self.live.is_some() && !p.is_empty() && to.is_null() {
+                    return self.say(NO_PROJECT, ToastAct::None);
+                }
                 let name = self
                     .db
                     .project(&p)
@@ -2343,21 +2424,24 @@ impl State {
                         i.project = p.clone();
                     },
                 );
-                let to = self.project_id(&p);
                 for id in done {
                     let r = self.remote(&id);
                     self.send("issue.update", r, json!({"patch": {"project": to}}));
                 }
             }
             Act::Block(id, by) => {
+                let (Some(a), Some(b)) = (self.db.issue(&id), self.db.issue(&by)) else {
+                    return self.say(GONE, ToastAct::None);
+                };
+                let (what, of) = (a.called(), b.called());
                 let me = self.db.me.clone();
                 let ends = (self.remote(&by), self.remote(&id).map(|r| r.id));
-                self.change(format!("{id} is blocked by {by}"), |db| {
+                self.change(format!("{what} is blocked by {of}"), |db| {
                     if let Some(b) = db.issue_mut(&by) {
                         b.blocks.push(id.clone());
                     }
                     if let Some(i) = db.issue_mut(&id) {
-                        log(i, &me, &format!("marked it as blocked by {by}"));
+                        log(i, &me, &format!("marked it as blocked by {of}"));
                     }
                 });
                 if let (Some(a), Some(b)) = ends {
@@ -2370,14 +2454,29 @@ impl State {
             }
             Act::Ask(id) => {
                 let text = self.question.text.trim().to_string();
-                self.ov = None;
                 if text.is_empty() {
+                    self.ov = None;
                     return;
                 }
+                let live = self.live.is_some();
+                let here = self.db.issue(&id).filter(|i| !live || i.remote.is_some());
+                let Some(i) = here else {
+                    let why = format!("{GONE} Your question is kept.");
+                    return self.say(why, ToastAct::None);
+                };
+                let (name, issue) = (i.called(), i.remote.as_ref().map(|r| r.id.clone()));
+                self.ov = None;
                 let me = self.db.me.clone();
+                let new = Remote {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    rev: "0".into(),
+                };
                 let ask = Ask {
                     minutes: None,
-                    id: self.id("ask"),
+                    id: match issue {
+                        Some(_) => new.id.clone(),
+                        None => self.id("ask"),
+                    },
                     issue: id.clone(),
                     kind: AskKind::Single,
                     from: me.clone(),
@@ -2390,24 +2489,20 @@ impl State {
                     collection: String::new(),
                     opts: vec![],
                     keys: vec![],
-                    remote: None,
+                    remote: issue.is_some().then(|| new.clone()),
                     target: None,
                 };
                 self.question.clear();
                 let to = self.person_id(&me);
-                let issue = self.remote(&id).map(|r| r.id);
-                self.change(format!("{id} waits for your answer"), |db| {
+                self.change(format!("{name} waits for your answer"), |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         log(i, &me, &format!("asked: {text}"));
                     }
                     db.inbox.insert(0, ask);
                 });
                 self.item = self.db.inbox.first().map(|a| a.id.clone());
-                let mut input = json!({"id": uuid::Uuid::new_v4(), "to": to, "question": text,
+                let input = json!({"id": new.id, "to": to, "question": text, "issue": issue,
                     "deadline": sync::snooze_time(Snooze::Monday)});
-                if let Some(i) = issue {
-                    input["issue"] = json!(i);
-                }
                 self.send("request.ask", None, input);
             }
             Act::Approve(id) => self.approve(&id),
@@ -2459,6 +2554,12 @@ impl State {
                 };
                 if text.is_empty() {
                     return;
+                }
+                // An empty field says it was sent.
+                let here = self.db.issue(&id);
+                if self.live.is_some() && here.is_none_or(|i| i.draft || i.remote.is_none()) {
+                    let why = if here.is_some() { APPROVE } else { GONE };
+                    return self.say(format!("{why} Your comment is kept."), ToastAct::None);
                 }
                 self.comment.clear();
                 let me = self.db.me.clone();
@@ -2743,14 +2844,14 @@ impl State {
                         None
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
-                    Some(o) => self.lay_by(o),
+                    Some(o) => self.lay_by(o).unwrap_or_else(Some),
                     None => None,
                 };
             }
             Act::DropDraft => self.discard(),
             Act::Resume(n) => {
-                if n < self.laid.len() {
-                    let v = self.laid.remove(n);
+                if let Some(last) = self.laid.len().checked_sub(1) {
+                    let v = self.laid.remove(n.min(last));
                     self.reopen(v);
                 }
             }
@@ -2807,13 +2908,19 @@ impl State {
                 if title.is_empty() {
                     return;
                 }
+                let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
+                if self.live.is_some() {
+                    let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
+                    if gone(&d.project, &project) {
+                        return self.say(NO_PROJECT, ToastAct::None);
+                    }
+                    if gone(&d.who, &who) {
+                        return self.say(NO_PERSON, ToastAct::None);
+                    }
+                }
                 self.ov = None;
                 self.seq += 1;
-                let id = if self.live.is_some() {
-                    format!("New {}", self.seq)
-                } else {
-                    format!("Z-{}", self.seq)
-                };
+                let (id, remote) = self.new_issue_id();
                 let desc = d.desc.text.trim().to_string();
                 let issue = Issue {
                     project: d.project.clone(),
@@ -2826,6 +2933,7 @@ impl State {
                         desc.clone()
                     },
                     side: self.side,
+                    remote: remote.clone(),
                     ..Issue::new(&id, &title, Stored::Todo)
                 };
                 let msg = if self.live.is_some() {
@@ -2836,12 +2944,12 @@ impl State {
                 self.change(msg, |db| db.issues.insert(0, issue));
                 self.cur = id;
                 let mut fields = json!({
-                    "title": title, "body": desc, "project": self.project_id(&d.project),
-                    "priority": PRIORITY_WIRE[d.prio as usize], "assignee": self.person_id(&d.who),
+                    "title": title, "body": desc, "project": project,
+                    "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
                 });
                 // Unlike a patch, absent create fields must be omitted.
                 fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-                let input = json!({"id": uuid::Uuid::new_v4(), "mode": zack_proto::Mode::Commit, "fields": fields});
+                let input = json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
                 self.send("issue.create", None, input);
             }
             Act::NewProject => {
@@ -2933,17 +3041,21 @@ impl State {
             let Some(id) = ids.first().cloned() else {
                 return;
             };
-            if self.db.issue(&id).is_none_or(|i| i.draft) {
-                return self.say("Approve the draft first", ToastAct::None);
+            let Some(i) = self.db.issue(&id) else {
+                return self.say(GONE, ToastAct::None);
+            };
+            if i.draft {
+                return self.say(APPROVE, ToastAct::None);
             }
             if st == St::Needs {
-                let of = |v: &Value| v["kind"] == "question" && v["issue"] == *id;
+                let issue = i.lasting().to_string();
+                let of = |v: &Value| v["kind"] == "question" && v["issue"] == *issue;
                 if let Some(v) = self.take_laid(of) {
                     return self.reopen(v);
                 }
                 self.brought = false;
                 self.question.clear();
-                self.ov = Some(Overlay::Question { issue: id });
+                self.ov = Some(Overlay::Question { issue });
             } else {
                 let items = self
                     .db
@@ -2952,7 +3064,7 @@ impl State {
                     .filter(|i| i.id != id && !i.draft && i.st != St::Done)
                     .map(|i| MenuItem {
                         glyph: Glyph::Ring(i.st),
-                        text: format!("{} {}", i.id, i.title),
+                        text: format!("{} {}", i.number(), i.title),
                         on: false,
                         act: Act::Block(id.clone(), i.id.clone()),
                     })
@@ -2981,7 +3093,7 @@ impl State {
                 "another issue still blocks it"
             };
             self.say(
-                format!("{id} is set to {}, but {why}", st.name()),
+                format!("{} is set to {}, but {why}", i.called(), st.name()),
                 ToastAct::Undo,
             );
         }
@@ -2996,8 +3108,13 @@ impl State {
             return;
         }
         let remote = self.remote(id);
+        let was = self.db.lasting_issue(id);
         self.seq += 1;
-        let new = format!("Z-{}", self.seq);
+        // Only the server gives a number. Until then it goes by the ID it will have.
+        let new = match self.live {
+            Some(_) => was.clone(),
+            None => format!("Z-{}", self.seq),
+        };
         let me = self.db.me.clone();
         let msg = if self.live.is_some() {
             "Approval requested".into()
@@ -3008,16 +3125,19 @@ impl State {
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
                 i.draft = false;
+                if let Some(r) = &mut i.remote {
+                    (r.id, r.rev) = (new.clone(), "0".into());
+                }
                 log(i, &me, "approved the draft");
             }
         });
         if self.open.as_deref() == Some(id) {
             self.open = Some(new.clone());
         }
-        if self.comment_on == id {
+        if self.comment_on == was {
             self.comment_on = new.clone();
         }
-        if let Some(text) = self.comments.remove(id) {
+        if let Some(text) = self.comments.remove(&was) {
             self.comments.insert(new.clone(), text);
         }
         if self.cur == id {
@@ -3035,7 +3155,15 @@ impl State {
         if name.is_empty() {
             return;
         }
-        let id = self.id("project-");
+        let lead = self.person_id(&d.lead);
+        if self.live.is_some() && !d.lead.is_empty() && lead.is_null() {
+            return self.say(NO_PERSON, ToastAct::None);
+        }
+        let new = uuid::Uuid::new_v4().to_string();
+        let id = match self.live {
+            Some(_) => new.clone(),
+            None => self.id("project-"),
+        };
         let used: Vec<Bead> = self.db.projects.iter().map(|p| p.bead).collect();
         let target = chrono::NaiveDate::parse_from_str(&d.target, "%b %d %Y").ok();
         let day = match d.target.as_str() {
@@ -3063,12 +3191,15 @@ impl State {
             from: self.db.timeline.today,
             to: day,
             ms: vec![],
-            remote: None,
+            remote: self.live.is_some().then(|| Remote {
+                id: new.clone(),
+                rev: "0".into(),
+            }),
         };
         self.ov = None;
         self.change(format!("{name} created"), |db| db.projects.push(project));
-        let mut input = json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name,
-            "goal": goal, "lead_id": self.person_id(&d.lead), "health": "unknown"});
+        let mut input = json!({"id": new, "expected": "0", "name": name,
+            "goal": goal, "lead_id": lead, "health": "unknown"});
         if let Some(date) = target {
             input["target_date"] = json!(date.to_string());
         }
@@ -3328,10 +3459,15 @@ impl State {
         // Dialogs somebody closed half-way.
         let laid = self.laid.iter().enumerate().rev();
         let laid = laid.map(|(n, v)| {
-            let act = Act::Resume(n);
-            plain(Glyph::Icon(&icons::PLUS), &drafts::name(v), act)
+            let mut item = plain(Glyph::Icon(&icons::PLUS), &drafts::name(v), Act::Resume(n));
+            // Somebody looks for what it is about, or for the words.
+            let (number, title) = self.about(v);
+            let all = format!("{} {number} {title}", item.text);
+            item.number = number;
+            (all, item)
         });
-        let laid = laid.filter(|c| hit(&c.text)).take(4).collect();
+        let laid = laid.filter(|(all, _)| hit(all)).map(|(_, item)| item);
+        let laid = laid.take(4).collect();
         let cmds = self.commands().into_iter().filter(|c| hit(&c.text));
         if q.is_empty() {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
@@ -3495,6 +3631,7 @@ fn answer(
     }
     let hrs = access_label(min);
     let from = db.name(&a.from).to_string();
+    let issue = db.called(&a.issue);
     let label = |n: usize| a.opts.get(n).map(|o| o.label.clone()).unwrap_or_default();
     let lease = |n: usize, key: &str, who: &str, machine: String| Lease {
         id: format!("{tag}-{n}"),
@@ -3517,7 +3654,7 @@ fn answer(
         msg = if a.from == me {
             "Answered.".into()
         } else {
-            format!("Answer sent. {from} continues on {}.", a.issue)
+            format!("Answer sent. {from} continues on {issue}.")
         };
         result = format!("You answered: “{t}”");
         note = format!("answered: “{t}”");
@@ -3525,7 +3662,7 @@ fn answer(
     } else {
         match (a.kind, choice) {
             (AskKind::Handoff, c) if c >= 2 || (c == 1 && a.key.is_empty()) => {
-                msg = format!("{from} keeps {}.", a.issue);
+                msg = format!("{from} keeps {issue}.");
                 result = format!("You kept it with {from}.");
                 note = format!("kept the work with {from}");
                 who = Some(a.from.clone());
@@ -3541,11 +3678,11 @@ fn answer(
                     grant = true;
                     let l = lease(0, &a.key, &a.to, machine(db, &a.to));
                     db.leases.insert(0, l);
-                    msg = format!("{} · {} started · key for {hrs}", a.issue, a.to);
+                    msg = format!("{issue} · {} started · key for {hrs}", a.to);
                     result = format!("You released it with {} for {hrs}.", a.key);
                     note = format!("released the handoff to {} with {} for {hrs}", a.to, a.key);
                 } else {
-                    msg = format!("{} · {} started · no key", a.issue, a.to);
+                    msg = format!("{issue} · {} started · no key", a.to);
                     result = "You released it without a key.".into();
                     note = "released the handoff without a key".into();
                 }
@@ -3597,7 +3734,7 @@ fn answer(
                     .map(|k| k.name.as_str())
                     .collect();
                 if c != 0 || on.is_empty() {
-                    msg = format!("Declined. {} is blocked.", a.issue);
+                    msg = format!("Declined. {issue} is blocked.");
                     result = "You declined the keys.".into();
                     note = "declined the deploy keys".into();
                     stored = None;
@@ -3610,7 +3747,7 @@ fn answer(
                         db.leases.insert(0, lease(n, k, &a.from, m.clone()));
                     }
                     let n = format!("{} {}", on.len(), if on.len() > 1 { "keys" } else { "key" });
-                    msg = format!("{} · {from} started · {n} for {hrs}", a.issue);
+                    msg = format!("{issue} · {from} started · {n} for {hrs}");
                     result = format!("You approved {n} for {hrs}.");
                     note = format!("approved {} for {hrs}", on.join(", "));
                     agent(db, &a.from, AgentState::Working, None);

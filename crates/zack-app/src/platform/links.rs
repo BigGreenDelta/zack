@@ -82,6 +82,8 @@ pub fn follow(s: &mut State, link: Link, token: Option<&str>, tx: &mut Tx) {
         None => return,
         Some(_) if s.deciding() => "The link opens once you finish or close this dialog",
         Some(_) if s.welcome.is_some() => "The link opens once you are signed in",
+        // The disk did not take what is typed, and that was said.
+        Some(_) if s.holding() => return,
         Some(_) if s.offline => "The link opens once Zack is connected",
         Some(_) => return,
     };
@@ -127,7 +129,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         ),
         Link::Project(id) => (
             "This project is not in your workspace",
-            s.db.projects.iter().any(|p| p.id == *id),
+            s.db.project(id).is_some(),
         ),
         Link::Page(id) => (
             "This page is not in your workspace",
@@ -136,6 +138,11 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
     };
     if !here {
         s.say(missing, ToastAct::None);
+        s.arm(tx);
+        return true;
+    }
+    if !s.lay_all() {
+        s.shell.link = Some(link);
         s.arm(tx);
         return true;
     }
@@ -149,7 +156,6 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
     };
     s.pointer = false;
     tx.instant();
-    s.lay_all();
     s.run(Act::CloseOverlay, tx);
     for act in acts {
         s.run(act, tx);

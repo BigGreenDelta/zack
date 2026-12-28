@@ -35,7 +35,7 @@ pub fn view(s: &State) -> El {
         .wrap()
         .on_edit(|s: &mut State| &mut s.title_edit)
         .on_submit(commit);
-    let mut body = scroll(&format!("inspector-{}", i.id))
+    let mut body = scroll(&format!("inspector-{}", i.lasting()))
         .px(24.0)
         .pt(20.0)
         .pb(24.0)

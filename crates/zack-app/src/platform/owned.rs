@@ -498,9 +498,11 @@ pub fn link(root: &Path, link: &Path, to: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     fs::create_dir_all(link.parent().unwrap_or(root))?;
-    std::os::unix::fs::symlink(to, link)?;
+    // The receipt first here too. If this ends in between, it names a link that is not there, and the
+    // next try makes it.
     r.links.insert(link.into(), to.into());
-    r.write(root).map(|()| true)
+    r.write(root)?;
+    std::os::unix::fs::symlink(to, link).map(|()| true)
 }
 
 /// Brings files elsewhere up to date, such as the desktop entry. A path that holds something else
@@ -867,8 +869,26 @@ mod tests {
         assert!(link(&root, &at, &to).unwrap());
         remove(&root).unwrap();
         assert!(is_there());
-        // Ours, and then somebody led it elsewhere.
         fs::remove_file(&at).unwrap();
+        // Ended between the receipt and the link: the next try makes it, and it goes with us.
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        fs::remove_file(&at).unwrap();
+        assert!(link(&root, &at, &to).unwrap() && is_there());
+        remove(&root).unwrap();
+        assert!(!is_there());
+        // Whoever cannot write the receipt makes no link.
+        lab.install("1").unwrap();
+        let lock = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        lock(0o555);
+        assert!(link(&root, &at, &to).is_err());
+        assert!(!is_there(), "a link without a receipt");
+        lock(0o755);
+        remove(&root).unwrap();
+        // Ours, and then somebody led it elsewhere.
         lab.install("1").unwrap();
         assert!(link(&root, &at, &to).unwrap());
         fs::remove_file(&at).unwrap();

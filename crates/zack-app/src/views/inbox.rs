@@ -220,7 +220,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
     let who = if issue.is_empty() {
         s.db.name(from).to_string()
     } else {
-        format!("{issue}, {}", s.db.name(from))
+        format!("{}, {}", s.db.called(issue), s.db.name(from))
     };
     let e = e
         .child(badge(s, from))
@@ -319,7 +319,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .child(gap());
     // In a narrow card the title of the issue would push everything aside.
     let head = if tight {
-        head.child(txt(&a.issue, num(META), t.ink3))
+        head.child(txt(s.db.called(&a.issue), num(META), t.ink3))
     } else {
         head.child(issue_chip(s, &a.issue, false))
     };
@@ -697,7 +697,7 @@ fn options(s: &State, a: &Ask, fit: Fit) -> El {
                 return option(s, 0, words, true, fit, act);
             }
             if a.kind == AskKind::Keys {
-                let blocked = format!("{} stays blocked", a.issue);
+                let blocked = format!("{} stays blocked", s.db.called(&a.issue));
                 return match (n, picked) {
                     (0, 0) => option(s, 0, ["Select a key", ""], true, fit, act).opacity(0.45),
                     (0, 1) => option(
