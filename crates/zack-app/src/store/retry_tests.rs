@@ -160,3 +160,42 @@ fn retry_never_guesses_when_the_row_is_missing_or_an_optional_field_was_removed(
         json!({"id":A,"expected":"3","health":"on_track"})
     );
 }
+
+#[test]
+fn matching_or_superseded_priority_does_not_confirm_a_backlog_renewal() {
+    let mut store = Store::open(None).unwrap();
+    let mut issue = Row {
+        kind: "issue".into(),
+        id: A.into(),
+        rev: "1".into(),
+        data: json!({"priority":"none"}),
+    };
+    store
+        .replace(MAIN, std::slice::from_ref(&issue), "1", "1")
+        .unwrap();
+    let p = Pending {
+        key: "renew".into(),
+        op: "issue.update".into(),
+        base_rev: "1".into(),
+        input: json!({"id":A,"expected":"1","patch":{"priority":"high","renew_backlog":true}}),
+    };
+    store.push(&p).unwrap();
+    issue.rev = "2".into();
+    issue.data["priority"] = json!("high");
+    store.replace(MAIN, &[issue], "2", "1").unwrap();
+    assert!(matches!(
+        store.resolve(&p, Some("2")).unwrap(),
+        Resolution::Rebase
+    ));
+    store
+        .push(&Pending {
+            key: "later".into(),
+            input: json!({"id":A,"expected":"1","patch":{"priority":"low"}}),
+            ..p.clone()
+        })
+        .unwrap();
+    assert!(matches!(
+        store.resolve(&p, None).unwrap(),
+        Resolution::Compare
+    ));
+}
