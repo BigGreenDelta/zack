@@ -1365,6 +1365,7 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "comment.edit"
             && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
@@ -1601,7 +1602,8 @@ impl Worker {
                     let rev = own_revision(&p, &v).filter(|_| !page);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
-                    let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
+                    let undoable = !p.op.starts_with("key.")
+                        && !matches!(p.op.as_str(), "event.undo" | "comment.edit");
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(
                             p.key.clone(),

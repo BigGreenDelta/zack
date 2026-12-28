@@ -944,6 +944,11 @@ impl Store {
             }
             for edit in earlier.query_map([id], pending_row)? {
                 let edit = edit?;
+                // Another window can be editing the same comment from the same revision.
+                // A queued body is no proof that this writer saw it.
+                if p.op == "comment.edit" || edit.kind() != p.kind() {
+                    continue;
+                }
                 let Some(patch) = edit.patch() else { continue };
                 for (k, v) in &mut fields {
                     if let Some(previous) = patch.get(k) {
@@ -1085,7 +1090,7 @@ impl Store {
                 }
             }
         }
-        if p.has_command() {
+        if p.has_command() || p.op == "comment.edit" {
             return Ok(Resolution::Compare);
         }
         let mut later = self.db.prepare_cached(
@@ -1095,7 +1100,8 @@ impl Store {
         )?;
         for next in later.query_map(params![p.key, p.subject()], pending_row)? {
             let next = next?;
-            if let Some(newer) = next.patch()
+            if next.kind() == p.kind()
+                && let Some(newer) = next.patch()
                 && fields.keys().all(|k| newer.get(k).is_some())
             {
                 return Ok(Resolution::Done(
@@ -1304,6 +1310,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
+                AND op<>'comment.edit' AND (SELECT op FROM pending WHERE key=?4)<>'comment.edit'
                 AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
@@ -1755,7 +1762,8 @@ mod tests {
                 .unwrap();
             s.push(&edit(last, "2")).unwrap();
             let pending = s.pending().unwrap();
-            assert_eq!(pending[1].input["expected"], "1", "{op}");
+            let expected = if op == "comment.edit" { "2" } else { "1" };
+            assert_eq!(pending[1].input["expected"], expected, "{op}");
             assert!(matches!(
                 s.resolve(&pending[1], Some("2")).unwrap(),
                 Resolution::Compare
@@ -1769,6 +1777,37 @@ mod tests {
                 Some("0")
             );
         }
+    }
+
+    #[test]
+    fn a_receipt_never_advances_a_second_comment_edit_without_consent() {
+        let mut store = Store::open(None).unwrap();
+        let mut comment = row(A, "1");
+        comment.kind = "comment".into();
+        comment.data["body"] = json!("Original");
+        store.replace(MAIN, &[comment], "1", "1").unwrap();
+        for key in ["First", "Second"] {
+            store
+                .push(&Pending {
+                    op: "comment.edit".into(),
+                    key: key.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","body":key}),
+                })
+                .unwrap();
+        }
+        let first = store.pending().unwrap().remove(0);
+        assert!(matches!(
+            store.resolve(&first, None).unwrap(),
+            Resolution::Compare
+        ));
+        store.settle("First", None, Some((A, "1", "2"))).unwrap();
+        let second = store.pending().unwrap().remove(0);
+        assert_eq!(second.input["expected"], "1");
+        assert!(matches!(
+            store.resolve(&second, Some("2")).unwrap(),
+            Resolution::Compare
+        ));
     }
 
     #[test]

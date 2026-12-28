@@ -39,8 +39,8 @@ impl State {
         let Some(edit) = self.revisions.get(id) else {
             return;
         };
-        let body = edit.text.text.trim().to_string();
-        if body.is_empty() || body.chars().count() > 4_000 {
+        let body = edit.text.text.clone();
+        if body.trim().is_empty() || body.chars().count() > 4_000 {
             return self.warn("Write 1 to 4,000 characters.", ToastAct::None);
         }
         if body == a.text {
