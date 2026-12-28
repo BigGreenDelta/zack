@@ -259,7 +259,7 @@ impl Web {
             .chars()
             .take_while(|c| !c.is_whitespace() && *c != '`')
             .collect();
-        let text = TextEdit::from_html(&format!("<pre>{inner}</pre>")).text;
+        let text = TextEdit::from_html(&format!("<pre>{inner}</pre>")).text.clone();
         self.formatted = true;
         let block = Part::new(Kind::Code(lang), text.trim_end_matches('\n'));
         self.out.push(block.source());
