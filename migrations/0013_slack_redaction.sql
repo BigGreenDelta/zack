@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- A receipt may outlive the installation and the delivery pilot. Remember
 -- successful privacy edits so a restart only queues outstanding work.
 ALTER TABLE notification_outbox ADD COLUMN slack_redacted boolean NOT NULL DEFAULT false;

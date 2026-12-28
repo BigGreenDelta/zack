@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- The original rows stay together until the shared post is reconciled.
 -- Only the row whose id equals slack_batch may contact Slack.
 ALTER TABLE notification_outbox ADD COLUMN slack_batch uuid;
