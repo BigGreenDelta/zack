@@ -53,6 +53,10 @@ jobs:
           ditto -x -k dist/Zack-macos.zip /Applications
           scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
         timeout-minutes: 12
+      - name: Its glass
+        if: always()
+        run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -96,18 +100,26 @@ jobs:
       - name: Publishing reaches installed apps
         if: runner.os == 'Linux'
         run: python3 -I scripts/desktop/publish-feed.test.py
-      - name: Two versions, signed with a throwaway key
+      # The second one ends as soon as it starts.
+      - name: Three versions, signed with a throwaway key
         run: |
           export ZACK_UPDATE_PUBLIC_KEY=$(scripts/desktop/prove-update.py keys "$RUNNER_TEMP/keys")
-          old=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          new=${old%.*}.$((${old##*.} + 1))
-          echo "$new" > "$RUNNER_TEMP/keys/new-version"
           pack() {
             cargo build -p zack-app -p zack-cli
             NO_DMG=1 DIST=$1 scripts/desktop/package.sh ${{ matrix.system }} target/debug/zack-app target/debug/zack
           }
+          next() {
+            was=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            is=${was%.*}.$((${was##*.} + 1))
+            echo "$is" > "$RUNNER_TEMP/keys/$1-version"
+            sed -i.bak "s/^version = \"$was\"/version = \"$is\"/" Cargo.toml
+          }
           pack old
-          sed -i.bak "s/^version = \"$old\"/version = \"$new\"/" Cargo.toml
+          next bad
+          sed -i.bak 's/^    let run = /    std::process::exit(3); let run = /' crates/zack-app/src/main.rs
+          pack bad
+          next new
+          git checkout crates/zack-app/src/main.rs
           pack new
       - name: The install line puts the app in its place and takes it back
         if: runner.os == 'Linux'
@@ -115,7 +127,7 @@ jobs:
       - name: Update
         run: |
           run=$([ "$RUNNER_OS" = Linux ] && echo "xvfb-run -a" || true)
-          $run scripts/desktop/prove-update.py run "$RUNNER_TEMP/keys" old/$PACKAGE new/$PACKAGE
+          $run scripts/desktop/prove-update.py run "$RUNNER_TEMP/keys" {old,new,bad}/$PACKAGE
       - if: failure()
         run: tail -n 60 "$RUNNER_TEMP"/keys/app-*.log
 
