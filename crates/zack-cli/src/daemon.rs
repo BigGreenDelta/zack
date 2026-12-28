@@ -243,6 +243,7 @@ impl Daemon {
                     self.replaced();
                     json!({"ok":true,"profile_id":self.id,"pid":std::process::id(),
                         "connection_id":self.client.connection(),
+                        "temporary":std::env::var_os(TEMPORARY).is_some(),
                         "online":self.online.load(Ordering::Relaxed)})
                 }
                 Ok(Command::Stop) => {
@@ -314,6 +315,15 @@ async fn wait_ready(store: &Store, id: &str, socket: &Path) -> Option<Value> {
     }
     None
 }
+/// Set for a listener that an agent ends together with itself.
+const TEMPORARY: &str = "ZACK_TEMPORARY";
+/// An error if this one, by its own words, does not outlive an agent.
+pub fn lasting(status: &Value) -> Result<()> {
+    const UNTIL: &str = "Answers reach this computer until you close the agent that started the listener. Then run zack doctor in a terminal.";
+    (status["temporary"] != true)
+        .then_some(())
+        .ok_or_else(|| Error::invalid(UNTIL))
+}
 pub async fn start_detached(
     store: &Store,
     id: &str,
@@ -361,18 +371,16 @@ pub async fn start_detached(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if asked.is_some() && os::is_bound() {
+        command.env(TEMPORARY, "1");
+    }
     os::own_group(&mut command);
     fork::patiently(|| command.spawn()).at(exe.display())?;
-    let ready = wait_ready(store, id, &path).await.ok_or_else(|| {
+    wait_ready(store, id, &path).await.ok_or_else(|| {
         Error::invalid(format!(
             "The listener did not start. To see why, run zack daemon --foreground --profile {id}"
         ))
-    });
-    match asked {
-        // It works, but only as long as the agent does, and nobody else would say so.
-        Some(Err(why)) if cfg!(windows) => ready.and(Err(why)),
-        _ => ready,
-    }
+    })
 }
 
 /// An error says what is missing, for the connect report. A listener that starts on its own is
@@ -398,7 +406,7 @@ pub async fn ensure_running(
         Err(_) => start_detached(store, id, exe, None).await.map(Some),
     };
     match (service, ready) {
-        (_, Ok(Some(_))) => Ok(()),
+        (_, Ok(Some(status))) => lasting(&status).map_err(|e| e.to_string()),
         (Ok(_), _) => Err(format!("The listener does not answer. {LATER}")),
         (Err(e), Ok(None)) => Err(format!("The listener does not run. {LATER} {e}")),
         (Err(e), Err(why)) => Err(format!("The listener does not run. {LATER} {e} {why}")),

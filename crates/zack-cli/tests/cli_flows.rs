@@ -4179,8 +4179,33 @@ async fn windows_has_the_listener_until_disconnect() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(pid().await, Some(third), "it ended with the agent");
 
-    // Somebody made something else of the line, once also as another kind of value.
+    // Windows refuses to start it, or starts something that brings no listener. Then the one that
+    // the agent starts itself ends with it, and that is said, also by whoever finds it.
     let file = bench.store.root().join(format!("listener-{id}.txt"));
+    let known = fs::read_to_string(&file).unwrap();
+    let free = || bench.store.try_lock_daemon(&id).unwrap().is_some();
+    let ensure = || daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes, false);
+    for useless in [r#""C:\none\zack.exe""#, "cmd.exe /c exit 1"] {
+        os::end(os::parent(pid().await.unwrap()).unwrap(), true).await;
+        until("the end", free).await;
+        fs::write(&file, known.replace(&line, useless)).unwrap();
+        let mut agent = bench.command(&["--profile", &id, "daemon"]);
+        let output = system::in_a_job(agent.as_std_mut());
+        assert!(!output.status.success(), "{useless}");
+        assert!(out(&output).contains(r#""temporary":true"#), "{useless}");
+        assert!(err(&output).contains("until you close"), "{}", err(&output));
+        until("the end with the agent", free).await;
+        fs::write(&file, &known).unwrap();
+        let mut found = bench.command(&["--profile", &id, "daemon", "--foreground"]);
+        let mut found = found.env("ZACK_TEMPORARY", "1").spawn().unwrap();
+        listening(&socket).await;
+        assert!(ensure().await.unwrap_err().starts_with("Answers reach"));
+        found.kill().await.unwrap();
+        // As zack doctor in a terminal afterwards.
+        ensure().await.unwrap();
+    }
+
+    // Somebody made something else of the line, once also as another kind of value.
     let install =
         async || connect::install_listener(&bench.store, &id, Path::new(BIN), &homes).await;
     let end = || os::service::end_service(&bench.store, &id, &homes);
