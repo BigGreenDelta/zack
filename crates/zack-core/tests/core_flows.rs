@@ -3184,6 +3184,264 @@ async fn quiet_writes_keep_receipts_of_their_own() {
     );
 }
 
+/// The person who answered sees what became of it, and only people who know the request do.
+#[tokio::test]
+async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
+    let w = World::new().await;
+    let (session, request) = (id(), id());
+    let ask = json!({"id":request,"to":w.ada.actor,"question":"Ship\nit?","options":["Yes","No"],
+        "deadline":soon(60)});
+    w.ok(w.ada_agent, "request.ask", ask).await;
+    let waiting = async || {
+        let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+        assert_eq!((&brief["open"], &brief["unread"]), (&json!([]), &json!([])));
+        assert!(brief.to_string().len() < sync::BRIEF_BYTES);
+        brief["lines"].to_string()
+    };
+    assert!(!waiting().await.contains("ANSWERED"));
+    let answer = json!({"id":request,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    w.ok(w.ada, "request.answer", answer).await;
+    let lines = waiting().await;
+    assert!(
+        lines.contains(&format!("ANSWERED request {request} answered")) && !lines.contains("\\n"),
+        "{lines}"
+    );
+
+    let beat = |receipts: Value| json!({"session_id":session,"state":"working","listener":true,"receipts":receipts});
+    let receipt = |request: &str, state: &str| json!({"request":request,"state":state,"at":soon(-1),"client":"claude"});
+    let row = async |who| {
+        let rows = snapshot(&w, who, 100).await.rows;
+        let found = rows
+            .into_iter()
+            .find(|((kind, _), _)| kind == "agent_session");
+        json!(found.unwrap().1)["data"]["receipts"].clone()
+    };
+    w.ok(w.ada_agent, "session.beat", beat(json!([]))).await;
+    let old = snapshot(&w, w.ada, 100).await;
+    // A request that nobody knows is no reason to lose the others.
+    let news = json!([receipt(&id(), "delivered"), receipt(&request, "resumed")]);
+    let reply = w.ok(w.ada_agent, "session.beat", beat(news.clone())).await;
+    assert!(
+        reply.get("receipts").is_none(),
+        "released listeners refuse fields they do not know"
+    );
+    let head = w.head().await;
+    w.ok(w.ada_agent, "session.beat", beat(news)).await;
+    assert_eq!(w.head().await, head, "said twice is said once");
+    let shown = row(w.ada).await;
+    assert_eq!(shown.as_array().unwrap().len(), 1);
+    assert_eq!(shown[0]["state"], "resumed");
+    assert!(shown[0].get("working_at").is_none());
+    assert_eq!(
+        row(w.bob).await,
+        Value::Null,
+        "Bob does not know the request"
+    );
+    assert_eq!(
+        delta(&w, w.ada, &old).await.unwrap(),
+        snapshot(&w, w.ada, 100).await
+    );
+    assert!(waiting().await.contains("ANSWERED"), "told is not read");
+
+    let news = json!([receipt(&request, "working")]);
+    w.ok(w.ada_agent, "session.beat", beat(news)).await;
+    let shown = row(w.ada).await;
+    assert_eq!(shown[0]["state"], "resumed");
+    assert!(shown[0]["working_at"].is_string());
+    assert!(!waiting().await.contains("ANSWERED"));
+}
+
+/// Whoever answered sees the request too, and so do neighbours. None of them can say that the agent
+/// goes on, and nobody can before there is an answer. What was read stays read, however much follows.
+#[tokio::test]
+async fn only_who_asked_says_what_became_of_an_answer() {
+    let w = World::new().await;
+    let session = id();
+    let ask = async || {
+        let request = id();
+        let ask = json!({"id":request,"to":w.ada.actor,"question":"Ship?","deadline":soon(60)});
+        w.ok(w.ada_agent, "request.ask", ask).await;
+        request
+    };
+    let beat = async |who, requests: &[&String]| {
+        let news: Vec<Value> = (requests.iter())
+            .map(|r| json!({"request":r,"state":"working","at":soon(-1),"client":"codex"}))
+            .collect();
+        let beat = json!({"session_id":session,"state":"working","listener":true,"receipts":news});
+        w.ok(who, "session.beat", beat).await;
+    };
+    let told = async || {
+        w.count("SELECT count(*) FROM agent_sessions WHERE workspace_id=$1 AND receipts<>'[]'")
+            .await
+    };
+    let answer = async |request: &String| {
+        let answer = json!({"id":request,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+        w.ok(w.ada, "request.answer", answer).await;
+    };
+    let first = ask().await;
+    beat(w.ada_agent, &[&first]).await;
+    assert_eq!(told().await, 0, "nobody answered yet");
+    let taken = ask().await;
+    let stop = json!({"id":taken,"expected":"1","reason":"Not needed"});
+    w.ok(w.ada_agent, "request.stop", stop).await;
+    beat(w.ada_agent, &[&taken]).await;
+    assert_eq!(told().await, 0, "there is no answer");
+    answer(&first).await;
+    beat(w.ada, &[&first]).await;
+    beat(w.bob_agent, &[&first]).await;
+    assert_eq!(told().await, 0, "they did not ask");
+    beat(w.ada_agent, &[&first]).await;
+    assert_eq!(told().await, 1);
+    for _ in 0..21 {
+        let next = ask().await;
+        answer(&next).await;
+        beat(w.ada_agent, &[&next]).await;
+    }
+    let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+    assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
+}
+
+/// The deadline decided, and the hourly sweep did not come yet. What `request.list` shows already
+/// counts for every word about it.
+#[tokio::test]
+async fn an_answer_by_the_deadline_counts_before_the_sweep() {
+    let w = World::new().await;
+    let session = id();
+    let ask = async |fallback: Option<&str>| {
+        let request = id();
+        let mut ask = json!({"id":request,"to":w.ada.actor,"question":"Ship?","options":["Yes","No"],
+            "deadline":soon(60)});
+        if let Some(fallback) = fallback {
+            ask["fallback"] = json!(fallback);
+        }
+        w.ok(w.ada_agent, "request.ask", ask).await;
+        request
+    };
+    let lapse = async |request: &String| {
+        w.sql(&format!(
+            "UPDATE requests SET deadline=now()-interval '1 second',updated_at=now()-interval '9 days' WHERE workspace_id=$1 AND id='{request}'"
+        ))
+        .await;
+    };
+    let beat = async |request: &String, state: &str| {
+        let news = json!([{"request":request,"state":state,"at":soon(-1),"client":"codex",
+            "session":"7e309c4a","why":"settings"}]);
+        let beat = json!({"session_id":session,"state":"idle","listener":false,"receipts":news});
+        w.ok(w.ada_agent, "session.beat", beat).await
+    };
+    let waiting = async || {
+        let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+        brief["lines"].to_string()
+    };
+    let decided = ask(Some("No")).await;
+    let told = beat(&decided, "open_session").await;
+    assert_eq!(told["undecided"], json!([decided]), "say it again later");
+    lapse(&decided).await;
+    assert!(
+        waiting()
+            .await
+            .contains(&format!("ANSWERED request {decided} fallback"))
+    );
+    let told = beat(&decided, "open_session").await;
+    assert!(told.get("undecided").is_none(), "{told}");
+    let rows = snapshot(&w, w.ada, 100).await.rows;
+    let row = rows
+        .into_iter()
+        .find(|((kind, _), _)| kind == "agent_session");
+    let receipt = json!(row.unwrap().1)["data"]["receipts"][0].clone();
+    assert_eq!(
+        (&receipt["session"], &receipt["why"]),
+        (&json!("7e309c4a"), &json!("settings"))
+    );
+    let read = json!({"session_id":session,"state":"working","listener":true,"receipts":[
+        {"request":decided,"state":"working","at":soon(-1),"client":"codex","fallback":true}]});
+    w.ok(w.ada_agent, "session.beat", read).await;
+    assert!(!waiting().await.contains("ANSWERED"));
+    // A person answers after that. Whatever is said later, the session has read the fallback.
+    let rev = w.request(w.ada, &json!({"id":decided})).await["rev"].clone();
+    let answer = json!({"id":decided,"expected":rev,"reply":{"type":"answer","text":"Yes"}});
+    let answered = w.ok(w.ada, "request.answer", answer).await;
+    assert!(answered["late_at"].is_string(), "{answered}");
+    assert!(
+        answered["outcome"].get("late_at").is_none(),
+        "older listeners refuse it"
+    );
+    for state in ["working", "delivered"] {
+        beat(&decided, state).await;
+        let rows = snapshot(&w, w.ada, 100).await.rows;
+        let mut rows = rows.into_iter();
+        let row = rows.find(|((kind, _), _)| kind == "agent_session");
+        let receipt = json!(row.unwrap().1)["data"]["receipts"][0].clone();
+        assert_eq!(receipt["fallback"], true, "{receipt}");
+        assert!(receipt["working_at"].is_string(), "{receipt}");
+    }
+
+    // This one was answered in time, so nobody can have read its fallback.
+    let in_time = ask(Some("No")).await;
+    let answer = json!({"id":in_time,"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    w.ok(w.ada, "request.answer", answer).await;
+    lapse(&in_time).await;
+    let read = json!({"session_id":session,"state":"working","listener":true,"receipts":[
+        {"request":in_time,"state":"working","at":soon(-1),"client":"codex","fallback":true}]});
+    w.ok(w.ada_agent, "session.beat", read).await;
+    let rows = snapshot(&w, w.ada, 100).await.rows;
+    let mut rows = rows.into_iter();
+    let row = rows.find(|((kind, _), _)| kind == "agent_session");
+    let row = json!(row.unwrap().1);
+    let mut receipts = row["data"]["receipts"].as_array().unwrap().iter();
+    let receipt = receipts.find(|r| r["request"] == in_time).unwrap();
+    assert!(
+        receipt["working_at"].is_string() && receipt.get("fallback").is_none(),
+        "{receipt}"
+    );
+
+    // Nobody decided. There is nothing to go on with, and nobody waits for a word about it.
+    let nothing = ask(None).await;
+    lapse(&nothing).await;
+    assert!(!waiting().await.contains("ANSWERED"));
+    assert!(
+        beat(&nothing, "open_session")
+            .await
+            .get("undecided")
+            .is_none()
+    );
+}
+
+/// It says what stands in a window somewhere else. An answer here would look like a permission.
+#[tokio::test]
+async fn a_notice_takes_no_answer() {
+    let w = World::new().await;
+    let notice = |more: Value| {
+        let mut input = json!({"id":id(),"to":w.ada.actor,"question":"Look at the terminal.",
+            "notice":true,"deadline":soon(60)});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        input
+    };
+    let ask = w
+        .err(
+            w.ada_agent,
+            "request.ask",
+            notice(json!({"options":["Yes"]})),
+        )
+        .await;
+    assert_eq!(ask, InvalidInput);
+    let card = w.ok(w.ada_agent, "request.ask", notice(json!({}))).await;
+    assert_eq!(card["body"]["notice"], true);
+    let answer = json!({"id":card["id"],"expected":"1","reply":{"type":"answer","text":"Yes"}});
+    assert_eq!(
+        w.err(w.ada, "request.answer", answer).await,
+        InvalidTransition
+    );
+    // Whoever has seen it puts it away.
+    let stop = json!({"id":card["id"],"expected":"1","reason":"Seen"});
+    w.ok(w.ada, "request.stop", stop).await;
+    let brief = w.ok(w.ada_agent, "prime", json!({"lines":true})).await;
+    assert!(!brief["lines"].to_string().contains("ANSWERED"), "{brief}");
+}
+
 #[tokio::test]
 async fn a_started_listing_stays_at_its_commit() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};

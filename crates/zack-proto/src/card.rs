@@ -11,6 +11,7 @@ const LINES: usize = 20;
 pub const OUTDATED: &str = "This was suggested for an older version, so it cannot be approved any more. Reject it and ask for a new one.";
 pub const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
+pub const HIDDEN: &str = "This change has characters that nobody can see, so it cannot be approved. Reject it and ask for a clean text.";
 pub const TOO_LARGE: &str =
     "This change is too large to show in full here, so it cannot be approved here.";
 
@@ -84,6 +85,9 @@ pub struct Card {
     pub base: Base,
     /// Fields whose change this version cannot put into words.
     unsaid: Vec<String>,
+    /// The new text has characters that nobody sees or that turn it around. A line spells them out,
+    /// but what they do elsewhere no card can show.
+    hides: bool,
     /// How many of the lines say which record it is and why. They come first.
     notes: usize,
 }
@@ -93,6 +97,7 @@ impl Card {
             lines: vec![],
             base,
             unsaid: vec![],
+            hides: false,
             notes: 0,
         }
     }
@@ -120,6 +125,7 @@ impl Card {
                 "This card cannot show all of this change ({}), so it cannot be approved here.",
                 self.unsaid.join(", ")
             )),
+            Base::Same if self.hides => never(HIDDEN),
             Base::Same if self.lines.iter().map(size).sum::<usize>() > room => never(TOO_LARGE),
             Base::Same if self.long() && !full => Offer::ShowAll,
             Base::Same => Offer::Approve,
@@ -134,6 +140,7 @@ impl Card {
     /// A text that stands before the changes, like the reason for them.
     pub fn note(&mut self, field: &str, text: &str) {
         if !text.is_empty() {
+            self.hides |= deceiving(text);
             let line = Line {
                 field: field.into(),
                 before: None,
@@ -162,6 +169,7 @@ impl Card {
     /// The line for two values that differ. If nobody could tell their words apart, it shows what is
     /// stored.
     fn put(&mut self, field: &str, before: Option<(&Value, String)>, after: &Value, word: String) {
+        self.hides |= holds(after, &deceiving);
         let looks = |s: &str| s.replace(JOINS, "");
         let (before, after) = match before {
             Some((old, was)) if looks(&was) == looks(&word) => (Some(raw(old)), raw(after)),
@@ -172,6 +180,51 @@ impl Card {
             before,
             after,
         });
+    }
+}
+
+/// Whether nobody sees this character, or it ends a line or turns the text around. With one of them
+/// a name can look like another. A joiner is fine inside an emoji and in scripts that need it.
+pub fn hidden(before: char, c: char) -> bool {
+    match c {
+        '\u{200C}' | '\u{200D}' => before.is_ascii(),
+        '\u{00AD}'
+        | '\u{034F}'
+        | '\u{061C}'
+        | '\u{115F}'
+        | '\u{1160}'
+        | '\u{180E}'
+        | '\u{200B}'
+        | '\u{200E}'
+        | '\u{200F}'
+        | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{FEFF}'
+        | '\u{FFA0}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E0FFF}' => true,
+        c => c.is_control(),
+    }
+}
+/// A new name with such a character is refused. Text that is there is shown without them.
+pub fn deceives(name: &str) -> bool {
+    let mut last = ' ';
+    name.chars()
+        .any(|c| hidden(std::mem::replace(&mut last, c), c))
+}
+/// The same for a text, which has lines and tabs.
+fn deceiving(text: &str) -> bool {
+    deceives(&text.replace(['\n', '\r', '\t'], " "))
+}
+/// Whether any text in a value is like that.
+fn holds(v: &Value, is: &impl Fn(&str) -> bool) -> bool {
+    match v {
+        Value::String(s) => is(s),
+        Value::Array(all) => all.iter().any(|v| holds(v, is)),
+        Value::Object(all) => all.iter().any(|(k, v)| is(k) || holds(v, is)),
+        _ => false,
     }
 }
 
@@ -660,6 +713,28 @@ mod tests {
         assert_eq!(card.offer(false, 9_000), Offer::Approve);
     }
 
+    /// A line spells such a character out, and still nobody approves it. Taking one away is fine.
+    #[test]
+    fn a_text_that_hides_something_is_not_approved() {
+        let offer = |before: &str, after: &str| {
+            let card = update(json!({"body": after}), json!({"body": before}), &[]);
+            [false, true].map(|full| card.offer(full, 9_000))
+        };
+        let never = || Offer::Never(HIDDEN.into());
+        for text in [
+            "safe \u{202E}lave",
+            "Pay\u{200B} Alice",
+            "Pay \u{200F}Alice\u{61C}",
+        ] {
+            assert_eq!(offer("a", text), [never(), never()]);
+            assert_eq!(offer(text, "a"), [Offer::Approve, Offer::Approve]);
+        }
+        let family = "two\r\n\tlines \u{1F468}\u{200D}\u{1F469}";
+        assert_eq!(offer("a", family), [Offer::Approve, Offer::Approve]);
+        let mut card = Card::new(Base::Same);
+        card.note("Why", "Good\u{202E}");
+        assert_eq!(card.offer(true, 9_000), never());
+    }
     #[test]
     fn a_text_shows_what_nobody_would_see() {
         let card = update(

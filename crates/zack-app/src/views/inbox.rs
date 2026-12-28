@@ -78,7 +78,7 @@ impl Fit {
         // The field for an answer in own words has its place as well, until the text is so large that
         // the question or an answer would have to go for it.
         let reply = match a.kind {
-            AskKind::Proposal => 0.0,
+            AskKind::Proposal | AskKind::Notice => 0.0,
             _ if s.shell.zoom() < 1.3 => 48.0,
             _ => 0.0,
         };
@@ -103,6 +103,9 @@ fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
         true => (fit.room - TICKS, 48.0),
         false => (fit.room - OPTION, 0.0),
     };
+    if a.kind == AskKind::Notice {
+        return 0.0;
+    }
     let why = match s.cut(a) {
         true => high(TOO_SMALL, CONTEXT, fit.room) + space,
         false => 0.0,
@@ -392,7 +395,24 @@ fn receipt(s: &State, q: &Quiet) -> El {
         )
         .child(para(&q.q, QUESTION, t.ink).wrap_anywhere().mt(14.0).mb(6.0))
         .child(para(&q.text, CONTEXT, t.ink2).wrap_anywhere())
-        .child(row().mt(16.0).child(issue_chip(s, &q.issue, true)));
+        .children(
+            (!q.went.is_empty()).then(|| para(&q.went, CONTEXT, t.ink2).wrap_anywhere().mt(6.0)),
+        )
+        .children((!q.line.is_empty()).then(|| {
+            let copy = Act::CopyLine(q.id.clone());
+            let copy = button(t, Kind::Secondary, Some(&icons::COPY), "Copy", "", copy);
+            col()
+                .mt(14.0)
+                .gap(8.0)
+                .items_start()
+                .child(txt("Paste this there:", BODY, t.ink3))
+                .child(para(&q.line, BODY, t.ink2).wrap_anywhere())
+                .child(copy.key("copy-line"))
+        }))
+        .children((!q.issue.is_empty()).then(|| {
+            let chip = issue_chip(s, &q.issue, true);
+            row().mt(16.0).child(chip)
+        }));
     let b = |i, l: &str, k: &str, a| button(t, Kind::Quiet, Some(i), l, k, a);
     surface(s)
         .child(body)
@@ -412,6 +432,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
         AskKind::Proposal => "suggests",
+        AskKind::Notice => "waits in its own window",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -482,6 +503,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         });
     body = match a.kind {
         AskKind::Multi if !s.cut(a) => body.child(ticks(sheet, a, fit)).child(confirm(s, a, room)),
+        AskKind::Notice => body,
         _ => body.child(options(sheet, a, fit)),
     };
     let none = TextEdit::default();
@@ -504,24 +526,29 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         });
     let focused = edit.focused;
     let card = |body: El| surface(s).role("article").label("Decision").child(body);
-    let suggests = a.kind == AskKind::Proposal;
+    // Neither takes words of one's own, but the keyboard can still be with an older reply.
+    let mute = matches!(a.kind, AskKind::Proposal | AskKind::Notice);
     let line = interrupted(s, tight).map(|e| {
         e.key("interrupted")
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.go_on();
-                if !suggests {
+                if !mute {
                     tx.focus_when_shown("reply", false);
                 }
             })
     });
-    if suggests {
-        // It takes no words of one's own, but the keyboard can still be with an older reply.
-        return sheen(t, card(body.children(line.map(|e| e.mt(12.0)))));
+    if mute {
+        body = body.children(line.map(|e| e.mt(12.0)));
+        if a.kind == AskKind::Proposal {
+            return sheen(t, card(body));
+        }
+    } else {
+        let input = line.unwrap_or_else(|| {
+            let key = if focused { "Enter" } else { "R" };
+            field(t, input, focused).child(cap(t, Cap::T(key), false))
+        });
+        body = body.child(input.mt(12.0));
     }
-    let input = line.unwrap_or_else(|| {
-        field(t, input, focused).child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
-    });
-    body = body.child(input.mt(12.0));
     if low && a.kind == AskKind::Handoff {
         body = body.children(progress(sheet, a));
     }

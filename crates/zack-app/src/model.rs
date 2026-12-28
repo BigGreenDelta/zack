@@ -311,6 +311,8 @@ pub enum AskKind {
     Multi,
     /// A change that somebody suggests. It is approved or rejected, never answered in words.
     Proposal,
+    /// Something to know that cannot be answered here.
+    Notice,
 }
 /// What pressing an option does. The label is only what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,7 +442,13 @@ pub struct Quiet {
     pub at: String,
     pub q: String,
     pub text: String,
+    /// What became of the answer in the session that waited for it.
+    pub went: String,
+    /// What a person can paste into that session, so that it reads exactly this answer.
+    pub line: String,
     pub receipt: Receipt,
+    /// When it was answered here. The server has no such card yet, or never will.
+    pub made: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

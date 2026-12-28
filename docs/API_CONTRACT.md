@@ -18,11 +18,11 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 | # | Operation | Kind | Input fields | Output T | MCP grouped / code |
 |---:|---|---|---|---|---|
-| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id` | `Brief` | zack_workspace / execute |
+| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool` | `Brief` | zack_workspace / execute |
 | 2 | `ops` | read | `name?:str,kind?:Kind,P` | `List<OpSpec>` | zack_workspace / execute |
 | 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,vector?:Vector,P` | `List<Hit>` | zack_workspace / execute |
 | 4 | `directory` | read | `actor?:Id,P` | `List<ActorDetail>` | zack_workspace / execute |
-| 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool` | `AgentSession` | zack_workspace / apply |
+| 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool,receipts?:AnswerReceipt[1..20]` | `AgentSession` | zack_workspace / apply |
 | 6 | `inbox.list` | read | `resolved?:bool,P` | `List<Card>` | zack_workspace / execute |
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_workspace / execute |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_workspace / apply |
@@ -54,7 +54,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 34 | `memory.embed` | write | `source:VersionedRef,vector:Vector` | `EmbeddingReceipt` | zack_memory / apply |
 | 35 | `skill.export` | read | `project?:Id,pages?:Id[],as_of?:Time` | `Bundle` | zack_memory / execute |
 | 36 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_request / execute |
-| 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,deadline:Time` | `Request` | zack_request / apply |
+| 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,deadline:Time` | `Request` | zack_request / apply |
 | 38 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_request / apply |
 | 39 | `request.claim` | write | `V` | `Request` | zack_request / apply |
 | 40 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_request / apply |
@@ -89,8 +89,9 @@ Kind = read | write | destructive
 Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
 ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
-AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq}
-Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool}
+AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],undecided?:Id[]}
+AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,session?:str,why?:settings|hosted|stopped|unread,working_at?:Time,fallback?:bool}
+Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[]}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,group?:str,channel:public|private|mixed}
 Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
@@ -163,7 +164,7 @@ Form = text | credential
 RequestState = pending | open | pending_release | released | fallback | answered | delivered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
-  to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,url:str,
+  to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time}
 RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
@@ -231,7 +232,9 @@ The owner restricts an agent with an explicit `false` in its policy. A policy th
 - comment, ask and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
 - start an issue that is assigned to it and hand it in for review, with evidence. `done` ends as `in_review` too,
 - take exactly these back with `event.undo`, a move only while the issue is still assigned to it,
-- deliver work and receive keys that a person released, request keys, and report that it is there.
+- deliver work and receive keys that a person released, request keys, and report that it is there and what it has read.
+
+An answer that wakes a session or lands in its open window carries no right. Whatever the session then writes comes with the token of this agent and passes the same gate. How a client may be started on a computer (`Allowed` in the CLI) is a separate question.
 
 Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.save`, `project.save` and `label.save` becomes a suggestion. The rest answers `forbidden` and names the switch and the page. `complete: false` alone leaves an agent all of the table but finishing, so what it finishes goes to `in_review`. `complete: true` beside `commit: false` lets it finish what is assigned to it.
 

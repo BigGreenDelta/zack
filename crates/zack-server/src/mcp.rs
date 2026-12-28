@@ -888,7 +888,7 @@ fn typed(
         error.next_step = format!("Call {group} with op {name}.");
         return Err(error);
     }
-    let input = op
+    let mut input = op
         .parse(input.as_bytes(), false)
         .map_err(|code| match code {
             ErrorCode::InvalidInput => api::explain(op, input.as_bytes()),
@@ -903,6 +903,10 @@ fn typed(
             }
             code => problem(code, None),
         })?;
+    // A model reads this one, not a program.
+    if let Input::Prime(prime) = &mut input {
+        prime.lines.get_or_insert(true);
+    }
     Ok((op, input))
 }
 fn entry(reply: Reply) -> Result<Value, ErrorCode> {
