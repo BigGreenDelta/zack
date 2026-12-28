@@ -156,6 +156,7 @@ impl Lab {
         }
         let request = Request::post(PATH)
             .header("cookie", cookie)
+            .header("sec-fetch-site", "same-origin")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(body));
         self.call(request.unwrap()).await
@@ -333,6 +334,7 @@ async fn a_device_belongs_to_one_person() {
     assert_eq!(lab.devices().await, 1);
     let form = Request::post(PATH)
         .header("cookie", &lab.cookie)
+        .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from("csrf=AAAA&action=off"));
     assert_eq!(lab.call(form.unwrap()).await.0, 403);
