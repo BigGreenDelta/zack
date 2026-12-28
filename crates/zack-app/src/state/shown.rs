@@ -165,6 +165,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         collection,
         opts,
         keys,
+        facts,
         minutes,
         remote,
         suggested,
@@ -180,6 +181,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         cx,
         key,
         collection,
+        facts,
         minutes,
     )
         .hash(&mut h);
@@ -203,7 +205,7 @@ fn card(db: &Db, a: &Ask) -> Card {
     let vault = db.vault.iter().filter(|c| c.name == *collection);
     let scope = vault.flat_map(|c| &c.keys).find(|k| k.0 == *key);
     scope.hash(&mut h);
-    if *kind == AskKind::Handoff {
+    if matches!(kind, AskKind::Handoff | AskKind::Review) {
         let stand = db.issue(issue).and_then(|i| i.stand.as_ref());
         stand.map(|s| (&s.done, &s.next)).hash(&mut h);
     }

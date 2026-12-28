@@ -41,6 +41,8 @@ const SLACK: &str = "slack-test-secret";
 const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 #[path = "server_flows/agent_rights.rs"]
 mod agent_rights;
+#[path = "server_flows/ready.rs"]
+mod ready;
 
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const FORM: &str = "application/x-www-form-urlencoded";

@@ -345,6 +345,8 @@ pub enum CardKind {
     Takeover,
     Key,
     Decay,
+    /// Finished work that waits for the person who accepts it.
+    Review,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -371,6 +373,14 @@ pub struct Card {
     )]
     #[schemars(with = "Time")]
     pub expires_at: Option<Time>,
+    /// How many open issues wait behind the one of this card. Only `inbox.list` counts them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32")]
+    pub waiting: Option<u32>,
     pub url: String,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -747,6 +757,14 @@ pub struct Filter {
     )]
     #[schemars(with = "Side")]
     pub side: Option<Side>,
+    /// Only what somebody could start now, or only the rest.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub ready: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1093,6 +1111,22 @@ pub struct Issue {
     )]
     #[schemars(with = "Time")]
     pub expires_at: Option<Time>,
+    // An open issue blocks this one. No description in the schema: `issue.update` is near its limit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub blocked: Option<bool>,
+    // Somebody could start this now.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub ready: Option<bool>,
     pub updated_at: Time,
 }
 #[derive(
@@ -1278,6 +1312,22 @@ pub struct IssueDetail {
     )]
     #[schemars(with = "Time")]
     pub expires_at: Option<Time>,
+    /// An open issue blocks this one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub blocked: Option<bool>,
+    /// Somebody could start this now.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub ready: Option<bool>,
     pub updated_at: Time,
     pub relations: Vec<Edge>,
     pub comments: List<Comment>,

@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::rights;
+use zack_core::{issue_acceptor, rights};
 use zack_proto::{
     Fact, FactListInput, IssueTransitionInput, List, Page, Status, Vouched, VouchedBy,
 };
@@ -455,9 +455,15 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
+           UNION ALL
+           SELECT i.id,'review',i.review_at,who.name,NULL,i.number,0,i.title,NULL FROM issues i
+           LEFT JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=i.assignee_id
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
-        known = format!("{}<2", standing_sql("'issue'", "i.id"))
+        known = format!("{}<2", standing_sql("'issue'", "i.id")),
+        open = open_sql("'issue'", "i.id"),
+        acceptor = issue_acceptor!()
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -479,11 +485,17 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             "ask" => ("Question", title),
             "takeover" => ("Takeover", title),
             "approval" => ("Approval", APPROVAL_QUESTION.into()),
+            "review" => ("Finished work", title),
             op => ("Proposal", proposal_question(op, &title, Some(&title))),
         };
         let number = row.get::<Option<i64>, _>("number");
+        // Accepting work happens in the app. The page of the issue shows it.
+        let page = match row.get("kind") {
+            "review" => "issues",
+            _ => "approve",
+        };
         Item {
-            href: format!("/approve/{}", row.get::<Id, _>("id")),
+            href: format!("/{page}/{}", row.get::<Id, _>("id")),
             title,
             detail: joined(&[
                 text("requester").map(|name| format!("From {name}")),

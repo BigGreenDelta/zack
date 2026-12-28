@@ -185,6 +185,10 @@ pub struct Issue {
     pub draft: bool,
     /// A question was closed or a key declined, so the work cannot go on.
     pub unmet: bool,
+    /// The server says an open issue blocks this. It also counts those we may not see.
+    pub held: bool,
+    /// Only its owner reads it.
+    pub private: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
     /// Of a draft: the ID the issue has once somebody approves it.
@@ -211,6 +215,8 @@ impl Issue {
             stand: None,
             draft: false,
             unmet: false,
+            held: false,
+            private: false,
             act: vec![],
             remote: None,
             becomes: String::new(),
@@ -351,6 +357,8 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// Finished work to accept or send back.
+    Review,
     /// A change that somebody suggests. It is approved or rejected, never answered in words.
     Proposal,
     /// Something to know that cannot be answered here.
@@ -462,6 +470,8 @@ pub struct Ask {
     /// Only for a suggestion.
     pub suggested: Option<Suggested>,
     pub keys: Vec<KeyAsk>,
+    /// Facts of finished work: name, value, and whose word it is or where it leads.
+    pub facts: Vec<(&'static str, String, String)>,
     pub minutes: Option<u16>,
     pub remote: Option<Remote>,
     /// Exact connection or actor a key grant is bound to.
@@ -869,7 +879,7 @@ impl Db {
                     || (i.stored == Stored::InReview && i.who == self.me)
                 {
                     St::Needs
-                } else if i.unmet || blocked.contains(i.id.as_str()) {
+                } else if i.unmet || i.held || blocked.contains(i.id.as_str()) {
                     St::Blocked
                 } else {
                     plain
