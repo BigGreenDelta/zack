@@ -1044,6 +1044,10 @@ impl Worker {
             }
             // An edit may have arrived after the last flush, during the pull.
             if self.seen != seen {
+                // A round that failed has shown nothing of it, and the next one may fail as well.
+                if !ok {
+                    self.publish();
+                }
                 continue;
             }
             // A closed window should not stay closed for a minute after the CLI renewed the token.

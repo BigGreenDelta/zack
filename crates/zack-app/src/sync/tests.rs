@@ -236,6 +236,8 @@ struct Fake {
     gone: bool,
     /// Take every request to an address with this in it, and never answer.
     hang: Option<&'static str>,
+    /// The same, but answer once this is gone.
+    hold: Option<&'static str>,
     /// The ones that wait.
     hung: Vec<String>,
     /// Pulls bring nothing new.
@@ -413,6 +415,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         drop(f);
         std::thread::sleep(Wait::from_secs(20));
         return;
+    }
+    while f.hold.is_some_and(|part| line.contains(part)) {
+        if !f.hung.contains(&line) {
+            f.hung.push(line.clone());
+        }
+        drop(f);
+        std::thread::sleep(Wait::from_millis(5));
+        f = fake.lock().unwrap();
     }
     let token = head
         .get("authorization")
@@ -2522,6 +2532,40 @@ fn a_saved_page_stays_while_the_next_pull_fails() {
         ui.state.db.page("fresh").map(|p| p.md.as_str()),
         Some("one")
     );
+}
+
+/// Somebody edits, or takes an edit back, while a pull is on its way that then fails. No pull after it
+/// works either, and the window shows what was done all the same.
+#[test]
+fn what_is_done_during_a_failing_pull_is_on_screen() {
+    let titled = |s: &State, t: &str| s.db.issue("Z-42").is_some_and(|i| i.title == t);
+    for undone in [false, true] {
+        let (fake, device, mut ui) = open_window();
+        deny(&fake, SYNC, 503, "unavailable");
+        deny(&fake, UPDATE, 429, "rate_limited");
+        let mut key = None;
+        if undone {
+            ui.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                key = Some(live.send("issue.update", "4".into(), edit("Mine")));
+            });
+            wait(&mut ui, "the edit", |s| titled(s, "Mine"));
+        }
+        fake.lock().unwrap().hold = Some(SYNC);
+        round_now(&mut ui);
+        wait(&mut ui, "a pull on its way", |_| {
+            !fake.lock().unwrap().hung.is_empty()
+        });
+        match key {
+            Some(key) => ui.update(|s, _| s.live.as_mut().unwrap().undo(vec![key])),
+            None => write_to(&mut ui),
+        }
+        let left = usize::from(!undone);
+        wait(&mut ui, "the disk", |_| kept(&device) == (left, 0));
+        fake.lock().unwrap().hold = None;
+        let now = if undone { "Verify webhooks" } else { "Mine" };
+        wait(&mut ui, now, |s| titled(s, now));
+    }
 }
 
 #[test]

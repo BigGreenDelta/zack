@@ -512,14 +512,10 @@ async fn desktop_writes() {
     agent.state.wiki_save();
     agent.state.live.as_mut().unwrap().settle().unwrap();
     let on_disk = Store::open(Some(&home.0.join("agent"))).unwrap();
-    let on_disk = on_disk
-        .conflicts()
-        .unwrap()
-        .into_iter()
-        .map(|c| c.1["input"].clone());
-    let on_disk = on_disk
-        .filter(|input| input["archived"].is_null())
-        .next_back()
+    let kept = on_disk.conflicts().unwrap().into_iter();
+    let on_disk = kept
+        .map(|c| c.1["input"].clone())
+        .rfind(|input| input["archived"].is_null())
         .unwrap();
     assert_eq!(on_disk["title"], "Invoice notes");
     assert_eq!(
