@@ -845,7 +845,7 @@ impl Waker {
             && opened
             && let Some(runner) = &desk.runner
         {
-            stop(runner, age > 15 * CHECK).await;
+            stop(runner, if age > 15 * CHECK { "KILL" } else { "TERM" }).await;
         }
         // The session may be getting an answer right now. `torn` says what became of that.
         let reading = self.asks.in_reading()?;
@@ -1209,7 +1209,9 @@ impl Waker {
         let posted = launch(&allowed, &args, ended, |runner| {
             desk.runner = Some(runner);
             self.save(desk)?;
-            Ok(!opened())
+            // `halt` ends the questions first and looks for the number after that.
+            let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
+            Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
         });
         let posted = posted.await;
         if !matches!(posted, Ok(Posted::Done | Posted::Unknown)) {
@@ -1229,16 +1231,15 @@ impl Waker {
             false => Presence::Idle,
         })
     }
-    /// Ends what was started here for this session. No answer starts it again.
-    pub async fn halt(&self, seat: &Seat, hard: bool) -> Result<()> {
-        if let Some(mut desk) = self.desk(seat)? {
-            desk.stopped = true;
-            self.save(&desk)?;
-            if let Some(runner) = &desk.runner {
-                stop(runner, hard).await;
-            }
+    /// Signals what was started here for this session. No answer starts it again. Whether it runs.
+    pub async fn halt(&self, seat: &Seat, signal: &str) -> Result<bool> {
+        for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+            self.asks.done(ask.request);
         }
-        Ok(())
+        match self.desk(seat)?.and_then(|desk| desk.runner) {
+            Some(runner) => Ok(stop(&runner, signal).await),
+            None => Ok(false),
+        }
     }
 
     // ---- What people see ----
@@ -1498,7 +1499,8 @@ pub(crate) async fn launch(
     ended: impl FnOnce() + Send + 'static,
     note: impl FnOnce(String) -> Result<bool>,
 ) -> Result<Posted> {
-    const GATE: &str = "read -r go && exec \"$@\" </dev/null";
+    // What it reads is its number, which everything below it inherits.
+    const GATE: &str = "read -r ZACK_RUN && export ZACK_RUN && exec \"$@\" </dev/null";
     use crate::error::Context;
     let mut command = allowed.command(Some(GATE))?;
     command
@@ -1516,11 +1518,12 @@ pub(crate) async fn launch(
         ended();
     });
     let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
+    let name = format!("{runner}\n");
     if !note(runner)? {
         return Ok(Posted::Gone);
     }
     let go = match &mut gate {
-        Some(gate) => gate.write_all(b"go\n").await,
+        Some(gate) => gate.write_all(name.as_bytes()).await,
         None => Ok(()),
     };
     // Whatever became of it, the caller finds out.
@@ -1529,16 +1532,24 @@ pub(crate) async fn launch(
         Err(_) => Posted::Unknown,
     })
 }
-/// Ends a client that was started here, with everything it started.
-pub(crate) async fn stop(runner: &str, hard: bool) {
-    if !seat::runs(runner) {
-        return;
-    }
+/// Signals a client that was started here and everything it started, also after it ended itself.
+/// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
+pub(crate) async fn stop(runner: &str, signal: &str) -> bool {
+    const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
+kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
     let pid = runner.split(' ').next().unwrap_or_default();
-    let signal = if hard { "KILL" } else { "TERM" };
+    // The number goes to somebody else only after the whole group has ended.
+    let now = pid.parse().ok().and_then(seat::born);
+    let group = now.is_none_or(|now| now == runner);
+    let group = if group {
+        format!("-{pid}")
+    } else {
+        String::new()
+    };
     let mut kill = tokio::process::Command::new("/bin/sh");
-    let kill = kill.args(["-c", &format!("kill -s {signal} -- -{pid}")]);
-    let _ = kill.stderr(Stdio::null()).status().await;
+    let kill = kill.args(["-c", KILL, "stop", runner, signal, &group]);
+    let sent = kill.stderr(Stdio::null()).status().await;
+    sent.is_ok_and(|status| status.success())
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;
@@ -1728,6 +1739,38 @@ mod tests {
         let many = text(&ids);
         assert!(many.contains("45 requests") && many.contains("{\"answered\":true}"));
         assert!(many.len() < 300);
+    }
+    #[tokio::test]
+    async fn what_a_client_left_behind_ends_with_it() {
+        // Its child does not listen and stays when the client itself is gone.
+        let script = "(trap '' TERM; echo up; while :; do sleep 0.1; done) & read -r _";
+        let mut client = tokio::process::Command::new("/bin/sh");
+        let client = client.args(["-c", script]).process_group(0);
+        let client = client.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = client.spawn().unwrap();
+        let mut up = [0; 3];
+        let mut out = child.stdout.take().unwrap();
+        tokio::io::AsyncReadExt::read_exact(&mut out, &mut up)
+            .await
+            .unwrap();
+        let name = child.id().and_then(seat::born).unwrap();
+        assert!(stop(&name, "TERM").await);
+        child.wait().await.unwrap();
+        assert!(!seat::runs(&name));
+        assert!(stop(&name, "0").await, "the child still runs");
+        assert!(stop(&name, "KILL").await);
+        let mut left = true;
+        for _ in 0..50 {
+            left = stop(&name, "0").await;
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!left);
+        // The same number can be somebody else by now.
+        let me = std::process::id();
+        assert!(!stop(&format!("{me} earlier"), "0").await);
     }
     #[test]
     fn another_version_is_not_read() {

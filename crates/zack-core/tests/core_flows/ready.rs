@@ -2,7 +2,7 @@
 //! stays where the question came up.
 use super::*;
 
-fn of(issue: &Value) -> String {
+pub(super) fn of(issue: &Value) -> String {
     format!("issue:{}", s(&issue["id"]))
 }
 impl World {

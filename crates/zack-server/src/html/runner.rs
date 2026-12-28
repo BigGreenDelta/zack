@@ -71,7 +71,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     let mut main = "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div>".to_owned();
     if let Some(asked) = asked.filter(|a| readable(&a.folder)) {
         let row = sqlx::query(&format!(
-            "SELECT m.*,q.name AS project FROM (SELECT a.name AS agent,coalesce(c.host,c.device_label) AS computer {MINE} AND c.id=$3) m
+            "SELECT m.*,q.name AS project FROM (SELECT a.name AS agent,a.policy->>'work_from'='anyone' AS open,coalesce(c.host,c.device_label) AS computer {MINE} AND c.id=$3) m
              JOIN projects q ON q.workspace_id=$1 AND q.id=$4 AND q.archived_at IS NULL"
         ))
         .bind(p.workspace)
@@ -83,6 +83,8 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         .map_err(db)?
         .ok_or(ErrorCode::NotFound)?;
         let agent = cut(row.get("agent"), 80);
+        let open = row.get::<Option<bool>, _>("open") == Some(true);
+        let who = if open { "anybody here" } else { "you" };
         let ids = [asked.connection.to_string(), asked.project.to_string()];
         let fields = [
             ("connection", &*ids[0]),
@@ -91,7 +93,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         ];
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when you assign it to {agent} and move it to Todo. It works in its own copy, runs as you and hands in to you. It does not merge or release.</p>{}</section>",
+            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It does not merge or release.</p>{}</section>",
             cut(row.get("project"), 180),
             cut(row.get("computer"), 80),
             tagless(&asked.folder),

@@ -956,6 +956,37 @@ def runner_stops(day):
 
 
 @case("claude")
+def runner_stops_early(day):
+    """Stopped while git still fetches. The client never starts, and what a client left behind ends with it."""
+    shop = Shop(day)
+    mark, slow = shop.repo.with_name(f"{shop.repo.name}-left"), shop.repo.with_name(f"{shop.repo.name}-fetch")
+    leaves = {"name": "Bash", "arguments": {"command": f"(trap '' TERM; while sleep 1; do date +%s%N > {mark}; done) >/dev/null 2>&1 & echo ok",
+                                            "description": "Serve"}}
+    # The runner itself allows no more than a commit.
+    settings = day.a.home / ".claude/settings.json"
+    with rewritten(settings, lambda old: old.replace('"mcp__zack"', '"mcp__zack", "Bash"')):
+        first = shop.issue(lambda number, folder: [leaves, {"think": 120}])
+        until("what it left", mark.exists)
+    shop.move(first["id"], "backlog")
+    until("the end of the first", lambda: not shop.clients(first["number"]))
+    time.sleep(12)
+    then = mark.read_text()
+    time.sleep(3)
+    if mark.read_text() != then:
+        raise Wrong("what the client started still runs")
+
+    shop.git("config", "remote.origin.url", "ssh://nowhere.invalid/till")
+    shop.git("config", "core.sshCommand", f"sh -c 'touch {slow}; sleep 6; exit 1' #")
+    second = shop.issue(lambda number, folder: [{"think": 120}])
+    until("the fetch", slow.exists)
+    shop.zack("stop")
+    time.sleep(8)
+    if shop.sessions(second["number"]) or shop.clients(second["number"]):
+        raise Wrong("it started after zack runner stop")
+    until("the card", lambda: f"Z-{second['number']}: It was stopped" in json.dumps(day.owner("inbox.list", {})))
+
+
+@case("claude")
 def runner_killed(day):
     """The listener dies on the way, wherever that is. Nothing starts twice, and nobody waits for nothing."""
     seed = os.environ.get("ZACK_SEED") or str(os.getpid())

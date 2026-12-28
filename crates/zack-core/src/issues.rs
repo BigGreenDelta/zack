@@ -1498,7 +1498,9 @@ pub async fn issue_transition(
     let cancels = !viewer.human && input.status == Status::Canceled;
     // A person finishes what needs a review, and everything if they said so. Until then finishing
     // means handing in, with the proof.
-    let reviewed = !viewer.human && (old.review_required || !viewer.allowed(rights::FINISH));
+    let review_required =
+        old.review_required || !viewer.human && crate::runner::starts(tx, &viewer).await?;
+    let reviewed = !viewer.human && (review_required || !viewer.allowed(rights::FINISH));
     let to_review = finishes && reviewed && old.issue.status != Status::InReview;
     let status = if to_review {
         Status::InReview
@@ -1554,7 +1556,7 @@ pub async fn issue_transition(
             old.issue.rev,
         ),
         owner: old.holder(&viewer),
-        review_required: old.review_required,
+        review_required,
         blocked,
         proof,
     };

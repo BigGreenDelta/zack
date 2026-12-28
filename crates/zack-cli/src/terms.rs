@@ -118,17 +118,10 @@ impl Allowed {
     /// A new session for an issue that a person gave to it. It has the person's own settings, and may
     /// edit and commit in its folder on top. What would ask a person is refused.
     pub fn first(seat: &Seat) -> Self {
-        const FIRST: [&str; 6] = [
-            "--permission-mode",
-            "acceptEdits",
-            "--allowedTools",
-            "Bash(git add:*)",
-            "Bash(git commit:*)",
-            "mcp__zack",
-        ];
+        const FIRST: &str = "--permission-mode=acceptEdits;--allowedTools;Bash(git add:*);Bash(git commit:*);mcp__zack";
         Self {
             seat: seat.clone(),
-            args: FIRST.map(String::from).into(),
+            args: FIRST.split(';').map(String::from).collect(),
         }
     }
     /// What the client is told about the limits.

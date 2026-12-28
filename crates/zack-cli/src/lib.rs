@@ -281,7 +281,7 @@ pub enum RunnerAction {
     },
     /// End what runs and switch this computer off.
     Stop,
-    /// What runs, what is next and why the rest waits.
+    /// What runs and what may start next.
     Status,
 }
 

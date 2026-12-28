@@ -106,7 +106,7 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     let shop = Shop::new().await;
     assert_eq!(
         shop.work().await,
-        json!({ "on": false, "folders": [], "issues": [], "known": null })
+        json!({ "on": false, "issues": [], "known": null })
     );
     // Looking at the question decides nothing.
     let page = shop
@@ -129,9 +129,8 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     op(&shop.lab, &shop.app, "issue.transition", todo).await;
     let work = shop.work().await;
     assert_eq!(work["on"], true);
-    assert_eq!(work["folders"][0]["folder"], "/work/till");
+    assert_eq!(work["issues"][0]["folder"], "/work/till");
     assert_eq!(work["issues"][0]["id"], issue["id"]);
-    assert_eq!(work["issues"][0]["held"], Value::Null, "{work}");
 
     let page = shop.lab.get("/runner", &shop.cookie).await.is(200);
     check_page("runner", &page);
@@ -230,7 +229,8 @@ async fn no_token_and_no_other_person_switches_it_on() {
         let reply = shop.press(&shop.cookie, "allow", folder).await;
         assert!(!reply.status.is_redirection(), "{folder:?}");
     }
-    assert_eq!(shop.work().await["folders"][0]["folder"], "/work/till");
+    let same = "SELECT count(*) FROM work_folders WHERE workspace_id=$1 AND folder='/work/till'";
+    assert_eq!(shop.lab.count(same).await, 1);
     // It is no operation, so no agent tool has it.
     let ops = zack_proto::OPERATIONS;
     assert!(ops.iter().all(|op| !op.name.contains("runner")));
