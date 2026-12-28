@@ -6,7 +6,7 @@
 run.py needs a lab, which is made for Unix. Here a few lines stand in for the server. OUT gets the logs, TOOLS is where
 npm put the clients. Exits with 1 if a case fails.
 """
-import contextlib, json, os, pathlib, re, subprocess, sys, threading, time, uuid
+import contextlib, ctypes, json, os, pathlib, re, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from winpty import PtyProcess
 
@@ -21,6 +21,10 @@ NO_WINDOW, OWN_GROUP = 0x08000000, 0x200
 
 
 class Wrong(Exception):
+    pass
+
+
+class Skipped(Exception):
     pass
 
 
@@ -287,6 +291,8 @@ def case(work):
     try:
         said = work()
         print(f"pass  {CLIENT} {work.__name__}  {said or ''}  {time.monotonic() - began:.0f} s", flush=True)
+    except Skipped as e:
+        print(f"skip  {CLIENT} {work.__name__}  {e}", flush=True)
     except Exception as e:
         FAILED.append(work.__name__)
         print(f"FAIL  {CLIENT} {work.__name__}  {e if isinstance(e, Wrong) else repr(e)}", flush=True)
@@ -458,17 +464,31 @@ def codex():
         return once(id, "resumed", session=state["session"])
 
     @case
-    def closed_with_server():
-        """Codex's own background server has the session, and takes the text for it."""
-        said = run(program, "app-server", "daemon", "start", seconds=90)
-        if not server_runs():
-            return f"NOT TESTED, there is no server: {(said.stderr or said.stdout).strip()[:300]}"
+    def with_its_server():
+        """Codex's own background server, as on the desktop of a person: open and closed. Codex refuses to start it below
+        a test runner, which ends all that it started. So Windows starts it, as it starts a program from its menu."""
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            raise Skipped("Codex has no such server for an administrator")
+        file = OUT / "codex-server.cmd"
+        names = ("CODEX_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATH", *OFFLINE)
+        file.write_text("@chcp 65001 >nul\n" + "".join(f'@set "{n}={ENV[n]}"\n' for n in names)
+                        + f'@"{program}" app-server daemon start > "{OUT / "codex-server.log"}" 2>&1\n', encoding="utf8")
+        run("powershell", "-NoProfile", "-Command",
+            f"Invoke-CimMethod Win32_Process Create -Arguments @{{CommandLine='cmd.exe /c {file}'}}")
+        until("Codex's server", server_runs)
         id, text = words()
         window = Window("third", [program, "resume", state["session"], text])
         asked(id, window)
-        window.close()
         server.answer(id)
-        said = once(id, "delivered", "resumed", session=state["session"])
+        once(id, "delivered", session=state["session"])
+        id, text = words()
+        window.say(text)
+        asked(id, window)
+        window.close()
+        if not server_runs():
+            raise Wrong("the server ended with the window")
+        server.answer(id)
+        said = once(id, "delivered", session=state["session"])
         run(program, "app-server", "daemon", "stop", seconds=90)
         return said
 
