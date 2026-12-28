@@ -2286,6 +2286,21 @@ async fn diagnostics_repeat_neither_credentials_nor_remote_text() {
     assert!(!err(&output).contains("rt-0"), "{}", err(&output));
 }
 
+/// Nobody could approve the command on a server without people, so it says what comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connect_before_the_first_person_says_what_to_do() {
+    let bench = Bench::new();
+    let mock = Mock::start(None, |_| {
+        Answer::Json(400, json!({ "error": "sign_in_first" }))
+    })
+    .await;
+    let second = Duration::from_millis(1);
+    let run = connect::run(&bench.store, options(&mock.origin, &bench.home, second));
+    let error = run.await.unwrap_err().to_string();
+    let hint = format!("Open {} and sign in first.", mock.origin);
+    assert!(error.contains(&hint) && !error.contains("HTTP"), "{error}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_connection_starts_its_own_signal_cursor() {
     let bench = Bench::new();
