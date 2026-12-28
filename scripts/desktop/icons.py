@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Every icon file of the desktop app, made from docs/brand. Nothing is redrawn, only scaled.
+"""Draws the app icon and makes every icon file from it.
 
-    python3 scripts/desktop/icons.py            write crates/zack-app/assets/icon
+    python3 scripts/desktop/icons.py            write docs/brand and crates/zack-app/assets/icon
     python3 scripts/desktop/icons.py --check    fail if a file is missing or not from this drawing
 
-Needs Pillow. The results are committed, so builds do not run this.
+A scaled picture of metal tiles is mud below 100 pixels, so those sizes are drawn for their pixels.
+Needs Pillow, numpy and scipy. The results are committed, so builds do not run this.
 """
+import functools
 import io
 import re
 import struct
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+sys.dont_write_bytecode = True
+import icon_art as art  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BRAND = ROOT / "docs/brand"
-OUT = ROOT / "crates/zack-app/assets/icon"
+OUT = "crates/zack-app/assets/icon"
 # The name a Linux desktop looks the icon up by, the one `zack-app --install-linux` registers.
 LINUX = "zack-app"
 
@@ -29,6 +35,21 @@ ICNS = [
 ]
 ICO = [16, 20, 24, 32, 40, 48, 64, 256]
 HICOLOR = [16, 24, 32, 48, 64, 128, 256, 512]
+FAVICON = [16, 32, 48]
+# Width of the plate: widths of the tiles, gap, how much of the liquid metal is left.
+DRAWN = {
+    14: ([2, 2, 2, 2, 2], 0, 0),  # a Mac's 16
+    16: ([3, 2, 2, 2, 3], 0, 0),
+    20: ([3, 3, 2, 3, 3], 0, 0),
+    24: ([3, 3, 2, 3, 3], 1, 0),
+    26: ([3, 3, 2, 3, 3], 1, 0),  # a Mac's 32
+    32: ([4, 4, 4, 4, 4], 1, 0),
+    40: ([3, 3, 3, 4, 3, 3, 3], 1, 0),
+    48: ([4, 4, 4, 4, 4, 4, 4], 1, .5),
+    52: ([4, 4, 4, 4, 4, 4, 4], 1, .5),  # a Mac's 64
+    64: ([6, 5, 5, 6, 5, 5, 6], 1, .7),
+    144: ([12, 12, 12, 12, 12, 12, 12], 3, .8),  # 48 points at three pixels each
+}
 
 
 def png(im):
@@ -39,6 +60,32 @@ def png(im):
 
 def scaled(im, size):
     return im if im.width == size else im.resize((size, size), Image.LANCZOS, reducing_gap=3.0)
+
+
+@functools.cache
+def drawn(size):
+    return art.small(size, *DRAWN[size])
+
+
+def sized(full, size):
+    return drawn(size) if size in DRAWN else scaled(full, size)
+
+
+def mac(full, size):
+    """On the grid of macOS, with the shadow Apple's template has: 10 down, 28 soft, 30 percent."""
+    edge = (GRID - PLATE) // 2
+    big = Image.new("RGBA", (GRID, GRID))
+    big.paste(full.resize((PLATE, PLATE), Image.LANCZOS), (edge, edge))
+    shade = Image.new("L", (GRID, GRID))
+    shade.paste(big.getchannel("A").point(lambda a: a * .3), (0, 10))
+    shadow = Image.new("RGBA", (GRID, GRID))
+    shadow.putalpha(shade.filter(ImageFilter.GaussianBlur(14)))
+    plate = {16: 14, 32: 26, 64: 52}.get(size)
+    if not plate:
+        return scaled(Image.alpha_composite(shadow, big), size)
+    im = Image.new("RGBA", (size, size))
+    im.paste(drawn(plate), ((size - plate) // 2,) * 2)
+    return Image.alpha_composite(scaled(shadow, size), im)
 
 
 def packed(channel):
@@ -71,19 +118,20 @@ def argb(im):
     return b"ARGB" + b"".join(packed(c.tobytes()) for c in (a, r, g, b))
 
 
-def icns(im):
+def icns(full):
     body = b""
+    pictures = {size: mac(full, size) for size in {size for _, size in ICNS}}
     for kind, size in ICNS:
         # The two smallest at 1x have to be ARGB. Finder shows a PNG there as noise.
-        data = (argb if kind in (b"ic04", b"ic05") else png)(scaled(im, size))
+        data = (argb if kind in (b"ic04", b"ic05") else png)(pictures[size])
         body += kind + struct.pack(">I", len(data) + 8) + data
     return b"icns" + struct.pack(">I", len(body) + 8) + body
 
 
-def ico(im):
-    images = [png(scaled(im, s)) for s in ICO]
-    head, at = struct.pack("<HHH", 0, 1, len(ICO)), 6 + 16 * len(ICO)
-    for size, data in zip(ICO, images):
+def ico(full, sizes):
+    images = [png(sized(full, s)) for s in sizes]
+    head, at = struct.pack("<HHH", 0, 1, len(sizes)), 6 + 16 * len(sizes)
+    for size, data in zip(sizes, images):
         head += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), at)
         at += len(data)
     return head + b"".join(images)
@@ -120,19 +168,59 @@ def background(k):
     return im.resize((w * k, h * k), Image.LANCZOS)
 
 
+def svg(full):
+    """A flat drawing of the same icon: every tile has the colors its metal has on average."""
+    def color(box):
+        return "#%02x%02x%02x" % full.convert("RGB").resize((1, 1), Image.BOX, box).getpixel((0, 0))
+    fills, rects = [], []
+    for i, (x, y) in enumerate(art.CELLS[:-1]):
+        top, low = color((x + 8, y + 8, x + 82, y + 45)), color((x + 8, y + 45, x + 82, y + 82))
+        fills.append(f'<linearGradient id="t{i}" x2="0" y2="1"><stop offset=".2" stop-color="{top}"/>'
+                     f'<stop offset=".8" stop-color="{low}"/></linearGradient>')
+        rects.append(f'<rect x="{x}" y="{y}" width="90" height="90" rx="17" fill="url(#t{i})"/>')
+    x, y = art.CELLS[-1]
+    # The plate of icon_art.py, one curve a corner.
+    r, h = 296, 85
+    plate = (f"M{r} 0H{1024 - r}C{1024 - h} 0 1024 {h} 1024 {r}V{1024 - r}C1024 {1024 - h} {1024 - h} 1024 {1024 - r} 1024"
+             f"H{r}C{h} 1024 0 {1024 - h} 0 {1024 - r}V{r}C0 {h} {h} 0 {r} 0Z")
+    newline = "\n    "
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Zack">
+  <title>Zack</title>
+  <defs>
+    <linearGradient id="ground" x2=".11" y2="1"><stop stop-color="#53637f"/><stop offset=".35" stop-color="#343c53"/><stop offset=".7" stop-color="#1d1f29"/><stop offset="1" stop-color="#18181e"/></linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="{x + 45}" cy="{y + 45}" r="760"><stop stop-color="#a8431f"/><stop offset=".25" stop-color="#8c3a22" stop-opacity=".9"/><stop offset=".5" stop-color="#6b3431" stop-opacity=".6"/><stop offset=".75" stop-color="#573440" stop-opacity=".25"/><stop offset="1" stop-color="#4a3040" stop-opacity="0"/></radialGradient>
+    <radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="{x + 45}" cy="{y + 45}" r="130"><stop offset=".3" stop-color="#ff6a2b" stop-opacity=".9"/><stop offset=".5" stop-color="#ff6a2b" stop-opacity=".4"/><stop offset=".75" stop-color="#ff6a2b" stop-opacity=".1"/><stop offset="1" stop-color="#ff6a2b" stop-opacity="0"/></radialGradient>
+    <linearGradient id="lit" x2="0" y2="1"><stop stop-color="#ffb27c"/><stop offset=".42" stop-color="#ff7a35"/><stop offset="1" stop-color="#e8481a"/></linearGradient>
+    <linearGradient id="rim" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".5"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient>
+    {newline.join(fills)}
+  </defs>
+  <path d="{plate}" fill="url(#ground)"/>
+  <path d="{plate}" fill="url(#glow)"/>
+  <path d="{plate}" fill="none" stroke="url(#rim)" stroke-width="4" transform="translate(2 2) scale(.99609)"/>
+  <circle cx="{x + 45}" cy="{y + 45}" r="130" fill="url(#halo)"/>
+  <g>{"".join(rects)}</g>
+  <rect x="{x}" y="{y}" width="90" height="90" rx="17" fill="url(#lit)"/>
+</svg>
+'''.encode()
+
+
 def files():
-    full = Image.open(BRAND / "app-icon-1024.png").convert("RGBA")
-    mac = Image.new("RGBA", (GRID, GRID))
-    edge = (GRID - PLATE) // 2
-    mac.paste(full.resize((PLATE, PLATE), Image.LANCZOS), (edge, edge))
-    yield "zack.icns", icns(mac)
-    yield "zack.ico", ico(full)
-    yield "notification-icon.png", png(scaled(full, 256))
+    """Every path below the repository with its content."""
+    night, day = art.dark(), art.light()
+    full = art.whole(night)
+    yield "docs/brand/app-icon-1024.png", png(full)
+    yield "docs/brand/app-icon-light-1024.png", png(art.whole(day, day=True))
+    vector = svg(full)
+    yield "docs/brand/app-icon.svg", vector
+    yield "docs/brand/favicon.ico", ico(full, FAVICON)
+    yield f"{OUT}/zack.icns", icns(full)
+    yield f"{OUT}/zack.ico", ico(full, ICO)
+    yield f"{OUT}/notification-icon.png", png(drawn(144))
     for size in HICOLOR:
-        yield f"hicolor/{size}x{size}/apps/{LINUX}.png", png(scaled(full, size))
-    yield f"hicolor/scalable/apps/{LINUX}.svg", (BRAND / "app-icon.svg").read_bytes()
+        yield f"{OUT}/hicolor/{size}x{size}/apps/{LINUX}.png", png(sized(full, size))
+    yield f"{OUT}/hicolor/scalable/apps/{LINUX}.svg", vector
     for k, name in ((1, "dmg.png"), (2, "dmg@2x.png")):
-        yield name, png(background(k))
+        yield f"{OUT}/{name}", png(background(k))
 
 
 def pictures(name, data):
@@ -144,19 +232,27 @@ def pictures(name, data):
     return [(i.size, i.tobytes()) for i in found]
 
 
+def same(a, b):
+    """Equal, except for the last bit that another processor may round the other way."""
+    if isinstance(a, bytes) or [i[0] for i in a] != [i[0] for i in b]:
+        return a == b
+    raw = [np.frombuffer(b"".join(i[1] for i in side), np.uint8).astype(int) for side in (a, b)]
+    return abs(raw[0] - raw[1]).max(initial=0) <= 2
+
+
 def main():
     check, bad = "--check" in sys.argv, []
     for name, data in files():
-        path = OUT / name
+        path = ROOT / name
         if check:
-            if not path.is_file() or pictures(name, path.read_bytes()) != pictures(name, data):
+            if not path.is_file() or not same(pictures(name, path.read_bytes()), pictures(name, data)):
                 bad.append(name)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        print(f"{len(data):>8}  {path.relative_to(ROOT)}")
+        print(f"{len(data):>8}  {name}")
     if bad:
-        raise SystemExit("not from docs/brand, run scripts/desktop/icons.py: " + ", ".join(bad))
+        raise SystemExit("not from this drawing, run scripts/desktop/icons.py: " + ", ".join(bad))
 
 
 main()

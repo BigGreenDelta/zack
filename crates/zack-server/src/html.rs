@@ -40,7 +40,9 @@ pub const PAGE_LIMIT: usize = 50_000;
 const CSS: &str = include_str!("style.css");
 /// The file is final: only its two gradient stops follow the theme, by CSS.
 const WORDMARK: &str = include_str!("../../../docs/brand/wordmark.svg");
-const ICON: &str = include_str!("../../../docs/brand/app-icon.svg");
+const ICON: &[u8] = include_bytes!("../../../docs/brand/app-icon.svg");
+/// The icon as it is drawn for 16, 32 and 48 pixels. A tab would shrink the SVG into a blur.
+const FAVICON: &[u8] = include_bytes!("../../../docs/brand/favicon.ico");
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
@@ -68,8 +70,14 @@ pub fn routes() -> Router<Arc<App>> {
             "/desktop-app",
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
-        .route("/icon.svg", routing::get(icon))
-        .route("/favicon.ico", routing::get(icon))
+        .route(
+            "/icon.svg",
+            routing::get(async || icon("image/svg+xml", ICON)),
+        )
+        .route(
+            "/favicon.ico",
+            routing::get(async || icon("image/x-icon", FAVICON)),
+        )
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         // Cards from the vault carry this path.
@@ -119,7 +127,7 @@ pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
 /// `attributes` go on the body element, `main` holds the cards.
 fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header>{WORDMARK}</header><main>{main}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" sizes=\"16x16 32x32 48x48\" href=\"/favicon.ico\"><title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header>{WORDMARK}</header><main>{main}</main></body></html>",
         esc(title)
     );
     if html.len() >= PAGE_LIMIT {
@@ -1613,13 +1621,13 @@ async fn download(State(app): AppRef) -> Response {
     };
     page(200, "Download", &body)
 }
-async fn icon() -> impl IntoResponse {
+fn icon(kind: &'static str, file: &'static [u8]) -> impl IntoResponse {
     (
         [
-            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CONTENT_TYPE, kind),
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
-        ICON,
+        file,
     )
 }
 fn plain(kind: &'static str, body: String) -> Response {

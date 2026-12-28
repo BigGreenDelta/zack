@@ -185,7 +185,8 @@ impl Lab {
         Res {
             status: parts.status,
             headers: parts.headers,
-            body: String::from_utf8(body.to_vec()).unwrap(),
+            // Pictures are not text.
+            body: String::from_utf8_lossy(&body).into_owned(),
         }
     }
     async fn get(&self, path: &str, cookie: &str) -> Res {
@@ -3057,12 +3058,20 @@ async fn old_addresses_and_icons_answer() {
     let lab = Lab::new().await;
     let moved = lab.get("/desktop-app", "").await.is(302);
     assert_eq!(moved.header("location"), "/download");
-    for path in ["/icon.svg", "/favicon.ico"] {
-        let icon = lab.get(path, "").await.is(200);
-        assert_eq!(icon.header("content-type"), "image/svg+xml");
-        assert_eq!(icon.header("cache-control"), "public, max-age=86400");
-        assert!(icon.body.starts_with("<svg") && !icon.body.contains("<script"));
-    }
+    let icon = lab.get("/icon.svg", "").await.is(200);
+    assert_eq!(icon.header("content-type"), "image/svg+xml");
+    assert_eq!(icon.header("cache-control"), "public, max-age=86400");
+    assert!(icon.body.starts_with("<svg") && !icon.body.contains("<script"));
+    // A real .ico: a tab gets the picture that is drawn for its size.
+    let tab = lab.get("/favicon.ico", "").await.is(200);
+    assert_eq!(tab.header("content-type"), "image/x-icon");
+    assert_eq!(tab.header("cache-control"), "public, max-age=86400");
+    assert!(tab.body.starts_with("\0\0\u{1}\0\u{3}\0"));
+    let page = lab.get("/download", "").await.is(200);
+    assert!(
+        page.body
+            .contains(r#"<link rel="icon" sizes="16x16 32x32 48x48" href="/favicon.ico">"#)
+    );
     // Everything else is still the plain answer for programs.
     let unknown = lab.get("/nope", "").await.is(404);
     assert_eq!(unknown.json()["error"]["code"], "not_found");
