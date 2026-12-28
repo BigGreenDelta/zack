@@ -7,7 +7,7 @@ use super::{
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
-use zack_proto::Id;
+use zack_proto::{Id, Ref};
 
 const ARCHIVE: &[(&str, &[&str])] = &[
     ("ours_agent_alias", &["handle"]),
@@ -216,6 +216,9 @@ pub(super) fn check_access(source: &Source, report: &mut MigrationReport) -> Res
 }
 
 pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
+    if mapper.source.tables.contains("ours_task_number") {
+        aliases(mapper)?;
+    }
     for &(table, fields) in ARCHIVE {
         for row in mapper.source.rows(table) {
             let parts: Vec<_> = fields.iter().map(|f| &row[*f]).collect();
@@ -249,6 +252,69 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
                 object("legacy_record", id),
                 record,
             );
+        }
+    }
+    Ok(())
+}
+
+/// Join reservations to *all* claims on the numbering project. A move keeps the
+/// old reservation, and a rename keeps both claims, even after a project is gone.
+fn aliases(mapper: &mut Mapper<'_>) -> Result<(), String> {
+    let source = mapper.source;
+    let tasks: HashMap<_, _> = mapper
+        .items
+        .iter()
+        .filter(|item| item.source == "task")
+        .filter_map(|item| Some((item.id.parse::<Id>().ok()?, item.target.clone())))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut add = |source: &'static str, name: String, target: &Ref| {
+        if !seen.insert((source, name.clone())) {
+            mapper.report.block(source, "", "ambiguous task alias");
+            return;
+        }
+        let entry = mapper.report.tables.entry(source.into()).or_default();
+        entry.read += 1;
+        entry.destination = Some("migration_map");
+        // The normal import receipt is the mapping. It also detects reassignment.
+        mapper.push(
+            source,
+            &json!(target),
+            name,
+            "migration_map",
+            target.clone(),
+            Value::Null,
+        );
+    };
+    for task in source.rows("task") {
+        if let Some(target) = tasks.get(&key(task)?) {
+            let number = task["num"].to_string();
+            add("task#key", format!("Z-{number}"), target);
+            add("task#number", number, target);
+        }
+    }
+    for row in source.rows("ours_task_number") {
+        let task = uuid(row, "task_id").ok_or("invalid task reservation")?;
+        let Some(target) = tasks.get(&task) else {
+            // Deleted tasks still own their numbers in the archive.
+            continue;
+        };
+        let number = row["number"]
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or("invalid task number")?;
+        let mut found = false;
+        for claim in source
+            .rows("ours_prefix_claim")
+            .iter()
+            .filter(|r| r["project_id"] == row["project_id"])
+        {
+            let prefix = claim["prefix"].as_str().ok_or("missing prefix")?;
+            add("task#key", format!("{prefix}-{number}"), target);
+            found = true;
+        }
+        if !found {
+            return Err(format!("task {task} has a number without a prefix claim"));
         }
     }
     Ok(())

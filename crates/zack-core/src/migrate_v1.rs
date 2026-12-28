@@ -2032,7 +2032,7 @@ async fn put(
             insert(tx, item.table, &row, Some(data))
                 .await
                 .map_err(|e| fail(&what, &e))?;
-        } else if !item.table.is_empty() {
+        } else if !item.table.is_empty() && item.table != "migration_map" {
             insert(tx, item.table, &row, None)
                 .await
                 .map_err(|e| fail(&what, &e))?;
