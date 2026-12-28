@@ -17,6 +17,8 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
 const RELEASED: &str = "_released";
+/// The question was asked on an issue that everybody could read, so its answer may stand there too.
+const SHARED: &str = "_shared";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
 macro_rules! effective {
@@ -113,6 +115,7 @@ impl Record {
         if let Some(fields) = body.as_object_mut() {
             fields.remove(WANTED);
             fields.remove(RELEASED);
+            fields.remove(SHARED);
         }
         unjson(body)
     }
@@ -923,8 +926,8 @@ pub async fn inbox_list(
              AND (COALESCE(i.assignee_id,i.creator_id)=$2 OR $4 AND (SELECT a.owner_id FROM actors a
                     WHERE a.workspace_id=$1 AND a.id=COALESCE(i.assignee_id,i.creator_id))=$2)
            UNION ALL
-           SELECT 'review',i.id,i.updated_at,i.id FROM issues i
-           WHERE i.workspace_id=$1 AND i.status='in_review' AND i.archived_at IS NULL AND $4
+           SELECT 'review',i.id,i.review_at,i.id FROM issues i
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND $4
              AND (i.scope='workspace' OR $10) AND ",
         issue_acceptor!(),
         "=$2
@@ -1019,7 +1022,14 @@ fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
             "Suggested change".to_owned(),
             json(&v.patch)?,
         ),
+        TypedInput::IssueTransition(v) => (
+            object("issue", v.id),
+            "Suggested to cancel".to_owned(),
+            json(v)?,
+        ),
         TypedInput::PageSave(v) => (object("page", v.id), v.title.clone(), json(v)?),
+        TypedInput::ProjectSave(v) => (object("project", v.id), v.name.clone(), json(v)?),
+        TypedInput::LabelSave(v) => (object("label", v.id), v.name.clone(), json(v)?),
     };
     let bookkeeping = ["id", "expected", "evidence", "mode"];
     Ok(Card {
@@ -1340,8 +1350,10 @@ pub async fn request_ask(
         return Err(InvalidInput);
     }
     let to = person(tx, viewer.workspace, input.to).await?;
+    let mut shared = false;
     if let Some(issue) = input.issue {
         resolve(tx, &viewer, &object("issue", issue)).await?;
+        shared = crate::issues::shared(tx, viewer.workspace, issue).await?;
         if !actor_sees_issue(tx, viewer.workspace, to.id, issue).await? {
             return Err(Forbidden);
         }
@@ -1364,13 +1376,17 @@ pub async fn request_ask(
         recommended: input.recommended,
         fallback: input.fallback,
     };
+    let mut body = json(&body)?;
+    if shared {
+        body[SHARED] = true.into();
+    }
     let new = New {
         id: input.id,
         kind: next.kind,
         target: next.target,
         issue: input.issue,
         parent: None,
-        body: json(&body)?,
+        body,
         deadline: next.deadline,
     };
     let r = insert(tx, &viewer, new, next.state).await?;
@@ -1760,6 +1776,14 @@ pub async fn request_answer(
             }
         }
         Reply::Reject {} => close(tx, viewer.workspace, &mut frame, event, &r, false).await?,
+        Reply::Answer { text } => {
+            if let (Some(issue), Some(question)) = (r.issue, r.text("question")) {
+                let shared = r.body[SHARED] == true;
+                let said = (question, text.as_str());
+                crate::issues::leave_answer(tx, call, &mut frame, issue, r.id, shared, said)
+                    .await?;
+            }
+        }
         _ => {}
     }
     if released {

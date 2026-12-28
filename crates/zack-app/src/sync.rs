@@ -2393,11 +2393,15 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     facts.push(match proof["note"].as_str() {
         Some(note) => {
             let quote = proof["quote"].as_str().map(|q| format!(" “{q}”"));
-            let by = person(field("proof_by"));
+            let by = match proof["by"].as_str() {
+                Some("pull_request") => "GitHub reported the pull request as merged.",
+                Some("person") => "A person says so.",
+                _ => "Only the agent says so.",
+            };
             (
                 "Proof",
                 format!("{note}{}", quote.unwrap_or_default()),
-                format!("{by} says so. Zack did not check it."),
+                by.into(),
             )
         }
         None => ("Proof", "None was given.".into(), String::new()),
