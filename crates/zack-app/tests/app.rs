@@ -472,6 +472,19 @@ fn without_a_known_server_the_first_screen_has_the_address_field() {
     ui.keys("zack.example");
     assert_eq!(ui.s().server.text, "zack.example");
     ui.0.update(|s, _| s.server.text.clear());
+    // The whole field takes a click, also the part beside the text.
+    let all = ui.0.elements();
+    let input = all.iter().find(|e| e.key.as_deref() == Some("server"));
+    let [x, y, w, h] = input.unwrap().rect;
+    for (x, y) in [(x - 5.0, y + h / 2.0), (x + w + 4.0, y + h / 2.0)] {
+        ui.0.update(|_, tx| tx.blur());
+        ui.0.frame(1.0 / 60.0);
+        assert!(!ui.s().server.focused);
+        ui.0.pointer_down(x, y);
+        ui.0.pointer_up(x, y);
+        ui.0.frame(1.0 / 60.0);
+        assert!(ui.s().server.focused);
+    }
     ui.0.update(|s, tx| s.run(Act::SignIn, tx));
     ui.0.frame(0.0);
     let w = ui.s().welcome.as_ref().unwrap();

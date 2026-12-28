@@ -2,13 +2,14 @@
 //! way back share it. A thing is on the list before it is in its place, and what is not on the list
 //! is never changed or removed. What is on it but no longer as Zack left it stays, and is named.
 use crate::{
-    adapters::{Installed, Outcome},
-    dir::{Dir, atomic_write},
-    door::may_replace,
+    adapters::{Installed, Launch, Outcome},
+    dir::Dir,
+    door::{Ours, may_replace, put, take, tree_digest},
     error::{Context, Error, Result},
     profile::Store,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Ref, RefCell},
@@ -18,9 +19,10 @@ use std::{
 };
 
 pub const RECEIPT: &str = "receipt.json";
+const VERSION: u64 = 1;
 const COPIES: &str = "config-backup";
 /// Lists of version 0.1.0, which knew two kinds of things.
-const EARLIER: [&str; 2] = ["installed-clients.json", "installed-skills.json"];
+pub const EARLIER: [&str; 2] = ["installed-clients.json", "installed-skills.json"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
@@ -28,6 +30,8 @@ pub enum What {
     Listener,
     Command,
     Server,
+    /// `Zack.app`, or the program that looks after its own files on Linux.
+    App,
 }
 impl fmt::Display for What {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -36,37 +40,60 @@ impl fmt::Display for What {
             Self::Listener => "listener",
             Self::Command => "zack command",
             Self::Server => "server address",
+            Self::App => "app",
         })
     }
 }
-/// A whole file with the digests of what Zack wrote into it: one, or two while it changes.
+/// A whole file or app with the digests of what Zack put there: one, or two while it changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Placed {
     pub what: What,
     digests: BTreeSet<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Line {
     pub text: String,
     /// The file came with the line.
     pub created: bool,
 }
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// The copy of a file from before the first change, by its name in `COPIES`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Copy {
+    pub name: String,
+    digest: String,
+}
+/// Every field is required and no other is known, so that no list is taken for half of one.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct List {
+    version: u64,
     /// Entries in the files of clients.
     pub clients: BTreeMap<PathBuf, Installed>,
-    /// The copy of each of these files from before the first change, by its name in `COPIES`.
-    pub copies: BTreeMap<PathBuf, String>,
+    pub copies: BTreeMap<PathBuf, Copy>,
     pub files: BTreeMap<PathBuf, Placed>,
     pub links: BTreeMap<PathBuf, PathBuf>,
     /// Folders that were not there before.
     pub folders: BTreeSet<PathBuf>,
     pub lines: BTreeMap<PathBuf, Line>,
-    /// `Zack.app`, or the program that looks after its own files on Linux.
-    pub apps: BTreeSet<PathBuf>,
-    /// Folders in which an app is made ready before it takes its place.
-    pub staging: BTreeSet<PathBuf>,
+    /// What is made ready beside its place, under a name that nothing else has.
+    pub unfinished: BTreeSet<PathBuf>,
+}
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            clients: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            files: BTreeMap::new(),
+            links: BTreeMap::new(),
+            folders: BTreeSet::new(),
+            lines: BTreeMap::new(),
+            unfinished: BTreeSet::new(),
+        }
+    }
 }
 /// How something on the list is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,30 +124,44 @@ impl<'a> Receipt<'a> {
     /// Callers hold the `lock_clients` lock. A list that cannot be read is no empty list.
     pub fn of(store: &'a Store) -> Result<Self> {
         let home = store.home();
-        let list = match read(home, RECEIPT)? {
-            Some(list) => list,
-            None => List {
-                clients: read(home, EARLIER[0])?.unwrap_or_default(),
-                files: read::<BTreeMap<PathBuf, String>>(home, EARLIER[1])?
-                    .into_iter()
-                    .flatten()
-                    .map(|(path, digest)| (path, placed(What::Skill, [digest])))
-                    .collect(),
-                ..List::default()
-            },
-        };
+        let known = read_list(home)?;
+        let fresh = known.is_none();
         let receipt = Self {
             home,
-            list: RefCell::new(list),
+            list: RefCell::new(known.unwrap_or_default()),
         };
-        receipt.note(|list| list.folders.extend(store.made().iter().cloned()))?;
-        for name in EARLIER {
-            // From now on the list above counts.
-            if home.entry(name).is_ok() && receipt.save().is_ok() {
-                let _ = home.remove(name);
+        let mut earlier = vec![];
+        if fresh {
+            let mut list = receipt.list.borrow_mut();
+            // One that is not from 0.1.0 is not ours, so it stays. `leave` names it.
+            if let Some((bytes, old)) = read::<BTreeMap<PathBuf, Launch>>(home, EARLIER[0]) {
+                let old = old.into_iter().map(|(p, l)| (p, Installed::earlier(l)));
+                list.clients.extend(old);
+                earlier.push((EARLIER[0], bytes));
+            }
+            let hex = |d: &String| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
+            if let Some((bytes, old)) = read::<BTreeMap<PathBuf, String>>(home, EARLIER[1])
+                && old.values().all(hex)
+            {
+                let old = old.into_iter().map(|(p, d)| (p, placed(What::Skill, [d])));
+                list.files.extend(old);
+                earlier.push((EARLIER[1], bytes));
             }
         }
+        receipt.note(|list| list.folders.extend(store.made().iter().cloned()))?;
+        if !earlier.is_empty() {
+            // From now on the list above counts.
+            receipt.save()?;
+        }
+        for (name, bytes) in earlier {
+            let place = home.path().join(name);
+            take(&place, Ours::File(&|now| now == bytes)).at(place.display())?;
+        }
         Ok(receipt)
+    }
+    /// Zack's own folder.
+    pub fn home(&self) -> &Dir {
+        self.home
     }
     pub fn list(&self) -> Ref<'_, List> {
         self.list.borrow()
@@ -148,12 +189,17 @@ impl<'a> Receipt<'a> {
         };
         let list = self.list();
         let ours = if meta.is_symlink() {
-            list.links.get(path) == fs::read_link(path).ok().as_ref()
+            fs::read_link(path).is_ok_and(|to| list.links.get(path) == Some(&to))
         } else {
-            let known = list.files.get(path).filter(|_| meta.is_file());
-            known.is_some_and(|k| fs::read(path).is_ok_and(|b| k.digests.contains(&digest(&b))))
+            of(path).is_ok_and(|now| self.wrote(path, &now))
         };
         if ours { State::Ours } else { State::Theirs }
+    }
+    /// Whether Zack put exactly this into the place.
+    pub fn wrote(&self, path: &Path, digest: &str) -> bool {
+        let list = self.list();
+        let known = list.files.get(path);
+        known.is_some_and(|k| k.digests.contains(digest))
     }
     /// Creates what is missing of a folder.
     pub fn folder(&self, path: &Path) -> Result<()> {
@@ -186,8 +232,17 @@ impl<'a> Receipt<'a> {
             self.folder(dir)?;
         }
         self.expect(what, path, &new)?;
-        atomic_write(path, bytes, mode)?;
-        self.note(|list| list.files.insert(path.into(), placed(what, [new])))?;
+        put(self, path, bytes, mode, || match self.state(path) {
+            State::Theirs => Err(Error::invalid(format!(
+                "somebody else changed {} just now",
+                path.display()
+            ))),
+            _ => Ok(()),
+        })?;
+        self.note(|list| {
+            list.links.remove(path);
+            list.files.insert(path.into(), placed(what, [new]))
+        })?;
         Ok(outcome)
     }
     /// Another part of Zack is about to write this into the file.
@@ -200,7 +255,7 @@ impl<'a> Receipt<'a> {
     }
     /// Whoever writes the file is done with it.
     pub fn settled(&self, path: &Path) -> Result<()> {
-        let now = fs::read(path).map(|bytes| digest(&bytes)).ok();
+        let now = of(path).ok();
         self.note(|list| match now {
             Some(now) => {
                 let file = list.files.get_mut(path);
@@ -216,8 +271,12 @@ impl<'a> Receipt<'a> {
         if fs::read_link(path).is_ok_and(|to| to == target) {
             return Ok(());
         }
-        if self.state(path) == State::Ours {
-            fs::remove_file(path).at(path.display())?;
+        let gone = self.remove(path).at(path.display())?;
+        if !gone {
+            return Err(Error::invalid(format!(
+                "{} is not from this installer",
+                path.display()
+            )));
         }
         self.note(|list| {
             list.files.remove(path);
@@ -240,23 +299,40 @@ impl<'a> Receipt<'a> {
         say: &mut dyn FnMut(bool, String),
     ) -> Result<()> {
         let at = path.display();
-        match self.state(path) {
-            State::Gone => {}
-            State::Ours => {
-                if let Err(e) = fs::remove_file(path) {
-                    say(true, format!("The {what} is still in {at}: {e}"));
-                    return Ok(());
-                }
-            }
-            State::Theirs => say(
+        match self.remove(path) {
+            Ok(true) => {}
+            Ok(false) => say(
                 false,
                 format!("Your own version of the {what} stays in {at}"),
             ),
+            Err(e) => {
+                say(true, format!("The {what} is still in {at}: {e}"));
+                return Ok(());
+            }
         }
         self.note(|list| {
             list.files.remove(path);
             list.links.remove(path);
         })
+    }
+    /// `false`: it is not on the list like that, so it is still there.
+    fn remove(&self, path: &Path) -> io::Result<bool> {
+        let ours = |now: &str| self.wrote(path, now);
+        match self.list().links.get(path) {
+            Some(to) if path.is_symlink() => take(path, Ours::Link(to)),
+            _ if path.is_dir() => take(path, Ours::Tree(&ours)),
+            _ => take(path, Ours::File(&|bytes| ours(&digest(bytes)))),
+        }
+    }
+    /// Takes away what an earlier run did not finish. Nothing else ever had one of these names.
+    pub fn clear(&self) -> Result<()> {
+        let left = self.list().unfinished.clone();
+        for path in left {
+            if let Ok(true) = take(&path, Ours::File(&|_| true)) {
+                self.note(|list| list.unfinished.remove(&path))?;
+            }
+        }
+        Ok(())
     }
 
     /// Keeps a file as it is now, unless there is a copy of it from earlier. It may hold
@@ -265,12 +341,16 @@ impl<'a> Receipt<'a> {
         self.folder(&self.home.path().join(COPIES))?;
         let dir = self.home.private_child(COPIES)?;
         let known = self.list().copies.get(place).cloned();
-        if known.is_some_and(|name| dir.entry(name).is_ok()) {
+        if known.is_some_and(|copy| dir.entry(copy.name).is_ok()) {
             return Ok(());
         }
         let name = place.file_name().unwrap_or_default().to_string_lossy();
         dir.keep(&name, bytes, |free| {
-            self.note(|list| list.copies.insert(place.into(), free.into()))
+            let copy = Copy {
+                name: free.into(),
+                digest: digest(bytes),
+            };
+            self.note(|list| list.copies.insert(place.into(), copy))
         })
         .map(drop)
     }
@@ -278,23 +358,21 @@ impl<'a> Receipt<'a> {
     /// and those of files that still have an entry are still needed.
     pub fn settle(&self, say: &mut dyn FnMut(bool, String)) -> Result<()> {
         let mut stay = String::new();
-        let done: Vec<(PathBuf, String)> = {
-            let list = self.list();
-            let done = list.copies.iter();
-            let done = done.filter(|(place, _)| !list.clients.contains_key(*place));
-            done.map(|(p, n)| (p.clone(), n.clone())).collect()
-        };
-        for (place, name) in done {
-            if let Ok(dir) = self.home.child(COPIES)
-                && dir.entry(&name).is_ok()
-            {
-                let copy = dir.read_private(&name).ok();
-                let same = |bytes: Vec<u8>| copy.is_some_and(|copy| *copy == bytes);
-                if !fs::read(&place).is_ok_and(same) || dir.remove(&name).is_err() {
-                    stay += &format!("\n  {name} of {}", place.display());
+        let list = self.list().clone();
+        let done = list.copies.iter();
+        for (place, copy) in done.filter(|(place, _)| !list.clients.contains_key(*place)) {
+            let at = self.home.path().join(COPIES).join(&copy.name);
+            let back = of(place).is_ok_and(|now| now == copy.digest);
+            let same = |bytes: &[u8]| back && digest(bytes) == copy.digest;
+            match take(&at, Ours::File(&same)) {
+                Ok(true) => {}
+                Ok(false) => stay += &format!("\n  {} of {}", copy.name, place.display()),
+                Err(e) => {
+                    say(true, format!("{} is still there: {e}", at.display()));
+                    continue;
                 }
             }
-            self.note(|list| list.copies.remove(&place))?;
+            self.note(|list| list.copies.remove(place))?;
         }
         if !stay.is_empty() {
             let dir = self.home.path().join(COPIES);
@@ -306,29 +384,26 @@ impl<'a> Receipt<'a> {
     }
     /// The last step. Folders go when they are empty, and the list goes when nothing is on it.
     pub fn close(self) -> Result<()> {
-        let folders = self.list().folders.clone();
-        // What is inside comes first.
-        let empty = |dirs: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> {
-            dirs.filter(|dir| fs::remove_dir(dir).is_ok() || !dir.exists())
-                .cloned()
-                .collect()
+        // What is inside comes first. A folder with something in it is the person's now.
+        let empty = |list: &List| -> Result<()> {
+            for dir in list.folders.iter().rev() {
+                take(dir, Ours::Empty).at(dir.display())?;
+            }
+            Ok(())
         };
-        let gone = empty(&mut folders.iter().rev());
-        self.note(|list| list.folders.retain(|dir| !gone.contains(dir)))?;
+        let list = self.list().clone();
+        empty(&list)?;
         let rest = List {
             folders: BTreeSet::new(),
-            ..self.list().clone()
+            ..list.clone()
         };
         if rest != List::default() {
-            return Ok(());
+            return self.note(|now| now.folders.retain(|dir| dir.is_dir()));
         }
-        let folders = self.list().folders.clone();
-        match self.home.remove(RECEIPT) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e).at(RECEIPT),
-            _ => {}
-        }
-        empty(&mut folders.iter().rev());
-        Ok(())
+        let place = self.home.path().join(RECEIPT);
+        take(&place, Ours::File(&|_| true)).at(place.display())?;
+        // Its own folder was not empty as long as the list was there.
+        empty(&list)
     }
 }
 fn placed(what: What, digests: impl IntoIterator<Item = String>) -> Placed {
@@ -337,18 +412,39 @@ fn placed(what: What, digests: impl IntoIterator<Item = String>) -> Placed {
         digests: digests.into_iter().collect(),
     }
 }
-fn read<T: DeserializeOwned>(home: &Dir, name: &str) -> Result<Option<T>> {
-    let why = match home.read_private(name) {
-        Err(e) if e.is_not_found() => return Ok(None),
-        Err(e) => e.to_string(),
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(list) => return Ok(Some(list)),
-            Err(e) => e.to_string(),
-        },
+/// The digest of a file, or of everything in a folder.
+fn of(path: &Path) -> io::Result<String> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        return tree_digest(path);
+    }
+    Ok(digest(&fs::read(path)?))
+}
+/// A list that cannot be read is no empty list.
+fn read_list(home: &Dir) -> Result<Option<List>> {
+    let place = home.path().join(RECEIPT);
+    let refused = |why: String| {
+        Error::invalid(format!(
+            "Nobody can tell what Zack put on this computer, so nothing was changed. {}: {why}",
+            place.display()
+        ))
     };
-    let path = home.path().join(name);
-    let path = path.display();
-    Err(Error::invalid(format!(
-        "Nobody can tell what Zack put on this computer, so nothing was changed. {path}: {why}"
-    )))
+    let bytes = match home.read_private(RECEIPT) {
+        Err(e) if e.is_not_found() => return Ok(None),
+        bytes => bytes.map_err(|e| refused(e.to_string()))?,
+    };
+    let list: Value = serde_json::from_slice(&bytes).map_err(|e| refused(e.to_string()))?;
+    if list["version"].as_u64().is_some_and(|v| v > VERSION) {
+        return Err(refused("a newer Zack wrote it. Update Zack first".into()));
+    }
+    let list: List = serde_json::from_slice(&bytes).map_err(|e| refused(e.to_string()))?;
+    if list.version != VERSION {
+        return Err(refused("it has no known version".into()));
+    }
+    Ok(Some(list))
+}
+/// A list of 0.1.0 with its bytes, if it is one.
+fn read<T: DeserializeOwned>(home: &Dir, name: &str) -> Option<(Vec<u8>, T)> {
+    let bytes = home.read_private(name).ok()?.to_vec();
+    let list = serde_json::from_slice(&bytes).ok()?;
+    Some((bytes, list))
 }

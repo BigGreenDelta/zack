@@ -21,7 +21,7 @@ platform() {
   case "$(uname -s)" in
     Darwin) os=apple-darwin ;;
     Linux) os=unknown-linux-gnu ;;
-    *) fail "this command is for Mac and Linux. Get Zack for Windows at $ORIGIN/download" ;;
+    *) fail "this command is for Mac and Linux. Zack for Windows comes with the next version. See $ORIGIN/download" ;;
   esac
   arch=$(uname -m)
   # A terminal under Rosetta calls an Apple silicon Mac x86_64.
@@ -78,7 +78,7 @@ download() {
 install() {
   "$1" --version >/dev/null 2>&1 ||
     fail "the download does not run in $tmp. Set TMPDIR to a folder where programs may run, then run this again"
-  "$1" setup install "$2" --bin "$BIN" --apps "$APPS" --shell "$profile" --data "$data" --origin "$ORIGIN" </dev/null || exit 1
+  "$1" setup install "$2" --bin "$BIN" --apps "$APPS" --shell "$profile" --origin "$ORIGIN" </dev/null || exit 1
 }
 install_mac() {
   download Zack-macos.zip
@@ -108,26 +108,41 @@ open_app() {
 
 # Only the command that is on the list may take the list back. A link leads into the app.
 listed() {
-  [ -x "$BIN/zack" ] || return 1
   if [ -h "$BIN/zack" ]; then entry="\"$BIN/zack\": \"$(readlink "$BIN/zack")\""; else entry="\"$(sum "$BIN/zack")\""; fi
   grep -qF "$entry" "$root/receipt.json"
 }
 uninstall() {
-  if [ -e "$root/receipt.json" ] && listed; then
-    "$BIN/zack" setup uninstall --data "$data" </dev/null || exit 1
-    return
+  why='there is no list of what Zack put on this computer, so nothing was removed. If these are from Zack, run zack disconnect, then delete them yourself'
+  if [ -e "$root/receipt.json" ]; then
+    if [ ! -x "$BIN/zack" ]; then
+      why='the zack command is gone, but not everything else is. Run the install line once, then remove Zack again'
+    elif listed; then
+      "$BIN/zack" setup uninstall --data "$data" </dev/null || exit 1
+      return
+    else
+      why="$BIN/zack is not the command on the list in $root/receipt.json, so nothing was removed. Move it away, install Zack again, then remove it"
+    fi
   fi
   # Nobody else can tell whose these are.
   left=
   for place in "$BIN/zack" "$HOME/.local/bin/zack-app" "$HOME/.local/lib/zack-app" "$APPS/Zack.app" \
-    "$HOME/Applications/Zack.app" "$root" "$data"; do
+    "$HOME/Applications/Zack.app" "$root"; do
     if [ -e "$place" ] || [ -h "$place" ]; then left="$left
   $place"; fi
   done
   if grep -qsF "$MARK" "$profile"; then left="$left
   the line in $profile that ends with $MARK"; fi
-  [ ! -e "$root/receipt.json" ] || fail "$BIN/zack is not the command that was installed here, so nothing was removed. Move it away, install Zack again, then remove it. This is still here:$left"
-  [ -z "$left" ] || fail "there is no list of what Zack put on this computer, so nothing was removed. If these are from Zack, run zack disconnect, then delete them yourself:$left"
+  for unit in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"/zack-*.service; do
+    if [ -e "$unit" ]; then left="$left
+  $unit, after: systemctl --user disable --now ${unit##*/}"; fi
+  done
+  for agent in "$HOME/Library/LaunchAgents"/io.github.duozokker.zack.listener.*.plist; do
+    label=${agent##*/}
+    if [ -e "$agent" ]; then left="$left
+  $agent, after: launchctl bootout gui/$(id -u)/${label%.plist}"; fi
+  done
+  [ -z "$left" ] || fail "$why:$left"
+  [ ! -e "$data" ] || say "The app's own files stay in $data. Delete that folder when you want"
   say 'Zack is removed'
 }
 
