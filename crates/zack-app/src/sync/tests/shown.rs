@@ -2170,12 +2170,12 @@ fn nobody_agrees_here_to_what_cannot_be_seen() {
     }
     // What was only marked was seen, so it is answered like every other question.
     let mut d = Desk::new("i2");
-    d.sync(|d| d.inbox[0].opts[0].label = "Go ➡\u{fe0f}".into());
+    d.sync(|d| d.inbox[0].opts[0].label = "Go ➡\u{fe0e}".into());
     d.wait(0.5);
     let all = words(&mut d.ui);
-    assert!(all.iter().any(|w| w == "Go ➡\\u{fe0f}"), "{all:?}");
+    assert!(all.iter().any(|w| w == "Go ➡\\u{fe0e}"), "{all:?}");
     d.keys("1");
-    assert_eq!(d.answered("i2")["reply"]["text"], "Go ➡\u{fe0f}");
+    assert_eq!(d.answered("i2")["reply"]["text"], "Go ➡\u{fe0e}");
 }
 
 #[test]

@@ -616,12 +616,11 @@ fn sign(before: Option<char>, coloured: bool, c: char, next: Option<char>) -> Si
             (None, None) if !was(shaped) && !comes(shaped) => Deceiving,
             _ => Marked,
         },
-        '\u{fe0f}' if was(emoji) => Plain,
-        '\u{fe0e}' if was(emoji) => Marked,
-        '\u{fe0e}' | '\u{fe0f}' if was(either) => Marked,
+        '\u{fe0f}' if was(emoji) || was(either) => Plain,
         '\u{fe0f}' if was(|c| matches!(c, '0'..='9' | '#' | '*')) && next == Some('\u{20e3}') => {
-            Marked
+            Plain
         }
+        '\u{fe0e}' if was(emoji) || was(either) => Marked,
         '\u{fe00}'..='\u{fe02}' | '\u{e0100}'..='\u{e01ef}' if was(ideograph) => Marked,
         '\u{180b}'..='\u{180f}' if was(mongolian) => Marked,
         // The end of a line in a text from Windows.

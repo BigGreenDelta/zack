@@ -3,6 +3,10 @@
     "Pay Alice",
     "Zwei\r\n\tZeilen",
     "Fine \u2764\ufe0f \u00b7 ok",
+    "Go \u27a1\ufe0f",
+    "1\ufe0f\u20e3",
+    "Zack\u2122\ufe0f",
+    "Careful \u26a0\ufe0f",
     "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
     "\ud83d\udc69\ud83c\udffd\u200d\ud83d\udcbb",
     "\ud83c\udff3\ufe0f\u200d\ud83c\udf08",
@@ -17,10 +21,8 @@
     "a\u00a0b"
   ],
   "marked": [
-    "Go \u27a1\ufe0f",
-    "1\ufe0f\u20e3",
-    "Zack\u2122\ufe0f",
     "\u2764\ufe0e",
+    "Go \u27a1\ufe0e",
     "\ud83d\udc26\u200d\u2b1b",
     "\u062e\u0627\u0646\u0647\u200c ",
     "\u845b\udb40\udd00",

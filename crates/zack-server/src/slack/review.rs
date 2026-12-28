@@ -1002,7 +1002,7 @@ async fn worker_retries_after_a_transient_pool_timeout() {
 async fn hidden_characters() {
     let l = setup().await;
     for (n, (question, option, answers)) in [
-        ("Deploy ➡\u{fe0f}?", "Go ➡\u{fe0f}", true),
+        ("Deploy ➡\u{fe0e}?", "Go ➡\u{fe0e}", true),
         ("Deploy?", "Ye\u{200b}s", false),
         ("Deploy\u{202e}no?", "Yes", false),
     ]
@@ -1018,7 +1018,7 @@ async fn hidden_characters() {
         assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
         if answers {
             let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
-            assert_eq!(label, "Go ➡\\u{fe0f}");
+            assert_eq!(label, "Go ➡\\u{fe0e}");
             assert_eq!(l.press(&msg, "UA", "0").await.1["status"], "answered");
             let said: String =
                 sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE id=$1")
