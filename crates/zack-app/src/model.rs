@@ -619,6 +619,10 @@ impl Page {
     pub fn key(&self) -> &str {
         self.remote.as_ref().map_or(&self.id, |r| &r.id)
     }
+    /// One of the pages that every agent gets when it starts, shown in a view of its own.
+    pub fn house(&self) -> bool {
+        zack_proto::House::reserved(&self.id)
+    }
     /// Stands below `page` or is linked from it.
     pub(crate) fn names(&self, page: &str) -> bool {
         self.parent.iter().chain(&self.back).any(|x| x == page)

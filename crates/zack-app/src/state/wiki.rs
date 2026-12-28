@@ -209,6 +209,12 @@ pub fn slug(title: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// The page the wiki opens with: the house rules are asked for, never stumbled on.
+pub(crate) fn first_page(db: &Db) -> Option<String> {
+    let page = db.pages.iter().find(|p| !p.house());
+    page.map(|p| p.id.clone())
+}
+
 /// The address in the name of a page. Two pages can have the same one, and then one of them has a mark
 /// behind it on this machine, which no address contains.
 fn address(id: &str) -> &str {
@@ -316,7 +322,10 @@ impl Wiki {
 impl State {
     /// Bring the editor in line with the page on screen and with what others saved.
     pub(super) fn wiki_sync(&mut self) {
-        if let Some(p) = self.db.page(&self.page) {
+        // The house rules have boxes of their own, and the editor stays with its page.
+        if zack_proto::House::reserved(&self.page) {
+            self.house_sync();
+        } else if let Some(p) = self.db.page(&self.page) {
             let w = &self.wiki;
             let known = w.seen.as_ref().unwrap_or(&w.base);
             let same = w.page == p.key();
@@ -599,7 +608,7 @@ impl State {
         self.write_page(&p.id, Some(&base), &text, rename.as_deref());
     }
     /// Change a page here and on the server.
-    fn write_page(&mut self, page: &str, base: Option<&Text>, text: &Text, slug: Option<&str>) {
+    pub(super) fn write_page(&mut self, page: &str, base: Option<&Text>, text: &Text, slug: Option<&str>) {
         let Some(p) = self.db.page_mut(page) else {
             return;
         };
@@ -920,7 +929,7 @@ impl State {
         }
         self.page = id;
     }
-    fn sort_pages(&mut self) {
+    pub(super) fn sort_pages(&mut self) {
         self.db.pages.sort_by(|a, b| a.id.cmp(&b.id));
     }
     /// Archive a page. What stands below it moves to the top of the tree.
@@ -942,7 +951,7 @@ impl State {
             self.page = p
                 .parent
                 .filter(|x| self.db.page(x).is_some())
-                .or_else(|| self.db.pages.first().map(|p| p.id.clone()))
+                .or_else(|| first_page(&self.db))
                 .unwrap_or_default();
         }
     }
@@ -1806,7 +1815,7 @@ impl State {
             .pages
             .iter()
             .map(|p| &**p)
-            .filter(|p| p.key() != self.wiki.page)
+            .filter(|p| p.key() != self.wiki.page && !p.house())
             .filter_map(|p| {
                 Some((
                     score(&p.name)
