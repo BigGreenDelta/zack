@@ -174,7 +174,12 @@ pub(crate) async fn waiting(app: &App) -> Result<bool, ErrorCode> {
         return Ok(false);
     }
     let Some(home) = app.home().await? else {
-        return Ok(true);
+        // With several in use there are people, only no single place to look for them.
+        let several: Option<bool> = sqlx::query_scalar("SELECT several FROM installation")
+            .fetch_optional(&app.core.pool)
+            .await
+            .map_err(db)?;
+        return Ok(several != Some(true));
     };
     let mut tx = app.scoped(home, Id::nil()).await?;
     empty(&mut tx, home).await

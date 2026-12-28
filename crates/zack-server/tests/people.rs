@@ -694,6 +694,15 @@ async fn the_server_knows_its_only_workspace() {
     add("second").await;
     assert_eq!(people::home(&pool).await.unwrap(), None);
     assert_eq!(people::home(&runtime).await.unwrap(), None);
+    // It has people, so it does not send anybody to its log.
+    let mut core = Core::new(runtime.clone(), Some(VaultRoot::new(1, [42; 32])));
+    core.public_origin = ORIGIN.into();
+    let front = build_router_with(Arc::new(core), ServerConfig::default())
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let front = to_bytes(front.into_body(), usize::MAX).await.unwrap();
+    assert!(!String::from_utf8_lossy(&front).contains("Nobody is here yet"));
     pool.close().await;
     let root = PgPool::connect(&admin).await.unwrap();
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
