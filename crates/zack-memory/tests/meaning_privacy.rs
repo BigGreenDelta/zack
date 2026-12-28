@@ -1,0 +1,269 @@
+//! What somebody may not see leaves no trace in what they find: no place in the order,
+//! no score, no count, no excerpt, no cursor. Written before the ranking it guards.
+//! The model is a small deterministic stand-in, so this runs without the model file.
+use sqlx::PgPool;
+use std::path::Path;
+use uuid::Uuid;
+use zack_memory::{
+    Tx, index,
+    meaning::{self, Model, Question},
+    search,
+};
+use zack_proto::*;
+
+/// Shared letter triples mean closeness.
+struct Triples;
+impl Model for Triples {
+    fn name(&self) -> &str {
+        "triples"
+    }
+    fn floor(&self) -> f32 {
+        0.05
+    }
+    fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        let mut out = vec![0f32; 384];
+        let letters: Vec<char> = text.to_lowercase().chars().collect();
+        for w in letters.windows(3) {
+            let hash = w.iter().fold(7usize, |h, c| {
+                h.wrapping_mul(1_000_003).wrapping_add(*c as usize)
+            });
+            out[hash % 384] += 1.0;
+        }
+        Some(out)
+    }
+}
+
+struct World {
+    pool: PgPool,
+    workspace: Id,
+    ada: Id,
+    bob: Id,
+    agent: Id,
+}
+impl World {
+    async fn new() -> Self {
+        let url = std::env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://zack:zack@127.0.0.1:54517/zack_v2".into());
+        let pool = PgPool::connect(&url).await.expect("local Postgres");
+        let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let migrator = sqlx::migrate::Migrator::new(migrations).await.unwrap();
+        migrator.run(&pool).await.unwrap();
+        let [workspace, ada, bob, agent] = std::array::from_fn(|_| Uuid::new_v4());
+        let w = Self {
+            pool,
+            workspace,
+            ada,
+            bob,
+            agent,
+        };
+        w.sql("INSERT INTO workspaces(id,slug) VALUES ($1,$1::text)")
+            .await;
+        w.sql(&format!(
+            "INSERT INTO actors(workspace_id,id,name,handle,kind,owner_id) VALUES
+             ($1,'{ada}','Ada','ada','human',NULL),($1,'{bob}','Bob','bob','human',NULL),
+             ($1,'{agent}','Helper','helper','agent','{ada}')"
+        ))
+        .await;
+        w
+    }
+    async fn sql(&self, sql: &str) {
+        let query = sqlx::query(sql).bind(self.workspace);
+        query.execute(&self.pool).await.unwrap();
+    }
+    async fn begin(&self, actor: Id, read_only: bool) -> Tx<'static> {
+        let mut tx = self.pool.begin().await.unwrap();
+        if read_only {
+            let mode = "SET TRANSACTION READ ONLY";
+            sqlx::query(mode).execute(&mut *tx).await.unwrap();
+        }
+        sqlx::query("SELECT set_config('role','zack_runtime',true),set_config('zack.workspace_id',$1,true),set_config('zack.actor_id',$2,true)")
+            .bind(self.workspace.to_string())
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+    async fn page(&self, owner: Id, scope: &str, title: &str, text: &str) -> Id {
+        let id = Uuid::new_v4();
+        self.sql(&format!(
+            "INSERT INTO pages(workspace_id,id,slug,title,markdown,purpose,scope,owner_id,author_id)
+             VALUES ($1,'{id}','{id}','{title}','{text}','knowledge','{scope}','{owner}','{owner}')"
+        ))
+        .await;
+        id
+    }
+    /// Brings the index and every missing vector up to date, like the server does.
+    async fn settle(&self, objects: &[(EntityKind, Id)]) {
+        let mut tx = self.begin(self.ada, false).await;
+        for (kind, id) in objects {
+            index::refresh(&mut tx, self.workspace, *kind, *id)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        loop {
+            let mut tx = self.begin(Id::nil(), false).await;
+            let work = meaning::pending(&mut tx, self.workspace, "triples", 16)
+                .await
+                .unwrap();
+            if work.is_empty() {
+                break;
+            }
+            for source in work {
+                let ready = meaning::prepare(&Triples, &source).unwrap();
+                meaning::store(&mut tx, self.workspace, "triples", &source, &ready)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+    }
+    async fn ask(&self, actor: Id, input: SearchInput) -> SearchOutput {
+        let auth = AuthContext {
+            workspace: self.workspace,
+            actor,
+            connection: Id::nil(),
+            private: false,
+        };
+        let question = Question::new(&Triples, &input).expect("a question with words");
+        let mut tx = self.begin(actor, true).await;
+        search::search_with(&mut tx, auth, true, input, Some(&question))
+            .await
+            .unwrap()
+    }
+    /// Everything `actor` can observe over several queries and page sizes, except the
+    /// signature part of cursors, which names the connection and not the data.
+    async fn view(&self, actor: Id) -> Vec<String> {
+        let mut seen = vec![];
+        for text in QUESTIONS {
+            for limit in [3, 50] {
+                let mut input = question(text, limit);
+                for _ in 0..4 {
+                    let page = self.ask(actor, input.clone()).await;
+                    seen.push(format!(
+                        "{text} {limit} {} {}",
+                        page.total_count,
+                        serde_json::to_string(&page.items).unwrap()
+                    ));
+                    let Some(cursor) = page.cursor else { break };
+                    input.cursor = Some(cursor);
+                }
+            }
+        }
+        seen
+    }
+    async fn done(self) {
+        for sql in [
+            "DELETE FROM search_documents WHERE workspace_id=$1",
+            "DELETE FROM memory_edges WHERE workspace_id=$1",
+            "DELETE FROM memory_entities WHERE workspace_id=$1",
+            "DELETE FROM memory_facts WHERE workspace_id=$1",
+            "DELETE FROM pages WHERE workspace_id=$1",
+            "DELETE FROM comments WHERE workspace_id=$1",
+            "DELETE FROM issues WHERE workspace_id=$1",
+            "DELETE FROM actors WHERE workspace_id=$1 AND kind='agent'",
+            "DELETE FROM actors WHERE workspace_id=$1",
+            "DELETE FROM workspaces WHERE id=$1",
+        ] {
+            self.sql(sql).await;
+        }
+    }
+}
+
+const QUESTIONS: [&str; 4] = [
+    "Abfindung Teamleitung",
+    "Wie hoch ist die Abfindung für die Teamleitung?",
+    "Kantine",
+    "Welche Regeln gelten am Standort?",
+];
+fn question(text: &str, limit: u32) -> SearchInput {
+    serde_json::from_value(serde_json::json!({"query": text, "limit": limit})).unwrap()
+}
+
+#[tokio::test]
+async fn private_content_changes_nothing_for_others() {
+    let w = World::new().await;
+    let mut open = vec![];
+    for n in 0..12 {
+        let text = format!("Regel {n} am Standort. Die Kantine öffnet um {n} Uhr.");
+        let title = format!("Standort {n}");
+        open.push((
+            EntityKind::Page,
+            w.page(w.ada, "workspace", &title, &text).await,
+        ));
+    }
+    let near = "Die Abfindungen der Teamleiter regelt der Vorstand.";
+    open.push((
+        EntityKind::Page,
+        w.page(w.bob, "workspace", "Vorstand", near).await,
+    ));
+    w.settle(&open).await;
+    let (bob, agent) = (w.view(w.bob).await, w.view(w.agent).await);
+    assert!(bob[0].contains("Vorstand"), "{}", bob[0]);
+
+    // More private pages than a channel holds, each one a better match than anything open.
+    let mut hidden = vec![];
+    for n in 0..130 {
+        let text = format!("Abfindung Teamleitung {n}. Regeln am Standort, Kantine.");
+        let id = w.page(w.ada, "private", "Abfindung Teamleitung", &text);
+        hidden.push((EntityKind::Page, id.await));
+    }
+    // The siblings: a private issue with its comment, a private fact on an open page,
+    // and an open fact whose source is private.
+    let (issue, comment) = (Uuid::new_v4(), Uuid::new_v4());
+    w.sql(&format!(
+        "INSERT INTO issues(workspace_id,id,number,title,body,scope,creator_id)
+         VALUES ($1,'{issue}',1,'Abfindung Teamleitung','Regeln am Standort','private','{}')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO comments(workspace_id,id,issue_id,author_id,body)
+         VALUES ($1,'{comment}','{issue}','{}','Abfindung Teamleitung, Kantine')",
+        w.ada
+    ))
+    .await;
+    hidden.extend([(EntityKind::Issue, issue), (EntityKind::Comment, comment)]);
+    let private_page = hidden[0].1;
+    for (scope, source) in [("private", open[0].1), ("workspace", private_page)] {
+        let id = Uuid::new_v4();
+        w.sql(&format!(
+            "INSERT INTO memory_facts(workspace_id,id,page_id,kind,text,source_ref,valid_from,scope,owner_id,author_id)
+             VALUES ($1,'{id}','{}','fact','Abfindung Teamleitung am Standort','page:{source}','2026-01-01','{scope}','{ada}','{ada}')",
+            open[0].1,
+            ada = w.ada
+        ))
+        .await;
+        hidden.push((EntityKind::Fact, id));
+    }
+    w.settle(&hidden).await;
+
+    // The trap is real: the owner finds the private pages first.
+    let own = w.ask(w.ada, question(QUESTIONS[0], 5)).await;
+    assert!(
+        own.items
+            .iter()
+            .all(|h| h.excerpt.contains("Abfindung") && h.title.starts_with("Abfindung"))
+    );
+    for (who, actor, before) in [
+        ("somebody else", w.bob, bob),
+        ("an agent without a grant", w.agent, agent),
+    ] {
+        let after = w.view(actor).await;
+        assert_eq!(after.len(), before.len(), "{who}");
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!(a, b, "{who}");
+        }
+    }
+
+    // Closing an open page takes effect with the next question, vectors included.
+    let (_, vorstand) = open[12];
+    w.sql(&format!(
+        "UPDATE pages SET scope='private',owner_id='{}' WHERE workspace_id=$1 AND id='{vorstand}'",
+        w.ada
+    ))
+    .await;
+    assert!(!w.view(w.bob).await.concat().contains("Vorstand"));
+    w.done().await;
+}

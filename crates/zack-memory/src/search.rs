@@ -3,6 +3,7 @@
 use crate::{
     Tx,
     index::{self, FOLDED},
+    meaning::{self, Question},
     scope::{self, HIDDEN, OBJECTS, Viewer, object_ref},
     wire::{Cursor, count, db, from_micros, instant, nonblank, page_size, rev, word},
 };
@@ -110,6 +111,17 @@ pub async fn search(
     pgvector_enabled: bool,
     input: SearchInput,
 ) -> Result<SearchOutput, ErrorCode> {
+    search_with(tx, auth, pgvector_enabled, input, None).await
+}
+
+/// `question` is the query as the server's own model reads it. Without one the words decide.
+pub async fn search_with(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    pgvector_enabled: bool,
+    input: SearchInput,
+    question: Option<&Question>,
+) -> Result<SearchOutput, ErrorCode> {
     let size = page_size(input.limit)?;
     if input.query.contains('\0') {
         return Err(ErrorCode::InvalidInput);
@@ -165,8 +177,7 @@ pub async fn search(
             (SELECT ref,array_agg(rank ORDER BY channel) AS ranks FROM ranked GROUP BY ref) r JOIN eligible o USING (ref)",
         channels.join(" UNION ALL ")
     );
-    type Row = (String, Id, i64, String, Time, Option<String>, Vec<i64>);
-    let mut query = sqlx::query_as::<_, Row>(&sql)
+    let mut query = sqlx::query_as::<_, meaning::Row>(&sql)
         .bind(viewer.workspace)
         .bind(viewer.reader)
         .bind(input.project)
@@ -174,17 +185,23 @@ pub async fn search(
         .bind(at)
         .bind(&input.query)
         .bind(included)
-        .bind(excluded);
+        .bind(&excluded);
     if let Some(unit) = &nearest {
         query = query
             .bind(model)
             .bind(unit.len() as i32)
             .bind(vector_literal(unit));
     }
-    let mut hits: Vec<(String, Ranked)> = query
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?
+    let mut rows = query.fetch_all(&mut **tx).await.map_err(db)?;
+    let question = match question {
+        Some(q) if pgvector_enabled && meaning::available(tx).await? => Some(q),
+        _ => None,
+    };
+    if let Some(question) = question {
+        let near = meaning::nearest(tx, viewer, question, &input, &kinds, at, &excluded).await?;
+        rows = join(rows, near);
+    }
+    let mut hits: Vec<(String, Ranked)> = rows
         .into_iter()
         .map(|(kind, id, rev, title, at, source_ref, ranks)| {
             let reference = format!("{kind}:{id}");
@@ -215,7 +232,7 @@ pub async fn search(
             reference.clone(),
         ])
     });
-    let mut excerpts = excerpts(tx, viewer, &hits, &input.query).await?;
+    let mut excerpts = excerpts(tx, viewer, &hits, &input.query, question).await?;
     let items = hits
         .into_iter()
         .map(|(reference, hit)| {
@@ -242,32 +259,67 @@ pub async fn search(
     })
 }
 
-/// Short passages around the matches, marked with `**`. Without a lexical match the
-/// passage is the start of the text.
+/// Adds the ranks by meaning to those by words.
+fn join(mut words: Vec<meaning::Row>, near: Vec<meaning::Row>) -> Vec<meaning::Row> {
+    let place = |(n, row): (usize, &meaning::Row)| ((row.0.clone(), row.1), n);
+    let places: std::collections::HashMap<_, _> = words.iter().enumerate().map(place).collect();
+    for row in near {
+        match places.get(&(row.0.clone(), row.1)) {
+            Some(n) => words[*n].6.extend(row.6),
+            None => words.push(row),
+        }
+    }
+    words
+}
+
+/// Short passages around the matches, marked with `**`. With a question it is the passage
+/// that answers it best, one with the words of the query first. Otherwise, without a
+/// lexical match, it is the start of the text.
 async fn excerpts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     hits: &[(String, Ranked)],
     query: &str,
+    question: Option<&Question>,
 ) -> Result<std::collections::HashMap<String, String>, ErrorCode> {
     let kinds: Vec<_> = hits.iter().map(|(_, h)| h.kind.clone()).collect();
     let ids: Vec<_> = hits.iter().map(|(_, h)| h.id).collect();
-    let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+    let words = "(websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5))";
+    let (passage, best) = match question {
+        Some(_) => (
+            "b.content",
+            format!(
+                "LEFT JOIN LATERAL (SELECT p.content FROM memory_entities e
+                    JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
+                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL
+                    WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
+                    ORDER BY (to_tsvector('german',p.content)||to_tsvector('english',p.content)||to_tsvector('simple',p.content)) @@ {words} DESC,
+                        p.embedding <=> $7::vector,p.ordinal LIMIT 1) b ON true"
+            ),
+        ),
+        None => ("NULL::text", String::new()),
+    };
+    let sql = format!(
         "WITH RECURSIVE {HIDDEN}, {OBJECTS}
-         SELECT o.kind||':'||o.id,ts_headline('german',left(coalesce(o.body,''),60000),
-            websearch_to_tsquery('german',$5)||websearch_to_tsquery('english',$5)||websearch_to_tsquery('simple',$5),
-            'StartSel=**,StopSel=**,MaxFragments=2,MinWords=10,MaxWords=30,FragmentDelimiter=\" … \"')
-         FROM objects o JOIN unnest($3::text[],$4::uuid[]) t(kind,id) ON o.kind=t.kind AND o.id=t.id
+         SELECT o.kind||':'||o.id,CASE WHEN {passage} IS NOT NULL
+            THEN ts_headline('german',{passage},{words},'StartSel=**,StopSel=**,HighlightAll=true')
+            ELSE ts_headline('german',left(coalesce(o.body,''),60000),{words},
+                'StartSel=**,StopSel=**,MaxFragments=2,MinWords=10,MaxWords=30,FragmentDelimiter=\" … \"') END
+         FROM objects o JOIN unnest($3::text[],$4::uuid[]) t(kind,id) ON o.kind=t.kind AND o.id=t.id {best}
          WHERE NOT EXISTS (SELECT FROM hidden h WHERE h.kind=o.kind AND h.id=o.id)"
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.reader)
-    .bind(kinds)
-    .bind(ids)
-    .bind(query)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
+    );
+    let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
+        .bind(viewer.workspace)
+        .bind(viewer.reader)
+        .bind(kinds)
+        .bind(ids)
+        .bind(query);
+    if let Some(question) = question {
+        rows = rows
+            .bind(&question.model)
+            .bind(vector_literal(&question.unit));
+    }
+    let rows = rows.fetch_all(&mut **tx).await.map_err(db)?;
     Ok(rows
         .into_iter()
         .map(|(reference, text)| {
@@ -283,7 +335,7 @@ async fn excerpts(
 
 /// Splits a web-style query into the words to match loosely and the `-excluded` terms,
 /// the latter as a query of their own. Quotes and `OR` carry no meaning for trigrams.
-fn split_query(query: &str) -> (String, String) {
+pub(crate) fn split_query(query: &str) -> (String, String) {
     let (mut included, mut excluded) = (Vec::new(), Vec::new());
     let mut rest = query.trim_start();
     while !rest.is_empty() {
@@ -325,7 +377,7 @@ fn unit_vector(vector: &Vector) -> Result<Vec<f32>, ErrorCode> {
     let norm = scaled.clone().map(|v| v * v).sum::<f64>().sqrt();
     Ok(scaled.map(|v| (v / norm) as f32).collect())
 }
-fn vector_literal(unit: &[f32]) -> String {
+pub(crate) fn vector_literal(unit: &[f32]) -> String {
     let values: Vec<_> = unit.iter().map(|v| format!("{v:e}")).collect();
     format!("[{}]", values.join(","))
 }
