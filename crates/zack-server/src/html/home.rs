@@ -374,9 +374,9 @@ async fn computers(
 pub(super) fn ago(at: Time) -> String {
     let minutes = (Utc::now() - at).num_minutes();
     let (n, unit) = match minutes {
-        ..1 => return "just now".into(),
-        ..60 => (minutes, "minute"),
-        ..1440 => (minutes / 60, "hour"),
+        ..=0 => return "just now".into(),
+        1..=59 => (minutes, "minute"),
+        60..=1439 => (minutes / 60, "hour"),
         _ => (minutes / 1440, "day"),
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
