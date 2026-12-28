@@ -351,7 +351,7 @@ impl Shop {
     }
     /// The agent asks, and the person presses Approve on the page.
     async fn release(&self, show: bool) -> (Value, String) {
-        self.release_all(&[self.key.clone()], show).await
+        self.release_all(std::slice::from_ref(&self.key), show).await
     }
     async fn release_all(&self, refs: &[Value], show: bool) -> (Value, String) {
         let mut ask = json!({ "refs": refs, "minutes": 30, "reason": "Refund an order",
@@ -915,8 +915,6 @@ async fn only_the_installation_itself_uses_a_key() {
     let send = async |path: &str, kind: &str, body: &Value, who: (&str, &str)| {
         let request = Request::post(path)
             .header(who.0, who.1)
-            .header("sec-fetch-site", "same-origin")
-            .header(header::ORIGIN, "null")
             .header(header::CONTENT_TYPE, kind)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .header("idempotency-key", format!("stolen-{}", Id::new_v4()));
@@ -943,8 +941,15 @@ async fn only_the_installation_itself_uses_a_key() {
             assert_eq!(value["error"]["code"], "forbidden", "{path}");
         }
     }
-    let page = ("cookie", shop.cookie.as_str());
-    send("/api/v1/key/call", kind, &input, page).await.is(403);
+    let page = Request::post("/api/v1/key/call")
+        .header(header::COOKIE, &shop.cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, kind)
+        .header("idempotency-key", "stolen-by-a-page-01")
+        .body(Body::from(input.to_string()));
+    let refused = shop.lab.send(page.unwrap()).await.is(403);
+    assert!(refused.body.contains("installation proof"));
     // A page of somebody else can send this without asking, so it is no way in.
     let bearer = shop.agent.bearer();
     let plain = send(

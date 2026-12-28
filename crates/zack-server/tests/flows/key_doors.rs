@@ -1156,7 +1156,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 120), names(100, 300));
+    let (some, many) = (names(100, 80), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;

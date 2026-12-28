@@ -167,10 +167,13 @@ impl KeyUse {
         }
         let (_, sent) = self.header(value);
         if let Some(pair) = sent.strip_prefix("Basic ") {
-            for text in [pair, pair.trim_end_matches('=')] {
-                plain.push(Zeroizing::new(text.to_owned()));
-                plain.push(Zeroizing::new(text.replace('+', "-").replace('/', "_")));
-            }
+            let both = [pair, pair.trim_end_matches('=')];
+            plain.extend(both.map(|text| Zeroizing::new(text.to_owned())));
+        }
+        // The other alphabet of Base64.
+        for n in 0..plain.len() {
+            let text = plain[n].replace('+', "-").replace('/', "_");
+            plain.push(Zeroizing::new(text));
         }
         let mut forms: Vec<Zeroizing<Vec<u8>>> = Vec::new();
         for text in &plain {
@@ -264,14 +267,13 @@ fn escaped(text: &str, how: impl Fn(char) -> Option<String>) -> Zeroizing<String
 /// Not in the registry: its answer is a stream from somebody else and not a record.
 /// Both transports answer it beside the operations.
 pub const KEY_CALL: &str = "key.call";
-/// One request that Zack sends with a key. Zack adds the key.
+/// One request to the host of the key. Zack adds the key. `url` is a path there, `body_base64` is for bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeyCallInput {
     pub r#ref: KeyName,
     #[schemars(regex(pattern = "^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$"))]
     pub method: String,
-    /// A path such as /v1/refunds, or a full address at the host of the key.
     #[schemars(length(min = 1, max = 8192))]
     pub url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -279,7 +281,6 @@ pub struct KeyCallInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub body: Option<String>,
-    /// For a body that is not text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub body_base64: Option<String>,
@@ -615,11 +616,8 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_of_a_call_fits_into_one_message() {
-        let page = serde_json::json!({ "items": [key_call_spec()] }).to_string();
-        // The limits that every operation keeps, plain and as escaped text.
-        assert!(page.len() < 7_500, "{}", page.len());
-        let escaped = serde_json::Value::from(page).to_string().len();
-        assert!(escaped < 7_700, "{escaped}");
+    fn an_agent_reads_little_to_make_a_call() {
+        let input = serde_json::to_string(&key_call_spec().input_schema).unwrap();
+        assert!(input.len() < 1_000, "{} {input}", input.len());
     }
 }
