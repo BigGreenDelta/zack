@@ -801,7 +801,7 @@ impl State {
                 self.undo(true);
                 let [note, source] = match op {
                     "issue.create" => std::mem::take(&mut self.draft.proof),
-                    _ => self.take_proof(op, &input),
+                    _ => self.take_proof(op, &base, &mut input),
                 };
                 self.brought = !note.is_empty() || !source.is_empty();
                 self.evidence = TextEdit::new(note);
@@ -3451,8 +3451,10 @@ pub fn wiki_links(s: &str) -> Vec<String> {
 
 /// The page as one Markdown document.
 pub fn markdown(p: &Page) -> String {
-    p.body
-        .iter()
+    source(&p.body)
+}
+fn source(body: &[Block]) -> String {
+    body.iter()
         .map(|b| match b {
             Block::P(s) => s.clone(),
             Block::H(s) => format!("## {s}"),

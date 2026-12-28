@@ -76,9 +76,22 @@ struct Frame {
 pub(crate) struct Seen {
     row: Option<Arc<Row>>,
     restores: Option<String>,
+    /// The change waited in a closed dialog, so our own writes since then are not part of it.
+    waited: bool,
 }
 
 impl Seen {
+    /// For a change that waits on the disk.
+    pub(crate) fn written(&self) -> Value {
+        json!({"row": self.row.as_deref(), "restores": self.restores})
+    }
+    pub(crate) fn waited(v: &Value) -> Self {
+        Self {
+            row: serde_json::from_value(v["row"].clone()).ok().map(Arc::new),
+            restores: v["restores"].as_str().map(String::from),
+            waited: true,
+        }
+    }
     /// Keep the revision from the start of typing, but follow every other
     /// field the editor has just displayed. A later edit may touch both.
     pub(crate) fn follow<const N: usize>(
@@ -180,6 +193,7 @@ impl Handle {
         Seen {
             row: self.frame.rows.get(id).cloned(),
             restores: self.frame.restores.clone(),
+            waited: false,
         }
     }
     pub(crate) fn send_seen(
@@ -1118,7 +1132,9 @@ impl Worker {
             };
             complete(p, &rows);
         }
-        if let Some(id) = p.input["id"].as_str()
+        // Moved to our newest revision, a change that waited would undo what we sent since then.
+        if !seen.waited
+            && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(id)
             && from.iter().any(|rev| p.input["expected"] == *rev)
         {

@@ -325,10 +325,7 @@ fn a_draft_opens_for_nobody_else_and_nowhere_else() {
     }
 }
 
-/// An agent says why it changes something. What it typed for that waits like any other text, and the
-/// change is sent once, with the evidence, or not at all.
-#[test]
-fn evidence_waits_with_its_change() {
+fn with_an_agent() -> (Arc<Mutex<Fake>>, Device) {
     let (origin, fake) = serve();
     let bot = uuid::Uuid::from_u128(12);
     {
@@ -339,6 +336,13 @@ fn evidence_waits_with_its_change() {
     }
     let device = Device::new(&origin);
     device.sign_in_as(&origin, "bot", [1, 12, 3]);
+    (fake, device)
+}
+/// An agent says why it changes something. What it typed for that waits like any other text, and the
+/// change is sent once, with the evidence, or not at all.
+#[test]
+fn evidence_waits_with_its_change() {
+    let (fake, device) = with_an_agent();
     let note = |s: &mut State| s.evidence = TextEdit::new(WORDS);
     let open = |s: &State| matches!(s.ov, Some(Overlay::Evidence));
 
@@ -357,7 +361,10 @@ fn evidence_waits_with_its_change() {
     let mut ui = died(&device, ui);
     assert!(ui.state.ov.is_none());
     run(&mut ui, Act::Palette);
-    assert!(on_screen(&mut ui, &format!("Continue evidence: {WORDS}")));
+    assert!(on_screen(
+        &mut ui,
+        &format!("Continue evidence: Retitled, {WORDS}")
+    ));
     let at = first_of(&ui.state, "Continue evidence");
     run(&mut ui, Act::PaletteRun(at));
     assert!(open(&ui.state) && button(&mut ui, "Discard draft"));
@@ -399,6 +406,117 @@ fn first_of(s: &State, text: &str) -> usize {
     let rows = s.results();
     let mut items = rows.iter().flatten();
     items.position(|i| i.text.starts_with(text)).unwrap()
+}
+
+/// An edit of a page, `n` as in [`Act::Edit`], and the evidence dialog it opens.
+fn rewrite(ui: &mut Window, n: usize, words: &str) {
+    run(ui, Act::Edit(n));
+    ui.update(|s, _| s.block_edit = TextEdit::new(words));
+    run(ui, Act::EndEdit);
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)), "{words}");
+}
+fn give(ui: &mut Window, note: &str) {
+    ui.update(|s, _| s.evidence = TextEdit::new(note));
+}
+fn submit(ui: &mut Window) {
+    ui.update(|s, _| s.source_ref = TextEdit::new("Z-1"));
+    run(ui, Act::SubmitEvidence);
+}
+/// What reached the server for this operation.
+fn arrived(ui: &mut Window, fake: &Mutex<Fake>, op: &str, count: usize) -> Vec<Value> {
+    let bodies = || -> Vec<Value> {
+        let f = fake.lock().unwrap();
+        let hits = f.seen.iter().filter(|s| s.line.ends_with(op));
+        hits.map(|s| s.body.clone()).collect()
+    };
+    wait(ui, op, |s| s.queued == 0 && bodies().len() == count);
+    bodies()
+}
+fn a_page(ui: &mut Window) {
+    let page = ui.state.db.pages.iter().find(|p| p.remote.is_some());
+    let page = page.unwrap().id.clone();
+    run(ui, Act::OpenPage(page));
+}
+
+/// A page is sent whole. The second edit is made on the page without the first one, so the first one
+/// has to come along, or it would be gone.
+#[test]
+fn a_second_edit_of_a_page_takes_the_waiting_one_along() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    a_page(&mut ui);
+    rewrite(&mut ui, 0, "FirstWords");
+    give(&mut ui, WORDS);
+    run(&mut ui, Act::CloseOverlay);
+    lands(&device, "the first", |d| d.contains("FirstWords"));
+    for (n, words) in [(1, "SecondWords"), (usize::MAX, "ThirdWords")] {
+        rewrite(&mut ui, n, words);
+        assert_eq!(ui.state.evidence.text, WORDS, "{words}");
+        run(&mut ui, Act::CloseOverlay);
+        lands(&device, words, |d| {
+            d.contains("FirstWords") && d.contains(words)
+        });
+        ui = died(&device, ui);
+        a_page(&mut ui);
+    }
+    run(&mut ui, Act::Palette);
+    let at = first_of(&ui.state, "Continue evidence: ThirdWords");
+    run(&mut ui, Act::PaletteRun(at));
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
+    let text = sent["markdown"].as_str().unwrap();
+    assert!(text.starts_with("FirstWords\n\n"), "{text}");
+    assert!(text.contains("SecondWords") && text.contains("- one\n- two"));
+    assert_eq!(sent["title"], "ThirdWords");
+    lands(&device, "sent", str::is_empty);
+}
+
+/// Two versions of the same words. Both wait, each with its own evidence, also over a restart. The one
+/// that is sent last says which version it was written for, so the server can ask.
+#[test]
+fn two_versions_of_the_same_words_both_wait() {
+    type Write = fn(&mut Window, &str);
+    let kinds: [(&str, &str, Write); 2] = [
+        ("page.save", "1", |ui, words| {
+            a_page(ui);
+            rewrite(ui, 0, words);
+        }),
+        ("issue.update", "4", |ui, words| {
+            run(ui, Act::Open("Z-42".into()));
+            ui.update(|s, _| s.title_edit = TextEdit::new(words));
+            run(ui, Act::Close);
+        }),
+    ];
+    for (op, rev, write) in kinds {
+        let (fake, device) = with_an_agent();
+        let mut ui = desk(&device);
+        for (words, note) in [("OneWay", "Because one"), ("AnotherWay", "Because two")] {
+            write(&mut ui, words);
+            assert_eq!(ui.state.evidence.text, "", "{op}: evidence for other words");
+            give(&mut ui, note);
+            run(&mut ui, Act::CloseOverlay);
+        }
+        lands(&device, op, |d| {
+            ["OneWay", "Because one", "AnotherWay", "Because two"].map(|w| d.contains(w))
+                == [true; 4]
+        });
+        let mut ui = died(&device, ui);
+        for (count, words) in [(1, "Because two"), (2, "Because one")] {
+            ui.update(|s, tx| {
+                s.run(Act::Palette, tx);
+                s.query = TextEdit::new(words);
+            });
+            let at = first_of(&ui.state, "Continue evidence");
+            run(&mut ui, Act::PaletteRun(at));
+            assert_eq!(ui.state.evidence.text, words, "{op}");
+            submit(&mut ui);
+            let sent = arrived(&mut ui, &fake, op, count);
+            assert_eq!(sent[count - 1]["expected"], rev, "{op}, {words}");
+        }
+        let sent = arrived(&mut ui, &fake, op, 2);
+        assert!(sent[0].to_string().contains("AnotherWay"), "{op}");
+        assert!(sent[1].to_string().contains("OneWay"), "{op}");
+    }
 }
 
 /// Fields that lie on a screen and not in a dialog: whatever comes after typing puts them on the

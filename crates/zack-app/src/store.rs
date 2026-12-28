@@ -158,7 +158,7 @@ pub fn decode(json: &str) -> serde_json::Result<ReplicaRow> {
 }
 
 /// One replicated object. `data` stays JSON, so a newer server can add fields.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub kind: String,
     pub id: String,

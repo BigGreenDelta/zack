@@ -78,7 +78,20 @@ pub(super) fn name(d: &Value) -> String {
     let (kind, words) = match d["kind"].as_str() {
         Some("project") => ("new project", [of("title"), of("body")]),
         Some("question") => ("question", [of("text"), String::new()]),
-        Some("evidence") => ("evidence", [of("note"), of("source_ref")]),
+        // Two of them can wait for one issue, so it says what is new.
+        Some("evidence") => {
+            let input = &d["changes"][0]["input"];
+            let new = [
+                &input["patch"]["title"],
+                &input["patch"]["body"],
+                &input["title"],
+            ];
+            let new = new.into_iter().find_map(Value::as_str);
+            let words: Vec<_> = new.into_iter().flat_map(str::split_whitespace).collect();
+            let words = [words.join(" "), of("note")];
+            let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
+            ("evidence", [words.join(", "), String::new()])
+        }
         _ => ("new issue", [of("title"), of("body")]),
     };
     let [first, second] = words;
@@ -101,6 +114,39 @@ fn draft_of(d: &Value) -> Draft {
         replaces: d["key"].as_str().map(String::from),
         proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
     }
+}
+
+/// One more edit of a page on top of `first`, which waits. Both began with the same page, its title
+/// and text. `None` if both changed one place.
+fn on_top(page: &(String, String), first: &Value, next: &Value) -> Option<Value> {
+    let mut both = next.clone();
+    if next["title"] == page.0 {
+        both["title"] = first["title"].clone();
+    } else if first["title"] != page.0 && first["title"] != next["title"] {
+        return None;
+    }
+    let blocks = |v: &Value| sync::blocks(v.as_str().unwrap_or_default());
+    let (old, new) = (sync::blocks(&page.1), blocks(&next["markdown"]));
+    let mut body = blocks(&first["markdown"]);
+    if old != new {
+        let same = |(a, b): &(&Block, &Block)| a == b;
+        let head = old.iter().zip(&new).take_while(same).count();
+        let most = old.len().min(new.len()) - head;
+        let ends = old.iter().rev().zip(new.iter().rev());
+        let tail = ends.take(most).take_while(same).count();
+        // What it takes the place of stands in both pages, and once.
+        let gone = &old[head..old.len() - tail];
+        let place = |all: &[Block]| {
+            let mut at = (0..all.len()).filter(|n| all[*n..].starts_with(gone));
+            at.next()
+                .filter(|_| !gone.is_empty() && at.next().is_none())
+        };
+        place(&old)?;
+        let at = place(&body)?;
+        body.splice(at..at + gone.len(), new[head..new.len() - tail].to_vec());
+    }
+    both["markdown"] = json!(source(&body));
+    Some(both)
 }
 
 impl State {
@@ -316,12 +362,13 @@ impl State {
     fn changes(&self) -> Vec<Value> {
         let proof = json!({"note": self.evidence.text, "source_ref": self.source_ref.text});
         let each = self.awaiting_proof.iter().enumerate();
-        each.map(|(n, (op, base, input, _))| {
+        each.map(|(n, (op, base, input, seen))| {
             let mut input = input.clone();
             input["evidence"] = proof.clone();
             // What it takes the place of, as in `Act::SubmitEvidence`.
             let key = self.refused_proof.as_deref().filter(|_| n == 0);
-            json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base})
+            json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base,
+                "seen": seen.as_ref().map(sync::Seen::written)})
         })
         .collect()
     }
@@ -407,19 +454,35 @@ impl State {
         let at = self.laid.iter().rposition(fits)?;
         Some(self.laid.remove(at))
     }
-    /// Evidence somebody typed before for a change that this one takes the place of.
-    pub(super) fn take_proof(&mut self, op: &str, input: &Value) -> [String; 2] {
-        let fits = |d: &Value| {
+    /// Evidence typed before for the same object. The change it is for comes along with this one. If
+    /// they cannot be one, both wait, each with its own evidence.
+    pub(super) fn take_proof(&mut self, op: &str, base: &str, input: &mut Value) -> [String; 2] {
+        let page = self.db.pages.iter().find(|p| {
+            let here = p.remote.as_ref();
+            here.is_some_and(|r| op == "page.save" && input["id"] == *r.id && r.rev == base)
+        });
+        let page = page.map(|p| (p.name.clone(), markdown(p)));
+        let carried = self.laid.iter().enumerate().rev().find_map(|(n, d)| {
             let old = &d["changes"][0];
+            let one = d["changes"].as_array().is_some_and(|c| c.len() == 1);
+            if !one || old["op"] != op || old["input"]["id"] != input["id"] {
+                return None;
+            }
+            if op == "page.save" {
+                let page = page.as_ref().filter(|_| old["base"] == base)?;
+                return Some((n, on_top(page, &old["input"], input)?));
+            }
+            // Fields are sent one by one, so another field is a change of its own.
             let mut fields = old["input"]["patch"].as_object().into_iter().flatten();
-            d["changes"].as_array().is_some_and(|c| c.len() == 1)
-                && old["op"] == op
-                && old["input"]["id"] == input["id"]
-                && fields.all(|(k, _)| input["patch"].get(k).is_some())
-        };
-        let Some(d) = self.take_laid(fits) else {
+            fields
+                .all(|(k, v)| input["patch"].get(k) == Some(v))
+                .then(|| (n, input.clone()))
+        });
+        let Some((n, both)) = carried else {
             return Default::default();
         };
+        *input = both;
+        let d = self.laid.remove(n);
         let key = d["changes"][0]["key"].as_str().unwrap_or_default();
         self.refused_proof = (!key.is_empty()).then(|| key.into());
         ["note", "source_ref"].map(|k| d[k].as_str().unwrap_or_default().into())
@@ -442,12 +505,15 @@ impl State {
             }
             Some("evidence") => {
                 (self.evidence, self.source_ref) = (text(&d, "note"), text(&d, "source_ref"));
-                let changes = d["changes"].as_array().into_iter().flatten().map(write_of);
+                let changes = d["changes"].as_array().into_iter().flatten();
+                let changes = changes.map(|c| (write_of(c), sync::Seen::waited(&c["seen"])));
                 let changes: Vec<_> = changes.collect();
-                let key = changes.first().map(|p| p.key.clone());
+                let key = changes.first().map(|(p, _)| p.key.clone());
                 self.refused_proof = key.filter(|k| !k.is_empty());
                 let changes = changes.into_iter();
-                self.awaiting_proof = changes.map(|p| (p.op, p.base_rev, p.input, None)).collect();
+                self.awaiting_proof = changes
+                    .map(|(p, seen)| (p.op, p.base_rev, p.input, Some(seen)))
+                    .collect();
                 Overlay::Evidence
             }
             Some("project") => {
