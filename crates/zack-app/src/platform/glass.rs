@@ -71,18 +71,23 @@ fn pretend(s: &mut State) -> bool {
         "blur" => Behind::Blur,
         _ => return false,
     };
-    s.t.pretend(behind);
+    imagine(s, behind);
     if let Ok(n) = glass.parse() {
         s.t = s.t.with_glass_everywhere(n);
     }
-    s.shell.glass.pretend = Some(behind);
     true
+}
+
+/// From now on this is a system that shows `behind`. For pictures and tests, no window is asked.
+pub fn imagine(s: &mut State, behind: Behind) {
+    s.t.pretend(behind);
+    s.shell.glass.pretend = Some(behind);
 }
 
 /// After every poll: the window follows the look. True if the next frame looks different.
 pub(super) fn dress(s: &mut State, tx: &mut Tx) -> bool {
-    let want = s.t.seeds.glass > 0 && possible() && !super::still();
     let g = &mut s.shell.glass;
+    let want = s.t.seeds.glass > 0 && possible() && !super::still() && g.pretend.is_none();
     if want == g.asked {
         return want && !std::mem::replace(&mut g.ready, true);
     }
@@ -100,7 +105,7 @@ pub(super) fn dress(s: &mut State, tx: &mut Tx) -> bool {
 /// Tells the look what is behind this frame.
 pub fn look(s: &State, cx: &Cx<State>) {
     let g = &s.shell.glass;
-    if super::still() {
+    if super::still() || g.pretend.is_some() {
         s.t.show(g.pretend);
         return;
     }
@@ -136,7 +141,8 @@ fn why(cx: &Cx<State>) -> Option<&'static str> {
 
 /// The material, as large as the window. One view, so there is no seam anywhere.
 pub fn below(s: &State, size: (f32, f32), root: El) -> El {
-    if !cfg!(target_os = "macos") || !s.t.real || super::still() {
+    if !cfg!(target_os = "macos") || !s.t.real || super::still() || s.shell.glass.pretend.is_some()
+    {
         return root;
     }
     // As a sidebar it goes flat behind other windows, like every Mac app. The HUD kind lets three times

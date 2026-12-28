@@ -159,7 +159,9 @@ fn shift_v_changes_theme_and_accent_live() {
 
 #[test]
 fn glass_belongs_to_a_look_and_moves_with_keys_and_pointer() {
-    let mut ui = Ui::new();
+    let mut s = State::mock();
+    zack_app::platform::glass::imagine(&mut s, zack_app::look::Behind::Blur);
+    let mut ui = Ui::of(s, 1440.0, 900.0);
     ui.keys("V2");
     assert_eq!(ui.s().t.seeds.glass, 0, "Obsidian Dark starts solid");
     ui.key(Key::Up);
