@@ -137,7 +137,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         ),
     };
     if !here {
-        s.say(missing, ToastAct::None);
+        s.warn(missing, ToastAct::None);
         s.arm(tx);
         return true;
     }

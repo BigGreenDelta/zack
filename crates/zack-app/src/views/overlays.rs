@@ -1,6 +1,7 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
 use super::inspector::{prop_chip, stand};
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
@@ -11,57 +12,20 @@ use rune_headless::Slider;
 use std::sync::Arc;
 use zack_proto::card::spelled;
 
-const KEYS: [(&str, &[(&str, &str)]); 4] = [
-    (
-        "Everywhere",
-        &[
-            ("Search or run", "cmd"),
-            ("New issue", "C"),
-            ("Undo", "Z"),
-            ("Theme", "Shift V"),
-            ("Sidebar", "["),
-            ("Close", "Esc"),
-            ("Shortcuts", "?"),
-        ],
-    ),
-    (
-        "Go to, press G first",
-        &[
-            ("Inbox", "I"),
-            ("My Issues", "M"),
-            ("All Issues", "A"),
-            ("Projects", "P"),
-            ("Views", "V"),
-            ("Wiki & Memory", "W"),
-            ("Agents & Vault", "K"),
-        ],
-    ),
-    (
-        "Inbox",
-        &[
-            ("Answer", "1 2 3"),
-            ("Take the recommended one", "ret"),
-            ("Reply", "R"),
-            ("Snooze", "H"),
-            ("Dismiss", "E"),
-            ("Next, previous", "J K"),
-        ],
-    ),
-    (
-        "Issues",
-        &[
-            ("Peek", "Space"),
-            ("Open", "ret"),
-            ("Select", "X"),
-            ("Status", "S"),
-            ("Priority", "P"),
-            ("Assign", "A"),
-            ("Filter", "F"),
-            ("List or board", "V"),
-            ("Add a contact, on Contacts", "N"),
-        ],
-    ),
-];
+const INBOX: (&str, &[(&str, &str)]) = (
+    "Inbox",
+    &[
+        ("Answer", "1 2 3"),
+        ("Take the recommended one", "ret"),
+        ("Reply", "R"),
+        ("Snooze", "H"),
+        ("Dismiss", "E"),
+        ("Next, previous", "J K"),
+    ],
+);
+
+/// From a line of the sidebar over its edge to what opens beside it.
+const BESIDE: f32 = 16.0;
 
 /// A press outside. Esc goes through `keys.rs`.
 fn close(s: &mut State, tx: &mut rune::Tx) {
@@ -141,12 +105,11 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .key("palette-input")
         .font(rune::TextStyle::new(15.0, 400.0).lh(22.0).tracking(-0.09))
         .label("Search or run")
-        // The thin space keeps the caret off the first letter.
-        .placeholder("\u{2009}Search or run", t.ink3)
+        .placeholder(clear("Search or run"), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.query)
-        .on_input_change(|s: &mut State, _tx| s.pick_first());
+        .on_input_change(|s: &mut State, _tx| s.palette_typed());
     let top = row()
         .h(48.0)
         .px(14.0)
@@ -370,8 +333,13 @@ fn menu(s: &State, m: &Menu) -> El {
     } else {
         m.title.clone()
     });
+    // To the right of Filter are other controls, and its menu does not hang over them.
+    let align = match &*m.anchor {
+        "filter" => Align::End,
+        _ => Align::Start,
+    };
     e.modal_tx(true, close)
-        .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0)
+        .anchored(m.anchor.clone(), Edge::Bottom, align, 4.0)
 }
 
 /// The app in small, drawn from the tokens it stands for.
@@ -469,7 +437,7 @@ fn looks(s: &State) -> El {
         )
 }
 
-/// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
+/// Theme and accent, beside the sidebar: above its button it would cut through a line there.
 fn theme(s: &State, height: f32) -> El {
     let t = &s.t;
     let tile = |n: usize, th: Theme| {
@@ -586,7 +554,7 @@ fn theme(s: &State, height: f32) -> El {
     sheen(t, overlay(t, e))
         .raise()
         .modal_tx(true, close)
-        .pin(Some(8.0), None, None, Some(90.0))
+        .anchored_fit("nav-Theme", Edge::Right, Align::End, BESIDE)
 }
 
 /// How much of the desktop shines through.
@@ -626,6 +594,16 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
     let (key, name) = (format!("new-{p:?}"), format!("{p:?}: {l}"));
     prop_chip(s, key, name, g, l, Act::DraftMenu(p))
 }
+/// A field of a dialog has no box. Tab shows where it is, like on every button beside it.
+fn typed_in(t: &Tokens, input: El) -> El {
+    input
+        .focus_ring(2.0, 3.0, t.accent.mark)
+        .focus_ring_radius(6.0)
+}
+/// The thin space keeps the caret off the first letter.
+fn clear(hint: &str) -> String {
+    format!("\u{2009}{hint}")
+}
 fn title_input(
     s: &State,
     key: &'static str,
@@ -634,33 +612,40 @@ fn title_input(
     done: Act,
 ) -> El {
     let t = &s.t;
-    text_input(&s.draft.title, SECTION)
+    typed_in(t, text_input(&s.draft.title, SECTION))
         .key(key)
         .label(name)
-        .placeholder(hint, t.ink3)
+        .placeholder(clear(hint), t.ink3)
         .color(t.ink)
         .autofocus()
         .on_edit(|s: &mut State| &mut s.draft.title)
         .on_submit(on(done))
 }
-fn details(s: &State, name: &'static str, hint: &'static str, lines: f32) -> El {
+fn details(s: &State, name: &'static str, hint: &'static str, high: f32) -> El {
     let t = &s.t;
-    text_input(&s.draft.desc, CONTEXT)
+    let input = typed_in(t, text_input(&s.draft.desc, CONTEXT))
         .key("new-details")
         .label(name)
-        .placeholder(hint, t.ink3)
+        .placeholder(clear(hint), t.ink3)
         .color(t.ink)
-        .wrap()
-        .return_inserts_newline(true)
-        .min_h(22.0 * lines)
-        .mt(8.0)
-        .on_edit(|s: &mut State| &mut s.draft.desc)
+        .min_h(22.0 * high)
+        .on_edit(|s: &mut State| &mut s.draft.desc);
+    // The ring around it needs the room.
+    lines(input, 240.0).padding(5.0).mx(-5.0).mt(3.0)
 }
 /// Somebody who left the workspace while the draft waited has no name here.
 fn person<'a>(s: &'a State, id: &'a str) -> &'a str {
     match s.db.person(id) {
         None if !id.is_empty() => "Choose a person",
         _ => s.db.name(id),
+    }
+}
+/// The key that creates it from where the person types. In the text below the title, Enter alone
+/// begins a new line.
+fn enter(d: &Draft) -> &'static str {
+    match d.desc.focused {
+        true => "cmd ret",
+        false => "ret",
     }
 }
 fn new_issue(s: &State, size: (f32, f32)) -> El {
@@ -686,7 +671,8 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             prio(t, d.prio),
             PRIORITY[d.prio as usize],
         ))
-        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)));
+        .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
+        .child(private(t, d.private, Act::DraftMenu(Prop::Private)));
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -705,7 +691,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Create issue",
-        "ret",
+        enter(d),
         Act::Create,
     ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
@@ -727,6 +713,12 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
             Prop::Target,
             ic(&icons::CALENDAR, 14.0, t.ink3),
             date,
+        ))
+        .child(prop(
+            s,
+            Prop::Kind,
+            ic(&icons::PROJECT, 14.0, t.ink3),
+            tier(&d.kind),
         ));
     let body = col()
         .px(20.0)
@@ -746,7 +738,7 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Create project",
-        "ret",
+        enter(d),
         Act::CreateProject,
     ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
@@ -788,7 +780,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "purpose" => "Purpose",
         "name" => "Name",
         "slug" => "Slug",
-        "tier" => "Tier",
+        "tier" => "Kind",
         "side" => "Side",
         "lead_id" => "Lead",
         "start_date" => "Start date",
@@ -818,6 +810,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                 .filter_map(|s| s.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
+            serde_json::Value::String(s) if field == "tier" => tier(s).into(),
             serde_json::Value::String(s) if field == "health" => Health::SET
                 .into_iter()
                 .find(|h| h.wire() == s)
@@ -1231,13 +1224,13 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .placeholder("Source, e.g. Z-1 or wiki:notes", t.ink3)
         .color(t.ink)
         .autofocus()
-        .on_edit(|s: &mut State| &mut s.source_ref);
+        .on_edit(|s: &mut State| &mut s.source_ref)
+        .on_submit(on(Act::SubmitEvidence));
     let note = text_input(&s.evidence, BODY)
         .key("proof-note")
         .label("Evidence")
         .placeholder("What supports this change?", t.ink3)
         .color(t.ink)
-        .wrap()
         .on_edit(|s: &mut State| &mut s.evidence)
         .on_submit(on(Act::SubmitEvidence));
     let body = col()
@@ -1246,7 +1239,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         .pb(14.)
         .gap(14.)
         .child(source)
-        .child(note)
+        .child(lines(note, 240.0))
         .child(para(
             "This profile is an agent. Changes may need human review.",
             BODY,
@@ -1257,7 +1250,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         Kind::Primary,
         None,
         "Send",
-        "ret",
+        "cmd ret",
         Act::SubmitEvidence,
     ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
@@ -1271,7 +1264,6 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         .label("Question")
         .placeholder("What do you need to decide?", t.ink3)
         .color(t.ink)
-        .wrap()
         .autofocus()
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(on(Act::Ask(id.clone())));
@@ -1285,10 +1277,11 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         Kind::Primary,
         None,
         "Ask",
-        "ret",
+        "cmd ret",
         Act::Ask(id),
     ));
-    let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
+    let body = col().px(20.0).pt(18.0).pb(14.0);
+    let body = body.child(lines(input, 240.0)).child(note);
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }
 
@@ -1339,32 +1332,56 @@ fn connect(s: &State, size: (f32, f32)) -> El {
 
 fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
-    let group = |(title, rows): (&str, &[(&str, &str)])| {
+    // The first issue stands for all when none is meant.
+    let app = actions::rows(s, &On::App);
+    let any = s.db.issues.iter().find(|i| !i.draft);
+    let issue = match actions::current(s) {
+        on @ (On::Issues(_) | On::Contact(_)) => on,
+        _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
+    };
+    let here = actions::rows(s, &issue);
+    let all = |rows: &'_ [actions::Row]| -> Vec<_> {
+        let rows = rows.iter().filter(|r| !r.keys.is_empty());
+        rows.map(|r| (r.name.clone(), r.keys)).collect()
+    };
+    let (mut go, mut every): (Vec<_>, Vec<_>) =
+        all(&app).into_iter().partition(|r| r.1.starts_with("G "));
+    go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
+    every.insert(0, ("Search or run".into(), "cmd"));
+    every.push(("Close".into(), "Esc"));
+    let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
+        (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())
+    };
+    let group = |(title, rows): (&str, Vec<(String, &str)>)| {
         col()
             .w(0.0)
             .grow(1.0)
             .child(txt(title, MEDIUM, t.ink).mb(6.0))
-            .children(rows.iter().map(|(l, k)| {
+            .children(rows.into_iter().map(|(l, k)| {
                 row()
                     .h(28.0)
                     .gap(4.0)
                     .items_center()
-                    .child(txt(*l, BODY, t.ink2).grow(1.0))
+                    .child(txt(l, BODY, t.ink2).grow(1.0))
                     .children(caps(t, k))
             }))
     };
-    let both = |a, b| row().gap(40.0).child(group(a)).child(group(b));
-    let pair = |a: usize| both(KEYS[a], KEYS[a + 1]);
-    let [write, blocks] = super::wiki::KEYS;
-    let wiki = (s.screen == Screen::Wiki).then(|| both(write, blocks));
+    let both = |a, b| row().gap(40.0).child(a).child(b);
+    let [write, blocks] = super::wiki::KEYS.map(fixed);
+    let wiki = (s.screen == Screen::Wiki).then(|| both(group(write), group(blocks)));
+    let version = concat!("Zack ", env!("CARGO_PKG_VERSION"));
+    let inbox = group(fixed(INBOX)).child(txt(version, META, t.ink3).mt(20.0));
     let body = pane("shortcuts")
         .shrink()
         .px(24.0)
         .py(20.0)
         .gap(20.0)
         .children(wiki)
-        .child(pair(0))
-        .child(pair(2));
+        .child(both(
+            group(("Everywhere", every)),
+            group(("Press G first", go)),
+        ))
+        .child(both(inbox, group((issue.title(), all(&here)))));
     dialog(s, size, "Keyboard shortcuts", 680.0, body)
 }
 
@@ -1396,21 +1413,22 @@ pub fn team(s: &State) -> El {
             None => e,
         }
     };
-    let agents = |st: AgentState| {
+    let agents = |st: AgentState, mine: bool| {
         d.agents
             .iter()
-            .filter(|a| a.state == st)
+            .filter(|a| a.state == st && (st != AgentState::Waiting || d.waits_for_me(a) == mine))
             .map(|a| {
                 let act = match st {
                     _ if a.on.is_empty() => None,
-                    AgentState::Waiting => Some(Act::Answer(a.on.clone())),
+                    AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
-                line(&a.id, &a.on, act)
+                let quiet = a.quiet(d).map(|q| txt(q, META, t.ink3));
+                line(&a.id, &a.on, act).children(quiet)
             })
             .collect::<Vec<_>>()
     };
-    let mut working = agents(AgentState::Working);
+    let mut working = agents(AgentState::Working, true);
     working.extend(
         d.who
             .iter()
@@ -1425,10 +1443,11 @@ pub fn team(s: &State) -> El {
     );
     let mut held = col();
     for (title, rows) in [
-        ("Waiting for you", agents(AgentState::Waiting)),
+        ("Waiting for you", agents(AgentState::Waiting, true)),
         ("Working", working),
-        ("Handing off", agents(AgentState::HandingOff)),
-        ("Idle", agents(AgentState::Idle)),
+        ("Handing off", agents(AgentState::HandingOff, true)),
+        ("Waiting", agents(AgentState::Waiting, false)),
+        ("Idle", agents(AgentState::Idle, true)),
     ] {
         if !rows.is_empty() {
             held = held
@@ -1476,13 +1495,18 @@ pub fn team(s: &State) -> El {
             s.run(Act::Team, tx);
         }
     });
-    e.pin(Some(8.0), None, None, Some(58.0))
+    e.anchored_fit("presence", Edge::Right, Align::End, BESIDE)
 }
 
 /// What Zack has to say, and the button that belongs to it.
 fn message(s: &State, x: &Toast, words: El) -> El {
     let t = &s.t;
     let e = row().gap(10.0).items_center();
+    let e = if x.warning {
+        e.child(ic(&icons::WARN, 14.0, t.needs.glyph))
+    } else {
+        e
+    };
     let e = e.child(words.min_w(0.0).shrink());
     let quiet = |label, keys, act| button(t, Kind::Quiet, None, label, keys, act);
     let e = match &x.act {
@@ -1537,10 +1561,13 @@ pub fn toast(s: &State) -> Option<El> {
     };
     // The shell has a name of its own, or the next toast would grow out of this one. A press on it is
     // none outside the dialog below, so it closes nothing.
-    let e = overlay(t, col().child(motion::rise(s.pointer, e)))
+    let mut e = overlay(t, col().child(motion::rise(s.pointer, e)))
         .key(format!("toast-{}", x.id))
         .paint_order(40)
         .modal_exempt(true);
+    if x.warning {
+        e = e.border(1.0, t.needs.glyph);
+    }
     Some(e.pin(None, None, Some(20.0), Some(up)))
 }
 /// The message in the place that the Inbox keeps for it.
@@ -1552,6 +1579,7 @@ pub fn seated(s: &State) -> Option<El> {
         .max_lines(2)
         .elide_middle();
     let e = message(s, x, words).min_h(32.0).max_h(44.0);
-    let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
+    let line = if x.warning { t.needs.glyph } else { t.line2 };
+    let e = e.fill(t.panel).border(1.0, line).radius(8.0);
     Some(motion::rise(s.pointer, e.min_w(0.0).shrink()))
 }

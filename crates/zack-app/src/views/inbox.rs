@@ -3,7 +3,7 @@ use super::Room;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{ACCESS, Act, FADE, Sheet, State, access_label};
+use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
@@ -19,6 +19,8 @@ const TWO: f32 = 785.0;
 const LOW: f32 = 790.0;
 /// The bar that leads back to the list where there is one pane.
 const BAR: f32 = 36.0;
+/// So high an answer in own words gets in a low window: three lines.
+const SAID: f32 = 60.0;
 /// Below the card or the list, always: for what Enter does while there is more to read, and for what
 /// Zack has to say. So a message covers nothing, and nothing moves when it comes or goes.
 const FOOT: f32 = 48.0;
@@ -78,8 +80,14 @@ impl Fit {
         // The field for an answer in own words has its place as well, until the text is so large that
         // the question or an answer would have to go for it.
         let reply = match a.kind {
-            AskKind::Proposal | AskKind::Notice => 0.0,
-            _ if s.shell.zoom() < 1.3 => 48.0,
+            AskKind::Proposal | AskKind::Notice | AskKind::Backlog => 0.0,
+            _ if s.shell.zoom() < 1.3 => {
+                let said = s.reply.get(&a.id).map_or("", |x| &x.text);
+                // The field has 12 and 8 points inside, and the keys that send beside the text.
+                28.0 + measure(said, &[], BODY, Some(card - 90.0))
+                    .1
+                    .clamp(20.0, SAID)
+            }
             _ => 0.0,
         };
         let bar = if one { BAR } else { 0.0 };
@@ -139,7 +147,12 @@ pub fn view(s: &State, room: Room) -> El {
         list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
     }
     if d.inbox.is_empty() {
-        list = list.child(txt("All answered.", BODY, t.ink3).px(16.0).pt(6.0).pb(14.0));
+        // Only where there was something to answer.
+        let words = match d.quiet.is_empty() {
+            true => "No questions yet.",
+            false => "All answered.",
+        };
+        list = list.child(txt(words, BODY, t.ink3).px(16.0).pt(6.0).pb(14.0));
     }
     list = list.child(handled(s).mt(12.0));
     if !s.fold_quiet {
@@ -164,7 +177,18 @@ pub fn view(s: &State, room: Room) -> El {
                     "{n} agents are working. A question shows up here the moment one of them stops."
                 ),
             };
-            let line = interrupted_alone(s);
+            let first = s.live.is_some() && d.agents.is_empty();
+            let first = first.then(|| {
+                button(
+                    t,
+                    Kind::Primary,
+                    None,
+                    "Connect an agent",
+                    "",
+                    Act::Go(Screen::Agents),
+                )
+            });
+            let line = interrupted_alone(s).or(first.map(|b| b.mt(8.0)));
             empty(t, "Nobody is waiting for you", &body, line)
         }
     };
@@ -454,6 +478,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Keys => "asks for keys",
         AskKind::Proposal => "suggests",
         AskKind::Notice => "waits in its own window",
+        AskKind::Backlog => "has it in the backlog",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -549,7 +574,10 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let focused = edit.focused;
     let card = |body: El| surface(s).role("article").label("Decision").child(body);
     // Neither takes words of one's own, but the keyboard can still be with an older reply.
-    let mute = matches!(a.kind, AskKind::Proposal | AskKind::Notice);
+    let mute = matches!(
+        a.kind,
+        AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+    );
     let line = interrupted(s, tight).map(|e| {
         e.key("interrupted")
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -565,10 +593,15 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         if a.kind == AskKind::Proposal {
             return sheen(t, card(body));
         }
+        if a.kind == AskKind::Backlog {
+            return card(body);
+        }
     } else {
         let input = line.unwrap_or_else(|| {
-            let key = if focused { "Enter" } else { "R" };
-            field(t, input, focused).child(cap(t, Cap::T(key), false))
+            let key = if focused { "cmd ret" } else { "R" };
+            field(t, lines(input, if low { SAID } else { 160.0 }), focused)
+                .py(7.0)
+                .children(caps(t, key))
         });
         body = body.child(input.mt(12.0));
     }
@@ -797,10 +830,17 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
             )
             .child(sheet.text(
                 "value",
-                &format!("{} {}", a.to, zack_proto::receives(1)),
+                &format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
                 META,
                 t.ink3,
-            ));
+            ))
+            .children(a.keys.iter().enumerate().map(|(n, k)| {
+                let text = match a.keys.len() {
+                    1 => k.right.clone(),
+                    _ => format!("{}: {}", k.name, k.right),
+                };
+                sheet.text(&format!("right-{n}"), &text, META, t.ink3)
+            }));
         rows.push(("Key", key));
         rows.push(("Access", access(sheet, a, false, room < TIGHT)));
     }

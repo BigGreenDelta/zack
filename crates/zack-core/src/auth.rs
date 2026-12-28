@@ -99,6 +99,7 @@ pub(crate) async fn sessions(
             last_seen: row.get("last_seen"),
             acked: Seq::new(row.get("acked_seq"))?,
             receipts: vec![],
+            since: None,
             undecided: vec![],
         })
     })
@@ -219,7 +220,7 @@ pub async fn directory(
     })
 }
 
-/// How answers got back to these sessions, for the replica. A request that the viewer cannot see
+/// How answers got back to these sessions and since when they are quiet, for the replica. A request that the viewer cannot see
 /// is not named. Without a viewer everything is, and the reader's own look comes later.
 pub(crate) async fn receipts(
     tx: &mut Tx<'_>,
@@ -228,19 +229,20 @@ pub(crate) async fn receipts(
     sessions: &mut [AgentSession],
 ) -> Result<(), ErrorCode> {
     let ids: Vec<Id> = sessions.iter().map(|s| s.id).collect();
-    let rows: Vec<(Id, serde_json::Value)> = sqlx::query_as(
-        "SELECT id,receipts FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2) AND receipts<>'[]'",
+    let rows: Vec<(Id, serde_json::Value, Time)> = sqlx::query_as(
+        "SELECT id,receipts,updated_at FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
     )
     .bind(workspace)
     .bind(ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, found) in rows {
+    for (id, found, since) in rows {
         let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
             continue;
         };
         session.receipts = unjson(found)?;
+        session.since = Some(since);
         if let Some(viewer) = viewer {
             known_receipts(tx, viewer, session).await?;
         }
@@ -504,7 +506,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
-        GraphGet GraphLink MemoryEmbed SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
+        GraphGet GraphLink SkillExport RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestTakeover RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
         KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
     .map(Zeroizing::new)
@@ -805,13 +807,6 @@ async fn replayed(
                 return Err(NotFound);
             }
             json(&fact)
-        }
-        Input::MemoryEmbed(_) => {
-            let receipt: EmbeddingReceipt = unjson(result)?;
-            if concealed(tx, viewer, &receipt.source.r#ref).await? {
-                return Err(NotFound);
-            }
-            json(&receipt)
         }
         // These answer with the subject alone, which was checked, and with what everybody may know.
         Input::NoteSave(_)

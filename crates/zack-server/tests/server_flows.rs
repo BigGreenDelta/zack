@@ -28,6 +28,7 @@ use zack_proto::{Id, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON, proo
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
 #[path = "flows/phone.rs"]
@@ -430,6 +431,7 @@ impl Device {
         let extra = [
             ("authorization", bearer.as_str()),
             ("idempotency-key", idem),
+            (zack_proto::KNOWS, &zack_proto::knows()),
         ];
         let token = self.text("access_token");
         lab.proven(
@@ -555,7 +557,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -604,8 +606,8 @@ async fn health_tells_the_truth() {
     let empty = PgPoolOptions::new().connect_lazy_with(empty);
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
-        "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
+        "search_model": null, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -728,7 +730,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "fact.record",
     "graph.get",
     "graph.link",
-    "memory.embed",
     "skill.export",
     "request.list",
     "request.ask",
@@ -1055,6 +1056,55 @@ async fn cleartext_from_elsewhere_is_refused() {
     }
 }
 
+/// In a container the peer is the network of Docker, never loopback.
+#[tokio::test]
+async fn a_port_for_this_machine_only_opens_the_first_page() {
+    let lab = Lab::new().await;
+    let serve = |origin: &str, local_only: bool| {
+        let mut core = Core::new(lab.core.pool.clone(), Some(root()));
+        core.public_origin = origin.into();
+        let config = ServerConfig {
+            local_only,
+            ..ServerConfig::default()
+        };
+        lab.restarted(core, config)
+    };
+    let open = serve("http://localhost:3100", true);
+    let silent = serve("http://localhost:3100", false);
+    let public = serve("https://zack.example.test", true);
+    let bridge = "172.18.0.1:4000";
+    for (server, host, proto, status) in [
+        (&open, Some("localhost:3100"), None, 200),
+        (&open, Some("127.0.0.1:3100"), None, 200),
+        (&open, Some("[::1]:3100"), None, 200),
+        // Without the setting nothing changes.
+        (&silent, Some("localhost:3100"), None, 403),
+        // A server with a public address has a proxy for that.
+        (&public, Some("localhost:3100"), None, 403),
+        (&public, Some("zack.example.test"), Some("https"), 403),
+        // Another container, a web page with a name of its own, or nobody knows.
+        (&open, Some("zack:3000"), None, 403),
+        (&open, Some("rebind.example.test:3100"), None, 403),
+        (&open, Some("localhost.example.test"), None, 403),
+        (&open, None, None, 403),
+        // A proxy that took the request in the clear.
+        (&open, Some("localhost:3100"), Some("http"), 403),
+    ] {
+        for path in ["/", "/setup.md", "/download"] {
+            let mut request =
+                Request::get(path).extension(ConnectInfo(bridge.parse::<SocketAddr>().unwrap()));
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if let Some(proto) = proto {
+                request = request.header("x-forwarded-proto", proto);
+            }
+            let reply = server.send(request.body(Body::empty()).unwrap()).await;
+            assert_eq!(reply.status, status, "{path} {host:?} {proto:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_new_server_key_keeps_everybody_signed_in() {
     let lab = Lab::new().await;
@@ -1196,6 +1246,7 @@ async fn an_old_root_retires_only_after_the_rewrap() {
         object: id,
         name: &recipient.to_string(),
         version: 1,
+        r#use: None,
     };
     let sealed = seal(
         &root(),
@@ -1334,7 +1385,7 @@ async fn mcp_catalogs_are_the_frozen_bytes() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     for (path, catalog, bytes, tools) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2904, 7),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2900, 7),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830, 2),
     ] {
         let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" });
@@ -1374,7 +1425,7 @@ async fn mcp_sessions_are_bound_to_their_caller() {
     ] {
         let reply = device.mcp(&lab, "/mcp", hello(asked)).await.is(200);
         assert_eq!(reply.json()["result"]["protocolVersion"], answered);
-        let server = json!({ "name": "zack", "version": "2.0.0" });
+        let server = json!({ "name": "zack", "version": env!("CARGO_PKG_VERSION") });
         assert_eq!(reply.json()["result"]["serverInfo"], server);
     }
     let opened = device.mcp(&lab, "/mcp", hello("2025-03-26")).await;
@@ -3319,7 +3370,9 @@ async fn every_page_is_small_and_scriptless() {
         "approve, unknown",
         &lab.get(&missing, &cookie).await.is(404),
     );
-    check_page("download", &lab.get("/download", "").await.is(200));
+    let page = lab.get("/download", "").await.is(200);
+    assert!(!page.body.contains("<pre>"), "every command looks the same");
+    check_page("download", &page);
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));
@@ -3664,7 +3717,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("issues", &own),
         link("wiki", &"ops/guide"),
         link("wiki", &"mine"),
-        "Give Codex 1 key?".into(),
+        "Let Codex use 1 key?".into(),
         "Ship it?".into(),
         "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
@@ -3976,8 +4029,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, receives this value.",
-        "STRIPE_RESTRICTED_KEY",
+        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -3995,6 +4048,8 @@ async fn a_key_is_released_from_the_approval_page() {
         );
     }
     assert!(page.body.contains("value=\"60\" checked"));
+    let time = "It asked for 60 minutes. For more time it has to ask again.";
+    assert!(page.body.contains(time));
     assert!(!page.body.contains(CANARY));
 
     // Somebody else sees the same as for a request that does not exist.

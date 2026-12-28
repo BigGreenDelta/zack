@@ -625,7 +625,7 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
 // 3. The card says who gets it
 
 #[tokio::test]
-async fn a_key_card_says_who_receives_the_values() {
+async fn a_key_card_says_who_may_use_the_keys() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let bob = Person::new(&lab, "bob", "member").await;
@@ -646,31 +646,31 @@ async fn a_key_card_says_who_receives_the_values() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, receives these values.",
+            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, may use these keys.",
             Some("agent"),
         ),
         (
             &own,
             &one,
-            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, receives this value.",
+            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, may use this key.",
             Some("agent"),
         ),
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on alice-laptop, receives this value.",
+            "<b>Codex</b> (@codex), bob's agent on alice-laptop, may use this key.",
             None,
         ),
         (
             &like,
             &one,
-            "bob's agent on alice-laptop, receives this value.",
+            "bob's agent on alice-laptop, may use this key.",
             Some("person"),
         ),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
-        check_page("approve, who receives", &page);
+        check_page("approve, who may use it", &page);
         assert!(page.body.contains(says), "{says}: {}", page.body);
         for kind in ["agent", "person"] {
             let warns = page
@@ -1250,7 +1250,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 120), names(100, 300));
+    let (some, many) = (names(100, 80), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;

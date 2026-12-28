@@ -38,7 +38,7 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, Minutes, PageGetInput, Proof,
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     operation,
@@ -373,6 +373,13 @@ struct Form {
     name: String,
     role: String,
     value: Option<zack_proto::Secret>,
+    /// Where Zack may use the key itself, how it is sent, and the user or header for that.
+    host: String,
+    place: String,
+    with: String,
+    /// The ticked options of a question, `on0` and so on.
+    #[serde(flatten)]
+    ticks: std::collections::HashMap<String, String>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -1032,13 +1039,16 @@ struct Decision {
     /// Who gets the values of the keys.
     gets: Option<Recipient>,
     issue: Option<Issue>,
-    keys: Vec<String>,
+    /// Each key, and whether the agent receives it.
+    keys: Vec<(String, String)>,
     minutes: Option<u16>,
     target: Option<Target>,
     options: Vec<String>,
     recommended: Option<String>,
     /// Something to know that cannot be answered here.
     notice: bool,
+    /// More than one of the options can be the answer.
+    several: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1078,7 +1088,7 @@ impl Recipient {
             None => String::new(),
         }
     }
-    /// The one sentence that says where the values go. Escaped.
+    /// The one sentence that says who it is about. Escaped.
     fn sentence(&self, keys: usize) -> String {
         let whose = self.whose();
         let mut out = format!(
@@ -1087,7 +1097,7 @@ impl Recipient {
             cut(&self.handle, 120),
             cut(&self.computer, 120),
             if whose.is_empty() { "" } else { "," },
-            zack_proto::receives(keys)
+            zack_proto::may_use(keys)
         );
         if let Some(person) = self.twin {
             let _ = write!(
@@ -1149,7 +1159,7 @@ impl Decision {
             .into_iter()
             .chain(&self.context)
             .chain(&self.options)
-            .chain(&self.keys)
+            .chain(self.keys.iter().map(|(key, _)| key))
             .map(String::as_str)
             .chain(self.stand().map(|(_, text)| text));
         self.kind != Kind::Proposal && texts.any(crate::deceiving)
@@ -1175,14 +1185,19 @@ impl Decision {
     /// The names of the keys under their collections, as many as have room.
     fn named(&self, room: usize) -> String {
         let (mut out, mut over) = (Bounded::new(room), "");
-        for key in &self.keys {
+        for (key, says) in &self.keys {
             let (collection, name) = key.split_once('/').unwrap_or(("", key));
             let mut row = String::new();
             if collection != over {
                 let _ = write!(row, "<span class=\"fine\">{}</span>", esc(collection));
                 over = collection;
             }
-            let _ = write!(row, "<code>{}</code>", esc(name));
+            let _ = write!(
+                row,
+                "<code>{}</code><small>{}</small>",
+                esc(name),
+                esc(says)
+            );
             if !out.push(&row) {
                 break;
             }
@@ -1258,7 +1273,7 @@ fn release_question(receiver: &str) -> String {
 }
 fn key_question(receiver: &str, keys: usize) -> String {
     let noun = if keys == 1 { "key" } else { "keys" };
-    format!("Give {receiver} {keys} {noun}?")
+    format!("Let {receiver} use {keys} {noun}?")
 }
 fn proposal_question(op: &str, title: &str, status: Option<&str>) -> String {
     match op {
@@ -1404,6 +1419,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         options: vec![],
         recommended: field("recommended"),
         notice: body["notice"] == true,
+        several: body["several"] == true,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1426,7 +1442,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(&format!(
-            "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
+            "SELECT b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
@@ -1449,13 +1465,12 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         .map_err(db)?;
         if let Some(batch) = batch {
             // References only. No value is ever loaded for this page.
-            found.keys = batch
-                .get::<Value, _>("refs")
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["ref"].as_str().map(str::to_owned))
-                .collect();
+            let refs = serde_json::from_value::<Vec<KeyRef>>(batch.get("refs"))
+                .map_err(|_| ErrorCode::Unavailable)?;
+            let show = batch.get("show");
+            let says = zack_vault::leases::says(&mut tx, workspace, &refs, show).await?;
+            let names = refs.iter().map(|r| r.r#ref.to_string());
+            found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
             found.target = Some(Target {
                 actor: batch.get("target_actor_id"),
@@ -1800,6 +1815,7 @@ async fn proposal(
         options: vec![],
         recommended: None,
         notice: false,
+        several: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -1996,7 +2012,14 @@ fn card(
         }
         out.push_str("</div>");
         if fixed {
-            out.push_str("<p class=\"fine\">This is the time that was asked for. Another one needs a new request.</p>");
+            let time = match d.minutes.unwrap_or_default() {
+                m if m > 60 && m % 60 == 0 => format!("{} hours", m / 60),
+                m => format!("{m} minutes"),
+            };
+            let _ = write!(
+                out,
+                "<p class=\"fine\">It asked for {time}. For more time it has to ask again.</p>"
+            );
         }
         out.push_str("</fieldset>");
     }
@@ -2018,9 +2041,20 @@ fn card(
         }
         Kind::Ask if agreed => {
             for (n, option) in d.options.iter().enumerate() {
+                if d.several {
+                    let _ = write!(
+                        out,
+                        "<label class=\"c\"><input type=\"checkbox\" name=\"on{n}\" value=\"1\"><span>{}</span></label>",
+                        esc(option)
+                    );
+                    continue;
+                }
                 let best = d.recommended.as_ref() == Some(option);
                 let class = if best { "p" } else { "" };
                 out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
+            }
+            if d.several {
+                out.push_str(&button("p", "several", "Send answer"));
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
@@ -2114,6 +2148,16 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
                 return Err(ErrorCode::InvalidInput);
             }
             Some(answer(Reply::Answer { text: text.into() }))
+        }
+        (Kind::Ask, "several") if d.several => {
+            let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
+            let picked = d.options.iter().enumerate().filter(on);
+            let picked: Vec<_> = picked.map(|(_, text)| text.as_str()).collect();
+            if picked.is_empty() {
+                return Err(ErrorCode::InvalidInput);
+            }
+            let text = picked.join(", ");
+            Some(answer(Reply::Answer { text }))
         }
         (Kind::Ask, _) => action
             .strip_prefix("option:")
@@ -2396,7 +2440,7 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
         ),
         (_, None) => format!(
-            "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre>cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
+            "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre class=\"line\">cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
         ),
         (Machine::Mac, _) if app.config.release_notarized => format!(
             "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications and open it.</p>{}{address}<details><summary>Install with one command</summary>{line}{signs}</details>",
@@ -2518,12 +2562,13 @@ mod tests {
             receiver_tool: None,
             gets: None,
             issue: None,
-            keys: vec!["pay/KEY".into()],
+            keys: vec![("pay/KEY".into(), "It receives this value.".into())],
             minutes: Some(60),
             target: None,
             options: vec!["Yes".into()],
             recommended: None,
             notice: false,
+            several: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,
@@ -2554,6 +2599,19 @@ mod tests {
         assert!(matches!(press(&d, "option:0", None), Ok(Some(_))));
         assert!(matches!(press(&d, "option:1", None), Ok(None)));
         assert!(press(&d, "answer", None).is_err());
+        assert!(matches!(press(&d, "several", None), Ok(None)));
+        d.several = true;
+        d.options = ["A", "B", "C"].map(String::from).into();
+        assert!(press(&d, "several", None).is_err());
+        let form = Form {
+            action: "several".into(),
+            ticks: ["on0", "on2", "on9"].map(|k| (k.into(), "1".into())).into(),
+            ..Form::default()
+        };
+        assert!(
+            matches!(command(&d, &form), Ok(Some(Input::RequestAnswer(v)))
+            if v.reply == Reply::Answer { text: "A, C".into() })
+        );
         d.kind = Kind::Key;
         // Without a target there is nothing to grant.
         assert!(matches!(press(&d, "approve", None), Ok(None)));

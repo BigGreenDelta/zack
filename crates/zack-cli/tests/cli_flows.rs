@@ -31,7 +31,7 @@ use zack_cli::{
     door,
     error::Error,
     export,
-    keys::{Scrubber, dangerous_env},
+    keys::dangerous_env,
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
@@ -39,7 +39,7 @@ use zack_cli::{
     terms::Terms,
     wake,
 };
-use zack_proto::{Id, Secret, SecretMap, Seq};
+use zack_proto::{Id, Secret, SecretMap, Seq, scrub::Scrubber};
 
 const BIN: &str = env!("CARGO_BIN_EXE_zack");
 const PROFILE: &str = "test-0a1b2c3d";
@@ -96,6 +96,8 @@ enum Answer {
     Json(u16, Value),
     /// Reads the request, then drops the connection.
     Hangup,
+    /// The answer of another service, as Zack passes it on.
+    Passed(u16, Value, &'static str),
     /// Sends the text and keeps the connection open.
     Stream(String),
     /// Keeps the connection open, and says each time that there is something new.
@@ -186,6 +188,14 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
                 }
             }
             Answer::Hangup => return,
+            Answer::Passed(status, headers, body) => {
+                let headers = URL_SAFE_NO_PAD.encode(headers.to_string());
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nx-zack-status: {status}\r\nx-zack-headers: {headers}\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.get_mut().write_all(head.as_bytes()).await;
+            }
             Answer::Stream(text) => {
                 let head =
                     format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n\r\n{text}");
@@ -1519,14 +1529,12 @@ fn base_skill_is_installed_byte_for_byte() {
 
 // Keys
 
-fn secrets(values: &[&str]) -> SecretMap {
-    let pairs = values.iter().enumerate();
-    pairs
-        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
-        .collect()
+fn scrubber(values: &[&str]) -> Scrubber {
+    let bytes = values.iter().map(|v| v.as_bytes().to_vec());
+    Scrubber::new(bytes.map(zeroize::Zeroizing::new).collect())
 }
 fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
-    let mut scrubber = Scrubber::new(&secrets(values));
+    let mut scrubber = scrubber(values);
     let mut clean = vec![];
     for chunk in chunks {
         clean.extend(scrubber.push(chunk));
@@ -1578,7 +1586,7 @@ fn scrubber_catches_secrets_whole_and_at_every_split() {
         "<[REDACTED]>"
     );
     // Text that could still become a secret waits, everything else passes at once.
-    let mut scrubber = Scrubber::new(&secrets(&[CANARY]));
+    let mut scrubber = scrubber(&[CANARY]);
     assert_eq!(scrubber.push(b"prompt> s3c"), b"prompt> ");
 }
 
@@ -1636,7 +1644,7 @@ async fn keys_run_injects_scrubs_and_reports_the_exit_code() {
         out(&output),
         format!("len={} [REDACTED].0\n$HOME;*\n", CANARY.len())
     );
-    assert_eq!(err(&output), "[REDACTED]\n");
+    assert_eq!(err(&output), "This program sees API_KEY.\n[REDACTED]\n");
     let redeem = &mock.op("key.redeem")[0];
     assert_eq!(
         redeem.json(),
@@ -1779,6 +1787,157 @@ async fn keys_set_reads_stdin_and_prints_only_the_reference() {
 }
 
 #[tokio::test]
+async fn keys_call_sends_one_request_and_prints_the_answer() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match call.json()["url"].as_str() {
+            Some("/v1/refunds") => {
+                Answer::Passed(201, json!([["request-id", "req_1"]]), "{\"id\":\"re_1\"}")
+            }
+            Some("/down") => Answer::Hangup,
+            _ => Answer::Passed(402, json!([]), "no money"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let call = |rest: &[&'static str]| [&["keys", "call", "pay/STRIPE_KEY"][..], rest].concat();
+    let sent = || {
+        let calls = mock.to("/api/v1/key/call");
+        let last = calls.last().unwrap();
+        assert!((16..=128).contains(&last.headers["idempotency-key"].len()));
+        last.json()
+    };
+
+    let form = ["post", "/v1/refunds", "-d", "charge=ch_1", "-d", "n=2"];
+    let output = bench.zack(&call(&form), "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "{\"id\":\"re_1\"}");
+    assert_eq!(err(&output), "");
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"POST","url":"/v1/refunds",
+            "headers":{"content-type":"application/x-www-form-urlencoded"},"body":"charge=ch_1&n=2"})
+    );
+
+    let piped = [
+        "PUT",
+        "/v1/refunds",
+        "--json",
+        "@-",
+        "-H",
+        "Stripe-Version: 2026-01-01",
+        "-i",
+    ];
+    let output = bench.zack(&call(&piped), "{\"a\":1}").await;
+    assert_eq!(
+        out(&output),
+        "HTTP 201\nrequest-id: req_1\n\n{\"id\":\"re_1\"}"
+    );
+    assert_eq!(
+        sent(),
+        json!({"ref":"pay/STRIPE_KEY","method":"PUT","url":"/v1/refunds",
+            "headers":{"content-type":"application/json","stripe-version":"2026-01-01"},"body":"{\"a\":1}"})
+    );
+
+    let output = bench.zack(&call(&["GET", "/v1/balance"]), "").await;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "no money");
+    assert_eq!(err(&output), "The service answered 402.\n");
+
+    // A lost answer is not sent again. The person learns how to find out.
+    let before = mock.to("/api/v1/key/call").len();
+    let output = bench.zack(&call(&["GET", "/down"]), "").await;
+    assert!(!output.status.success());
+    let calls = mock.to("/api/v1/key/call");
+    assert_eq!(calls.len(), before + 1);
+    let key = &calls[before].headers["idempotency-key"];
+    assert!(
+        err(&output).contains(&format!("--idempotency-key {key}")),
+        "{}",
+        err(&output)
+    );
+}
+
+#[tokio::test]
+async fn a_key_with_a_host_is_set_asked_for_and_not_given_to_programs() {
+    let bench = Bench::new();
+    let hosted = json!({"key_ref":{"ref":"pay/STRIPE_KEY","version":"1"},"updated_at":"2026-01-01T00:00:00Z",
+        "use":{"host":"api.stripe.com","place":"bearer"}});
+    let show = Arc::new(Mutex::new(false));
+    let shown = show.clone();
+    let mock = bench
+        .mock(move |call| match &*call.target {
+            "/api/v1/op/key.set" => ok(json!({"ref":"pay/STRIPE_KEY","version":"1"})),
+            "/api/v1/op/key.get" => ok(hosted.clone()),
+            "/api/v1/op/key.request" => ok(json!({})),
+            "/api/v1/op/key.redeem" => ok(json!({"STRIPE_KEY":CANARY})),
+            "/api/v1/op/key.list" => {
+                let mut lease = json!({"id":Id::from_u128(20),"rev":"1","batch_id":Id::from_u128(9),
+                    "root_id":Id::from_u128(20),"target":{"actor":Id::from_u128(2),"connection":Id::from_u128(3)},
+                    "refs":[hosted["key_ref"]],"state":"active","expires_at":"2099-01-01T00:00:00Z"});
+                if *shown.lock().unwrap() {
+                    lease["show"] = json!(true);
+                }
+                ok(json!({"items":[{"id":Id::from_u128(8),"rev":"1","slug":"pay","purpose":"p",
+                    "owner":Id::from_u128(2),"visible_to":[],"writers":[],"approvers":[],
+                    "keys":[hosted],"leases":[lease]}],"total_count":1}))
+            }
+            _ => refused(404, "not_found"),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let set = [
+        "keys",
+        "set",
+        "pay/STRIPE_KEY",
+        "--host",
+        "api.stripe.com",
+        "--as",
+        "basic_user",
+    ];
+    let output = bench.zack(&set, CANARY).await;
+    assert!(output.status.success(), "{}", err(&output));
+    assert_eq!(
+        mock.op("key.set")[0].json()["use"],
+        json!({"host":"api.stripe.com","place":"basic_user"})
+    );
+    // Nothing leaves for a host that is an address, a place without a host or a split value.
+    for (bad, value) in [
+        (["--host", "127.0.0.1"], ""),
+        (["--as", "bearer"], ""),
+        (["--host", "api.stripe.com"], "12345678\nabc\n"),
+    ] {
+        let output = bench
+            .zack(
+                &[&["keys", "set", "pay/STRIPE_KEY"][..], &bad[..]].concat(),
+                value,
+            )
+            .await;
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(!err(&output).contains(CANARY));
+    }
+    assert_eq!(mock.op("key.set").len(), 1);
+
+    let ask = ["keys", "request", "pay/STRIPE_KEY", "--reason", "Refund"];
+    bench.zack(&ask, "").await;
+    bench.zack(&[&ask[..], &["--show"]].concat(), "").await;
+    let asked = mock.op("key.request");
+    assert_eq!(asked[0].json().get("show"), None);
+    assert_eq!(asked[1].json()["show"], true);
+
+    let run = ["keys", "run", "pay/STRIPE_KEY", "--", "true"];
+    let output = bench.zack(&run, "").await;
+    assert!(!output.status.success());
+    for way in ["zack keys call pay/STRIPE_KEY", "--show"] {
+        assert!(err(&output).contains(way), "{}", err(&output));
+    }
+    assert!(mock.op("key.redeem").is_empty());
+    *show.lock().unwrap() = true;
+    let output = bench.zack(&run, "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(err(&output), "This program sees STRIPE_KEY.\n");
+}
+
+#[tokio::test]
 async fn one_use_credentials_are_requested_once() {
     let bench = Bench::new();
     let mock = bench.mock(vault()).await;
@@ -1901,7 +2060,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         json!({"jsonrpc":"1.0","id":5,"method":"ping"}),
     ];
     for (args, bytes, catalog) in [
-        (&["mcp"][..], 2904, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
+        (&["mcp"][..], 2900, zack_proto::MCP_GROUPED_TOOLS_LIST_JSON),
         (
             &["mcp", "--code"],
             830,
@@ -1914,7 +2073,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(
             hello["result"]["serverInfo"],
-            json!({"name":"zack","version":"2.0.0"})
+            json!({"name":"zack","version":env!("CARGO_PKG_VERSION")})
         );
         let list = lines[1]
             .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)
@@ -2147,7 +2306,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
     let mock = bench
         .mock(|call| match &*call.target {
             "/api/v1/op/ops" => {
-                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":57}))
+                ok(json!({"items":zack_proto::list_ops(None, None, false),"total_count":56}))
             }
             "/api/v1/op/issue.get" => refused(404, "not_found"),
             _ => ok(json!({"a":1})),
@@ -2210,7 +2369,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
         0
     );
     let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
-    assert_eq!(ops["count"], 54);
+    assert_eq!(ops["count"], 53);
     let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
     let full: Value = serde_json::from_str(&full).unwrap();
     let specs = full["data"]["items"].as_array().unwrap();
@@ -2581,6 +2740,19 @@ async fn connect_stops_on_denial_and_expiry_without_a_profile() {
             "https://example.org"
         );
     }
+    // What people type. The app reads the same.
+    for (typed, origin) in [
+        ("localhost:13710", "http://localhost:13710"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        ("example.org:8443", "https://example.org:8443"),
+    ] {
+        assert_eq!(
+            zack_cli::client::normalize_origin(typed).unwrap(),
+            origin,
+            "{typed}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2860,7 +3032,7 @@ async fn ops_can_be_listed_by_name_kind_and_limit() {
             vec![op.name, kind, op.group.unwrap_or("-")]
         })
         .collect();
-    assert_eq!((rows.len(), &rows), (57, &expected));
+    assert_eq!((rows.len(), &rows), (56, &expected));
     assert!(text.len() < 3_000, "{} bytes", text.len());
 
     let output = run(&["--names", "--kind", "destructive", "--limit", "2"]).await;
@@ -2897,8 +3069,8 @@ async fn remote_op_names_follow_every_page() {
             } else {
                 30
             };
-            let (from, to) = if second { (30, 57) } else { (0, limit) };
-            let mut page = json!({"items":specs[from..to],"total_count":57});
+            let (from, to) = if second { (30, 56) } else { (0, limit) };
+            let mut page = json!({"items":specs[from..to],"total_count":56});
             if !second {
                 page["cursor"] = "next".into();
             }
@@ -2914,7 +3086,7 @@ async fn remote_op_names_follow_every_page() {
         .zack(&["ops", "--names", "--remote", "--limit", "1"], "")
         .await;
     assert_eq!(out(&one).lines().count(), 1);
-    assert_eq!(err(&one), "Showing 1 of 57 operations.\n");
+    assert_eq!(err(&one), "Showing 1 of 56 operations.\n");
     bench.zack(&["ops", "--remote", "--limit", "7"], "").await;
     assert_eq!(mock.to("/api/v1/ops?limit=7").len(), 1);
 }
@@ -3911,6 +4083,46 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert!(bench.store.list().unwrap_or_default().is_empty());
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
+}
+
+/// The app holds the input of the command open. When the app is gone, however it ended, nobody waits
+/// for this sign-in any more.
+#[tokio::test]
+async fn a_sign_in_ends_with_the_app_that_asked_for_it() {
+    let mock = Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => oauth(400, "authorization_pending"),
+        _ => refused(404, "not_found"),
+    })
+    .await;
+    let args = ["connect", "--url", &mock.origin, "--json", "--no-daemon"];
+    let start = |bench: &Bench, held: bool| {
+        let mut command = bench.command(&args);
+        if held {
+            command.env("ZACK_HELD", "1");
+        }
+        command.stdin(Stdio::piped()).spawn().unwrap()
+    };
+    let bench = Bench::new();
+    let mut child = start(&bench, true);
+    until("a question", || !mock.to("/oauth/token").is_empty()).await;
+    assert!(child.try_wait().unwrap().is_none(), "it waits with the app");
+    drop(child.stdin.take());
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await;
+    let output = ended.expect("it ends with the app").unwrap();
+    assert!(!output.status.success());
+    assert!(out(&output).contains("has ended"), "{}", out(&output));
+
+    // Anybody else may start it without an input.
+    let bench = Bench::new();
+    let mut child = start(&bench, false);
+    drop(child.stdin.take());
+    let asked = mock.to("/oauth/token").len();
+    until("two more questions", || {
+        mock.to("/oauth/token").len() > asked + 1
+    })
+    .await;
+    assert!(child.try_wait().unwrap().is_none());
 }
 
 // ---- An answer goes back to the session that asked ----

@@ -4,7 +4,7 @@ use super::*;
 use crate::document::edit::Spot;
 use crate::state::Overlay;
 use crate::state::wiki::Do;
-use rune::{Key, KeyEvent, Mods, TextEdit};
+use rune::{Key, KeyEvent, TextEdit};
 
 const WORDS: &str = "Half a thought";
 
@@ -83,7 +83,7 @@ fn run(ui: &mut Window, act: Act) {
 }
 /// The next frame takes the key.
 fn press(ui: &mut Window, key: Key) {
-    let mods = Mods::default();
+    let mods = sends(ui, &key);
     ui.key(KeyEvent { key, mods });
     ui.frame(1.0 / 60.0);
 }
@@ -702,7 +702,7 @@ fn refused_evidence_for_an_issue_or_a_project_says_why_after_a_start() {
         } else {
             let project = ui.state.db.projects[0].id.clone();
             run(&mut ui, Act::OpenProject(project));
-            run(&mut ui, Act::Health(crate::model::Health::Risk));
+            run(&mut ui, Act::Health(crate::model::Health::Off));
         }
         give(&mut ui, WORDS);
         submit(&mut ui);
@@ -801,7 +801,7 @@ fn evidence_for_a_new_project_waits_with_its_form() {
     lands(&device, "sent", str::is_empty);
 }
 
-/// Evidence that a project is at risk is none for calling it on track.
+/// Evidence that a project is off track is none for calling it on track.
 #[test]
 fn evidence_for_one_health_is_none_for_another() {
     use crate::model::Health;
@@ -810,18 +810,18 @@ fn evidence_for_one_health_is_none_for_another() {
     let project = ui.state.db.projects[0].id.clone();
     run(&mut ui, Act::OpenProject(project));
     let to = Act::Health;
-    run(&mut ui, to(Health::Risk));
+    run(&mut ui, to(Health::Off));
     assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
     give(&mut ui, "It is late");
     run(&mut ui, Act::CloseOverlay);
     run(&mut ui, to(Health::On));
     assert_eq!(ui.state.evidence.text, "");
     run(&mut ui, Act::CloseOverlay);
-    run(&mut ui, to(Health::Risk));
+    run(&mut ui, to(Health::Off));
     assert_eq!(ui.state.evidence.text, "It is late");
     submit(&mut ui);
     let sent = arrived(&mut ui, &fake, "project.save", 1).remove(0);
-    assert_eq!(sent["health"], Health::Risk.wire());
+    assert_eq!(sent["health"], Health::Off.wire());
 }
 
 /// A new page of an agent asks for evidence at once, and that question stays open.
@@ -1109,6 +1109,69 @@ fn a_new_issue_keeps_its_project_or_says_that_it_is_gone() {
         let sent = arrived(&mut ui, &fake, "issue.create", 1);
         assert_eq!(sent[0]["fields"]["project"], id, "restarted: {restarted}");
     }
+}
+/// A new issue that the server refuses comes back as a form. What was private still is, wherever the
+/// form waited.
+#[test]
+fn a_refused_private_issue_comes_back_private() {
+    for way in ["at once", "behind a dialog", "after a restart"] {
+        let (origin, fake) = serve();
+        let no = ("old-token".into(), "issue.create", 422, "invalid_input");
+        fake.lock().unwrap().denied.push(no);
+        let device = Device::new(&origin);
+        let mut ui = desk(&device);
+        run(&mut ui, Act::New("Salaries".into()));
+        run(&mut ui, Act::DraftMenu(crate::state::Prop::Private));
+        run(&mut ui, Act::Create);
+        if way != "at once" {
+            run(&mut ui, needs("Z-42"));
+        }
+        wait(&mut ui, way, |s| {
+            s.toast.as_ref().is_some_and(|t| t.warning)
+        });
+        if way != "at once" {
+            run(&mut ui, Act::CloseOverlay);
+        }
+        if way == "after a restart" {
+            lands(&device, way, |d| d.contains("Salaries"));
+            ui = died(&device, ui);
+        }
+        if way != "at once" {
+            run(&mut ui, Act::New(String::new()));
+        }
+        assert_eq!(ui.state.draft.title.text, "Salaries", "{way}");
+        assert!(ui.state.draft.private, "{way}");
+        {
+            let mut f = fake.lock().unwrap();
+            f.denied.clear();
+            f.seen.clear();
+        }
+        run(&mut ui, Act::Create);
+        // At once: this server answers, but never lists the new issue.
+        let mut all = ui.state.db.issues.iter();
+        assert!(all.any(|i| i.title == "Salaries" && i.private), "{way}");
+        let sent = arrived(&mut ui, &fake, "issue.create", 1);
+        assert_eq!(sent[0]["fields"]["scope"], "private", "{way}");
+    }
+}
+/// The same for an agent. Its new issue comes back with the evidence, in a window without the form.
+#[test]
+fn refused_evidence_of_a_private_issue_keeps_it_private() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    refuse(&fake, "issue.create");
+    run(&mut ui, Act::New("Salaries".into()));
+    run(&mut ui, Act::DraftMenu(crate::state::Prop::Private));
+    run(&mut ui, Act::Create);
+    give(&mut ui, WORDS);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| s.ov.is_some());
+    let mut ui = died(&device, ui);
+    wait(&mut ui, "the evidence", |s| s.ov.is_some());
+    run(&mut ui, Act::CloseOverlay);
+    assert!(matches!(ui.state.ov, Some(Overlay::NewIssue)));
+    assert_eq!(ui.state.draft.title.text, "Salaries");
+    assert!(ui.state.draft.private);
 }
 /// What somebody types about the draft of an agent belongs to the issue it becomes.
 #[test]
