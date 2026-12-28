@@ -1801,6 +1801,6 @@ fn a_sign_in_page_that_did_not_open_gives_its_address() {
     ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
     ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
     ui.0.frame(0.0);
-    assert_eq!(clip.text().as_deref(), Some(link));
+    assert_eq!(clip.text().as_deref().map(String::as_str), Some(link));
     assert_eq!(ui.said(), "Address copied");
 }

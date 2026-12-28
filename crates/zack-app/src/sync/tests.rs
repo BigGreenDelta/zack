@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::{Act, State};
+use crate::state::{Act, Screen, State};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
