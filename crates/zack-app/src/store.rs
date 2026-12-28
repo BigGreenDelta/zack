@@ -299,6 +299,12 @@ impl Pending {
     /// The request as the server gets it. What the window notes in a page for itself stays here.
     pub(crate) fn request(&self) -> Value {
         let mut input = self.input.clone();
+        // The local patch keeps an explicit clear. Project saves replace the entire record.
+        if self.op == "project.save" && input["prefix"].is_null()
+            && let Some(o) = input.as_object_mut()
+        {
+            o.remove("prefix");
+        }
         if self.op == "page.save"
             && let Some(o) = input.as_object_mut()
         {

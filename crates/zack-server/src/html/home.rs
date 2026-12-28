@@ -210,6 +210,17 @@ pub(super) async fn enter(app: &Arc<App>, path: &str, request: Request) -> Respo
 }
 
 pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
+    if let Some(n) = request
+        .uri()
+        .query()
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("t="))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+    {
+        return issue(State(app), Path(format!("Z-{n}")), request).await;
+    }
     let (parts, _) = request.into_parts();
     let run = async {
         match person(&app, &parts).await? {

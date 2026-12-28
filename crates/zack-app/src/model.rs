@@ -331,6 +331,7 @@ pub struct Milestone {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub id: String,
+    pub prefix: Option<String>,
     pub name: String,
     pub bead: Bead,
     pub health: Health,

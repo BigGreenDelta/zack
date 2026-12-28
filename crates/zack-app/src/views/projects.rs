@@ -8,7 +8,7 @@ use crate::model::*;
 use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use chrono::{Datelike, NaiveDate, Weekday};
-use rune::{Cx, El, Phase, col, el, row};
+use rune::{Cx, El, Phase, col, el, row, text_input};
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
@@ -627,6 +627,34 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
 
 // ── Project page ───────────────────────────────────────────────────────────
 
+fn issue_prefix(s: &State, p: &Project) -> El {
+    let t = &s.t;
+    let key = p.prefix.as_deref().unwrap_or("Z");
+    let input = text_input(&s.prefix, BODY)
+        .key("issue-prefix")
+        .label("New issue prefix")
+        .placeholder("ALPHA", t.ink3)
+        .color(t.ink)
+        .w(120.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(6.0)
+        .border(1.0, t.line)
+        .on_edit(|s: &mut State| &mut s.prefix)
+        .on_submit(on(Act::IssuePrefix));
+    row()
+        .mt(12.0)
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .child(txt(format!("Issue prefix: {key}"), BODY, t.ink2))
+        .child(input)
+        .child(ghost(t, "Set prefix", t.accent.ink, Act::IssuePrefix))
+        .children(p.prefix.as_ref().map(|_| {
+            ghost(t, "Use Z numbers", t.ink2, Act::WorkspaceNumbers)
+        }))
+}
+
 fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
     let (d, n) = s.db.progress(&p.id);
@@ -703,7 +731,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .pb(20.0)
         .child(para(&p.name, TITLE, t.ink).role("heading"))
         .child(para(&p.goal, CONTEXT, t.ink2).mt(4.0))
-        .child(facts);
+        .child(facts)
+        .children(p.remote.as_ref().map(|_| issue_prefix(s, p)));
     if !p.ms.is_empty() {
         let today = s.db.timeline.today;
         inner = inner.child(

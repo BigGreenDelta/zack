@@ -5700,3 +5700,41 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
     assert_ne!(first.body, second.body);
     assert!(Arc::strong_count(&lab.core) > 0);
 }
+
+#[tokio::test]
+async fn issue_keys_and_old_bookmarks_respect_visibility() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (other, _) = lab.human("noor", "member").await;
+    let issue = lab.put_issue(owner, 12, "Shared", "workspace").await;
+    lab.put_issue(other, 13, "Hidden", "private").await;
+    lab.exec("INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,'App','app','firma')")
+        .await;
+    lab.exec("UPDATE issues SET project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1")
+        .await;
+    lab.exec("UPDATE projects SET prefix='ALPHA' WHERE workspace_id=$1")
+        .await;
+    lab.exec("UPDATE projects SET prefix='BETA' WHERE workspace_id=$1")
+        .await;
+    let path = format!("/issues/{issue}");
+    for link in [
+        "/?t=12",
+        "/tasks/ALPHA-1",
+        "/t/BETA-1",
+        "/issues/Z-12",
+        "/issues/ALPHA-1",
+        "/find?q=alpha-1",
+        "/find?q=BETA-1",
+    ] {
+        let moved = lab.get(link, &cookie).await.is(303);
+        assert_eq!(moved.header("location"), path);
+    }
+    let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("BETA-1"));
+    let unknown = lab.get("/issues/Z-99", &cookie).await.is(404);
+    for link in ["/?t=13", "/t/ALPHA-2", "/tasks/BETA-2", "/issues/ALPHA-2"] {
+        assert_eq!(lab.get(link, &cookie).await.is(404).body, unknown.body);
+    }
+    let found = lab.get("/find?q=ALPHA-2", &cookie).await.is(200);
+    assert!(!found.body.contains("Hidden"));
+}

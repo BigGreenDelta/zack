@@ -20,6 +20,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
         .route("/issues/{id}", routing::get(issue).post(issue_post))
+        .route("/tasks/{id}", routing::get(issue))
+        .route("/t/{id}", routing::get(issue))
 }
 
 /// A page with the bar at the bottom. `here` is the tab it belongs to, `extra` the bytes it may

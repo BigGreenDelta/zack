@@ -780,6 +780,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "purpose" => "Purpose",
         "name" => "Name",
         "slug" => "Slug",
+        "prefix" => "Issue prefix",
         "tier" => "Kind",
         "side" => "Side",
         "lead_id" => "Lead",

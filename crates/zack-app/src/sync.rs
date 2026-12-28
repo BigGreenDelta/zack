@@ -2395,6 +2395,9 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         fresh = json!({});
     }
     for f in fields {
+        if *f == "prefix" && p.input.get(*f).is_some_and(Value::is_null) {
+            continue;
+        }
         if p.input.get(*f).is_none_or(Value::is_null) {
             match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
                 Some(v) => p.input[*f] = v.clone(),
@@ -2842,6 +2845,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         ms.sort();
         db.projects.push(Project {
             id,
+            prefix: d["prefix"].as_str().map(str::to_owned),
             name: s(&d["name"]),
             bead: Bead::ALL[n % 8],
             health: Health::SET
