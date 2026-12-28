@@ -480,8 +480,8 @@ impl Named {
         let row = match answer.op {
             // The words of another service name no records of this one.
             KEY_CALL => return named,
-            "issue.list" | "issue.today" | "issue.get" | "issue.create" | "issue.update"
-            | "issue.transition" => Some("issue"),
+            "issue.list" | "issue.today" | "issue.next" | "issue.get" | "issue.create"
+            | "issue.update" | "issue.transition" => Some("issue"),
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
@@ -542,7 +542,7 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
-                        "items" | "id" | "current" | "outcome" => row,
+                        "items" | "id" | "current" | "outcome" | "issue" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" => row,

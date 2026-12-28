@@ -21,6 +21,7 @@ pub(super) async fn show(
             return Ok(front(TODAY).show(&app, &parts, 200, None));
         };
         let input = IssueTodayInput {
+            zone: None,
             limit: Some(20),
             cursor: page.cursor,
         };

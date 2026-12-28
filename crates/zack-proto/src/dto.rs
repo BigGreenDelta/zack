@@ -1841,9 +1841,17 @@ record! {
 pub type IssueListOutput = List<Issue>;
 record! {
     pub struct IssueTodayInput {
+        pub zone: Option<String>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
         pub cursor: Option<String>,
+    }
+    pub struct IssueNextInput {
+        pub zone: Option<String>,
+    }
+    pub struct IssueNextOutput {
+        pub issue: Option<Issue>,
+        pub reason: String,
     }
     pub struct IssueTodayOutput {
         pub day: Date,

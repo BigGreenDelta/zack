@@ -138,6 +138,7 @@ registry! {
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
 "issue.today",IssueToday,IssueTodayInput,IssueTodayOutput,Read,Public,true;
+"issue.next",IssueNext,IssueNextInput,IssueNextOutput,Read,Public,true;
 "issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,true;
 "issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,true;
 "issue.update",IssueUpdate,IssueUpdateInput,IssueUpdateOutput,Write,Public,true;

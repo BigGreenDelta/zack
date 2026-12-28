@@ -5318,3 +5318,116 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn today_counts_my_open_assignments_once_and_next_skips_a_blocked_one() {
+    let w = World::new().await;
+    let hold = w.issue(w.bob, "A prerequisite").await;
+    let urgent = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Delivery","assignee":w.ada.actor,
+        "priority":"urgent","planned_on":"2000-01-01","due_on":"2000-01-02"}),
+        )
+        .await;
+    let carried = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Labels","assignee":w.ada.actor,
+        "planned_on":"2000-01-01"}),
+        )
+        .await;
+    w.issue_with(
+        w.ada,
+        json!({"title":"Later","assignee":w.ada.actor,
+        "priority":"urgent","planned_on":"2099-01-01"}),
+    )
+    .await;
+    w.ok(
+        w.bob,
+        "issue.relate",
+        json!({"id":hold["id"],"expected":"1",
+        "to":urgent["id"],"relation":"blocks","remove":false}),
+    )
+    .await;
+    let head = w.head().await;
+    let page = w.ok(w.ada, "issue.today", json!({"limit":1})).await;
+    assert_eq!(page["total_count"], 2);
+    assert_eq!(page["items"][0]["id"], urgent["id"]);
+    let cursor = json!({"cursor":page["cursor"]});
+    assert_eq!(
+        w.err(w.bob, "issue.today", cursor.clone()).await,
+        CursorExpired
+    );
+    let rest = w.ok(w.ada, "issue.today", cursor).await;
+    assert_eq!(rest["items"][0]["id"], carried["id"]);
+    assert!(rest.get("cursor").is_none());
+    let next = w.ok(w.ada, "issue.next", json!({})).await;
+    assert_eq!(next["issue"]["id"], carried["id"]);
+    assert_eq!(next["reason"], "Carried over");
+    assert_eq!(w.head().await, head);
+    w.ok(
+        w.bob,
+        "issue.transition",
+        json!({"id":hold["id"],"expected":"2","status":"done"}),
+    )
+    .await;
+    let next = w.ok(w.ada, "issue.next", json!({})).await;
+    assert_eq!(next["issue"]["id"], urgent["id"]);
+    assert_eq!(next["reason"], "Overdue");
+    w.ok(
+        w.ada,
+        "issue.transition",
+        json!({"id":urgent["id"],"expected":"1","status":"canceled"}),
+    )
+    .await;
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
+        1
+    );
+    assert_eq!(
+        w.ok(w.ada, "issue.next", json!({})).await["issue"]["id"],
+        carried["id"]
+    );
+}
+
+#[tokio::test]
+async fn today_and_next_only_use_the_callers_own_grant() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    let secret = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Private sample","scope":"private",
+        "assignee":agent.actor,"due_on":"2000-01-01"}),
+        )
+        .await;
+    let patch = json!({"id":secret["id"],"expected":"1","patch":{"planned_on":"2000-01-02"}});
+    for caller in [w.bob, w.bob_agent, agent] {
+        let today = w.ok(caller, "issue.today", json!({})).await;
+        assert_eq!(today["total_count"], 0);
+        let next = w.ok(caller, "issue.next", json!({})).await;
+        assert!(next.get("issue").is_none() && next["reason"].is_string());
+        assert_eq!(w.err(caller, "issue.update", patch.clone()).await, NotFound);
+    }
+    w.trust(agent, true).await;
+    assert_eq!(
+        w.ok(agent, "issue.today", json!({})).await["total_count"],
+        1
+    );
+    assert_eq!(
+        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
+        secret["id"]
+    );
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
+        0
+    );
+    w.trust(agent, false).await;
+    assert!(
+        w.ok(agent, "issue.next", json!({}))
+            .await
+            .get("issue")
+            .is_none()
+    );
+}

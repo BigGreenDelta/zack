@@ -1,13 +1,24 @@
 //! A person's day. A plan stays on its original day until somebody changes it.
 use super::*;
 
+async fn local_day(tx: &mut Tx<'_>, zone: Option<&str>) -> Result<Date, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT (now() AT TIME ZONE name)::date FROM pg_timezone_names WHERE name=$1",
+    )
+    .bind(zone.unwrap_or("UTC"))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(InvalidInput)
+}
+
 pub(crate) async fn today(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     input: IssueTodayInput,
 ) -> Result<IssueTodayOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    let day = now(tx).await?.date_naive();
+    let day = local_day(tx, input.zone.as_deref()).await?;
     let limit = page_size(input.limit)?;
     let cursors = Cursor::new(call.auth, &("issue.today", day))?;
     let after: Option<(i32, i64)> = cursors.read(input.cursor.as_deref())?;
@@ -53,5 +64,54 @@ pub(crate) async fn today(
         },
         items: rows.iter().map(issue).collect::<Result<_, _>>()?,
         total_count: total(&rows)?,
+    })
+}
+
+pub(crate) async fn next(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: IssueNextInput,
+) -> Result<IssueNextOutput, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let day = local_day(tx, input.zone.as_deref()).await?;
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        issue_columns!(),
+        ",
+            CASE WHEN i.due_on < $5 THEN 1 WHEN i.due_on = $5 THEN 2
+                 WHEN i.status='in_progress' THEN 3 WHEN i.planned_on < $5 THEN 4
+                 WHEN i.planned_on = $5 THEN 5 WHEN i.planned_on IS NULL THEN 6 ELSE 7 END AS rank
+         FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2
+           AND i.status NOT IN ('done','canceled') AND NOT i.withdrawn AND ",
+        issue_live!(),
+        " AND ",
+        issue_visible!(),
+        " AND i.id NOT IN (",
+        blocked_issues!(),
+        ")
+         ORDER BY rank,array_position(ARRAY['urgent','high','medium','low','none'],i.priority),
+           i.due_on,i.planned_on,i.number LIMIT 1"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(day)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let reason = match row.as_ref().map(|r| r.get::<i32, _>("rank")) {
+        Some(1) => "Overdue",
+        Some(2) => "Due today",
+        Some(3) => "Already in progress",
+        Some(4) => "Carried over",
+        Some(5) => "Planned for today",
+        Some(6) => "Highest priority without a planned day",
+        Some(_) => "Only work planned for later is available",
+        None => "No open, unblocked issue assigned to you",
+    };
+    Ok(IssueNextOutput {
+        issue: row.as_ref().map(issue).transpose()?,
+        reason: reason.into(),
     })
 }

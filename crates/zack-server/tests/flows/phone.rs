@@ -289,3 +289,29 @@ async fn today_follows_the_two_dates_on_the_issue_form() {
     save("", "").await.is(303);
     assert!(!today(&cookie).await.contains("Prepare samples"));
 }
+
+#[tokio::test]
+async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    lab.put_issue(owner, 1, "To check", "workspace").await;
+    lab.exec_with(
+        "UPDATE issues SET assignee_id=$2, due_on='2000-01-01' WHERE workspace_id=$1",
+        agent.id("actor_id"),
+    )
+    .await;
+    for op in ["issue.today", "issue.next"] {
+        let (result, error) = agent
+            .tool(&lab, "/mcp", "zack_read", json!({"op":op}))
+            .await;
+        assert!(
+            !error && result.to_string().contains("To check"),
+            "{result}"
+        );
+        let (_, error) = agent
+            .tool(&lab, "/mcp", "zack_write", json!({"op":op,"input":{}}))
+            .await;
+        assert!(error);
+    }
+}
