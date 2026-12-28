@@ -935,7 +935,10 @@ async fn time_does_not_tell_what_somebody_worked_on_in_private() {
             ("time.list", json!({"project":project})),
             ("time.list", json!({"team":true,"issue":task})),
             ("event.list", json!({"limit":100})),
-            ("event.list", json!({"subject":format!("time_entry:{entry}")})),
+            (
+                "event.list",
+                json!({"subject":format!("time_entry:{entry}")}),
+            ),
             ("project.list", json!({})),
         ] {
             let key = Id::new_v4().to_string();
@@ -961,7 +964,8 @@ async fn time_does_not_tell_what_somebody_worked_on_in_private() {
     let file = answer["file"].as_str().expect("a large answer").to_owned();
     let told = ways(&bob, Some(&file)).await;
     for way in ["time.list {\"team", "mcp time.list {\"team", "sync", "file"] {
-        let tells = |(w, body): &(String, String)| w.starts_with(way) && body.contains("secretnote");
+        let tells =
+            |(w, body): &(String, String)| w.starts_with(way) && body.contains("secretnote");
         assert!(told.iter().any(tells), "{way}");
     }
     for (way, body) in ways(&cara, None).await {
@@ -978,7 +982,10 @@ async fn time_does_not_tell_what_somebody_worked_on_in_private() {
             assert!(!body.contains(word), "{way} tells {word}: {body}");
         }
         let asked = way.contains("\"issue\"");
-        assert!(asked || !body.contains(&task.to_string()), "{way} names the issue: {body}");
+        assert!(
+            asked || !body.contains(&task.to_string()),
+            "{way} names the issue: {body}"
+        );
     }
     // The hours still count for him, and she reads everything.
     let (_, team) = &hidden[0];
@@ -989,7 +996,11 @@ async fn time_does_not_tell_what_somebody_worked_on_in_private() {
     let undo = json!({ "event_id": made["event_id"] });
     let key = Id::new_v4().to_string();
     let refused = bob.app.op(&lab, "event.undo", undo.clone(), &key).await;
-    assert!((400..500).contains(&refused.status.as_u16()), "{}", refused.body);
+    assert!(
+        (400..500).contains(&refused.status.as_u16()),
+        "{}",
+        refused.body
+    );
     assert!(!refused.body.contains("secret"));
     ada.save(&lab, "event.undo", undo).await;
 }

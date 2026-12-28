@@ -271,11 +271,12 @@ pub async fn time_list(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    // Whole minutes, so that the sum is what a person adds up from the times on screen.
     let sums = bound!(&format!(
-        "WITH found AS ({found}), spent AS (SELECT f.*,extract(epoch FROM coalesce(ended_at,greatest(started_at,clock_timestamp()))-started_at) AS seconds FROM found f)
+        "WITH found AS ({found}), spent AS (SELECT f.*,60*(floor(extract(epoch FROM coalesce(ended_at,greatest(started_at,clock_timestamp())))/60)-floor(extract(epoch FROM started_at)/60)) AS seconds FROM found f)
          SELECT s.person_id,s.project_id,s.agent,round(sum(seconds))::bigint AS seconds,
            coalesce(round(sum(seconds) FILTER (WHERE s.billable)),0)::bigint AS billable_seconds,
-           round(sum(seconds*coalesce(s.rate_cents,p.rate_cents)/3600) FILTER (WHERE s.billable))::bigint AS cents,coalesce(p.currency,'EUR') AS currency
+           round(sum(round(seconds*coalesce(s.rate_cents,p.rate_cents)/3600)) FILTER (WHERE s.billable))::bigint AS cents,coalesce(p.currency,'EUR') AS currency
          FROM spent s LEFT JOIN time_projects p ON p.workspace_id=$1 AND p.id=s.project_id
          GROUP BY s.person_id,s.project_id,s.agent,p.currency ORDER BY 4 DESC,1,2"
     ))
@@ -368,12 +369,7 @@ async fn day_in(tx: &mut Tx<'_>, at: Time, zone: &str) -> Result<Date, ErrorCode
             _ => db(e),
         })
 }
-async fn settled(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    person: Id,
-    day: Date,
-) -> Result<bool, ErrorCode> {
+async fn settled(tx: &mut Tx<'_>, workspace: Id, person: Id, day: Date) -> Result<bool, ErrorCode> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM time_locks WHERE workspace_id=$1 AND archived_at IS NULL
            AND (person_id IS NULL OR person_id=$2) AND $3<=until_day AND (from_day IS NULL OR $3>=from_day))",
@@ -401,7 +397,15 @@ async fn last_zone(tx: &mut Tx<'_>, workspace: Id, person: Id) -> Result<String,
 
 /// What of an entry is somebody's decision. The rest follows from it.
 const SAID: [&str; 10] = [
-    "issue", "project", "note", "start", "end", "billable", "agent", "cut", "rate_cents",
+    "issue",
+    "project",
+    "note",
+    "start",
+    "end",
+    "billable",
+    "agent",
+    "cut",
+    "rate_cents",
     "archived",
 ];
 /// One entry in the history and in every copy that may have it.
@@ -417,13 +421,7 @@ async fn told(
     let mut changes = diff(&subject, old.as_ref(), Some(&json(after)?));
     changes.retain(|c| SAID.contains(&c.field.as_str()));
     let audience = audience(tx, workspace, after).await?;
-    frame.event(
-        "time.save",
-        vec![subject],
-        changes,
-        true,
-        audience.clone(),
-    );
+    frame.event("time.save", vec![subject], changes, true, audience.clone());
     touch(frame, before, after, audience);
     Ok(())
 }
@@ -517,7 +515,8 @@ async fn save(
     // A stop holds for the timer, whatever else was said about it in the meantime.
     // One that was over when it arrived has the revision its device expects, and is no less late.
     let late = stops.is_some()
-        && old.is_some_and(|o| o.timer && (o.rev != edit.expected || o.cut && o.rev == Rev::from(1)));
+        && old
+            .is_some_and(|o| o.timer && (o.rev != edit.expected || o.cut && o.rev == Rev::from(1)));
     if !late || edit.expected == Rev::ZERO {
         guard(edit.expected, old.map(|o| o.rev))?;
     }
@@ -649,7 +648,8 @@ async fn save(
         return Err(wrong("start"));
     }
     if let Some(end) = end.filter(|end| *end > time)
-        && day_in(tx, end, &zone).await? > day_in(tx, time + chrono::Duration::days(1), &zone).await?
+        && day_in(tx, end, &zone).await?
+            > day_in(tx, time + chrono::Duration::days(1), &zone).await?
     {
         return Err(wrong("end"));
     }
@@ -845,11 +845,18 @@ async fn bring(
         }
         let print = Sha256::digest(serde_json::to_vec(row).map_err(|_| Unavailable)?);
         let print: String = print.iter().map(|b| format!("{b:02x}")).collect();
+        // The table that Clockify exports has no IDs. The same hours read with a key are the same entry.
         let known: Option<(Id, Id, String)> = sqlx::query_as(
-            "SELECT id,person_id,print FROM time_entries WHERE workspace_id=$1 AND external_ref=$2",
+            "SELECT id,person_id,print FROM time_entries WHERE workspace_id=$1 AND (external_ref=$2
+               OR person_id=$3 AND started_at=$4 AND ended_at=$5 AND external_ref ~ '^clockify(-csv)?:'
+                 AND $2 ~ '^clockify(-csv)?:' AND split_part(external_ref,':',1)<>split_part($2,':',1))
+             ORDER BY external_ref=$2 DESC,id LIMIT 1",
         )
         .bind(workspace)
         .bind(&row.external_ref)
+        .bind(person)
+        .bind(row.start)
+        .bind(row.end)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;
@@ -918,7 +925,8 @@ async fn bring(
              VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
              ON CONFLICT(workspace_id,id) DO UPDATE SET person_id=excluded.person_id,project_id=excluded.project_id,
                issue_id=excluded.issue_id,note=excluded.note,started_at=excluded.started_at,ended_at=excluded.ended_at,
-               zone=excluded.zone,day=excluded.day,billable=excluded.billable,rate_cents=excluded.rate_cents,print=excluded.print,
+               zone=excluded.zone,day=excluded.day,billable=excluded.billable,rate_cents=excluded.rate_cents,
+               external_ref=excluded.external_ref,print=excluded.print,
                rev=time_entries.rev+1,updated_at=now()",
         )
         .bind(workspace)
@@ -1100,7 +1108,10 @@ pub(crate) async fn sweep(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<
 /// The save that takes these changes back.
 pub(crate) fn undoes(id: Id, rev: Rev, changes: &[Change]) -> Result<TimeSaveInput, ErrorCode> {
     let mut patch = serde_json::json!({"id":id,"expected":rev});
-    if changes.iter().any(|c| c.field == "start" && c.before.is_none()) {
+    if changes
+        .iter()
+        .any(|c| c.field == "start" && c.before.is_none())
+    {
         patch["archived"] = true.into();
     } else {
         for change in changes {

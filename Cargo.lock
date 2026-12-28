@@ -4319,6 +4319,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hmac",
+ "iana-time-zone",
  "schemars",
  "serde",
  "serde_json",

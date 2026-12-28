@@ -151,6 +151,9 @@ pub(crate) async fn actors(
                 owner: row.get("owner_id"),
                 capabilities: row.get("capabilities"),
                 enabled,
+                admin: matches!(row.get("role"), "owner" | "admin")
+                    .then_some(true)
+                    .filter(|_| row.get::<&str, _>("kind") == "human"),
                 client: serde_json::from_value(
                     row.get::<serde_json::Value, _>("policy")["client"].clone(),
                 )

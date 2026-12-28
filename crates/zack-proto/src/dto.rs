@@ -173,6 +173,8 @@ record! {
         pub owner: Option<Id>,
         pub capabilities: Vec<String>,
         pub enabled: bool,
+        /// Only there, as `true`, on whoever runs the workspace and so sees everybody's time.
+        pub admin: Option<bool>,
         /// The program the agent was last at work in.
         pub client: Option<AgentClient>,
         pub targets: Vec<Destination>,

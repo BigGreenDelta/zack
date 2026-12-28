@@ -11,6 +11,7 @@ schemars.workspace = true
 # Wire identifiers only. Server-side generation uses the workspace RNG features.
 uuid = { version = "1", default-features = false, features = ["serde"] }
 chrono.workspace = true
+iana-time-zone.workspace = true
 zeroize.workspace = true
 sha2.workspace = true
 hmac.workspace = true

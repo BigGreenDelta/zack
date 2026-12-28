@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+pub mod hours;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};

@@ -94,3 +94,8 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+-- Every copy loads once more, because it now says who sees everybody's time.
+ALTER TABLE workspaces NO FORCE ROW LEVEL SECURITY;
+UPDATE workspaces SET access_epoch=access_epoch+1;
+ALTER TABLE workspaces FORCE ROW LEVEL SECURITY;

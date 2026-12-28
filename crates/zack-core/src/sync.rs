@@ -2624,8 +2624,8 @@ pub async fn prime(
             let mut fresh = vec![];
             // A brief names what was written, and not everything that changed with it. Hours are no news.
             let written = row.touches.into_iter();
-            let written = written
-                .filter(|t| !t.removed && !t.follows && !t.kind.starts_with("time_"));
+            let written =
+                written.filter(|t| !t.removed && !t.follows && !t.kind.starts_with("time_"));
             for touch in written {
                 let reference = object(&touch.kind, touch.id);
                 if !brief.changes.contains(&reference)

@@ -350,9 +350,9 @@ impl TimeSaveInput {
                 short(p.rate_cents)
                     && short(p.budget_minutes)
                     && p.budget_minutes != Some(Some(0))
-                    && p.currency.as_ref().is_none_or(|c| {
-                        c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())
-                    })
+                    && p.currency
+                        .as_ref()
+                        .is_none_or(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
             })
             && self
                 .lock
