@@ -2172,13 +2172,16 @@ async fn tools_forward_and_keep_private_values_out() {
             call(9, "zack_read", "ops", json!({"name":"request.deliver"})),
             // Nobody tells an agent about this one, and it works.
             call(10, "zack_write", "session.beat", json!({})),
+            tool(11, "zack_read", json!({"op":"project.list"})),
         ],
     )
     .await;
-    assert_eq!(
-        result(&lines, 1),
-        (r#"{"data":{"a":1},"seq":"7"}"#.into(), false)
-    );
+    for id in [1, 11] {
+        assert_eq!(
+            result(&lines, id),
+            (r#"{"data":{"a":1},"seq":"7"}"#.into(), false)
+        );
+    }
     for id in 2..=7 {
         let (text, failed) = result(&lines, id);
         let error: Value = serde_json::from_str(&text).unwrap();

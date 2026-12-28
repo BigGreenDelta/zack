@@ -872,12 +872,12 @@ async fn run(app: &App, caller: &Caller, tool: &str, arguments: &str) -> Result<
     struct Arguments<'a> {
         op: String,
         #[serde(borrow)]
-        input: &'a RawValue,
+        input: Option<&'a RawValue>,
         idempotency_key: Option<String>,
     }
     let args: Arguments = serde_json::from_str(arguments)
         .map_err(|_| invalid("Send op, input and for writes idempotency_key."))?;
-    let raw = args.input.get();
+    let raw = args.input.map_or("{}", RawValue::get);
     let (op, input) = typed(&args.op, raw, tool)?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;

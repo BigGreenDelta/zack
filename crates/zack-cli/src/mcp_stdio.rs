@@ -308,19 +308,19 @@ impl Server {
     async fn run(&self, tool: &str, arguments: &Value, turn: &Turn<'_>) -> Result<Value> {
         let arguments = closed(arguments, &["op", "input", "idempotency_key"])?;
         let (op, input) = item(arguments)?;
-        refuse_private(op, input)?;
+        refuse_private(op, &input)?;
         if let Some(own) = op.tool().filter(|own| *own != tool) {
             return Err(Error::invalid(format!("{} belongs to {own}.", op.name)));
         }
         if op.name == "ops" {
-            let input: OpsInput = serde_json::from_value(input.clone())
+            let input: OpsInput = serde_json::from_value(input)
                 .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
             let told = ops_for_agents(&input)
                 .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
             return Ok(json!({ "data": told }));
         }
         let key = optional_key(arguments)?;
-        Ok(self.dispatch(op, input, key, turn).await?.body)
+        Ok(self.dispatch(op, &input, key, turn).await?.body)
     }
     async fn dispatch(
         &self,
@@ -471,18 +471,18 @@ fn closed<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
         None => Ok(map),
     }
 }
-fn item(map: &Map<String, Value>) -> Result<(&'static Operation, &Value)> {
+fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
     let name = map
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
     let op = zack_proto::operation(name)
         .ok_or_else(|| Error::invalid(format!("Unknown operation {name:?}.")))?;
-    let input = map
-        .get("input")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| Error::invalid("input must be an object."))?;
-    Ok((op, input))
+    match map.get("input") {
+        None => Ok((op, json!({}))),
+        Some(input) if input.is_object() => Ok((op, input.clone())),
+        Some(_) => Err(Error::invalid("input must be an object.")),
+    }
 }
 fn optional_key(map: &Map<String, Value>) -> Result<Option<&str>> {
     match map.get("idempotency_key") {

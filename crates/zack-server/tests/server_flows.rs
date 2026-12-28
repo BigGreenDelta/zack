@@ -1462,7 +1462,8 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
         assert_eq!(refused["error"]["code"], "forbidden", "{op}");
         assert!(!refused.to_string().contains(CANARY));
     }
-    let args = json!({ "op": "ops", "input": {} });
+    // Without an input nothing is asked for in particular.
+    let args = json!({ "op": "ops" });
     let (all, _) = device.tool(&lab, "/mcp", "zack_read", args).await;
     let all = all.to_string();
     assert!(all.contains("key.request"), "{all}");
