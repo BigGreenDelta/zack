@@ -262,7 +262,7 @@ fn uninstall_without_the_list_names_what_is_there_and_touches_nothing() {
             let places = [".local/bin/zack\n", "Zack.app\n", ".config/zack\n", shell];
             let named = places.iter().all(|place| said.contains(place));
             assert!(named, "{said}");
-            assert_eq!(said.contains("is not the command that was installed"), list);
+            assert_eq!(said.contains("is not the command on the list"), list);
             assert_eq!(lab.left(), before);
         }
     }

@@ -259,6 +259,23 @@ fn two_installs_at_once_and_one_that_died_leave_one_whole_app() {
     assert!(life.left().is_empty(), "{:?}", life.left());
 }
 
+/// Some computers have the home folders on another disk, behind a link.
+#[test]
+fn a_home_behind_a_link_is_a_home() {
+    let mut life = Life::new("Linux", &[(".profile", "export EDITOR=vi\n".into())]);
+    let real = life.home.with_extension("real");
+    let before = super::home::tree(&life.home);
+    fs::rename(&life.home, &real).unwrap();
+    symlink(&real, &life.home).unwrap();
+    life.ok(&[]);
+    life.ok(&["--uninstall"]);
+    let after = super::home::tree(&real);
+    let link = life.home.is_symlink();
+    fs::remove_dir_all(&real).unwrap();
+    assert_eq!(after, before);
+    assert!(link);
+}
+
 /// A folder where the command should be is somebody else's, also behind a link.
 #[test]
 fn a_folder_with_the_name_of_the_command_stops_the_install() {
@@ -272,9 +289,11 @@ fn a_folder_with_the_name_of_the_command_stops_the_install() {
                 fs::create_dir_all(place.parent().unwrap()).unwrap();
                 symlink(life.home.join("mine"), &place).unwrap();
             }
+            let before = super::home::tree(&life.home);
             let said = life.no(&[]);
             let why = format!("{} is not from this installer, so nothing", place.display());
             assert!(said.contains(&why), "{said}");
+            assert_eq!(super::home::tree(&life.home), before);
             life.no(&["--uninstall"]);
             assert_eq!(life.read(notes), "keep");
             assert_eq!(place.is_symlink(), link);

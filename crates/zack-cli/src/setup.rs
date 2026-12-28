@@ -97,6 +97,15 @@ impl Viewer {
 async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
+    let done = place(&receipt, store, home, new);
+    if done.is_err() && !store.made().is_empty() {
+        // Zack's folder came with this try, so it goes with it when nothing was installed.
+        connect::sweep(store.home())?;
+        receipt.close()?;
+    }
+    done
+}
+fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result<()> {
     receipt.clear()?;
     let bundle = new.from.extension().is_some_and(|x| x == "app");
     let command = new.bin.join("zack");
@@ -127,7 +136,7 @@ async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
             apps = home.join("Applications");
             room(&apps)?;
         }
-        place_bundle(&receipt, &new.from, &apps)?;
+        place_bundle(receipt, &new.from, &apps)?;
         let target = apps.join("Zack.app/Contents/Resources/bin/zack");
         receipt.link(&command, &target)?;
         commands::print_line(&format!("Zack is in {}", apps.display()))?;
@@ -138,14 +147,14 @@ async fn install(store: &Store, home: &Path, new: &Install) -> Result<()> {
         let bytes = fs::read(&from).at(from.display())?;
         receipt.place(What::Command, &command, &bytes, 0o755)?;
         if let Some(viewer) = viewer {
-            place_viewer(&receipt, &viewer, &new.from.join("bin/zack-app"))?;
+            place_viewer(receipt, &viewer, &new.from.join("bin/zack-app"))?;
             commands::print_line("Zack is in your applications")?;
         } else {
             commands::print_line(&format!("Installed {}", command.display()))?;
         }
     }
-    on_path(&receipt, &new.shell, &new.bin)?;
-    remember(&receipt, store, &new.origin)
+    on_path(receipt, &new.shell, &new.bin)?;
+    remember(receipt, store, &new.origin)
 }
 fn place_viewer(receipt: &Receipt, viewer: &Viewer, from: &Path) -> Result<()> {
     for path in [&viewer.link, &viewer.program] {

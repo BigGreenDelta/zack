@@ -120,7 +120,7 @@ uninstall() {
       "$BIN/zack" setup uninstall --data "$data" </dev/null || exit 1
       return
     else
-      why="$BIN/zack is not the command that was installed here, so nothing was removed. Move it away, install Zack again, then remove it"
+      why="$BIN/zack is not the command on the list in $root/receipt.json, so nothing was removed. Move it away, install Zack again, then remove it"
     fi
   fi
   # Nobody else can tell whose these are.
