@@ -415,7 +415,7 @@ impl Runner {
         let all = list.data()["items"].as_array().cloned().unwrap_or_default();
         let found = all
             .iter()
-            .find(|p| p["slug"] == project || p["id"] == project);
+            .find(|p| ["slug", "name", "id"].iter().any(|k| p[k] == project));
         let id: Id = found
             .and_then(|p| p["id"].as_str()?.parse().ok())
             .ok_or_else(|| Error::invalid("No such project. Run zack project list."))?;

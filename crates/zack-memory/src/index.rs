@@ -51,7 +51,9 @@ pub async fn refresh(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let first = document(tx, workspace, entity, rev, &title, &body).await?;
+    // As written: `MW` and `mW` fold to the same words and mean something else.
+    let digest = Sha256::digest(format!("{title}\0{markdown}")).to_vec();
+    let first = document(tx, workspace, entity, rev, &title, &body, digest).await?;
     match kind {
         EntityKind::Page | EntityKind::Issue | EntityKind::Comment | EntityKind::Contact => {
             let text = links::Text {
@@ -88,7 +90,7 @@ pub async fn refresh(
     Ok(entity)
 }
 
-/// Keeps one document per entity. Unchanged content keeps its row and embedding,
+/// Keeps one document per entity. Unchanged text, to the letter, keeps its row and embedding,
 /// changed content gets a new row without one. Returns true for the first document.
 async fn document(
     tx: &mut Tx<'_>,
@@ -97,8 +99,8 @@ async fn document(
     rev: i64,
     title: &str,
     body: &str,
+    digest: Vec<u8>,
 ) -> Result<bool, ErrorCode> {
-    let digest = Sha256::digest(format!("{title}\0{body}")).to_vec();
     let removed = sqlx::query(
         "DELETE FROM search_documents WHERE workspace_id=$1 AND entity_id=$2 AND id IS DISTINCT FROM (
             SELECT id FROM search_documents WHERE workspace_id=$1 AND entity_id=$2 AND content_digest=$3

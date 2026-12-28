@@ -1,5 +1,5 @@
 //! Closed wire records shared by all transports.
-use crate::types::*;
+use crate::{calls::KeyUse, types::*};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +193,9 @@ record! {
         /// a field they do not know.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub receipts: Vec<AnswerReceipt>,
+        /// Only in replica rows, for the same reason: when the agent last said something new. Its
+        /// computer moves `last_seen` alone.
+        pub since: Option<Time>,
         /// Only in the reply to a beat with receipts: requests that are not decided yet. The caller
         /// keeps those receipts and says them again.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -296,6 +299,7 @@ record! {
         pub source_ref: Option<Ref>,
         pub rrf: f64,
         pub at: Time,
+        pub found_by: FoundBy,
     }
     pub struct Event {
         pub id: Id,
@@ -314,6 +318,14 @@ record! {
         pub before: Option<serde_json::Value>,
         pub after: Option<serde_json::Value>,
     }
+}
+/// `words`: every typed word is in it, or it is its name or number. `similarity`: it is only
+/// related and may not answer the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundBy {
+    Words,
+    Similarity,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -645,6 +657,7 @@ record! {
         pub due_on: Option<Option<Date>>,
         pub planned_on: Option<Option<Date>>,
         pub renew_backlog: Option<bool>,
+        pub archived: Option<bool>,
     }
 }
 #[derive(
@@ -721,6 +734,8 @@ issues! {
     // Somebody could start this now.
     pub ready: Option<bool>,
     pub updated_at: Time,
+    /// Only there, as `true`, on an archived one.
+    pub archived: Option<bool>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -959,22 +974,6 @@ pub struct GraphEdge {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Vector {
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub model: String,
-    #[schemars(length(min = 1, max = 4096))]
-    pub values: Vec<f64>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddingReceipt {
-    pub source: VersionedRef,
-    pub model: String,
-    pub dimensions: u32,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub through: Seq,
     pub as_of: Time,
@@ -1073,6 +1072,9 @@ pub enum RequestBody {
         /// Something to know that cannot be answered here.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notice: bool,
+        /// More than one of the options can be the answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        several: bool,
     },
     Handoff {
         #[serde(
@@ -1235,11 +1237,12 @@ pub struct Destination {
     pub device_label: String,
     pub enabled: bool,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct KeyMeta {
-    pub key_ref: KeyRef,
-    pub updated_at: Time,
+record! {
+    pub struct KeyMeta {
+        pub key_ref: KeyRef,
+        pub updated_at: Time,
+        pub r#use: Option<KeyUse>,
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1279,6 +1282,12 @@ record! {
         pub expires_at: Time,
         pub card: Option<Card>,
         pub leases: Vec<Lease>,
+        /// The agent gets to see keys that Zack could also use for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub show: bool,
+        /// What a release allows, in the words of the card.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub says: Vec<String>,
     }
 }
 #[derive(
@@ -1301,6 +1310,16 @@ record! {
         pub state: LeaseState,
         pub expires_at: Time,
         pub used_at: Option<Time>,
+        /// The agent gets to see keys that Zack could also use for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub show: bool,
+        pub calls: Option<KeyCalls>,
+    }
+    /// What `key.call` recorded for one release.
+    pub struct KeyCalls {
+        pub count: u32,
+        pub last_at: Time,
+        pub last_status: Option<u16>,
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1613,14 +1632,19 @@ record! {
         pub project: Option<Id>,
         pub kinds: Option<Vec<EntityKind>>,
         pub as_of: Option<Time>,
-        pub vector: Option<Vector>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
         pub cursor: Option<String>,
     }
 }
-pub type SearchOutput = List<Hit>;
 record! {
+    pub struct SearchOutput {
+        pub items: Vec<Hit>,
+        pub cursor: Option<String>,
+        pub total_count: u32,
+        /// Says so when nothing contains the words and every hit is only related.
+        pub hint: Option<String>,
+    }
     pub struct DirectoryInput {
         pub actor: Option<Id>,
         #[schemars(range(min = 1, max = 100))]
@@ -2004,13 +2028,6 @@ pub struct GraphLinkInput {
     pub expected: Rev,
 }
 pub type GraphLinkOutput = GraphEdge;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryEmbedInput {
-    pub source: VersionedRef,
-    pub vector: Vector,
-}
-pub type MemoryEmbedOutput = EmbeddingReceipt;
 record! {
     pub struct SkillExportInput {
         pub project: Option<Id>,
@@ -2058,6 +2075,9 @@ record! {
         /// Something to know that cannot be answered here. It has no options and takes no answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub notice: bool,
+        /// The person may pick more than one option. The answer names them all, with commas between.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub several: bool,
         pub deadline: Time,
     }
 }
@@ -2213,6 +2233,14 @@ pub struct KeySetInput {
     pub r#ref: KeyName,
     pub expected: Rev,
     pub value: Secret,
+    /// Left out, a new version keeps what the last one had.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "KeyUse")]
+    pub r#use: Option<KeyUse>,
 }
 pub type KeySetOutput = KeyRef;
 record! {
@@ -2225,6 +2253,9 @@ record! {
         #[schemars(length(max = 4000))]
         pub reason: String,
         pub issue: Option<Id>,
+        /// The agent gets to see keys that Zack could also use for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub show: bool,
     }
 }
 pub type KeyRequestOutput = Batch;

@@ -910,6 +910,24 @@ async fn decided(
         }
     }
 }
+/// Until the app that started this command is gone, however it ended. Forever for anybody else.
+async fn abandoned() {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    if std::env::var_os(zack_proto::fork::HELD).is_some() {
+        // A thread of its own: the runtime would wait for this read before the command can end.
+        std::thread::spawn(move || {
+            let read = std::io::stdin().read_line(&mut String::new());
+            if matches!(read, Ok(0) | Err(_)) {
+                let _ = tell.send(());
+            }
+        });
+    } else {
+        drop(tell);
+    }
+    if told.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
 async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
     let label = options.label.clone().unwrap_or_else(device_label);
     // The app asks for its own sign-in and waits for the browser itself.
@@ -964,7 +982,7 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         format!("Open {link}\nCode {code}\nWaiting for approval. This continues on its own.")
     })?;
     let first = options.second * agents.device.interval.max(1);
-    let (agents_token, app_token) = loopback::wait(
+    let approved = loopback::wait(
         back,
         decided(origin, &agents, first, options.second),
         async |code| redeem(origin, shown, &code).await,
@@ -972,8 +990,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         app.is_none(),
         hint,
         options.second,
-    )
-    .await?;
+    );
+    let (agents_token, app_token) = tokio::select! {
+        approved = approved => approved?,
+        () = abandoned() => {
+            return Err(Error::invalid("The app that asked for this sign-in has ended."));
+        }
+    };
     // Without the app the browser brought the sign-in of the agents.
     let (token, app_token) = match (agents_token, app_token) {
         (Some(token), app) => (token, app),

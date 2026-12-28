@@ -170,12 +170,13 @@ pub async fn contact_list(
     } else {
         after = cursors.read(input.cursor.as_deref())?;
     }
-    // Naming a contact finds it either way. A plain list shows active ones.
+    // Naming a contact finds it either way. A plain list shows active ones, in active projects unless one is named.
     let archived = input.archived.or(input.id.is_none().then_some(false));
     let rows = sqlx::query(&format!(
         "WITH found AS (SELECT k.*,{},lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND {}
            AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
-           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL)=$8))
+           AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL OR $5 IS NULL AND EXISTS(SELECT FROM projects o
+             WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL))=$8))
          SELECT * FROM found WHERE $9::text IS NULL OR (place,id)>($9,$10::uuid) ORDER BY place,id LIMIT $11",
         next_hidden(),
         contact_visible!()
@@ -317,7 +318,8 @@ pub async fn contact_save(
     let moved = old.is_none_or(|c| c.project != project);
     let place = projects(tx, workspace, &[project]).await?.pop();
     // What is there stays editable. Nothing new comes into an archived project.
-    if place.ok_or(NotFound)?.archived && moved {
+    let closed = place.ok_or(NotFound)?.archived && moved;
+    if closed && !crate::projects::quiet(tx, workspace, project).await? {
         return Err(InvalidInput);
     }
     if let Some(owner) = owner {

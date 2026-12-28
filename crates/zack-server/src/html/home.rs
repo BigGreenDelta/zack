@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, rights};
+use zack_core::{issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
 
 /// Rows per list.
@@ -480,11 +480,12 @@ pub(super) async fn needs(
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   i.title,NULL FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
-           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND {open} AND {acceptor}=$2
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
         known = format!("{}<2", standing_sql("'issue'", "i.id")),
         open = open_sql("'issue'", "i.id"),
+        live = issue_live!(),
         acceptor = issue_acceptor!()
     ))
     .bind(viewer.workspace)

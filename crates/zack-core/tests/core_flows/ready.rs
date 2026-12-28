@@ -235,6 +235,25 @@ async fn replicas_learn_what_became_ready_without_a_write_of_its_own() {
         .await;
     all.follow("the project is back").await;
     assert_eq!(flags(&all), (false, true));
+
+    // What is archived holds nothing up, neither an issue nor a whole project of them.
+    let outside = w.todo("Outside", json!({})).await;
+    w.blocks(w.ada, &task, &outside, false).await;
+    let key = ("issue".to_owned(), s(&outside["id"]).parse::<Id>().unwrap());
+    let blocked = |all: &Followers| all.all[1].1.rows[&key]["data"]["blocked"] == true;
+    all.follow("an issue of another project waits").await;
+    assert!(blocked(&all) && !w.is_ready(w.bob, &outside).await);
+    for (rev, archived) in [("3", true), ("4", false)] {
+        w.ok(w.ada, "project.save", project(&place, rev, None, archived))
+            .await;
+        all.follow("the project of the blocker").await;
+        assert_eq!(blocked(&all), !archived);
+        assert_eq!(w.is_ready(w.bob, &outside).await, archived);
+    }
+    w.patch(w.ada, &task, json!({"archived":true})).await;
+    all.follow("the blocker is archived").await;
+    assert!(!blocked(&all) && w.is_ready(w.bob, &outside).await);
+    w.to(w.ada, &outside, "in_progress").await;
 }
 
 #[tokio::test]

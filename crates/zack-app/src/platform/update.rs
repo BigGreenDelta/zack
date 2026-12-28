@@ -589,7 +589,7 @@ fn restart(s: &mut State, tx: &mut Tx) {
     if s.shell.update.service.is_some()
         && let Err(why) = s.shell.leave.alone()
     {
-        return say(s, tx, why);
+        return warn(s, tx, why);
     }
     // No other window can note a version or change this copy now, so what was seen when the button
     // came up is looked at again.
@@ -636,6 +636,10 @@ fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
     s.arm(tx);
 }
+fn warn(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
+    s.warn(text, ToastAct::None);
+    s.arm(tx);
+}
 /// The version that was here and did not start. Only one above it is news.
 fn failed(last: Option<&FailedApply>) -> Option<&String> {
     let last = last.filter(|f| f.kind == ApplyFailureKind::ReplacementCrashed)?;
@@ -680,9 +684,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         format!("Zack {v} did not start, so you still have {here}")
     });
     let mut words = why.and(back.clone());
+    let mut bad = words.is_some();
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;
-        words = back.filter(|_| v == View::UpToDate).or_else(|| outcome(&v));
+        let back = back.filter(|_| v == View::UpToDate);
+        bad = back.is_some() || matches!(v, View::Disabled | View::Error(_));
+        words = back.or_else(|| outcome(&v));
     }
     if let Some(Answer::Installed(done)) = up.install.and_then(|t| u.take_answer(t)) {
         up.install = None;
@@ -693,6 +700,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             // Unsent text is the reason, and the window just said so.
             if !spoke {
                 words = Some("The update could not be installed. Zack keeps running".into());
+                bad = true;
             }
         }
     }
@@ -741,7 +749,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let spoke = words.is_some();
     if let Some(words) = words {
-        say(s, tx, words);
+        let tell = if bad { warn } else { say };
+        tell(s, tx, words);
     }
     changed | spoke
 }

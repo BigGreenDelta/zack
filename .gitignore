@@ -12,5 +12,6 @@ out/
 tmp/
 *.log
 .tear-failures/
+THIRD_PARTY_LICENSES.txt
 __pycache__/
 *.pyc

@@ -162,7 +162,7 @@ pub static SCENES: &[Scene] = &[
     ("card-read-on", |s| card(s, "i2", read_on)),
     ("card-refused", |s| {
         card(s, "i2", read_on);
-        s.say(REST, ToastAct::None);
+        s.warn(REST, ToastAct::None);
     }),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("issues-dark", issues),
@@ -212,6 +212,13 @@ pub static SCENES: &[Scene] = &[
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),
+    ("projects-archive", |s| {
+        let issue = s.db.issues.iter().find(|i| !i.draft);
+        let issue = issue.map(|i| i.id.clone()).unwrap_or_default();
+        let project = s.db.projects[1].id.clone();
+        at(s, [Act::Archive(issue), Act::ArchiveProject(project)]);
+        projects(s, PTab::Archive);
+    }),
     ("vault-dark", |s| at(s, [Act::OpenVault])),
     ("welcome-dark", |s| welcome(s, Step::Ready)),
     ("welcome-light", |s| {

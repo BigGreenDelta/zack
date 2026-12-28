@@ -16,13 +16,12 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 use zack_proto::{
-    Collection, KeyMeta, KeyName, KeyRedeemInput, KeyRef, KeySetInput, Lease, LeaseState, List,
-    Rev, Secret, SecretMap,
+    Collection, KeyCallInput, KeyMeta, KeyName, KeyRedeemInput, KeyRef, KeySetInput, KeyUse, Lease,
+    LeaseState, List, Rev, Secret, SecretMap, scrub::Scrubber,
 };
 use zeroize::Zeroizing;
 
 const MAX_SECRET: usize = 8192;
-const REDACTED: &[u8] = b"[REDACTED]";
 
 /// Names that change how a process loads or runs code, or that impersonate Zack itself.
 pub fn dangerous_env(name: &str) -> bool {
@@ -210,22 +209,31 @@ pub async fn set(
     client: &Client,
     key: KeyName,
     expected: Rev,
+    used: Option<KeyUse>,
     idem: Option<&str>,
 ) -> Result<Value> {
     let secret = read_secret(&format!("Value for {key}")).await?;
-    store_secret(client, key, expected, secret, idem).await
+    if let Some(used) = used.as_ref().filter(|u| !u.accepts(secret.expose())) {
+        return Err(Error::invalid(format!(
+            "This value cannot be sent as {}. It needs 8 characters or more and no line breaks.",
+            used.place
+        )));
+    }
+    store_secret(client, key, expected, secret, used, idem).await
 }
 pub async fn store_secret(
     client: &Client,
     key: KeyName,
     expected: Rev,
     value: Secret,
+    used: Option<KeyUse>,
     idem: Option<&str>,
 ) -> Result<Value> {
     let input = KeySetInput {
         r#ref: key.clone(),
         expected,
         value,
+        r#use: used,
     };
     let body = private_json(&input)?;
     drop(input);
@@ -279,7 +287,7 @@ async fn resolve(client: &Client, keys: &[KeyName]) -> Result<KeyRedeemInput> {
         refs: vec![],
         leases: vec![],
     };
-    let (mut unknown, mut locked) = (vec![], vec![]);
+    let (mut unknown, mut locked, mut called) = (vec![], vec![], vec![]);
     for key in keys {
         let Some(meta) = metas.iter().find(|m| m.key_ref.r#ref == *key) else {
             unknown.push(key.to_string());
@@ -287,7 +295,7 @@ async fn resolve(client: &Client, keys: &[KeyName]) -> Result<KeyRedeemInput> {
         };
         let lease = leases
             .iter()
-            .filter(|l| l.refs.contains(&meta.key_ref))
+            .filter(|l| l.refs.contains(&meta.key_ref) && (l.show || meta.r#use.is_none()))
             .max_by_key(|l| l.expires_at);
         match lease {
             Some(lease) => {
@@ -296,6 +304,7 @@ async fn resolve(client: &Client, keys: &[KeyName]) -> Result<KeyRedeemInput> {
                 }
                 input.refs.push(meta.key_ref.clone());
             }
+            None if meta.r#use.is_some() => called.push(key.to_string()),
             None => locked.push(key.to_string()),
         }
     }
@@ -303,6 +312,13 @@ async fn resolve(client: &Client, keys: &[KeyName]) -> Result<KeyRedeemInput> {
         return Err(Error::invalid(format!(
             "No visible key {}. Run zack keys list.",
             unknown.join(", ")
+        )));
+    }
+    if !called.is_empty() {
+        let keys = called.join(" ");
+        return Err(Error::invalid(format!(
+            "No program gets to see {keys}. Zack sends the request itself:\nzack keys call {} GET /path\nFor a program that has to see it, run:\nzack keys request {keys} --show --reason \"...\"",
+            called[0]
         )));
     }
     if !locked.is_empty() {
@@ -325,7 +341,103 @@ pub async fn run(client: &Client, keys: &[KeyName], command: &[String]) -> Resul
             "The server returned other keys than requested.".into(),
         ));
     }
+    let names: Vec<&str> = values.keys().map(String::as_str).collect();
+    eprintln!("This program sees {}.", names.join(", "));
     run_child(command, values).await
+}
+
+/// What a request carries, given like curl takes it.
+pub struct Body {
+    pub data: Vec<String>,
+    pub json: Option<String>,
+}
+/// Text, or with a leading @ the content of that file or of stdin.
+fn load(text: &str) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    match text.strip_prefix('@') {
+        None => bytes.extend_from_slice(text.as_bytes()),
+        Some("-") => {
+            std::io::stdin()
+                .lock()
+                .read_to_end(&mut bytes)
+                .at("stdin")?;
+        }
+        Some(file) => bytes = std::fs::read(file).at(file)?,
+    }
+    Ok(bytes)
+}
+/// Builds the input of `key.call`. Zack adds the key on the server.
+pub fn request(
+    key: KeyName,
+    method: &str,
+    url: String,
+    headers: &[String],
+    body: Body,
+) -> Result<KeyCallInput> {
+    let mut input = KeyCallInput {
+        r#ref: key,
+        method: method.to_ascii_uppercase(),
+        url,
+        headers: BTreeMap::new(),
+        body: None,
+        body_base64: None,
+    };
+    let mut bytes = vec![];
+    if let Some(json) = &body.json {
+        bytes = load(json)?;
+        input
+            .headers
+            .insert("content-type".into(), "application/json".into());
+    } else if !body.data.is_empty() {
+        let parts = body.data.iter().map(|d| load(d));
+        bytes = parts.collect::<Result<Vec<_>>>()?.join(&b'&');
+        let form = "application/x-www-form-urlencoded";
+        input.headers.insert("content-type".into(), form.into());
+    }
+    for header in headers {
+        let (name, value) = header
+            .split_once(':')
+            .ok_or_else(|| Error::invalid("Write a header as 'Name: value'."))?;
+        let name = name.trim().to_ascii_lowercase();
+        input.headers.insert(name, value.trim().to_owned());
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) if text.is_empty() => {}
+        Ok(text) => input.body = Some(text),
+        Err(error) => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            input.body_base64 = Some(STANDARD.encode(error.as_bytes()));
+        }
+    }
+    Ok(input)
+}
+/// Prints the answer as it arrives.
+pub async fn call(
+    client: &Client,
+    input: &KeyCallInput,
+    include: bool,
+    idem: Option<&str>,
+) -> Result<u8> {
+    let mut answer = client.key_call(input, idem).await?;
+    let mut out = tokio::io::stdout();
+    if include {
+        let mut head = format!("HTTP {}\n", answer.status);
+        for (name, value) in &answer.headers {
+            head.push_str(&format!("{name}: {value}\n"));
+        }
+        out.write_all(format!("{head}\n").as_bytes())
+            .await
+            .at("stdout")?;
+    }
+    while let Some(piece) = answer.next().await? {
+        out.write_all(&piece).await.at("stdout")?;
+        out.flush().await.at("stdout")?;
+    }
+    out.flush().await.at("stdout")?;
+    if !(200..=299).contains(&answer.status) {
+        eprintln!("The service answered {}.", answer.status);
+    }
+    Ok(u8::from(answer.status >= 400))
 }
 
 fn check_env(name: &str) -> Result<()> {
@@ -351,7 +463,11 @@ pub async fn run_child(command: &[String], values: SecretMap) -> Result<u8> {
     for (name, value) in &values {
         cmd.env(name, value.expose());
     }
-    let scrubbers = [Scrubber::new(&values), Scrubber::new(&values)];
+    let scrubber = || {
+        let values = values.values().map(|v| v.expose().as_bytes().to_vec());
+        Scrubber::new(values.map(Zeroizing::new).collect())
+    };
+    let scrubbers = [scrubber(), scrubber()];
     drop(values);
     let child = cmd.spawn();
     drop(cmd);
@@ -413,74 +529,6 @@ async fn pump(
         if n == 0 {
             return Ok(());
         }
-    }
-}
-
-/// Replaces every exact occurrence of a secret, wherever the reads happen to split it.
-/// Overlapping occurrences are covered by one marker.
-pub struct Scrubber {
-    secrets: Vec<Zeroizing<Vec<u8>>>,
-    /// Unreleased bytes: the start of a possible match.
-    held: Zeroizing<Vec<u8>>,
-    /// How many bytes at the front of `held` belong to a match that already has its marker.
-    covered: usize,
-}
-impl Scrubber {
-    pub fn new(values: &SecretMap) -> Self {
-        let secrets: Vec<_> = values
-            .values()
-            .map(|v| Zeroizing::new(v.expose().as_bytes().to_vec()))
-            .filter(|v| !v.is_empty())
-            .collect();
-        Self {
-            secrets,
-            held: Zeroizing::new(Vec::with_capacity(MAX_SECRET * 4)),
-            covered: 0,
-        }
-    }
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        self.held.extend_from_slice(chunk);
-        self.release(false)
-    }
-    pub fn finish(&mut self) -> Vec<u8> {
-        self.release(true)
-    }
-    fn release(&mut self, end: bool) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.held.len());
-        let mut at = 0;
-        while at < self.held.len() {
-            let rest = &self.held[at..];
-            let mut matched = 0;
-            let mut undecided = false;
-            for secret in &self.secrets {
-                if rest.starts_with(secret) {
-                    matched = matched.max(secret.len());
-                } else if !end && secret.starts_with(rest) {
-                    undecided = true;
-                }
-            }
-            if undecided {
-                break;
-            }
-            if matched > 0 {
-                if self.covered == 0 {
-                    out.extend_from_slice(REDACTED);
-                }
-                self.covered = self.covered.max(matched);
-            }
-            if self.covered > 0 {
-                self.covered -= 1;
-            } else {
-                out.push(rest[0]);
-            }
-            at += 1;
-        }
-        // Moves the undecided tail to the front and clears the bytes behind it.
-        let len = self.held.len();
-        self.held.copy_within(at.., 0);
-        self.held[len - at..].fill(0);
-        self.held.truncate(len - at);
-        out
     }
 }
 

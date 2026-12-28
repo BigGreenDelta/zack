@@ -224,11 +224,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: package-*
           merge-multiple: true
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          scripts/licenses.py
+          mv THIRD_PARTY_LICENSES.txt dist/
       - name: Write the SHA-256 manifest
         working-directory: dist
         run: |
@@ -236,6 +243,7 @@ jobs:
             zack-{aarch64,x86_64}-apple-darwin zack-x86_64-unknown-linux-gnu
             Zack.dmg Zack-macos.zip
             Zack-linux-x64.{tar.gz,tar.zst,AppImage}
+            THIRD_PARTY_LICENSES.txt
           )
           # Exactly these, nothing missing and nothing else.
           diff <(printf '%s\n' "${files[@]}" | sort) <(ls | sort)

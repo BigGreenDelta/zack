@@ -1571,8 +1571,10 @@ kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
     let pid = runner.split(' ').next().unwrap_or_default();
     // The number goes to somebody else only after the whole group has ended.
     let now = pid.parse().ok().and_then(seat::born);
-    let group = now.is_none_or(|now| now == runner);
-    let group = group.then(|| format!("-{pid}")).unwrap_or_default();
+    let group = match now.is_none_or(|now| now == runner) {
+        true => format!("-{pid}"),
+        false => String::new(),
+    };
     let mut kill = tokio::process::Command::new("/bin/sh");
     let kill = kill.args(["-c", KILL, "stop", mark, signal, &group]);
     let sent = kill.stderr(Stdio::null()).status().await;

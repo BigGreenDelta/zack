@@ -7,6 +7,7 @@ pub mod contacts;
 mod index;
 pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
+pub mod meaning;
 pub mod migrate_v1;
 pub mod projects;
 pub mod ready;
@@ -43,6 +44,8 @@ pub struct Core {
     pub root: Option<VaultRoot>,
     pub hints: broadcast::Sender<Hint>,
     pub pgvector_enabled: bool,
+    /// Set once the search model is ready. Search works without it.
+    pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
 }
@@ -125,6 +128,7 @@ impl Core {
             root,
             hints: broadcast::channel(256).0,
             pgvector_enabled: false,
+            model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
         }
@@ -177,6 +181,11 @@ impl Core {
     ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
+            // The model reads the query before a transaction begins.
+            let question = match &envelope.input {
+                Input::Search(input) => meaning::question(self, input).await,
+                _ => None,
+            };
             let _slot = read_slot().await;
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
@@ -187,7 +196,9 @@ impl Core {
                 idempotency_key: envelope.idempotency_key.as_deref(),
                 waits: false,
             };
-            let output = self.route(&mut tx, call, envelope.input).await?;
+            let output = self
+                .route(&mut tx, call, envelope.input, question.as_ref())
+                .await?;
             tx.commit().await.map_err(access::db)?;
             return Ok(output);
         }
@@ -345,7 +356,7 @@ impl Core {
         let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = match self.route(tx, call, input).await {
+        let output = match self.route(tx, call, input, None).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -394,15 +405,16 @@ impl Core {
         tx: &mut Tx<'_>,
         call: Call<'_>,
         input: Input,
+        question: Option<&zack_memory::meaning::Question>,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
         let value = match input {
             Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
             Input::Ops(v) => serde_json::to_value(sync::ops(&v, false)?),
-            Input::Search(v) => serde_json::to_value(
-                zack_memory::search::search(tx, auth, self.pgvector_enabled, *v).await?,
-            ),
+            Input::Search(v) => {
+                serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
+            }
             Input::Directory(v) => serde_json::to_value(auth::directory(tx, call, *v).await?),
             Input::SessionBeat(v) => serde_json::to_value(auth::session_beat(tx, call, *v).await?),
             Input::InboxList(v) => serde_json::to_value(requests::inbox_list(tx, call, *v).await?),
@@ -469,9 +481,6 @@ impl Core {
             Input::GraphLink(v) => {
                 serde_json::to_value(zack_memory::graph::link(tx, auth, *v).await?)
             }
-            Input::MemoryEmbed(v) => serde_json::to_value(
-                zack_memory::search::embed(tx, auth, self.pgvector_enabled, *v).await?,
-            ),
             Input::SkillExport(v) => {
                 serde_json::to_value(zack_memory::export::export(tx, auth, *v).await?)
             }

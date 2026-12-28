@@ -1,0 +1,30 @@
+Urlaubsantrag|Urlaubsanträge brauchen {x} Tage Vorlauf.|Wie viel Vorlauf braucht der Urlaubsantrag in Bremen?
+Shipping cutoff|Shipping cutoff is {x}:00 local time.|What is the shipping cutoff in Bristol?
+Reisekosten|Reisekosten sind binnen {x} Tagen einzureichen.|Wann muss ich Reisekosten in Leipzig einreichen?
+Backup retention|Backup retention is {x} days.|How many days is backup retention in Glasgow?
+Mittagessen|Der Zuschuss zum Mittagessen beträgt {x} Euro.|Wie hoch ist der Zuschuss zum Mittagessen in Mainz?
+Mileage allowance|Mileage allowance is {x} cents per kilometre.|What is the mileage allowance in Sydney?
+Probezeit|Die Probezeit dauert {x} Wochen.|Wie lange dauert die Probezeit in Potsdam?
+Returns window|The returns window is {x} days.|How long is the returns window in Denver?
+Sicherheitsschulung|Die Sicherheitsschulung beginnt um {x} Uhr.|Wann beginnt die Sicherheitsschulung in Kiel?
+Incident escalation|Incident escalation starts after {x} minutes.|When does incident escalation start in Leeds?
+Fahrradstellplätze|Es gibt {x} überdachte Fahrradstellplätze.|Wo können in Bremen wie viele Räder unter einem Dach parken?
+Parental leave|We offer {x} weeks of paid parental leave.|How long can new parents in Bristol stay home on full salary?
+Diensthandy|Für das Diensthandy gilt eine Grenze von {x} GB.|Wie viel Datenvolumen hat das Firmenmobiltelefon in Leipzig?
+Laptop replacement|Laptop replacement is due every {x} quarters.|How often do Glasgow employees get a new computer?
+Kündigungsfrist|Die Kündigungsfrist beträgt {x} Wochen.|Wann muss ich in Mainz Bescheid sagen, wenn ich die Firma verlasse?
+Password rotation|Password rotation interval is {x} weeks.|How often should Sydney staff change their login credentials?
+Kundenservice|Der Kundenservice antwortet innerhalb von {x} Stunden.|Wie lange warten Kunden in Potsdam auf eine Antwort?
+Meeting rooms|Meeting rooms hold up to {x} people.|How many colleagues can fit in a Denver conference space?
+Fortbildungsbudget|Das Fortbildungsbudget liegt bei {x} hundert Euro.|Was darf ich in Kiel für Kurse ausgeben?
+Payroll schedule|Payroll runs on day {x} each month.|When do we get paid in Leeds?
+Homeoffice|Homeoffice ist an {x} Tagen pro Monat möglich.|How many days can Bremen staff work remotely per month?
+Warehouse capacity|The warehouse holds {x} pallets.|Wie viele Paletten passen ins Lager in Bristol?
+Betriebsrat|Der Betriebsrat hat {x} Mitglieder.|How many members sit on the works council in Leipzig?
+Visitor badges|Visitor badges are valid for {x} hours.|Wie lange gelten Besucherausweise in Glasgow?
+Datensicherung|Die Datensicherung startet um {x} Uhr.|When do backups start in Mainz?
+Coffee delivery|Coffee delivery arrives every {x} days.|Wie oft bekommen wir in Sydney neue Kaffeebohnen?
+Kernarbeitszeit|Die Kernarbeitszeit beginnt um {x} Uhr.|When do core hours begin in Potsdam?
+Sick leave|Report sick leave by {x}:00.|Bis wann muss ich mich in Denver krankmelden?
+Parkgebühr|Die Parkgebühr beträgt {x} Euro pro Tag.|How much does parking cost per day at Kiel?
+Fire drill|Fire drills take place every {x} weeks.|Wie häufig üben wir in Leeds den Feueralarm?

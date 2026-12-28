@@ -890,6 +890,8 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     && app.config.slack_signing_secret.is_some()
                 {
                     if let Some(labels) = labels
+                        // The page takes several answers, a button only one.
+                        && body["several"] != true
                         && labels.len() <= 23
                         && labels.iter().all(|s| s.chars().count() <= 75)
                     {

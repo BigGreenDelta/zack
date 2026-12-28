@@ -14,6 +14,7 @@ fn binding(workspace: Id, request: Id, id: Id, recipient: &str) -> Binding<'_> {
         object: id,
         name: recipient,
         version: 1,
+        r#use: None,
     }
 }
 

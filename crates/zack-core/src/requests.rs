@@ -6,7 +6,7 @@ use crate::access::{
 };
 use crate::ready::issues_waiting;
 use crate::sync::{Audience, Frame, batch_changed};
-use crate::{Call, Core, Deadline, Tx, human_of, issue_acceptor, request_visible};
+use crate::{Call, Core, Deadline, Tx, human_of, issue_acceptor, issue_live, request_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
@@ -338,6 +338,8 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
             state: l.code("effective")?,
             expires_at: l.get("expires_at"),
             used_at: l.get("used_at"),
+            show: l.get("show"),
+            calls: None,
         })
     })
     .collect::<Result<Vec<_>, ErrorCode>>()?;
@@ -366,7 +368,10 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         expires_at,
         card: None,
         leases,
+        show: row.get("show"),
+        says: vec![],
     };
+    batch.says = zack_vault::leases::says(tx, workspace, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(key_card(
             &batch,
@@ -407,7 +412,7 @@ pub(crate) async fn decided_by_handoff(
         .any(|r| r.linked))
 }
 fn access(batch: &Batch) -> serde_json::Value {
-    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue})
+    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue,"says":batch.says})
 }
 fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
     let subject = object("request", batch.id);
@@ -786,7 +791,7 @@ async fn whole(
         None => true,
     };
     let issue = match (r.issue, reader) {
-        (Some(id), Some(viewer)) if full && visible(tx, viewer, "issue", id).await? => Some(id),
+        (Some(id), Some(viewer)) if full && crate::issues::has(tx, viewer, id).await? => Some(id),
         (id, None) => id,
         _ => None,
     };
@@ -965,14 +970,14 @@ pub async fn inbox_list(
            SELECT 'proposal',p.id,p.created_at,p.target_id FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
              AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
            UNION ALL
-           SELECT 'issue',i.id,i.expires_at-interval '24 hours',i.id FROM issues i
-           WHERE i.workspace_id=$1 AND i.status='backlog' AND i.archived_at IS NULL
-             AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '24 hours'
+           SELECT 'issue',i.id,i.expires_at-interval '48 hours',i.id FROM issues i
+           WHERE i.workspace_id=$1 AND i.status='backlog' AND ",issue_live!(),"
+             AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '48 hours'
              AND (COALESCE(i.assignee_id,i.creator_id)=$2 OR $4 AND (SELECT a.owner_id FROM actors a
                     WHERE a.workspace_id=$1 AND a.id=COALESCE(i.assignee_id,i.creator_id))=$2)
            UNION ALL
            SELECT 'review',i.id,i.review_at,i.id FROM issues i
-           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND i.archived_at IS NULL AND $4
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND ",issue_live!()," AND $4
              AND (i.scope='workspace' OR $10) AND ",
         issue_acceptor!(),
         "=$2
@@ -1392,6 +1397,7 @@ pub async fn request_ask(
             .is_some_and(|r| !options.contains(r))
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
         || input.notice && (!options.is_empty() || input.fallback.is_some())
+        || input.several && (options.len() < 2 || options.join(", ").chars().count() > 4000)
     {
         return Err(InvalidInput);
     }
@@ -1429,6 +1435,7 @@ pub async fn request_ask(
         recommended: input.recommended,
         fallback: input.fallback,
         notice: input.notice,
+        several: input.several,
     };
     let mut body = json(&body)?;
     if shared {
@@ -1496,6 +1503,8 @@ async fn request_keys(
         minutes: wanted.minutes,
         reason: r.text("reason").unwrap_or_default().to_owned(),
         issue: r.issue,
+        // Nobody asked for more than the work needs. Who has to see a key asks again.
+        show: false,
     };
     zack_vault::leases::request(tx, root, requester, &key, input).await
 }
