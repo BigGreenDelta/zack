@@ -167,7 +167,7 @@ impl Cell {
             ),
             "request" => (
                 "request.ask",
-                json!({"id":id,"to":ada.agent.id("actor_id"),"issue":parent,"question":word,
+                json!({"id":id,"to":bob.app.id("actor_id"),"issue":parent,"question":word,
                 "deadline":Utc::now()+TimeDelta::hours(1)}),
             ),
             kind => panic!("say how to make a {kind}"),
@@ -227,6 +227,10 @@ impl Cell {
                 "source_ref":format!("{kind}:{id}"),"valid_from":Utc::now()-TimeDelta::hours(1)});
             cell.writes
                 .push(("fact.record", fact, Id::new_v4().to_string()));
+            let mut text = page(own, "1", "Bob's", "workspace");
+            text["evidence"] = proof.clone();
+            cell.writes
+                .push(("page.save", text, Id::new_v4().to_string()));
         }
         // A drawn edge would keep the creation of a page from being undone.
         if fate == Private && !matches!(kind, "contact_note" | "request") {
@@ -246,11 +250,16 @@ impl Cell {
             let res = bob.app.op(lab, op, input.clone(), key).await;
             assert_eq!(res.status, 200, "{kind} {op}: {}", res.body);
         }
-        let mut draft = page(own, "1", "Better", "workspace");
-        draft["evidence"] = proof;
-        let key = Id::new_v4().to_string();
-        let sent = ada.agent.op(lab, "page.save", draft, &key).await.is(202);
-        cell.proposal = Some(sent.json()["data"]["id"].as_str().unwrap().to_owned());
+        // Work for Bob waits until he agrees, and he sees what it rests on. Ada's agent has no part
+        // in a request between the two, so it cannot quote one.
+        if kind != "request" {
+            let draft = json!({"id":Id::new_v4(),"mode":"commit","evidence":proof,
+                "fields":{"title":"Maybe","project":project,"assignee":bob.app.id("actor_id")}});
+            let key = Id::new_v4().to_string();
+            let sent = ada.agent.op(lab, "issue.create", draft, &key).await;
+            assert_eq!(sent.status, 202, "{kind} {fate:?}: {}", sent.body);
+            cell.proposal = Some(sent.json()["data"]["id"].as_str().unwrap().to_owned());
+        }
 
         for (tool, op, input) in cell.large() {
             let args = json!({ "op": op, "input": input });
@@ -463,19 +472,21 @@ async fn no_way_out_tells_what_is_hidden() {
                 let before = cell.ways_out(&lab, &bob).await;
                 let mut told = vec![
                     "issue.get 0",
-                    "proposal.list",
                     "event.list 0",
                     "sync /api/v1/sync?since=0",
-                    "web /approve/",
                     "mcp issue.get",
                     "mcp event.list",
                     "file of issue.get",
                     "file of event.list",
                     "replay issue.comment",
                 ];
+                if cell.proposal.is_some() {
+                    told.extend(["proposal.list", "web /approve/"]);
+                }
                 if cell.writes.iter().any(|w| w.0 == "fact.record") {
                     told.extend([
                         "fact.list 0",
+                        "page.history 0",
                         "search 1",
                         "web /wiki/",
                         "replay fact.record",
