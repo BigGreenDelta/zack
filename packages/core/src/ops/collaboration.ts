@@ -752,6 +752,18 @@ async function inboxReader(
                 recoveryRunId: requestRecoveryRunId,
               }
             : undefined;
+        const suggestion =
+          row.kind === "suggestion" && row.patch
+            ? taskSuggestionState(
+                {
+                  title: row.title ?? "",
+                  body: row.body,
+                  side: taskSide,
+                  projectId: taskProjectId,
+                },
+                row.patch,
+              )
+            : null;
         return {
           ...explainUnreadMeeting(
             localizeInboxRow(
@@ -767,18 +779,12 @@ async function inboxReader(
             viewerLanguage,
           ),
           ...(row.task && { taskKey: key(row.task) }),
-          ...(row.kind === "suggestion" &&
-            row.patch && {
-              suggestionConflict: taskSuggestionState(
-                {
-                  title: row.title ?? "",
-                  body: row.body,
-                  side: taskSide,
-                  projectId: taskProjectId,
-                },
-                row.patch,
-              ).conflict,
+          ...(suggestion && {
+            suggestionConflict: suggestion.conflict,
+            ...(!suggestion.matches && {
+              suggestionPending: suggestion.pending,
             }),
+          }),
           portfolioPreview:
             portfolioInput && portfolioBase && row.portfolioOp
               ? portfolioChangePreview(

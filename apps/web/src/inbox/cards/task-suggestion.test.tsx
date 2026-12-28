@@ -41,8 +41,8 @@ const item = {
   suggestionConflict: true,
 } as unknown as InboxItem;
 let cards: Card[] = [];
-function Capture() {
-  cards = cardType.useCards([item], { pickAssignee: async () => undefined });
+function Capture({ row = item }: { row?: InboxItem }) {
+  cards = cardType.useCards([row], { pickAssignee: async () => undefined });
   return <Suggestions task={task} />;
 }
 
@@ -65,3 +65,20 @@ it.each([
     expect(cards[0].options.map((option) => option.label)).toEqual([discard]);
   },
 );
+
+it("shows only the remaining description on a partly matched inbox card", () => {
+  const body = "Include the release date and a link to the changelog.";
+  const row = {
+    ...item,
+    patch: { ...suggestion.patch, title: task.title, body },
+    suggestionPending: { body },
+    suggestionConflict: false,
+  };
+  renderToStaticMarkup(
+    <LanguageProvider language="en">
+      <Capture row={row} />
+    </LanguageProvider>,
+  );
+  expect(cards[0].title).toBe(task.title);
+  expect(cards[0].body).toBe(body);
+});

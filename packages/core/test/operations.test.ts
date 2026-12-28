@@ -1083,6 +1083,11 @@ describe("policy", () => {
     const first = await propose();
     await callOp(context(), "task.update", { id, title: "B" });
     expect((await propose()).suggestion?.id).toBe(first.suggestion?.id);
+    const inbox = await callOp(context(), "inbox.list", {});
+    expect(
+      inbox.find((item) => item.commentId === first.suggestion?.id)
+        ?.suggestionPending,
+    ).toEqual({ body: "New text" });
     expect(await callOp(context(), "comment.list", { id })).toHaveLength(1);
   });
 

@@ -188,7 +188,7 @@ function groupKey(item: InboxItem) {
 type ClearStep = { name: "inbox.clear"; input: OpInput<"inbox.clear"> };
 
 function bodyOf(item: InboxItem, kind: InboxKind, title: string, t: Translate) {
-  const patch = item.patch;
+  const patch = item.suggestionPending ?? item.patch;
   const ideaPatch = item.ideaPatch as {
     title?: string;
     summary?: string | null;
@@ -207,7 +207,7 @@ function bodyOf(item: InboxItem, kind: InboxKind, title: string, t: Translate) {
       return (
         [
           patch?.title ? t("webInbox.suggestionBefore", { title }) : null,
-          patch?.body,
+          patch?.body === null ? t("webTasks.clearDescription") : patch?.body,
           patch?.side &&
             t(
               patch.side === "sales"
@@ -284,7 +284,7 @@ function useCards(items: InboxItem[], env: CardEnv): Card[] {
       (kind === "answer" || kind === "assigned") && !lead.answer
         ? lead.options
         : null;
-    const patch = lead.patch as { title?: string } | null;
+    const patch = lead.suggestionPending ?? lead.patch;
     const task =
       num == null
         ? undefined
