@@ -2,35 +2,34 @@
 
 One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process.
 
-Every production step below is for a person to run. Probed read-only on 2026-12-27.
+Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below records the original procedure for installations still on v1. What the first released importer left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import).
 
-## Do not cut over until these are closed
+## V2 backup and recovery
 
-The importer has run on production data. What its first release left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import). A new import brings it along.
+Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS and libpq environment variables or a service file. Keep passwords out of command arguments. Set `REPO` to the absolute path of this checkout and `BACKUP_DIR` to an existing private directory. Set `SOURCE` and `EMPTY_TARGET` to the database names. These commands work from any directory.
 
-| # | Blocker | Closed when |
-|---|---|---|
-| 2 | **Production runs Postgres 18.** Development uses 17. A dump from 18 is not supported on 17. | The v2 database is Postgres 18 and CI has passed on `pgvector/pgvector:pg18` once |
-| 3 | **Clients that parse the health body.** v1 answers `{"ok":true,"data":{"status","meta"}}`, v2 answers `{"status","meta"}`. Railway only looks at the status code. | Monitors and v1 clients are checked |
+1. Schedule a daily backup to a private directory. Copy the dump and checksum off-host together. Keep the matching vault roots and key epochs separately for the lifetime of each backup.
 
-## What Railway shows
+   ```sh
+   DUMP="$BACKUP_DIR/zack-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   PGDATABASE="$SOURCE" "$REPO/scripts/backup-v2.sh" "$DUMP"
+   ```
 
-The Railway CLI 5.75.0 on this machine is signed in and can see the project. Neither `/home/leo/zack-v2` nor `/home/leo/zack-internal` is linked, so every command needs `--project`. Used: `railway whoami`, `railway list`, `railway status --json`. No variables, logs or database content were read, and nothing was changed.
+2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables in any schema.
 
-| Project `zack`, environment `production` | `web` | `Postgres` |
-|---|---|---|
-| Source | GitHub `duozokker/zack-internal`, branch `main` | Image `ghcr.io/railwayapp-templates/postgres-ssl:18` |
-| Running | Commit `be3b890`, v0.12.0, since 2026-12-23 | Since 2026-12-08 |
-| Build | `Dockerfile` | Image |
-| Health check | `/api/health`, 120 s | none |
-| Region, replicas | `europe-west4`, 1 | `europe-west4`, 1 |
-| Domain | `zack.artesiana.de` and `zack-artesiana.up.railway.app`, port 3000 | none |
-| Volume | none | 50 GB, about 1.4 GB used |
+   ```sh
+   PGDATABASE="$EMPTY_TARGET" "$REPO/scripts/restore-v2.sh" "$DUMP"
+   ```
 
-- There is no v2 service yet.
-- A push to `main` of `zack-internal` deploys v1. During a cutover that would restart it.
-- DNS for `artesiana.de` is at Cloudflare. `zack.artesiana.de` is a CNAME to Railway.
-- Not checked, because it needs credentials: which variables are set, and whether production offers the `vector` extension.
+   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
+
+3. A restore also rolls back sign-ins and revocations. Before reopening traffic, revoke again any API tokens, sessions and device grants revoked since the backup. A token you revoked can work again. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them.
+
+4. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
+
+## Runtime database limits
+
+Slot waits, lock waits and individual statements each have a 14-second limit. The usual operation deadline is 15 seconds across the work. Health uses one extra runtime connection with a three-second probe deadline. Sync keeps its 30-second budget across statements. A dropped query has 150 ms to drain before its connection closes. PostgreSQL checks for disconnected clients every 100 ms on supported systems. Migrations and offline root maintenance run separately.
 
 ## Variables
 
@@ -80,6 +79,8 @@ Sign-ins depend on the same keys. After step 3, browsers and agents that still h
 ### Background work
 
 The server expires due proposals, backlog entries, requests and leases on startup and then every hour. It also finishes GitHub transitions that were postponed. `SIGTERM` ends the current run before the database connections close.
+
+Transient sweep failures and HTTP 503 responses during GitHub intake get two more attempts, after one and four seconds. The server continues a delivery if the sender hangs up. The retry lives in memory until the delivery commits. After an outage or restart, check the repository's webhook delivery history and redeliver any failures. [GitHub does not retry automatically](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries). Zack deduplicates by delivery ID and compares the body digest.
 
 `railway variable list` prints raw values. To compare names only:
 
@@ -208,7 +209,7 @@ The first released importer gave every old version, name and fact of a page the 
    zack migrate-v1-rest --from "$V2_COPY" --apply > /tmp/rest.json; echo "status $?"; cat /tmp/rest.json
    ```
 
-Without `--apply` it does all the work and takes it back, so the counts are the real ones. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs. It needs no vault key.
+Without `--apply` it does all the work and takes it back, so the counts are the real ones. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs and can time out, so choose a quiet time. It needs no vault key.
 
 The command compares ids and digests of everything the first import recorded with the copy, in both directions, and stops before it writes when anything differs. The first import recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. For those, `copy.digest` has to be the same in the dry run and in the real run, and the copy has to come from the dump that was imported.
 
@@ -238,7 +239,7 @@ The command compares ids and digests of everything the first import recorded wit
 An older image does not start on this database: it refuses migrations it has no file for. Never delete rows from `_sqlx_migrations` and never drop tables to get around that. The next deployment would run those migrations again on tables that already have them. Either:
 
 - **Build the old code with the new migrations.** In a separate checkout of the commit that ran before, take only the folder `migrations/` from the commit that was deployed (`git checkout <deployed commit> -- migrations`) and build that image. It starts, finds everything applied and changes nothing. What `0009` holds back stays held back.
-- **Restore the backup.** Stop the service first, so nobody writes. Restore into a new database, compare the row counts with the ones noted at the backup, point the service there and start the old image. Everything written since the backup is lost.
+- **Restore the backup.** Follow [V2 backup and recovery](#v2-backup-and-recovery): stop the service first, so nobody writes, restore into a new database, compare the row counts, point the service there and start the old image. Everything written since the backup is lost.
 
 ## Roll back
 
