@@ -572,10 +572,14 @@ async fn the_history_is_answered_also_when_it_is_asked_for_during_a_pull() {
     .await;
 }
 
-/// Replace one paragraph of the page and leave it.
+/// Replace one paragraph of the page and leave it. `usize::MAX` is the title.
 fn paragraph(ui: &mut Window, index: usize, text: &str) {
     ui.state.apply(Act::OpenPage("notes".into()));
     ui.update(|s, tx| {
+        if index == usize::MAX {
+            s.wiki.title = rune::TextEdit::new(text);
+            return s.wiki_titled(tx);
+        }
         let id = s.wiki.ed.doc.blocks[index].id;
         let field = s.wiki.ed.field(id.into()).unwrap();
         field.text.clear();

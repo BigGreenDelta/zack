@@ -2667,6 +2667,8 @@ fn a_change_the_disk_refuses_is_told_before_the_window_goes() {
         ui.update(|s, _| act(s.live.as_mut().unwrap(), keys.clone()));
         assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer, "{name}");
         assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+        // Nothing of it is left to save later.
+        assert!(!toasted(&ui.state, "until it is saved"), "{name}");
         assert!(!is_noted(&device, noted, &keys), "{name}");
         assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit, "{name}");
     }
@@ -3211,15 +3213,26 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         f.more = vec![lena("9", "Vogt & Sons")];
     }
     act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
-    wait(&mut ui, "taken back", |s| toasted(s, "taken back"));
+    wait(
+        &mut ui,
+        "compare stages",
+        |s| matches!(&s.ov,Some(crate::state::Overlay::Conflict(p)) if p.op=="contact.save"),
+    );
     wait(&mut ui, "theirs", |s| {
         s.db.contact(C1)
             .is_some_and(|c| c.stage == Stage::Lead && c.company == "Vogt & Sons")
     });
-    let toast = ui.state.toast.clone().unwrap();
-    let crate::state::ToastAct::Retry(key) = toast.act else {
-        panic!("no way to try again")
+    let labels = words(&mut ui);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label == "Stage: now Lead, yours Offer")
+    );
+    assert!(labels.iter().any(|label| label == "Retry"));
+    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
     };
+    let key = p.key.clone();
     ui.update(|s, tx| s.run(Act::Retry(key), tx));
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2

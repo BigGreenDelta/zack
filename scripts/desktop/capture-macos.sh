@@ -135,14 +135,19 @@ open -a "$app"; sleep 1.5; win
 check "the Dock brings the window back" test -n "$W"
 open -a "$app"; sleep 1; open "zack://inbox"; sleep 1.5
 check "starting it again stays one app" test "$(pgrep -f "$app/Contents/MacOS/zack-app" | wc -l | tr -d ' ')" = 1
-open "zack://wiki"; sleep 1.5; shot link-wiki
-check "a zack:// link reaches the running app" test "$(pid)" = "$first"
-check "and opens the page it names" soon 10 says "New page"
+open "zack://wiki"
+check "a zack:// link reaches the app, and waits for the sign-in" soon 10 says "The link opens once you are signed in"
+shot link-waits
+check "it stays the same app" test "$(pid)" = "$first"
 desk drag $((X + 150)) $((Y + 12)) $((X + 190)) $((Y + 42)); sleep 1; win; place="$X $Y $WW $H"
 quit; check "quit ends it" gone
 start
 check "the window comes back where it was ($place, now $X $Y $WW $H)" test "$place" = "$X $Y $WW $H"
 quit
+home dark steel 160 110 1200 760; start -- --mock
+open "zack://wiki"
+check "with a workspace a link opens the page it names" soon 10 says "New page"
+shot link-wiki; quit
 
 # Needs you ---------------------------------------------------------------------------------------
 # A Mac in a data centre runs without Notification Center. A person's Mac always has it.

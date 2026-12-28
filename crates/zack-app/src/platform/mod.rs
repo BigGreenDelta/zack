@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 /// Bundle id, taskbar identity and desktop entry. The id v1 shipped with, so the system treats an
 /// installed v2 as the same app.
-pub const APP_ID: &str = "io.github.duozokker.zack";
+pub use zack_proto::place::APP_ID;
 pub const NAME: &str = "Zack";
 pub const SCHEME: &str = "zack";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
