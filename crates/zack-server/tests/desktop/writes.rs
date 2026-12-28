@@ -180,17 +180,19 @@ async fn desktop_writes() {
     ui.state.apply(Act::Comment);
     until(&mut ui, "offline replay", |s| s.offline && s.queued == 1).await;
     let pending = store::unsent(&file).unwrap().pop().unwrap();
+    ui.state.title_edit.text = "First offline title".into();
+    ui.state.commit_inspector();
     ui.state.title_edit.text = "Offline title".into();
     ui.state.commit_inspector();
     ui.state.desc_edit.text = "Offline description".into();
     ui.state.apply(Act::Close);
     until(&mut ui, "separate offline edits", |s| {
-        s.offline && s.queued == 3
+        s.offline && s.queued == 4
     })
     .await;
     let base = ui.state.db.issue(&id).unwrap().remote.clone().unwrap();
     drop(ui);
-    // Both queued edits must survive a change to an unrelated field.
+    // All three queued edits must survive a change to an unrelated field.
     stack
         .op(
             "issue.update",

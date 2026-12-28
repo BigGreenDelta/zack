@@ -416,15 +416,33 @@ impl Store {
                 params![p.input["id"].as_str(), p.base_rev],
                 |r| {
                     let row = json(r.get(0)?);
-                    let mut fields = serde_json::json!({});
+                    let mut fields = serde_json::Map::new();
                     if p.op == "issue.transition" {
-                        fields["status"] = row["status"].clone();
+                        fields.insert("status".into(), row["status"].clone());
                     } else if let Some(patch) = p.input["patch"].as_object() {
                         for k in patch.keys() {
-                            fields[k] = row[k].clone();
+                            fields.insert(k.clone(), row[k].clone());
                         }
                     }
-                    Ok(fields.to_string())
+                    // A second offline edit to the same field starts from the
+                    // first local value, even if neither has been sent yet.
+                    let mut earlier = db.prepare_cached(
+                        "SELECT input FROM pending WHERE op IN ('issue.update','issue.transition')
+                         AND json_extract(input,'$.id')=?1 AND json_type(input,'$.evidence') IS NULL
+                         ORDER BY order_no",
+                    )?;
+                    let edits =
+                        earlier.query_map([p.input["id"].as_str()], |r| Ok(json(r.get(0)?)))?;
+                    for edit in edits {
+                        let edit = edit?;
+                        let patch = edit.get("patch").unwrap_or(&edit);
+                        for (k, value) in &mut fields {
+                            if let Some(previous) = patch.get(k) {
+                                *value = previous.clone();
+                            }
+                        }
+                    }
+                    Ok(Value::Object(fields).to_string())
                 },
             )
             .optional()?
