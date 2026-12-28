@@ -906,6 +906,10 @@ describe("policy", () => {
       side: "sales",
       suggestion: { patch: { title: "Revised field note", side: "produkt" } },
     });
+    const sideOnly = await callOp(context(agent), "task.update", {
+      id: task.num,
+      side: "produkt",
+    });
     // API clients read the comment as main wrote it, in a German workspace too.
     const comments = await callOp(context(), "comment.list", { id: task.num });
     expect(
@@ -914,6 +918,11 @@ describe("policy", () => {
     await callOp(context(), "suggestion.apply", {
       id: proposed.suggestion?.id ?? "",
     });
+    const settled = await callOp(context(), "comment.list", { id: task.num });
+    expect(
+      settled.find((comment) => comment.id === sideOnly.suggestion?.id)
+        ?.resolvedAt,
+    ).toBeTruthy();
     await expect(
       callOp(context(), "task.get", { id: task.num }),
     ).resolves.toMatchObject({
@@ -2107,6 +2116,9 @@ describe("write safeguards", () => {
       id: task.num,
       body: "Human edit",
     });
+    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
+      expect.objectContaining({ commentId: id, suggestionConflict: true }),
+    );
     await expect(
       callOp(context(), "suggestion.apply", { id }),
     ).rejects.toMatchObject({ code: "conflict" });
