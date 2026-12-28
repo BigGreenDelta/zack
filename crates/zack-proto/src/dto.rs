@@ -928,7 +928,7 @@ pub struct Issue {
     )]
     #[schemars(with = "Time")]
     pub expires_at: Option<Time>,
-    /// An open issue blocks this one.
+    // An open issue blocks this one. No description in the schema: `issue.update` is near its limit.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -936,7 +936,7 @@ pub struct Issue {
     )]
     #[schemars(with = "bool")]
     pub blocked: Option<bool>,
-    /// Somebody could start this now.
+    // Somebody could start this now.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1911,6 +1911,14 @@ pub struct VersionedRef {
 #[serde(deny_unknown_fields)]
 pub struct SyncPage {
     pub mode: SyncMode,
+    /// Absent on servers predating restore-aware offline writes.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Seq")]
+    pub restores: Option<Seq>,
     pub epoch: Seq,
     pub through: Seq,
     pub high_water: Seq,

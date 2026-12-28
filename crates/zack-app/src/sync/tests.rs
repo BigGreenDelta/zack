@@ -2638,7 +2638,9 @@ fn work_never_goes_back_without_its_sentence() {
     assert_eq!(ui.state.reply[I1].text, "The test is missing");
     fake.lock().unwrap().denied.clear();
     ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
-    wait(&mut ui, "both writes", |_| wrote(&fake).len() > all.len() + 1);
+    wait(&mut ui, "both writes", |_| {
+        wrote(&fake).len() > all.len() + 1
+    });
     let names: Vec<String> = wrote(&fake).into_iter().map(|w| w.0).collect();
     assert_eq!(names[all.len()..], ["issue.comment", "issue.transition"]);
     wait(&mut ui, "nothing left over", |_| kept(&device) == (0, 0));
