@@ -1075,6 +1075,13 @@ async fn retry_only_my_fields_after_restart_and_after_undoing_keep() {
                     .any(|e| e.text.as_deref() == Some(label)),
                 "{op}"
             );
+            if op == "contact.save" {
+                ui.update(|s, tx| s.run(Act::CopyDraft, tx));
+                assert_eq!(
+                    ui.state.toast.as_ref().map(|t| t.text.as_str()),
+                    Some("Draft copied")
+                );
+            }
             let Some(Overlay::Conflict(p)) = &ui.state.ov else {
                 unreachable!()
             };

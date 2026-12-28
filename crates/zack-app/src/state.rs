@@ -1959,6 +1959,7 @@ impl State {
                 | Act::Retry(_)
                 | Act::Undo { .. }
                 | Act::CopyPrompt
+                | Act::CopyDraft
                 | Act::CopyLink(_)
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
