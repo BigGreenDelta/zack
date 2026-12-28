@@ -92,7 +92,7 @@ To end access early, choose **Revoke** under Agents & Vault. That stops Zack fro
 
 ## Let an issue start its agent
 
-This is off until you allow it, and it works with Claude Code only for now. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:
+This is off until you allow it, and it works with Claude Code on Mac and Linux only for now. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:
 
 ```sh
 zack runner on --project website

@@ -597,10 +597,12 @@ pub struct Fact {
     pub superseded: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub id: String,
     pub name: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
     pub parent: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.

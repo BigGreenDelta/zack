@@ -11,7 +11,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    runner,
+    os, runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
 };
@@ -23,10 +23,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::{
-    io::AsyncWriteExt,
-    sync::{Notify, mpsc, watch},
-};
+use tokio::sync::{Notify, mpsc, watch};
 use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
@@ -850,7 +847,8 @@ impl Waker {
             && opened
             && let Some(runner) = &desk.runner
         {
-            stop(runner, "", if age > 15 * CHECK { "KILL" } else { "TERM" }).await;
+            // Two clients must not write one record. Windows has no way to ask ours to end.
+            stop(runner, cfg!(windows) || age > 15 * CHECK).await;
         }
         // The session may be getting an answer right now. `torn` says what became of that.
         let reading = self.asks.in_reading()?;
@@ -1217,7 +1215,7 @@ impl Waker {
         let ours = runner::started(&self.client, &seat)?.is_some();
         let mark = if ours { &*seat.session } else { "" };
         for group in std::mem::take(&mut desk.groups) {
-            if stop(&group, mark, "0").await {
+            if sweep(&group, mark, "0").await {
                 desk.groups.push(group);
             }
         }
@@ -1254,7 +1252,7 @@ impl Waker {
         }
         let mut runs = false;
         for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
-            runs |= stop(group, &seat.session, signal).await;
+            runs |= sweep(group, &seat.session, signal).await;
         }
         Ok(runs)
     }
@@ -1523,8 +1521,18 @@ pub(crate) async fn owner(client: &Client) -> Result<Id> {
     let owner = reply.data()["items"][0]["owner"].clone();
     Ok(serde_json::from_value(owner).unwrap_or(me))
 }
-/// Starts a client behind a gate. Everything below it inherits the mark, if it gets one. `note` puts its number on the disk and says whether it may go on.
-/// If this process dies before that, the client ends without having done anything.
+/// Ends a client that was started here, with everything it started.
+async fn stop(runner: &str, hard: bool) {
+    if !seat::runs(runner) {
+        return;
+    }
+    if let Some(pid) = runner.split(' ').next().and_then(|pid| pid.parse().ok()) {
+        os::end(pid, hard).await;
+    }
+}
+/// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
+/// this process dies before that, it ends. From then on it outlives this process. Everything it
+/// starts inherits the mark, if it gets one.
 pub(crate) async fn launch(
     mark: &str,
     allowed: &Allowed,
@@ -1532,18 +1540,16 @@ pub(crate) async fn launch(
     ended: impl FnOnce() + Send + 'static,
     note: impl FnOnce(String) -> Result<bool>,
 ) -> Result<Posted> {
-    const GATE: &str = "read -r ZACK_RUN && { [ -z \"$ZACK_RUN\" ] || export ZACK_RUN; } && exec \"$@\" </dev/null";
     use crate::error::Context;
-    let mut command = allowed.command(Some(GATE))?;
+    let mut command = allowed.command(os::GATE)?;
     command
         .args(args)
-        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // It outlives this listener.
-        .process_group(0);
-    let mut child = command.spawn().at("the agent client")?;
-    let mut gate = child.stdin.take();
+        .stderr(Stdio::null());
+    if !mark.is_empty() {
+        command.env("ZACK_RUN", mark);
+    }
+    let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
     let runner = child.id().and_then(seat::born);
     tokio::spawn(async move {
         let _ = child.wait().await;
@@ -1553,10 +1559,7 @@ pub(crate) async fn launch(
     if !note(runner)? {
         return Ok(Posted::Gone);
     }
-    let go = match &mut gate {
-        Some(gate) => gate.write_all(format!("{mark}\n").as_bytes()).await,
-        None => Ok(()),
-    };
+    let go = gate.go().await;
     // Whatever became of it, the caller finds out.
     Ok(match go {
         Ok(()) => Posted::Done,
@@ -1565,7 +1568,7 @@ pub(crate) async fn launch(
 }
 /// Signals a client that was started here and everything it started, also after it ended itself.
 /// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
-pub(crate) async fn stop(runner: &str, mark: &str, signal: &str) -> bool {
+pub(crate) async fn sweep(runner: &str, mark: &str, signal: &str) -> bool {
     const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
 kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
     let pid = runner.split(' ').next().unwrap_or_default();
@@ -1675,8 +1678,8 @@ pub(crate) async fn finish(seat: &Seat, mut command: tokio::process::Command) ->
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    os::own_group(command.as_std_mut());
     use crate::error::Context;
     let name = seat.host.command();
     let mut child = command.spawn().at(name)?;
@@ -1769,6 +1772,7 @@ mod tests {
         assert!(many.contains("45 requests") && many.contains("{\"answered\":true}"));
         assert!(many.len() < 300);
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn what_a_client_left_behind_ends_with_it() {
         // Its child does not listen and stays when the client itself is gone.
@@ -1783,14 +1787,14 @@ mod tests {
             .await
             .unwrap();
         let name = child.id().and_then(seat::born).unwrap();
-        assert!(stop(&name, "", "TERM").await);
+        assert!(sweep(&name, "", "TERM").await);
         child.wait().await.unwrap();
         assert!(!seat::runs(&name));
-        assert!(stop(&name, "", "0").await, "the child still runs");
-        assert!(stop(&name, "", "KILL").await);
+        assert!(sweep(&name, "", "0").await, "the child still runs");
+        assert!(sweep(&name, "", "KILL").await);
         let mut left = true;
         for _ in 0..50 {
-            left = stop(&name, "", "0").await;
+            left = sweep(&name, "", "0").await;
             if !left {
                 break;
             }
@@ -1799,7 +1803,7 @@ mod tests {
         assert!(!left);
         // The same number can be somebody else by now.
         let me = std::process::id();
-        assert!(!stop(&format!("{me} earlier"), "", "0").await);
+        assert!(!sweep(&format!("{me} earlier"), "", "0").await);
     }
     #[test]
     fn another_version_is_not_read() {

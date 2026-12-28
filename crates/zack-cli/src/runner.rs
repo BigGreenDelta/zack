@@ -269,7 +269,7 @@ impl Runner {
             let signal = ["TERM", "0", "KILL"][usize::from(n > 0) + usize::from(n >= 20)];
             let mut runs = self.waker.halt(&run.seat, signal).await?;
             if let Some(client) = &run.client {
-                runs |= wake::stop(client, &run.seat.session, signal).await;
+                runs |= wake::sweep(client, &run.seat.session, signal).await;
             }
             if !runs {
                 return Ok(());
@@ -406,6 +406,9 @@ async fn worktree(run: &Run) -> Result<()> {
 impl Runner {
     /// Notes the folder here and asks the person in the browser. Only their click there counts.
     pub async fn on(&self, project: &str) -> Result<String> {
+        if cfg!(windows) {
+            return Err(Error::invalid("The runner works on Mac and Linux for now."));
+        }
         let top = git(Path::new("."), &["rev-parse", "--show-toplevel"]).await?;
         let folder = std::fs::canonicalize(&top).at(top)?;
         let list = self
@@ -496,7 +499,7 @@ impl Runner {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::profile::Profile;

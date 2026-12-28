@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
     fs::{DirBuilder, File},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     ops::Range,
-    os::unix::fs::{DirBuilderExt, FileExt},
     path::PathBuf,
 };
 use unicode_normalization::UnicodeNormalization;
@@ -50,8 +49,9 @@ pub async fn run(client: &Client, args: Args) -> Result<()> {
     }
     let unfinished = format!("{name}.unfinished");
     let at = parent.path().join(&unfinished);
-    // Fails when it is there, so no two exports write into one folder.
-    DirBuilder::new().mode(0o700).create(&at).at(format!(
+    // Fails when it is there, so no two exports write into one folder. `private_child` closes it to
+    // others before anything is in it.
+    DirBuilder::new().create(&at).at(format!(
         "{} (left by an export that was cut off? Delete it)",
         at.display()
     ))?;
@@ -216,7 +216,12 @@ impl Data {
         let kind = &self.kinds[kind];
         let (at, len) = kind.rows[&id];
         let mut line = vec![0; len];
-        kind.file.read_exact_at(&mut line, at).at("data")?;
+        // Further rows go to the end again.
+        let mut file = &kind.file;
+        file.seek(SeekFrom::Start(at))
+            .and_then(|_| file.read_exact(&mut line))
+            .and_then(|()| file.seek(SeekFrom::End(0)))
+            .at("data")?;
         let row: Value = serde_json::from_slice(&line).map_err(|_| unreadable())?;
         T::deserialize(&row["data"]).map_err(|_| unreadable())
     }

@@ -183,7 +183,7 @@ fn undo_goes_back_to_the_first_byte_and_redo_returns() {
 fn the_first_save_of_a_new_page_leaves_caret_and_menu_alone() {
     for mark in ["/", "[["] {
         let mut ui = Ui::of("");
-        ui.click("new-page");
+        ui.click("New page");
         ui.write("Zahlungen\nHello\n");
         ui.write(mark);
         for n in 0..90 {
@@ -273,7 +273,7 @@ fn two_versions_of_a_line_wait_for_a_person() {
 #[test]
 fn pages_are_made_moved_and_archived_with_undo() {
     let mut ui = Ui::of("x\n");
-    ui.click("new-page");
+    ui.click("New page");
     ui.write("Über Größe\nText");
     ui.md();
     assert_eq!(ui.0.state.page, "ueber-groesse");
@@ -518,7 +518,7 @@ fn cut_and_paste_of_a_whole_page_changes_nothing() {
     // The same into a new page, from a copy.
     ui.pick_all();
     ui.cmd('c');
-    ui.click("new-page");
+    ui.click("New page");
     ui.write("Copy\n");
     ui.cmd('v');
     assert_eq!(ui.md().trim_end(), ALL);
@@ -750,7 +750,7 @@ fn undo_of_a_page_leaves_alone_what_others_did_since() {
     ui.0.state.undo(true);
     assert!(ui.0.state.db.page("elsewhere").is_some());
     // A new page somebody wrote in is not taken away.
-    go(&mut ui, Do::New(None));
+    go(&mut ui, Do::New(None, false));
     let new = ui.0.state.page.clone();
     ui.change(|db| db.page_mut(&new).unwrap().md = "Theirs".into());
     ui.0.state.undo(true);

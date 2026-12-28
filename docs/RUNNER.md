@@ -19,7 +19,7 @@ Nothing starts unless all of these are true at the same moment. Each one is off 
 
 The switches are a page with a form, `/runner`. They are no operation, so no agent tool, no command and
 no API token reaches them. The server never starts anything. It answers what is ready, and the listener
-on the computer decides. The first version starts Claude Code.
+on the computer decides. The first version starts Claude Code, on macOS and Linux.
 
 ## Threats
 

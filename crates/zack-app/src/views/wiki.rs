@@ -113,7 +113,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
             Some(&icons::PLUS),
             "New page",
             "",
-            act(Do::New(None)),
+            act(Do::New(None, false)),
         );
         let none = empty(
             t,
@@ -121,10 +121,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
             "Decisions and facts your agents write down appear here.",
             Some(new),
         );
-        let mut body = row().grow(1.0).min_h(0.0);
-        if !s.wiki.kept.is_empty() {
-            body = body.child(tree(s, fit.tree));
-        }
+        let body = row().grow(1.0).min_h(0.0).child(tree(s, fit.tree));
         return col()
             .grow(1.0)
             .child(header(t, "Wiki", vec![], vec![]))
@@ -382,7 +379,8 @@ fn tree(s: &State, width: f32) -> El {
         let c = if cur { t.ink } else { t.ink2 };
         let e = e
             .child(ic(&icons::PAGE, 14.0, if cur { t.ink } else { t.ink3 }))
-            .child(cut(name(s, p), BODY, c).grow(1.0));
+            .child(cut(name(s, p), BODY, c).grow(1.0))
+            .children(lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
         } else {
@@ -426,19 +424,21 @@ fn tree(s: &State, width: f32) -> El {
             });
         focusable(e, t)
     });
-    let new = row()
-        .h(30.0)
-        .px(8.0)
-        .gap(9.0)
-        .items_center()
-        .radius(6.0)
-        .hover_fill(t.hover)
-        .child(ic(&icons::PLUS, 14.0, t.ink3))
-        .child(txt("New page", BODY, t.ink3))
-        .key("new-page")
-        .role("button")
-        .label("New page")
-        .on_press(on(act(Do::New(None))));
+    let new = |icon, text, private| {
+        let e = row()
+            .h(30.0)
+            .px(8.0)
+            .gap(9.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .child(ic(icon, 14.0, t.ink3))
+            .child(cut(text, BODY, t.ink3))
+            .role("button")
+            .label(text)
+            .on_press(on(act(Do::New(None, private))));
+        focusable(e.key(text), t)
+    };
     // What is dropped below the list goes to the top level.
     let top = s.wiki.nest.as_deref() == Some("");
     let mut rest = col().grow(1.0).min_h(40.0).key("tree-top");
@@ -508,7 +508,8 @@ fn tree(s: &State, width: f32) -> El {
         .role("tree")
         .label("Pages")
         .children(list)
-        .child(focusable(new, t))
+        .child(new(&icons::PLUS, "New page", false))
+        .child(new(&icons::LOCK, "New private page", true))
         .child(rest)
 }
 
@@ -593,7 +594,9 @@ fn title(s: &State) -> El {
             .cursor(rune::Cursor::Pointer)
             .on_press(on(Act::Jump("facts")))
     };
-    column(e.child(row().mt(4.0).child(note)))
+    let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
+    let note = row().mt(4.0).gap(8.0).items_center().child(note);
+    column(e.child(note.children(lock(t, hidden))))
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.

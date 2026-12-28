@@ -1121,7 +1121,7 @@ fn pages() -> Vec<Page> {
                 ),
             ],
             back: list(&["webhooks", "refunds", "regions"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("webhooks"),
@@ -1152,7 +1152,7 @@ The work happens in {Z-42}. Background: [[payments]].
                 ),
             ],
             back: list(&["payments"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("refunds"),
@@ -1173,7 +1173,7 @@ See [[payments]] for how the money moves.
                 ),
             ],
             back: list(&["payments"]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("import"),
@@ -1206,7 +1206,7 @@ A row is a duplicate when its email matches. The rule is being decided in {Z-38}
                 ),
             ],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("regions"),
@@ -1224,7 +1224,7 @@ Decided in {Z-61}.
                 None,
             )],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
         Page {
             id: s("release"),
@@ -1243,7 +1243,7 @@ Decided in {Z-61}.
                 None,
             )],
             back: list(&[]),
-            remote: None,
+            ..Page::default()
         },
     ]
 }

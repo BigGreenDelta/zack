@@ -57,6 +57,7 @@ fi"#;
         let app = note("zack-app");
         let release = dir.join("release");
         program(&release.join("zack-x86_64-unknown-linux-gnu"), &zack);
+        program(&release.join("zack-aarch64-unknown-linux-gnu"), &zack);
         program(&release.join("Zack/bin/zack"), &zack);
         program(&release.join("Zack/bin/zack-app"), &app);
         let bundle = release.join("mac/Zack.app/Contents");
@@ -105,6 +106,7 @@ fi"#;
             .replace("@BASE@", "https://release.example")
             .replace("@KEY@", pem.trim_end())
             .replace("@SSH_KEY@", &format!("ssh-ed25519 {ssh}"))
+            .replace("@FROM@", "https://zack.example")
             .replace("@ORIGIN@", "https://zack.example");
         fs::write(&lab.script, text).unwrap();
         lab
@@ -133,6 +135,17 @@ fi"#;
             .envs(env.iter().copied())
             .output()
             .unwrap()
+    }
+    fn run_from_a_pipe(&self) {
+        let path = format!("{}:/usr/bin:/bin", self.dir.join("bin").display());
+        let out = Command::new("sh")
+            .stdin(fs::File::open(&self.script).unwrap())
+            .current_dir(&self.dir)
+            .env_clear()
+            .env("HOME", self.dir.join("home"))
+            .env("PATH", path)
+            .output();
+        out.unwrap();
     }
     fn ok(&self, args: &[&str], env: &[(&str, &str)]) -> String {
         let out = self.run(args, env);
@@ -205,6 +218,90 @@ fn the_new_command_installs_and_connects_and_the_app_opens() {
     let install = setup(&lab, "new/Zack.app", ".zprofile");
     let open = format!("open -a {}/apps/Zack.app", lab.dir.display());
     assert_eq!(calls(&lab), ["zack --version", &install, CONNECT, &open]);
+}
+/// The scripts beside the files of a release know no server, so the app asks for one.
+#[test]
+fn without_a_server_the_app_opens_and_nobody_signs_in() {
+    let lab = Lab::new("Linux");
+    let fill = format!("'{ROOT}/scripts/desktop/release-scripts.py'");
+    sh(
+        &lab.dir,
+        &format!(
+            "openssl pkey -in key.pem -pubout >key.pub
+             python3 {fill} https://release.example https://newest.example key.pub ."
+        ),
+    );
+    let install = |from| {
+        let all = setup(&lab, from, ".profile");
+        all.replace(" --origin https://zack.example", "")
+    };
+    lab.ok(&[], &SCREEN);
+    let app = format!("nohup {}/home/.local/bin/zack-app", lab.dir.display());
+    assert_eq!(calls(&lab), ["zack --version", &install("Zack"), &app]);
+
+    let said = lab.ok(&[], &[("SSH_CONNECTION", "1 2 3 4")]);
+    assert!(said.contains("zack connect --url"), "{said}");
+    let command = install("zack-x86_64-unknown-linux-gnu");
+    assert_eq!(calls(&lab), ["zack --version", &command]);
+
+    for name in ["install.sh", "install.ps1"] {
+        let text = fs::read_to_string(lab.dir.join(name)).unwrap();
+        assert!(text.contains(&format!("https://newest.example/{name} |")));
+        let marks = ["@BASE@", "@FROM@", "@KEY@", "@SSH_KEY@", "@ORIGIN@"];
+        assert!(!marks.iter().any(|mark| text.contains(mark)), "{name}");
+    }
+}
+/// `curl | sh` and `irm | iex` hand on what came until the connection broke.
+#[test]
+fn half_a_script_does_nothing() {
+    let lab = Lab::new("Linux");
+    let text = fs::read_to_string(&lab.script).unwrap();
+    let whole = text.trim_end();
+    let lines = whole.match_indices('\n').map(|(at, _)| at + 1);
+    for cut in lines.chain(whole.len() - 40..whole.len()) {
+        fs::write(&lab.script, &whole[..cut]).unwrap();
+        lab.run_from_a_pipe();
+        assert!(!lab.dir.join("log").exists(), "ran after {cut} bytes");
+    }
+    assert_eq!(lab.left(), "");
+    fs::write(&lab.script, whole).unwrap();
+    lab.run_from_a_pipe();
+    assert!(lab.dir.join("log").exists());
+
+    // Anywhere but on Windows, the whole script only says that it is for Windows.
+    let all = r#"$text = [IO.File]::ReadAllText($env:SCRIPT).TrimEnd()
+$ends = @(0..($text.Length - 1) | Where-Object { $text[$_] -eq "`n" }) + (($text.Length - 60)..$text.Length)
+foreach ($end in $ends) {
+  $global:LASTEXITCODE = 0
+  try { Invoke-Expression $text.Substring(0, $end) 2>$null } catch [Management.Automation.ParseException] { } catch { "$end $_" }
+  if ($LASTEXITCODE) { "ran $($text.Length - $end)" }
+}"#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/install.ps1");
+    let done = Command::new("pwsh")
+        .args(["-NoProfile", "-NoExit", "-Command", all])
+        .stdin(std::process::Stdio::null())
+        .env("SCRIPT", script)
+        .output();
+    match done {
+        Ok(done) => {
+            let said = String::from_utf8_lossy(&done.stdout);
+            // Behind it stands the prompt of `-NoExit`.
+            assert_eq!(said.split("\nPS ").next(), Some("ran 0"), "{said}");
+        }
+        // The machines at GitHub have it.
+        Err(e) => assert!(std::env::var_os("CI").is_none(), "pwsh: {e}"),
+    }
+}
+#[test]
+fn linux_on_arm_gets_the_command_also_with_a_screen() {
+    let lab = Lab::new("Linux");
+    program(
+        &lab.dir.join("bin/uname"),
+        "case $1 in -s) echo Linux;; *) echo aarch64;; esac",
+    );
+    lab.ok(&[], &SCREEN);
+    let install = setup(&lab, "zack-aarch64-unknown-linux-gnu", ".profile");
+    assert_eq!(calls(&lab), ["zack --version", &install, CONNECT]);
 }
 #[test]
 fn nothing_is_installed_without_a_valid_signature_and_checksum() {

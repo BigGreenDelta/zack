@@ -1,7 +1,5 @@
 // `door.rs` is for what runs on the computers of people.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
-#[cfg(not(unix))]
-compile_error!("zack-cli relies on Unix file modes, file locks and domain sockets");
 
 pub mod adapters;
 pub mod argv;
@@ -23,6 +21,7 @@ pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;
+pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
@@ -30,6 +29,7 @@ pub mod runner;
 pub mod seat;
 pub mod setup;
 pub mod terms;
+pub mod tidy;
 pub mod toml_section;
 pub mod wake;
 pub mod yaml_entry;
@@ -104,6 +104,13 @@ pub enum Command {
         /// A sign-in that has ended is a success, or launchd would start this again and again.
         #[arg(long, hide = true, requires = "foreground")]
         launchd: bool,
+        /// Runs the listener of this folder as a process of its own and starts it again after a
+        /// crash, for systems whose service manager does not.
+        #[arg(long, hide = true, requires = "foreground", conflicts_with = "socket")]
+        keep: Option<PathBuf>,
+        /// Starts what `keep` is and ends at once.
+        #[arg(long, hide = true, requires = "keep")]
+        apart: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
         /// Install and start the listener as a service of this user.
@@ -512,6 +519,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
             let id = store.select(profile.as_deref())?;
+            let home = homes.home.clone();
             let options = connect::Options {
                 url: Some(store.load(&id)?.origin.clone()),
                 mode: connect::Mode::Repair,
@@ -523,7 +531,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 json: false,
                 second: Duration::from_secs(1),
             };
-            connect::run(&store, options).await?;
+            let done = connect::run(&store, options).await;
+            tidy::doctor(&home, &store).await?;
+            done?;
         }
         Command::Disconnect => {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
@@ -534,9 +544,18 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Daemon {
             foreground,
             launchd,
+            keep,
+            apart,
             socket,
             install_service,
         } => {
+            if let (Some(root), Some(id)) = (keep, &profile) {
+                match apart {
+                    true => os::service::apart(&root, id)?,
+                    false => os::service::keep(&root, id).await?,
+                }
+                return Ok(0);
+            }
             let store = Store::from_env()?;
             let id = store.select(profile.as_deref())?;
             if install_service {
@@ -551,6 +570,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             } else {
                 let status = daemon::start_detached(&store, &id, &exe(&store)?, socket).await?;
                 commands::print_line(&status.to_string())?;
+                daemon::lasting(&status)?;
             }
         }
         Command::Runner { action } => {
