@@ -270,10 +270,8 @@ impl Core {
             }
             output => output?,
         };
-        if let Some(links) = links
-            && !waits(&output)
-        {
-            files::attach(tx, p, links).await?;
+        if let Some(links) = links {
+            files::attach(tx, p, links, &output).await?;
         }
         if twin.is_some() && waits(&output) {
             return Err(ErrorCode::InvalidTransition);

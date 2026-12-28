@@ -29,19 +29,60 @@ END $$;
 CREATE FUNCTION zack_imported_parents(ws uuid, file_id uuid) RETURNS text[]
 LANGUAGE sql STABLE AS $$
     SELECT ARRAY(
-        SELECT 'issue:'||id FROM issues WHERE workspace_id=ws AND strpos(body,'/api/v1/files/'||file_id)>0
+        SELECT ref FROM (
+        SELECT 'issue:'||id AS ref FROM issues WHERE workspace_id=ws AND strpos(body,'/api/v1/files/'||file_id)>0
         UNION ALL
         SELECT 'comment:'||id FROM comments WHERE workspace_id=ws AND strpos(body,'/api/v1/files/'||file_id)>0
         UNION ALL
         SELECT 'page:'||id FROM pages WHERE workspace_id=ws AND strpos(markdown,'/api/v1/files/'||file_id)>0
+        UNION ALL
+        SELECT 'proposal:'||id FROM proposals WHERE workspace_id=ws AND op='issue.create' AND state='pending'
+            AND strpos(frozen_input#>>'{fields,body}','/api/v1/files/'||file_id)>0
+        ) candidates WHERE EXISTS (
+            SELECT FROM migration_map m WHERE m.workspace_id=ws AND m.target_ref=candidates.ref
+        )
     )
 $$;
+ALTER TABLE migration_map NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE files NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE issues NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE comments NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE pages NO FORCE ROW LEVEL SECURITY;
-UPDATE files SET parents=zack_imported_parents(workspace_id,id) WHERE deleted_at IS NULL AND NOT owner_only;
+ALTER TABLE proposals NO FORCE ROW LEVEL SECURITY;
+UPDATE files SET parents=zack_imported_parents(workspace_id,id)
+    WHERE deleted_at IS NULL AND NOT owner_only;
+ALTER TABLE proposals FORCE ROW LEVEL SECURITY;
 ALTER TABLE pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE comments FORCE ROW LEVEL SECURITY;
 ALTER TABLE issues FORCE ROW LEVEL SECURITY;
 ALTER TABLE files FORCE ROW LEVEL SECURITY;
+ALTER TABLE migration_map FORCE ROW LEVEL SECURITY;
+
+-- Removing a link also removes the permission. A later editor who knows
+-- an old URL cannot bring the file back by pasting it into the same page.
+CREATE FUNCTION zack_detach_files() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    ref text := TG_ARGV[0]||':'||OLD.id;
+    before_text text;
+    after_text text;
+BEGIN
+    IF TG_ARGV[0]='page' THEN
+        before_text := OLD.markdown;
+        after_text := NEW.markdown;
+    ELSE
+        before_text := OLD.body;
+        after_text := NEW.body;
+    END IF;
+    IF strpos(before_text,'/api/v1/files/')>0 THEN
+        UPDATE files SET parents=array_remove(parents,ref)
+        WHERE workspace_id=OLD.workspace_id AND ref=ANY(parents)
+          AND strpos(coalesce(after_text,''),'/api/v1/files/'||id)=0;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER detach_files AFTER UPDATE OF markdown ON pages
+    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('page');
+CREATE TRIGGER detach_files AFTER UPDATE OF body ON issues
+    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('issue');
+CREATE TRIGGER detach_files AFTER UPDATE OF body ON comments
+    FOR EACH ROW EXECUTE FUNCTION zack_detach_files('comment');

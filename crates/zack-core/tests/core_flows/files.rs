@@ -80,7 +80,16 @@ async fn files_follow_comments_and_current_page_text() {
     )
     .await;
     assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
-    assert_eq!(w.err(w.ada, "file.get", get).await, NotFound);
+    assert_eq!(w.err(w.ada, "file.get", get.clone()).await, NotFound);
+    // Copying the old URL into the same page cannot revive a withdrawn grant.
+    let other = w.connect(w.ada.actor).await;
+    w.ok(
+        other,
+        "page.save",
+        text(&page, "2", "draft", s(&upload["markdown"]), "workspace"),
+    )
+    .await;
+    assert_eq!(w.err(w.bob, "file.get", get).await, NotFound);
 }
 
 #[tokio::test]
@@ -118,4 +127,25 @@ async fn files_enforce_part_order_owner_and_total_size() {
     assert!(read.get("next").is_none());
     Arc::get_mut(&mut w.core).unwrap().file_limit = FILE_PART;
     assert_eq!(w.err(w.bob, "file.get", get).await, TooLarge);
+}
+
+#[tokio::test]
+async fn files_in_a_draft_wait_for_the_reviewer() {
+    let w = World::new().await;
+    let source = w.issue(w.ada, "Source").await;
+    let upload = w.ok(w.ada_agent, "file.add", small()).await;
+    let get = json!({"id":upload["id"]});
+    let draft = json!({"id":id(),"mode":"draft","fields":{"title":"Maybe","body":upload["markdown"]},
+        "evidence":proof(s(&source["id"]))});
+    let proposal = w.ok(w.ada_agent, "issue.create", draft).await["value"].clone();
+    w.ok(w.ada, "file.get", get.clone()).await;
+    w.ok(w.ada_agent, "file.get", get.clone()).await;
+    assert_eq!(w.err(w.bob, "file.get", get.clone()).await, NotFound);
+    w.ok(
+        w.ada,
+        "proposal.resolve",
+        json!({"id":proposal["id"],"expected":"1","decision":"approve"}),
+    )
+    .await;
+    w.ok(w.bob, "file.get", get).await;
 }

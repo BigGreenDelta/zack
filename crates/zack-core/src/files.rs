@@ -1,8 +1,9 @@
 //! A transfer is private staging. Saving the link publishes it with the ordinary
 //! parent mutation. No bytes go into events, receipts, search or the replica.
 use crate::{
-    Call, Principal, Tx,
+    Call, Output, Principal, Tx,
     access::{Viewer, db, open_sql},
+    human_of,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::Row;
@@ -128,7 +129,18 @@ pub(crate) fn links(input: &Input) -> Option<Links> {
     })
 }
 
-pub(crate) async fn attach(tx: &mut Tx<'_>, p: Principal, links: Links) -> Result<(), ErrorCode> {
+pub(crate) async fn attach(
+    tx: &mut Tx<'_>,
+    p: Principal,
+    mut links: Links,
+    output: &Output,
+) -> Result<(), ErrorCode> {
+    if let Output::Public(value) = output
+        && value["type"] == "proposal"
+    {
+        let id: Id = crate::access::unjson(value["value"]["id"].clone())?;
+        links.parent = format!("proposal:{id}");
+    }
     sqlx::query(
         "UPDATE files SET parents=ARRAY[$4::text]
          WHERE workspace_id=$1 AND created_by=$2 AND upload_connection=$3
@@ -139,6 +151,26 @@ pub(crate) async fn attach(tx: &mut Tx<'_>, p: Principal, links: Links) -> Resul
     .bind(p.connection)
     .bind(links.parent)
     .bind(links.files)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// The same transaction that accepts a draft makes its links follow the saved text.
+pub(crate) async fn approved(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    proposal: Id,
+    parent: &Ref,
+) -> Result<(), ErrorCode> {
+    sqlx::query(
+        "UPDATE files SET parents=array_replace(parents,$2,$3)
+                 WHERE workspace_id=$1 AND $2=ANY(parents)",
+    )
+    .bind(workspace)
+    .bind(format!("proposal:{proposal}"))
+    .bind(parent.to_string())
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -163,12 +195,21 @@ pub(crate) async fn get(
          AND f.complete AND NOT f.owner_only AND EXISTS (
             SELECT FROM unnest(f.parents) parent
             CROSS JOIN LATERAL (SELECT split_part(parent,':',1) AS kind, split_part(parent,':',2)::uuid AS id) r
-            WHERE {open} AND strpos(CASE r.kind
+            WHERE {open} AND CASE WHEN r.kind='proposal' THEN EXISTS(
+                SELECT FROM proposals p WHERE p.workspace_id=$1 AND p.id=r.id
+                AND p.state='pending' AND p.expires_at>now() AND {participant}
+                AND strpos(CASE p.op
+                    WHEN 'issue.create' THEN p.frozen_input#>>'{{fields,body}}'
+                    WHEN 'issue.update' THEN p.frozen_input#>>'{{patch,body}}'
+                    WHEN 'page.save' THEN p.frozen_input->>'markdown'
+                END,'/api/v1/files/'||f.id)>0)
+            ELSE strpos(CASE r.kind
                 WHEN 'issue' THEN (SELECT body FROM issues WHERE workspace_id=$1 AND id=r.id)
                 WHEN 'comment' THEN (SELECT body FROM comments WHERE workspace_id=$1 AND id=r.id)
                 WHEN 'page' THEN (SELECT markdown FROM pages WHERE workspace_id=$1 AND id=r.id)
-            END,'/api/v1/files/'||f.id)>0)",
+            END,'/api/v1/files/'||f.id)>0 END)",
         open = open_sql("r.kind", "r.id"),
+        participant = crate::issues::proposal_visible!(),
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

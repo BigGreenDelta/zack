@@ -87,6 +87,18 @@ Read with `file.get` starting at offset zero. Decode each part separately and co
 
 Set `ZACK_FILE_LIMIT_BYTES` on the server to limit both uploads and downloads. The default is 52428800 bytes (50 MiB). Zero disables nonempty transfers.
 
+### Retention
+
+Zack never deletes attachments on a timer. Import keeps the original ids and binds files only to their current imported issues, comments and pages. Owner-only exports and deleted files stay closed. Historical text does not grant access. A pending draft or suggestion shares files only with its readers. Approval moves access to the saved record. Rejection or expiry closes access. Completed files without a current link stay in storage because an unsent draft may still need them.
+
+An operator can discard unfinished transfers older than seven days by running this statement as the database administrator. It excludes completed files and everything imported. Related parts are removed with the file.
+
+```sql
+DELETE FROM files
+WHERE upload_connection IS NOT NULL AND NOT complete AND parents='{}'
+  AND created_at < now() - interval '7 days';
+```
+
 ## Shared records
 
 The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSchema denotes an object describing a registry type, and number denotes a finite JSON number. A tagged union `a(fields) | b` encodes `{"type":"a",...}` or `{"type":"b"}`. State enums and guards are exhaustive in [Architecture](ARCHITECTURE.md). Bound plain text to 4,000 Unicode scalars unless specified. Titles, names and short codes are nonblank and at most 180. All schema objects below are closed except JSON Schema documents and the documented variable-key maps.

@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod files;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -1973,6 +1974,9 @@ async fn apply(
     }
     let instance = report.source_instance.clone();
     put(&mut tx, snapshot, workspace, &instance, &items).await?;
+    files::attach(&mut tx, workspace, &items)
+        .await
+        .map_err(begin)?;
     for r in &rotations {
         rotate(&mut tx, report, r)
             .await
@@ -2011,15 +2015,7 @@ async fn put(
         let mut row = item.row.clone();
         row["workspace_id"] = json!(workspace);
         if item.table == "files" {
-            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM file WHERE id=$1::uuid")
-                .bind(&item.id)
-                .fetch_one(&mut *snapshot)
-                .await
-                .map_err(|e| fail(&what, &e))?;
-            if let Some(fields) = row.as_object_mut() {
-                fields.remove("sha");
-            }
-            insert(tx, item.table, &row, Some(data))
+            files::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
         } else if !item.table.is_empty() {
