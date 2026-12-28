@@ -1,7 +1,8 @@
 //! Projects and the small records that structure issues.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, db, json, object, page_size, person, total, wire, wrong,
+    Cursor, Get, Viewer, accountable, db, json, object, page_size, person, rows_by_id, total, wire,
+    wrong,
 };
 use crate::backlinks::Around;
 use crate::issues::{Draft, propose};
@@ -71,15 +72,9 @@ pub(crate) async fn projects(
     workspace: Id,
     ids: &[Id],
 ) -> Result<Vec<Project>, ErrorCode> {
-    sqlx::query("SELECT * FROM projects WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id")
-        .bind(workspace)
-        .bind(ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?
-        .iter()
-        .map(project)
-        .collect()
+    let sql = "SELECT * FROM projects WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id";
+    let rows = rows_by_id(tx, workspace, ids, sql).await?;
+    rows.iter().map(project).collect()
 }
 /// Whether the sweep archived it. Such a project takes new work, and comes back with it.
 pub(crate) async fn quiet(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
@@ -175,17 +170,9 @@ pub(crate) async fn labels(
     workspace: Id,
     ids: &[Id],
 ) -> Result<Vec<Label>, ErrorCode> {
-    sqlx::query(
-        "SELECT * FROM labels WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL ORDER BY id",
-    )
-    .bind(workspace)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?
-    .iter()
-    .map(label)
-    .collect()
+    let sql = "SELECT * FROM labels WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL ORDER BY id";
+    let rows = rows_by_id(tx, workspace, ids, sql).await?;
+    rows.iter().map(label).collect()
 }
 pub(crate) async fn views(
     tx: &mut Tx<'_>,
@@ -215,17 +202,10 @@ pub(crate) async fn stored_views(
     workspace: Id,
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
-    sqlx::query(
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL",
-    )
-    .bind(workspace)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?
-    .iter()
-    .map(view)
-    .collect()
+    let sql =
+        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL";
+    let rows = rows_by_id(tx, workspace, ids, sql).await?;
+    rows.iter().map(view).collect()
 }
 
 pub async fn project_list(

@@ -3,8 +3,10 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{path::Path, time::Duration};
 use tokio::time::Instant;
-use zack_core::{Core, Envelope, Output, Principal, auth, sweep, sync};
+use zack_core::{Core, Envelope, Output, Principal, sweep, sync};
 use zack_proto::{ErrorCode::*, *};
+
+mod common;
 
 fn id() -> String {
     Id::new_v4().to_string()
@@ -27,10 +29,7 @@ impl World {
             .expect("local Postgres");
         let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         zack_core::run_migrations(&pool, &migrations).await.unwrap();
-        let slug = format!("test-{}", Id::new_v4());
-        let ada = auth::bootstrap_workspace(&pool, &slug, "Ada", "ada@example.test")
-            .await
-            .unwrap();
+        let ada = common::workspace(&pool).await;
         let agent: Id = sqlx::query_scalar(
             "INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'Bot','bot','agent',$2) RETURNING id",
         )
@@ -129,7 +128,7 @@ impl World {
         self.ok("event.list", json!({"limit":1})).await["items"][0].clone()
     }
     async fn sweep(&self) -> u32 {
-        let swept = sweep::run_sweep_for_workspace(&self.pool, self.ada.workspace);
+        let swept = sweep::sweep_workspace(&self.core, self.ada.workspace);
         swept.await.unwrap().quiet
     }
     async fn age(&self) {
@@ -364,7 +363,7 @@ async fn the_sweep_leaves_archived_projects_alone() {
         later[0]
     ))
     .await;
-    let swept = sweep::run_sweep_for_workspace(&w.pool, w.ada.workspace);
+    let swept = sweep::sweep_workspace(&w.core, w.ada.workspace);
     let swept = swept.await.unwrap();
     assert_eq!((swept.requests, swept.backlog), (1, 0));
     assert_eq!(w.row(&still).await["archived"], true, "nobody touched it");
