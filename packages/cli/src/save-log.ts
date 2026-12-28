@@ -174,6 +174,8 @@ export async function readChat(id?: string) {
       let text = raw
         .replace(/<system-reminder>.*?<\/system-reminder>\s*/gs, "")
         .trim();
+      if (text.startsWith("Zack chat save request.\n"))
+        text = text.replace(/^.*?\n(?=\/save(?:-asap)?(?:\s|$))/s, "");
       const command = /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text);
       if (command) {
         const args = /<command-args>(.*?)<\/command-args>/s.exec(text)?.[1];

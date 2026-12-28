@@ -57,6 +57,8 @@ describe("bundled skill set guards", () => {
   it("ships all skills with valid front matter, top-loaded stop rules, and under the byte cap", () => {
     const names = Object.keys(bundle.skills).sort();
     expect(names).toEqual([
+      "save",
+      "save-asap",
       "zack",
       "zack-catchup",
       "zack-handoff",

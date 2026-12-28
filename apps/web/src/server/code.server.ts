@@ -32,7 +32,7 @@ import {
   codeLimits,
 } from "@zack/core/code";
 import { zackProvider } from "@zack/core/code/zack";
-import { mcpThread, resultText } from "@zack/core/mcp";
+import { mcpThread, registerSavePrompts, resultText } from "@zack/core/mcp";
 import { compactPayload, previewAt } from "@zack/core/output";
 import { zackLine } from "@zack/core/rules";
 import { and, eq, sql } from "drizzle-orm";
@@ -600,6 +600,8 @@ export function createCodeMcp(
       instructions: `${zackLine} Here: execute \`return await zack.prime({ since: "last" })\`. execute reads and computes (batch reads with Promise.allSettled) and changes nothing. apply sends writes: {"writes":[{"op":"task.claim","input":{"id":"Z-12"}}],"idempotencyKey":"<random>"}; a retry with the same key repeats none.`,
     },
   );
+  if (manifest.some((op) => op.name === "source.ingest" && allowed(op)))
+    registerSavePrompts(server.server);
   const invalid = (message: string) => ({
     isError: true,
     content: [{ type: "text" as const, text: message }],

@@ -10,6 +10,7 @@ import type { ManifestEntry } from "./contract.ts";
 import { OpError } from "./errors.ts";
 import { compactPayload, formatResult, previewAt } from "./output.ts";
 import { sessionRule, zackLine } from "./rules.ts";
+import { registerSavePrompts } from "./save-prompts.ts";
 import {
   errorText,
   groupedAddress,
@@ -20,7 +21,7 @@ import { zackVersion } from "./version.ts";
 
 /** One line for a write's result (an ID and title, or the summary). */
 export { resultText } from "./tools.ts";
-export { zackVersion };
+export { registerSavePrompts, zackVersion };
 
 /**
  * Admin, review and rare actions stay in Code Mode, the CLI and REST, so the
@@ -114,6 +115,7 @@ export function createZackMcp(
       : restrict === false
         ? undefined
         : restrict;
+  if (permits(scopes, { kind: "write" })) registerSavePrompts(server);
   async function activeTools() {
     const areas = await areaState?.();
     const entries = (await catalog?.()) ?? manifest;
