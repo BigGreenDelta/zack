@@ -16,6 +16,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::{mpsc as chan, watch};
 use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
 
+/// A record the server found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub kind: String,
+    pub id: String,
+    /// It does not contain the words and may not answer the question.
+    pub related: bool,
+}
+
 /// Worker to UI.
 pub enum News {
     Db(Box<Db>),
@@ -30,8 +39,8 @@ pub enum News {
         text: String,
     },
     Say(String),
-    /// What the server found for exactly this text, best first: kind and id.
-    Found(String, Vec<(String, String)>),
+    /// What the server found for exactly this text, best first.
+    Found(String, Vec<Hit>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
@@ -1449,7 +1458,11 @@ async fn find(
             let items = answer["data"]["items"].as_array();
             let hit = |h: &Value| {
                 let (kind, id) = h["source"]["ref"].as_str()?.split_once(':')?;
-                Some((kind.to_owned(), id.to_owned()))
+                Some(Hit {
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    related: h["found_by"] == "similarity",
+                })
             };
             let hits = items.into_iter().flatten().filter_map(hit).collect();
             tell(News::Found(query, hits));

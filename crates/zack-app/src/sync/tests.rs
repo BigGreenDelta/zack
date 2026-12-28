@@ -232,6 +232,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// How the hits of a search were found.
+    found_by: &'static str,
     seen: Vec<Seen>,
 }
 /// Requests signed by any other installation key than ours are refused, as in the real server.
@@ -356,7 +358,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
     } else if line.ends_with("/search") {
-        let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}});
+        let by = f.found_by;
+        let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
         let hits = [format!("issue:{I1}"), "page:unknown".into(), "x".into()];
         let items: Vec<Value> = hits.iter().map(|id| hit(id)).collect();
         (
@@ -2548,13 +2551,12 @@ fn the_palette_shows_what_the_server_found_by_meaning() {
             s.palette_typed();
         });
     };
-    let found = |s: &State| {
+    let under = |s: &State, title: &str| {
         let rows = s.results();
-        let at = rows
-            .iter()
-            .position(|r| matches!(r, Err("Found in text")))?;
+        let at = rows.iter().position(|r| r.as_ref().err() == Some(&title))?;
         rows[at + 1].as_ref().ok().map(|r| r.number.clone())
     };
+    let found = |s: &State| under(s, "Found in text");
     ui.update(|s, tx| s.run(Act::Palette, tx));
     let pulls = |f: &Mutex<Fake>| {
         let f = f.lock().unwrap();
@@ -2584,6 +2586,23 @@ fn the_palette_shows_what_the_server_found_by_meaning() {
     }
     wait(&mut ui, "the second answer", |s| s.found.0 == "webhooks");
     assert_eq!(found(&ui.state), None);
+
+    // A hit without the words says so.
+    fake.lock().unwrap().found_by = "similarity";
+    kind(&mut ui, "money got lost");
+    wait(&mut ui, "a related hit", |s| under(s, "Related").is_some());
+    assert_eq!(under(&ui.state, "Related").as_deref(), Some("Z-42"));
+    assert_eq!(found(&ui.state), None);
+
+    // The number of an issue, however it is typed.
+    for text in ["Z-42", "z42", "Z 42", "z-42"] {
+        kind(&mut ui, text);
+        assert_eq!(
+            under(&ui.state, "Issues").as_deref(),
+            Some("Z-42"),
+            "{text}"
+        );
+    }
 }
 
 // ── Contacts ───────────────────────────────────────────────────────────────

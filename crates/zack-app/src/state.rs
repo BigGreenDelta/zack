@@ -316,8 +316,8 @@ pub struct State {
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
     pub query: TextEdit,
-    /// The server's answer to one text of the palette: kind and id, best first.
-    pub(crate) found: (String, Vec<(String, String)>),
+    /// The server's answer to one text of the palette, best first.
+    pub(crate) found: (String, Vec<sync::Hit>),
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
     pub title_edit: TextEdit,
@@ -2879,13 +2879,16 @@ impl State {
             return out;
         }
         let cmds: Vec<_> = cmds.take(7).collect();
+        // `z42` and `Z 42` mean the issue as well.
+        let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
+        let numbered = |i: &Issue| number.as_ref() == Some(&i.id);
         let mut issues: Vec<&Issue> = self
             .db
             .issues
             .iter()
-            .filter(|i| hit(&format!("{} {}", i.number(), i.title)))
+            .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
-        issues.sort_by_key(|i| i.id.to_lowercase() != q);
+        issues.sort_by_key(|i| !numbered(i));
         issues.truncate(6);
         let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
@@ -2947,14 +2950,13 @@ impl State {
         );
         // By text and meaning, without what is listed above. The rows are our own, so nothing shows
         // here that this window does not have. Last, because they come late: no row above may move
-        // under the selection.
+        // under the selection. What only means something similar stands apart, it may not answer.
         let (asked, hits) = &self.found;
-        let found = hits
-            .iter()
-            .filter(|_| asked == raw)
-            .filter_map(|(kind, id)| {
-                let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == *id);
-                match kind.as_str() {
+        for (title, related) in [("Found in text", false), ("Related", true)] {
+            let hits = hits.iter().filter(|h| asked == raw && h.related == related);
+            let rows = hits.filter_map(|h| {
+                let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == h.id);
+                match h.kind.as_str() {
                     "issue" => {
                         let i = self.db.issues.iter().find(|i| same(&i.remote))?;
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.id.clone())))
@@ -2967,7 +2969,8 @@ impl State {
                     _ => None,
                 }
             });
-        group("Found in text", found.take(6).collect());
+            group(title, rows.take(6).collect());
+        }
         out
     }
     pub fn result_count(&self) -> usize {
