@@ -1975,11 +1975,9 @@ impl Machine {
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
 /// carry no version. `install.sh` picks its own.
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 7] = [
     ("Mac app, disk image", "Zack.dmg"),
     ("Mac app, archive", "Zack-macos.zip"),
-    ("Windows installer", "Zack-windows-x64-setup.exe"),
-    ("Windows app, portable", "Zack-windows-x64.zip"),
     ("Linux app, AppImage", "Zack-linux-x64.AppImage"),
     ("Linux app, archive", "Zack-linux-x64.tar.gz"),
     ("Command, Mac with Apple chip", "zack-aarch64-apple-darwin"),
@@ -2033,7 +2031,9 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let address = format!(
         "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
     );
+    let windows = "<p>Zack for Windows comes with the next version. Until then you can <a href=\"/\">read and decide in the browser</a>.</p>";
     let main = match (machine, &base) {
+        (Machine::Windows, _) => format!("<h1>Get Zack for Windows</h1>{windows}"),
         (Machine::Phone, _) => format!(
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
         ),
@@ -2047,15 +2047,11 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         (Machine::Mac, _) => format!(
             "<h1>Get Zack for Mac</h1><p>Open Terminal, paste this line and press Return. Zack installs itself and opens.</p>{line}{signs}"
         ),
-        (Machine::Windows, _) => format!(
-            "<h1>Get Zack for Windows</h1><p>Run the installer and open Zack.</p>{}{address}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
-            button("Zack-windows-x64-setup.exe", "Download for Windows")
-        ),
         (Machine::Linux, _) => format!(
             "<h1>Get Zack for Linux</h1><p>Paste this line into a terminal. Zack installs itself for your user and opens. On a server it installs the command only.</p>{line}{signs}"
         ),
         (Machine::Unknown, _) => format!(
-            "<h1>Get Zack</h1><p>On Mac or Linux, paste this line into a terminal.</p>{line}{signs}<p>On Windows, <a href=\"/download?for=windows\">get the installer</a>.</p>"
+            "<h1>Get Zack</h1><p>On Mac or Linux, paste this line into a terminal.</p>{line}{signs}{windows}"
         ),
     };
     let mut body = format!("{LOGO}{main}");

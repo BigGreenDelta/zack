@@ -224,6 +224,6 @@ A tag `v2-desktop-<version>` that matches the workspace version runs [desktop-re
 
 Publish a release with these files before you deploy a server whose pages name them.
 
-- **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. `/download` offers exactly what the workflow builds: the app for four targets, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.
+- **Windows has no CLI yet**, because `zack-cli` refuses to compile outside Unix. The app for Windows is built but not offered yet: `/download` says that it comes with the next version. It offers the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. There is no Linux ARM64 build. A test compares the page with the workflow.
 - For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login. `scripts/sshsig.sh <private.pem> SHA256SUMS` writes the second signature, because a stock Mac has no OpenSSL that knows Ed25519.
 - The app is not signed by Apple or Microsoft, so both systems warn when it opens.

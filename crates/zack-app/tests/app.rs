@@ -468,10 +468,16 @@ fn without_a_known_server_the_first_screen_has_the_address_field() {
     let mut ui = Ui::of(State::welcome(None, None), 960.0, 600.0);
     ui.words("Welcome to Zack");
     assert!(ui.has("server") && ui.has("sign-in"));
+    // It has the focus, so nobody has to find it first.
+    ui.keys("zack.example");
+    assert_eq!(ui.s().server.text, "zack.example");
+    ui.0.update(|s, _| s.server.text.clear());
     ui.0.update(|s, tx| s.run(Act::SignIn, tx));
     ui.0.frame(0.0);
     let w = ui.s().welcome.as_ref().unwrap();
-    assert!(w.step == Step::Ready && w.origin.is_none() && w.ask);
+    assert!(w.origin.is_none() && w.ask);
+    // The press did something: it says what is missing.
+    ui.words("Type the address of your team's server first.");
     // An address that cannot be one is explained next to the field, before any request.
     ui.0.update(|s, tx| {
         s.server.text = "http://zack.example".into();
