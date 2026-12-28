@@ -709,6 +709,23 @@ impl Fake {
                 }
                 json!({"from":from,"to":to,"relation":input["relation"],"removed":input["remove"]})
             }
+            // The proposal itself. The app takes only the receipt from it.
+            "proposal.resolve" => {
+                let mut held = self.more.iter().filter(|r| r.kind == "proposal");
+                let mut p = held
+                    .find(|r| input["id"] == r.id.as_str())
+                    .unwrap()
+                    .data
+                    .clone();
+                let approved = input["decision"] == "approve";
+                p["state"] = json!(if approved { "accepted" } else { "rejected" });
+                p["rev"] = json!("8");
+                let mut data = json!({"proposal":p});
+                if approved {
+                    data["applied"] = json!({"ref":format!("issue:{I1}"),"rev":"5"});
+                }
+                data
+            }
             _ => self.saved_object(op, input, actor),
         };
         let reply = json!({"data":data,"event_id":event,"seq":seq});
