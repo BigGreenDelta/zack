@@ -233,3 +233,59 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     }
     press("status:nonsense", "").await.is(400);
 }
+
+#[tokio::test]
+async fn today_follows_the_two_dates_on_the_issue_form() {
+    let lab = Lab::new().await;
+    let (person, cookie) = lab.owner().await;
+    let (_, email) = lab.human("kim", "member").await;
+    let other = lab.sign_in(&email).await;
+    let me = person.to_string();
+    let page = lab.get("/issues/new", &cookie).await.is(200);
+    let fields = [
+        ("csrf", page.hidden("csrf")),
+        ("title", "Prepare samples".into()),
+        ("assignee", me.clone()),
+        ("planned_on", "2000-01-01".into()),
+        ("due_on", "2099-11-12".into()),
+    ];
+    let fields = fields
+        .each_ref()
+        .map(|(name, value)| (*name, value.as_str()));
+    let created = lab.submit("/issues/new", &cookie, &fields).await.is(303);
+    let path = created.header("location");
+    let page = lab.get(path, &cookie).await.is(200);
+    assert!(
+        page.body
+            .contains(r#"name="planned_on" value="2000-01-01""#)
+    );
+    assert!(page.body.contains(r#"name="due_on" value="2099-11-12""#));
+    let save = async |plan: &str, due: &str| {
+        let page = lab.get(path, &cookie).await.is(200);
+        let fields = [
+            ("csrf", page.hidden("csrf")),
+            ("rev", page.hidden("rev")),
+            ("assignee", me.clone()),
+            ("action", "save".into()),
+            ("planned_on", plan.into()),
+            ("due_on", due.into()),
+        ];
+        let fields = fields
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        lab.submit(path, &cookie, &fields).await
+    };
+    let today = async |cookie: &str| {
+        let page = lab.get("/today", cookie).await.is(200);
+        check_page("today", &page);
+        page.body
+    };
+    assert!(!today(&other).await.contains("Prepare samples"));
+    assert!(today(&cookie).await.contains("Carried over"));
+    save("2000-02-30", "").await.is(400);
+    assert!(today(&cookie).await.contains("Carried over"));
+    save("", "2000-01-02").await.is(303);
+    assert!(today(&cookie).await.contains("Overdue"));
+    save("", "").await.is(303);
+    assert!(!today(&cookie).await.contains("Prepare samples"));
+}

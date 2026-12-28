@@ -480,9 +480,8 @@ impl Named {
         let row = match answer.op {
             // The words of another service name no records of this one.
             KEY_CALL => return named,
-            "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
-                Some("issue")
-            }
+            "issue.list" | "issue.today" | "issue.get" | "issue.create" | "issue.update"
+            | "issue.transition" => Some("issue"),
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),

@@ -716,6 +716,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "contact.save",
     "note.save",
     "issue.list",
+    "issue.today",
     "issue.get",
     "issue.create",
     "issue.update",

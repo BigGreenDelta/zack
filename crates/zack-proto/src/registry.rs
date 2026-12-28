@@ -137,6 +137,7 @@ registry! {
 "contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
+"issue.today",IssueToday,IssueTodayInput,IssueTodayOutput,Read,Public,true;
 "issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,true;
 "issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,true;
 "issue.update",IssueUpdate,IssueUpdateInput,IssueUpdateOutput,Write,Public,true;
@@ -216,6 +217,7 @@ impl Input {
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
             IssueList(v) => v.limit,
+            IssueToday(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
             PageHistory(v) => v.limit,
