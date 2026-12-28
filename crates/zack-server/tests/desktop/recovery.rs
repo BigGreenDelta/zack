@@ -790,3 +790,47 @@ async fn old_creates_are_migrated_without_resending_refused_drafts() {
         1
     );
 }
+
+mod replay;
+
+#[tokio::test]
+async fn two_windows_can_receive_the_same_receipt() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    stack.issue("Beta").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut a = window(&login, &file);
+    until(&mut a, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    let mut b = window(&login, &file);
+    until(&mut b, "second window", |s| s.db.issue("Z-2").is_some()).await;
+    rules.lock().unwrap().block_updates = true;
+    edit_title(&mut a, "Z-1", "Window A");
+    until(&mut a, "first write", |s| s.queued == 1).await;
+    edit_title(&mut b, "Z-2", "Window B");
+    until(&mut b, "second write", |s| s.queued == 2).await;
+    rules.lock().unwrap().block_updates = false;
+    for ui in [&mut a, &mut b] {
+        ui.state.live.as_mut().unwrap().vault(false);
+    }
+    for ui in [&mut a, &mut b] {
+        until(ui, "shared queue", |s| {
+            assert!(
+                !s.toast
+                    .as_ref()
+                    .is_some_and(|t| t.text.contains("disk space"))
+            );
+            !s.offline && s.queued == 0
+        })
+        .await;
+    }
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Window A"
+    );
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-2"})).await["title"],
+        "Window B"
+    );
+}

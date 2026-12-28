@@ -55,7 +55,7 @@ pub fn hex(bytes: impl AsRef<[u8]>) -> String {
 }
 
 pub fn init(db: &mut Connection) -> Result<()> {
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
     // Replicas from before the server had to confirm a login.
     let known = tx
@@ -491,14 +491,22 @@ impl Store {
     }
 
     pub fn push(&mut self, p: &Pending) -> Result<()> {
-        Self::insert(&self.db, p)
+        // Reading the original fields and appending the intent must see
+        // the same queue, including when a second window is open.
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::insert(&tx, p)?;
+        tx.commit()
     }
     /// Only retire a refused comment once its edited replacement is on disk.
     pub fn push_replacing(&mut self, p: &Pending, replaces: Option<&str>) -> Result<()> {
         let Some(key) = replaces else {
             return self.push(p);
         };
-        let tx = self.db.transaction()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::insert(&tx, p)?;
         tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
         tx.commit()
