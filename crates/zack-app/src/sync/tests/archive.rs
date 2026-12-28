@@ -2,6 +2,9 @@
 use super::*;
 use crate::table::Row as _;
 
+fn queued(queue: &[Pending]) -> Vec<Arc<Row>> {
+    overlay(rows().into_iter().map(Arc::new).collect(), queue)
+}
 fn state() -> State {
     let db = project(rows(), today(), Some(U1.parse().unwrap()));
     State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel)
@@ -20,7 +23,7 @@ fn a_write_on_its_way_archives_and_brings_back() {
         }
     };
     let shown = |queue: &[Pending]| {
-        let db = project(overlay(rows(), queue), today(), Some(U1.parse().unwrap()));
+        let db = project(queued(queue), today(), Some(U1.parse().unwrap()));
         let ids: Vec<String> = db.archived.iter().map(|a| a.id().into()).collect();
         (db.issues.len(), db.projects.len(), ids)
     };
@@ -34,7 +37,7 @@ fn a_write_on_its_way_archives_and_brings_back() {
     let away = say("project.save", P1, json!({"archived": true}));
     let both = [one[0].clone(), away.clone()];
     let mut s = State::new(
-        project(overlay(rows(), &both), today(), None),
+        project(queued(&both), today(), None),
         crate::theme::Theme::Dark,
         crate::theme::Accent::Steel,
     );

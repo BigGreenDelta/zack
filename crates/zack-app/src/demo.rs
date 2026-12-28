@@ -128,7 +128,7 @@ pub fn db() -> Db {
         who: people().into(),
         projects: projects().into(),
         agents: agents().into(),
-        issues: issues().into(),
+        issues: issues().into_iter().map(Arc::new).collect(),
         inbox: inbox().into(),
         snoozed: vec![].into(),
         quiet: vec![
@@ -249,8 +249,8 @@ pub fn db() -> Db {
             },
         ]
         .into(),
-        pages: pages().into(),
-        contacts: contacts().into(),
+        pages: pages().into_iter().map(Arc::new).collect(),
+        contacts: contacts().into_iter().map(Arc::new).collect(),
         timeline: Timeline {
             start: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap_or_default(),
             today: 56,
@@ -266,7 +266,7 @@ pub fn db() -> Db {
             note: s("18 of 20 done"),
         }],
         in_cycle: std::collections::HashSet::new(),
-        clock: None,
+        clock: Clock::default(),
     };
     db.in_cycle = db
         .issues

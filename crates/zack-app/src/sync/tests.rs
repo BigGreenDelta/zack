@@ -10,6 +10,7 @@ mod pages;
 
 mod kept;
 mod shown;
+mod steps;
 mod target;
 
 /// Objects as the server names them.
@@ -26,6 +27,13 @@ const G1: &str = "00000000-0000-4000-8000-00000000000a";
 
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 12, 27).unwrap()
+}
+impl Frame {
+    /// What the server has of this row from now on.
+    fn put(&mut self, row: &Row) {
+        self.rows.retain(|r| !r.is(&row.kind, &row.id));
+        self.rows.push(Arc::new(row.clone()));
+    }
 }
 fn row(kind: &str, id: &str, rev: &str, data: Value) -> Row {
     Row {
@@ -429,7 +437,11 @@ fn queued_writes_lie_over_the_replica() {
             json!({"id": I9, "mode": zack_proto::Mode::Commit, "fields": {"title": "Fresh"}}),
         ),
     ];
-    let db = project(overlay(rows(), &queue), today(), Some(U1.parse().unwrap()));
+    let db = project(
+        overlay(rows().into_iter().map(Arc::new).collect(), &queue),
+        today(),
+        Some(U1.parse().unwrap()),
+    );
     assert_eq!(db.issue("Z-42").unwrap().title, "New title");
     assert_eq!(db.issue("Z-42").unwrap().st, St::Working);
     assert!(db.inbox.is_empty());
@@ -4065,13 +4077,13 @@ fn the_palette_shows_what_the_server_found_by_meaning() {
     }
 
     // The whole name is first, however many longer ones stand before it in the list.
-    let one = ui.state.db.issues[0].clone();
+    let one = (*ui.state.db.issues[0]).clone();
     let longer = (1..8).map(|n| format!("Harbour rules {n}"));
     for (n, title) in longer.chain(["Harbour rules".into()]).enumerate() {
         let id = format!("Z-{}", 900 + n);
         let mut issue = one.clone();
         (issue.id, issue.title) = (id, title);
-        ui.state.db.issues.push(issue);
+        ui.state.db.issues.push(issue.into());
     }
     kind(&mut ui, "harbour rules");
     assert_eq!(under(&ui.state, "Issues").as_deref(), Some("Z-907"));
@@ -4093,7 +4105,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
-    let frame = || News::Db(Box::new(project(vec![], today(), None)));
+    let frame = || News::Db(Box::new(project(Vec::<Row>::new(), today(), None)));
     out.send((
         0,
         frame(),
@@ -4804,7 +4816,8 @@ fn an_issue_asks_before_it_leaves_the_backlog() {
         base_rev: "2".into(),
         input: json!({"id": I2, "expected": "2", "patch": {"renew_backlog": true}}),
     };
-    assert!(cards(overlay(inbox(47, U1), &[kept])).is_empty());
+    let queued = overlay(inbox(47, U1).into_iter().map(Arc::new).collect(), &[kept]);
+    assert!(project(queued, today(), me).inbox.is_empty());
 
     for (choice, status) in [(0, Stored::Backlog), (1, Stored::Canceled)] {
         let mut s = State::new(
@@ -4849,7 +4862,7 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
     let now = Utc::now();
     let quiet = |min: i64| {
         let mut db = project(silent(now - Duration::minutes(min)), today(), None);
-        db.clock = Some((now, Instant::now()));
+        db.clock = Clock(Some((now, Instant::now())));
         db.agents[0].quiet(&db)
     };
     assert_eq!(quiet(2), None);
@@ -4879,7 +4892,7 @@ fn quiet_goes_on_while_somebody_looks() {
     for team in [false, true] {
         let mut s = State::mock();
         s.db = project(silent(Utc::now() - Duration::minutes(4)), today(), None);
-        s.db.clock = Some((Utc::now(), Instant::now()));
+        s.db.clock = Clock(Some((Utc::now(), Instant::now())));
         let env = rune::Env::new(true, 1.0);
         let mut ui = rune::Runtime::new(s, crate::views::view, (1440.0, 900.0), env);
         ui.poll = Some(State::poll);
@@ -4892,7 +4905,7 @@ fn quiet_goes_on_while_somebody_looks() {
         let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
         assert!(!says(&mut ui, "Quiet for 5 min"));
         for min in 5..7 {
-            ui.state.db.clock.as_mut().unwrap().0 += Duration::seconds(61);
+            ui.state.db.clock.0.as_mut().unwrap().0 += Duration::seconds(61);
             ui.frame(61.0);
             assert!(
                 says(&mut ui, &format!("Quiet for {min} min")),
