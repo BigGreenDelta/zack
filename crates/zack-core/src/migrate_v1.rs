@@ -1001,9 +1001,9 @@ impl Mapper<'_> {
         self.facts(&pages)
     }
 
-    /// v1 let pages begin as drafts, and nothing proves which old rows were ever published. Others read
-    /// what the page says in public now, the rest stays with its owner. Migration 0009 does the same
-    /// for earlier imports. A page that is still a draft gives all its rows its own audience.
+    /// v1 let pages begin as drafts, and nothing proves which old texts and names were ever published.
+    /// Others read what the page says in public now, the rest stays with its owner. Migration 0009 does
+    /// the same for earlier imports. A page that is still a draft gives all its rows its own audience.
     fn audience(&mut self, doc: &Value, row: &mut Value, public: bool, what: &str) {
         if doc["draft"] == true || public {
             return;
@@ -1014,13 +1014,10 @@ impl Mapper<'_> {
             .note(&format!("{what} that only the owner of their page reads"));
     }
 
+    /// v1 showed the accepted facts of a page, old ones too, to every member and agent who opened it, and
+    /// had no mark for one person on a fact. So each has the audience of its page here, and the facts of a
+    /// draft stay with the owner of the page.
     fn facts(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
-        let docs: HashMap<Id, (&Value, String)> = self
-            .source
-            .rows("doc")
-            .iter()
-            .filter_map(|d| Some((uuid(d, "id")?, (d, compile(d)))))
-            .collect();
         let rows = self.source.rows("doc_entry");
         let accepted: HashMap<Id, &Value> = rows
             .iter()
@@ -1083,14 +1080,9 @@ impl Mapper<'_> {
             if !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
-            let mut row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
+            let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
                 "valid_until":until,"superseded_by":linked});
-            if let Some((doc, markdown)) = docs.get(&page) {
-                // The row says all of this, so all of it has to stand there.
-                let public = row["text"].as_str().is_some_and(|t| markdown.contains(t));
-                self.audience(doc, &mut row, public, "facts");
-            }
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
         Ok(())

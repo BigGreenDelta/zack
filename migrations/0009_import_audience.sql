@@ -1,11 +1,14 @@
--- The v1 import gave every old version, name and fact of a page the audience the page had on that
--- day. 0008 could not judge them, because the import ran after it. v1 let pages begin as drafts, and
+-- The v1 import gave every old version and name of a page the audience the page had on that day.
+-- 0008 could not judge them, because the import ran after it. v1 let pages begin as drafts, and
 -- nothing in the imported rows proves which of the old ones were ever published.
 --
 -- So this does not guess. Of what the import wrote, others keep only what the page says in public
--- today: a version with its current name, title and text, its current name, and a fact that stands in the
--- current text word for word, with its source. Everything else goes back to the owner of the page, who
--- still reads all of it. Nothing is deleted, and nothing releases these rows later.
+-- today: a version with its current name, title and text, and its current name. Everything else goes
+-- back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing releases
+-- these rows later.
+--
+-- Facts stay as they are. v1 showed the accepted facts of a page to everybody who could open the
+-- page, and in v2 too a fact is only read together with its page.
 --
 -- What was written in v2 stays as it is, a workspace without an import is left alone, and a second
 -- run changes nothing.
@@ -15,7 +18,7 @@
 SET LOCAL lock_timeout='5s';
 DO $$ DECLARE t text; BEGIN
     FOREACH t IN ARRAY ARRAY['workspaces','actors','pages','page_versions','page_aliases','issues','comments',
-                             'memory_facts','memory_entities','memory_edges','migration_map'] LOOP
+                             'memory_entities','memory_edges','migration_map'] LOOP
         EXECUTE format('ALTER TABLE %I NO FORCE ROW LEVEL SECURITY',t);
     END LOOP;
 END $$;
@@ -41,17 +44,9 @@ CREATE TEMP TABLE names_0009 ON COMMIT DROP AS
     WHERE a.scope='workspace' AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=a.workspace_id
         AND v.page_id=a.page_id AND v.slug=a.slug AND v.scope='workspace' AND v.rev>i.rev);
 
-CREATE TEMP TABLE facts_0009 ON COMMIT DROP AS
-    SELECT f.workspace_id,f.id FROM imported_0009 i
-    JOIN memory_facts f ON f.workspace_id=i.workspace_id AND f.page_id=i.id
-    JOIN migration_map m ON m.workspace_id=f.workspace_id AND m.source_table='doc_entry' AND m.source_id=f.id::text
-    WHERE f.scope='workspace' AND NOT (i.shared AND strpos(i.markdown,f.text)>0);
-
 -- Each row already carries the owner its page had, and pages do not change hands.
 UPDATE page_versions v SET scope='private',audience_verified=false FROM versions_0009 h
     WHERE v.workspace_id=h.workspace_id AND v.id=h.id;
-UPDATE memory_facts f SET scope='private',audience_verified=false FROM facts_0009 h
-    WHERE f.workspace_id=h.workspace_id AND f.id=h.id;
 -- An owner has a private name once, as in 0008.
 DELETE FROM page_aliases a USING names_0009 h WHERE a.workspace_id=h.workspace_id AND a.id=h.id
     AND EXISTS (SELECT FROM page_aliases o WHERE o.workspace_id=a.workspace_id AND o.slug=a.slug
@@ -83,12 +78,12 @@ UPDATE memory_edges e SET scope='private',owner_id=u.owner_id,audience_verified=
 
 -- Replicas and cursors made before this still hold what was withdrawn.
 UPDATE workspaces w SET access_epoch=access_epoch+1 WHERE w.id IN (
-    SELECT workspace_id FROM versions_0009 UNION SELECT workspace_id FROM names_0009 UNION SELECT workspace_id FROM facts_0009);
+    SELECT workspace_id FROM versions_0009 UNION SELECT workspace_id FROM names_0009);
 SET CONSTRAINTS ALL IMMEDIATE;
 
 DO $$ DECLARE t text; BEGIN
     FOREACH t IN ARRAY ARRAY['workspaces','actors','pages','page_versions','page_aliases','issues','comments',
-                             'memory_facts','memory_entities','memory_edges','migration_map'] LOOP
+                             'memory_entities','memory_edges','migration_map'] LOOP
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
     END LOOP;
 END $$;
