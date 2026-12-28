@@ -2535,7 +2535,8 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
         847
     );
     let homes = Homes::at(&bench.home.0);
-    let unit = &os::service::service_files(&bench.store, &id, &homes)[0];
+    let files = os::service::service_files(&bench.store, &id, &homes);
+    let unit = files.iter().find(|file| file.exists()).unwrap();
     assert!(
         fs::read_to_string(unit)
             .unwrap()
