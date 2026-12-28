@@ -5318,3 +5318,41 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_review_reaches_only_readers_and_a_retry_rechecks_access() {
+    let w = World::new().await;
+    let page = id();
+    w.page(w.ada, &page, "0", "Guide", "workspace").await;
+    let before = snapshot(&w, w.bob, 100).await;
+    let key = id();
+    let check = json!({"id":page,"expected":"1","action":"check"});
+    assert_eq!(
+        w.err(w.bob_agent, "page.review", check.clone()).await,
+        Forbidden
+    );
+    let reviewed = w.again(w.bob, "page.review", &key, &check).await.unwrap();
+    assert_eq!(reviewed["rev"], "2");
+    let event = w.last_event(w.ada, "page.review").await;
+    assert_eq!(event["undoable"], false);
+    assert!(event.to_string().contains("checked_at"));
+    let after = delta(&w, w.bob, &before).await.unwrap();
+    assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+    let row = &after.rows[&("page".into(), page.parse().unwrap())];
+    assert!(row.to_string().contains("checked_at"));
+    w.page(w.ada, &page, "2", "Guide", "private").await;
+    assert_eq!(
+        w.again(w.bob, "page.review", &key, &check).await,
+        Err(NotFound)
+    );
+    assert_eq!(
+        w.err(w.bob, "page.history", json!({"page":page})).await,
+        NotFound
+    );
+    assert!(
+        !w.ok(w.bob, "event.list", json!({}))
+            .await
+            .to_string()
+            .contains("checked_at")
+    );
+}

@@ -5736,3 +5736,43 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     assert!(page.body.contains("Due for review"));
 }
+
+#[tokio::test]
+async fn mcp_checks_pages_only_as_a_person_and_preserves_sources() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let id = lab
+        .put_page(p.owner, "guide", "Guide", "workspace", "Open Monday")
+        .await;
+    let check = json!({"op":"page.review","input":{"id":id,"expected":"1","action":"check"},
+        "idempotency_key":"review-page-once-0001"});
+    let (refused, error) = p
+        .agent
+        .tool(&lab, "/mcp", "zack_write", check.clone())
+        .await;
+    assert!(error);
+    assert_eq!(refused["error"]["code"], "forbidden");
+    let (checked, error) = p.app.tool(&lab, "/mcp", "zack_write", check.clone()).await;
+    assert!(!error, "{checked}");
+    assert_eq!(checked["data"]["review"]["checked_by"], json!(p.owner));
+    let (again, error) = p.app.tool(&lab, "/mcp", "zack_write", check).await;
+    assert!(!error);
+    assert_eq!(checked, again);
+    let get = json!({"op":"page.get","input":{"ref":"wiki:guide"}});
+    let (page, error) = p.agent.tool(&lab, "/mcp", "zack_read", get).await;
+    assert!(!error, "{page}");
+    assert_eq!(page["data"]["review"], checked["data"]["review"]);
+    let fact = json!({"op":"fact.record","idempotency_key":"record-once-00001","input":{
+        "id":Id::new_v4(),"page":id,"kind":"correction","text":"Open on Mondays",
+        "source_ref":"wiki:guide","source":"Notice","quote":"Open Monday","valid_from":Utc::now()}});
+    let (made, error) = p.app.tool(&lab, "/mcp", "zack_write", fact).await;
+    assert!(!error, "{made}");
+    let list = json!({"op":"fact.list","input":{"page":id}});
+    let (facts, error) = p.agent.tool(&lab, "/mcp", "zack_read", list).await;
+    assert!(!error);
+    let fact = &facts["data"]["items"][0];
+    assert_eq!(fact["quote"], "Open Monday");
+    assert_eq!(fact["source"], "Notice");
+    assert_eq!(fact["kind"], "correction");
+    assert_eq!(fact["source_ref"], format!("page:{id}"));
+}

@@ -635,6 +635,37 @@ mod tests {
         parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
     }
     #[test]
+    fn page_reviews_and_fact_sources_follow_the_schema() {
+        let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
+        assert_eq!(
+            input("page.review", &[id, "--expected", "3", "--action", "check"]).unwrap(),
+            json!({"id":id,"expected":"3","action":"check"})
+        );
+        let fact = input(
+            "fact.record",
+            &[
+                "--page",
+                id,
+                "--kind",
+                "learning",
+                "--text",
+                "Ask first",
+                "--source-ref",
+                "wiki:plan",
+                "--source",
+                "Workshop",
+                "--quote",
+                "Ask",
+            ],
+        )
+        .unwrap();
+        assert_eq!(fact["source_ref"], "wiki:plan");
+        assert_eq!(fact["source"], "Workshop");
+        assert_eq!(fact["quote"], "Ask");
+        assert!(fact["valid_from"].is_string());
+    }
+
+    #[test]
     fn flags_follow_the_schema() {
         let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
         assert_eq!(

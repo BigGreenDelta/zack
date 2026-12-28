@@ -72,6 +72,12 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
 | 53 | `page.review` | write | `V,action:check\|due\|fix\|unfix` | `Row + {review:PageReview}` | zack_write, not listed |
 
+### Checking a wiki page
+
+A person can run `zack page review wiki:guide --expected 3 --action check` to check the version they read. The server supplies the date and person. A change to the title or text makes a checked page due again. The action `due` requests another review. The actions `fix` and `unfix` set or remove a reminder that agents can only suggest edits. Removing it grants no new rights. Each action makes a page version. Read the state in `page.get` or `page.history`. A person can also call `page.review` through `zack_write`.
+
+A fact needs a readable source reference. The optional source label takes up to 400 characters and defaults to the title at recording time. A quote must occur in that source. The label and quote stay with the fact when it is superseded and disappear with it when access to its source ends.
+
 ## Shared records
 
 The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSchema denotes an object describing a registry type, and number denotes a finite JSON number. A tagged union `a(fields) | b` encodes `{"type":"a",...}` or `{"type":"b"}`. State enums and guards are exhaustive in [Architecture](ARCHITECTURE.md). Bound plain text to 4,000 Unicode scalars unless specified. Titles, names and short codes are nonblank and at most 180. All schema objects below are closed except JSON Schema documents and the documented variable-key maps.
