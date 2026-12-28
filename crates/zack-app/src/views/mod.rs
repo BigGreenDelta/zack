@@ -15,6 +15,7 @@ pub mod wiki;
 
 use crate::icons;
 use crate::model::*;
+use crate::platform::frame::Frame;
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
 use crate::theme::{Theme, Tokens};
@@ -73,6 +74,39 @@ fn help(t: &Tokens) -> HelpLook {
     look
 }
 
+/// In a window narrower than this the sidebar is always collapsed.
+const NARROW: f32 = 760.0;
+const SIDEBAR: f32 = 220.0;
+
+fn rail(s: &State, width: f32) -> bool {
+    s.mini || width < NARROW
+}
+/// How wide the sidebar is.
+fn side(s: &State, f: Frame, width: f32) -> f32 {
+    if rail(s, width) { f.rail } else { SIDEBAR }
+}
+
+/// What the panel has for its content. The one place that knows, so no screen guesses it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub width: f32,
+    pub height: f32,
+    /// Height of the whole window.
+    pub window: f32,
+}
+impl Room {
+    fn new(s: &State, (width, height): (f32, f32), f: Frame) -> Self {
+        let side = side(s, f, width);
+        // The panel's margin on the right, and its border.
+        let inner = width - side - 8.0 - 2.0;
+        Self {
+            width: inner,
+            height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
+            window: height,
+        }
+    }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
     // No paragraph ends on a lone short word.
@@ -85,18 +119,29 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.keyboard_focus_only();
     cx.no_focus_rescue();
     cx.tab_into_view();
+    cx.zoom(s.shell.zoom());
     let size = cx.window_size();
-    let mut root = row().size(size.0, size.1).font(BODY).color(t.ink);
+    let f = Frame::new(
+        s.shell.pretend.unwrap_or(cx.chrome_insets()),
+        s.shell.zoom(),
+    );
+    let mut root = row()
+        .size(size.0, size.1)
+        .pt(f.down)
+        .font(BODY)
+        .color(t.ink);
     root = match t.ground {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),
     };
     if s.welcome.is_some() {
+        let size = (size.0, size.1 - f.down);
         return root
             .child(welcome::view(s, size))
             .children(overlays::view(s, size))
-            .children(toasts::view(s, cx, size));
+            .children(toasts::view(s, cx, size, 0.0));
     }
+    let room = Room::new(s, size, f);
     let content = match s.screen {
         _ if s.locked.is_some() => closed(s),
         // Every workspace has at least you in it. Until then nothing can be said about it.
@@ -113,11 +158,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 None,
             )
         }
-        Screen::Inbox => inbox::view(s, cx.window_size().0),
-        Screen::My | Screen::Issues => issues::view(s, cx),
-        Screen::Projects => projects::view(s, cx),
+        Screen::Inbox => inbox::view(s, room),
+        Screen::My | Screen::Issues => issues::view(s, cx, room),
+        Screen::Projects => projects::view(s, cx, room),
         Screen::Views => projects::saved_views(s),
-        Screen::Wiki => wiki::view(s, cx),
+        Screen::Wiki => wiki::view(s, cx, room.width),
         Screen::Agents => agents::view(s),
     };
     let mut panel = col()
@@ -133,23 +178,42 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
     }
-    root = root.child(sidebar(s)).child(sheen(
+    let main = sheen(
         t,
         col()
             .grow(1.0)
-            .min_w(0.0)
-            .mt(8.0)
+            .min_h(0.0)
             .mr(8.0)
             .mb(8.0)
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
-    ));
+    );
+    root = root.child(sidebar(s, f, size)).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            // Above the panel the window is empty. It moves the window, and caption buttons sit here.
+            .child(el().key("band").h(f.top).window_drag())
+            .child(main),
+    );
     if s.team {
         root = root.child(overlays::team(s));
     }
     root = root.children(overlays::view(s, size));
-    root.children(toasts::view(s, cx, size))
+    root = root.children(toasts::view(s, cx, size, side(s, f, size.0)));
+    if s.screen == Screen::Wiki {
+        // Picked blocks hold no focus, and without one only the root hears of a paste.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            if s.ov.is_none() && s.locked.is_none() && s.lost().is_none() {
+                s.wiki_paste(c, tx);
+            }
+        });
+    }
+    if let Some(m) = crate::platform::context::view(s, size) {
+        root = root.child(m);
+    }
+    root
 }
 
 /// The workspace is closed. Says why, what waits for it, and how to get back in.
@@ -177,9 +241,25 @@ fn closed(s: &State) -> El {
     empty(t, "Workspace closed", why, Some(more)).role("status")
 }
 
+/// How high a notice gets in a column this wide, with the space below it. `action` is as wide as the
+/// button beside the text.
+fn notice_height(text: &str, more: &str, action: f32, width: f32) -> f32 {
+    // The padding and the gap.
+    let line = Some((width - 14.0 - 8.0 - 10.0 - action).max(1.0));
+    let high = |text: &str, style| rune::text::measure(text, &[], style, line).1;
+    high(text, MEDIUM) + 2.0 + high(more, META) + 16.0 + 8.0
+}
+fn notices_height(s: &State, width: f32) -> f32 {
+    let old = s.legacy.iter();
+    let old = old.map(|l| notice_height(&l.notice(), &how_to_read(l), 28.0, width));
+    let agents = s.agents_open.as_deref().map(|text| {
+        let button = rune::text::measure(AGAIN, &[], MEDIUM, None).0 + 20.0;
+        notice_height(text, ONCE_MORE, button, width)
+    });
+    old.chain(agents).sum()
+}
 /// A line above the panel that stays until the person did something about it.
-fn notice(t: &Tokens, key: String, text: &str, more: Option<String>, action: El) -> El {
-    let more = more.map(|more| para(more, META, t.ink2));
+fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
     row()
         .key(key)
         .mb(8.0)
@@ -199,30 +279,47 @@ fn notice(t: &Tokens, key: String, text: &str, more: Option<String>, action: El)
                 .min_w(0.0)
                 .gap(2.0)
                 .child(para(text, MEDIUM, t.ink))
-                .children(more),
+                .child(para(more, META, t.ink2)),
         )
         .child(action)
 }
+fn how_to_read(l: &Legacy) -> String {
+    if l.unsent.is_none() {
+        return format!(
+            "Check the file and its read permissions, then restart Zack.\n{}",
+            l.path.display()
+        );
+    }
+    format!("Read them with zack-app --unsent \"{}\"", l.path.display())
+}
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
 fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
-    let read = format!("Read them with zack-app --unsent \"{}\"", l.path.display());
     let hide = icon_button(
         t,
         &icons::X,
         "Hide until the next start",
         Act::HideLegacy(n),
     );
-    notice(t, format!("legacy-{n}"), &l.notice(), Some(read), hide)
+    notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
 }
+const AGAIN: &str = "Try again";
+const ONCE_MORE: &str = "You approve once more in your browser.";
 /// The sign-in ended without a clear answer about the agents.
 fn agents_open(t: &Tokens, text: &str) -> El {
-    let again = button(t, Kind::Secondary, None, "Try again", "", Act::SignIn);
-    let more = "You approve once more in your browser.".to_string();
-    notice(t, "agents-open".into(), text, Some(more), again)
+    let again = button(t, Kind::Secondary, None, AGAIN, "", Act::SignIn);
+    notice(t, "agents-open".into(), text, ONCE_MORE.into(), again)
 }
 
 /// A line of the sidebar.
-fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: Act) -> El {
+fn nav(
+    s: &State,
+    mini: bool,
+    i: &'static Icon,
+    name: &str,
+    keys: &str,
+    active: bool,
+    act: Act,
+) -> El {
     let t = &s.t;
     let mut e = row()
         .h(30.0)
@@ -236,16 +333,15 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     if active {
         e = e.fill(t.selected).hover_fill(t.selected);
     }
-    if s.mini {
+    if mini {
         e = e.px(0.0).justify_center();
     }
     e = e.child(ic(i, 16.0, if active { t.ink } else { t.ink3 }));
-    if !s.mini {
-        e = e.child(cut(name, BODY, if active { t.ink } else { t.ink2 }).grow(1.0));
-    }
-    // An open sidebar says it all. A folded one says it beside the icon.
-    if s.mini {
+    if mini {
+        // An open sidebar says it all. A folded one says it beside the icon.
         e = tip(e, &format!("{name}, {keys}")).help_side(Side::Right);
+    } else {
+        e = e.child(cut(name, BODY, if active { t.ink } else { t.ink2 }).grow(1.0));
     }
     focusable(
         e.key(format!("nav-{name}"))
@@ -258,12 +354,14 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
     )
 }
 
-fn sidebar(s: &State) -> El {
+fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
+    let mini = rail(s, width);
     let t = &s.t;
     let d = &s.db;
     let go = |i, name, keys, to: Screen| {
         nav(
             s,
+            mini,
             i,
             name,
             keys,
@@ -273,34 +371,46 @@ fn sidebar(s: &State) -> El {
     };
     let mut e = col()
         .key("sidebar")
-        .w(if s.mini { 52.0 } else { 220.0 })
+        .w(side(s, f, width))
         .px(8.0)
         .pb(8.0)
         .min_h(0.0);
-    // Header.
-    e = e.child(if s.mini {
-        row()
-            .h(52.0)
+    // Header. The traffic lights have the strip above it to themselves.
+    if f.strip > 0.0 {
+        e = e.child(el().key("strip").h(f.strip).mx(-8.0).window_drag());
+    }
+    e = e.child(if mini {
+        let mark = el()
+            .size(36.0, 32.0)
+            .radius(6.0)
             .items_center()
             .justify_center()
-            .child(focusable(
-                el().size(36.0, 32.0)
-                    .radius(6.0)
-                    .items_center()
-                    .justify_center()
-                    .hover_fill(t.hover)
-                    .child(wordmark(t, 18.0, true))
-                    .role("button")
-                    .label("Expand sidebar")
-                    .help("Expand sidebar")
-                    .help_keys(["["])
-                    .help_side(Side::Right)
-                    .on_press(on(Act::Mini)),
-                t,
-            ))
+            .child(wordmark(t, 18.0, true));
+        row()
+            .h(52.0)
+            .window_drag()
+            .items_center()
+            .justify_center()
+            // In a narrow window there is nothing to expand into.
+            .child(if width < NARROW {
+                mark
+            } else {
+                focusable(
+                    mark.key("expand")
+                        .hover_fill(t.hover)
+                        .role("button")
+                        .label("Expand sidebar")
+                        .help("Expand sidebar")
+                        .help_keys(["["])
+                        .help_side(Side::Right)
+                        .on_press(on(Act::Mini)),
+                    t,
+                )
+            })
     } else {
         row()
             .h(52.0)
+            .window_drag()
             .pl(8.0)
             .gap(2.0)
             .items_center()
@@ -330,7 +440,7 @@ fn sidebar(s: &State) -> El {
         .hover_fill(t.hover)
         .held(t.pressed)
         .child(ic(&icons::SEARCH, 16.0, t.ink3));
-    find = if s.mini {
+    find = if mini {
         find.radius(8.0).justify_center()
     } else {
         find.radius(16.0)
@@ -356,9 +466,10 @@ fn sidebar(s: &State) -> El {
             .fill(t.needs.solid)
             .role("status")
             .label(format!("{n} waiting for you"));
-        inbox = inbox.child(if s.mini {
+        inbox = inbox.child(if mini {
             count
-                .pin(None, Some(-2.0), Some(0.0), None)
+                // Beside the icon, however wide the rail is.
+                .pin(None, Some(-2.0), Some((f.rail - 52.0) / 2.0), None)
                 .min_w(14.0)
                 .h(14.0)
                 .px(3.0)
@@ -377,20 +488,20 @@ fn sidebar(s: &State) -> El {
                 .child(txt(n.to_string(), COUNT, t.on))
         });
     }
-    // The dock keeps its place at the foot, whatever stands above.
-    let mut places = group(col(), "Workspace")
-        .key("places")
+    // The places scroll, so a long list of projects never pushes the dock out of the window.
+    // The count on the collapsed inbox sticks out by 2, and the region would cut it.
+    let mut places = group(scroll("places"), "Workspace")
         .role("navigation")
-        .grow(1.0)
-        .min_h(0.0)
+        .mx(-8.0)
+        .px(8.0)
+        .mt(-2.0)
+        .pt(2.0)
         .child(inbox)
         .child(go(&icons::USER, "My Issues", "G M", Screen::My))
         .child(go(&icons::ISSUES, "All Issues", "G A", Screen::Issues))
         .child(el().h(12.0))
         .child(go(&icons::PROJECT, "Projects", "G P", Screen::Projects));
-    if !s.mini {
-        // Only the projects can be many. They scroll between what always stays in sight.
-        let mut list = pane("nav-projects").shrink();
+    if !mini {
         for p in &d.projects {
             let active = s.screen == Screen::Projects && s.proj.as_ref() == Some(&p.id);
             let mut k = row()
@@ -419,17 +530,72 @@ fn sidebar(s: &State) -> El {
                 .checked(active)
                 .focus_selected(active)
                 .on_press(on(Act::OpenProject(p.id.clone())));
-            list = list.child(focusable_in(k, t));
+            places = places.child(focusable(k, t));
         }
-        places = places.child(list);
     }
-    e = e.child(
-        places
-            .child(el().h(12.0))
-            .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
-            .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki)),
+    places = places
+        .child(el().h(12.0))
+        .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
+        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
+    // Dock. In a low window only what cannot wait stays there, the rest follows the places.
+    let agents = go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents);
+    let mut theme = nav(
+        s,
+        mini,
+        &icons::PALETTE,
+        "Theme",
+        "Shift V",
+        false,
+        Act::ThemePicker,
     );
-    // Dock.
+    if !mini {
+        theme = theme.children(caps(t, "Shift V"));
+    }
+    let more = [agents, theme, presence(s, mini)];
+    let low = height < 520.0;
+    let mut dock = vec![];
+    if low {
+        places = places.child(el().h(12.0)).children(more);
+    } else {
+        dock.extend(more);
+    }
+    e = e.child(places).child(el().h(8.0));
+    if let Some(offer) = s.shell.update.offer() {
+        use crate::platform::update::{Offer, take};
+        let v = offer.version();
+        let (words, label) = match offer {
+            Offer::Restart(_) => (
+                "Restart to update",
+                format!("Restart to update to Zack {v}"),
+            ),
+            Offer::Download(_) => ("Download update", format!("Zack {v} is ready, download it")),
+        };
+        let mut o = row()
+            .key("update")
+            .h(28.0)
+            .mb(6.0)
+            .px(10.0)
+            .gap(7.0)
+            .items_center()
+            .radius(14.0)
+            .border(1.0, t.line2)
+            .hover_fill(t.hover)
+            .child(ic(&icons::CYCLE, 14.0, t.ink2));
+        o = if mini {
+            o.px(0.0).justify_center()
+        } else {
+            o.child(cut(words, META, t.ink))
+        };
+        let o = o
+            .role("button")
+            .label(label)
+            .help(match s.shell.update.why() {
+                Some(why) => format!("Zack {v} is ready. {why}"),
+                None => format!("Zack {v} is ready"),
+            })
+            .on_press(take);
+        e = e.child(focusable(o, t));
+    }
     if s.demo {
         let mut o = row()
             .key("demo")
@@ -442,7 +608,7 @@ fn sidebar(s: &State) -> El {
             .border(1.0, t.line2)
             .hover_fill(t.hover)
             .child(ic(&icons::PLUG, 14.0, t.ink3));
-        o = if s.mini {
+        o = if mini {
             o.px(0.0).justify_center()
         } else {
             o.child(cut("Sample data · Sign in", META, t.ink2))
@@ -462,7 +628,7 @@ fn sidebar(s: &State) -> El {
             .items_center()
             .role("status")
             .child(ic(&icons::OFF, 14.0, t.ink2));
-        if !s.mini {
+        if !mini {
             let n = s.queued;
             let queue = if n == 1 {
                 "1 change queued".into()
@@ -483,28 +649,15 @@ fn sidebar(s: &State) -> El {
         }
         e = e.child(o);
     }
-    let mut theme = nav(
-        s,
-        &icons::PALETTE,
-        "Theme",
-        "Shift V",
-        false,
-        Act::ThemePicker,
-    );
-    if !s.mini {
-        theme = theme.children(caps(t, "Shift V"));
-    }
-    e.child(go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents))
-        .child(theme)
-        .child(presence(s))
+    e.children(dock)
 }
 
 /// Up to three agents, waiting ones first, and what they are doing in words.
-fn presence(s: &State) -> El {
+fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
     let (wait, work) = (d.waiting().count(), d.working().count());
-    let shown = if s.mini { 1 } else { 3 };
+    let shown = if mini { 1 } else { 3 };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
     let mut badges = row().gap(3.0).items_center();
     for a in &lead {
@@ -547,7 +700,7 @@ fn presence(s: &State) -> El {
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .child(badges);
-    if s.mini {
+    if mini {
         e = e.px(0.0).justify_center();
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
@@ -560,4 +713,80 @@ fn presence(s: &State) -> El {
             .on_press(on(Act::Team)),
         t,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{frame, window};
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn only_a_readable_cache_offers_export() {
+        let mut file = Legacy {
+            path: "old.sqlite3".into(),
+            unsent: None,
+        };
+        let notice = how_to_read(&file);
+        assert!(notice.contains("old.sqlite3") && notice.contains("restart Zack"));
+        assert!(!notice.contains("--unsent"));
+        file.unsent = Some(2);
+        assert!(how_to_read(&file).contains("--unsent"));
+    }
+
+    /// The board, the inbox and the wiki all cut their text for this width.
+    #[test]
+    fn the_room_a_screen_is_told_is_the_room_it_gets() {
+        for platform in ["macos", "windows", "native"] {
+            for size in [(1440.0, 900.0), (960.0, 600.0)] {
+                for (mini, zoom, old) in [
+                    (false, 0, false),
+                    (true, 0, false),
+                    (false, 4, false),
+                    (false, -2, true),
+                    (true, 4, true),
+                ] {
+                    let mut s = State::mock();
+                    if old {
+                        s.legacy.push(Legacy {
+                            path: "/home/someone/.local/share/zack/an-old-workspace.sqlite".into(),
+                            unsent: Some(3),
+                        });
+                        let text = "The agents on this computer may still belong to somebody else.";
+                        s.agents_open = Some(text.into());
+                    }
+                    let mut rt = Runtime::new(s, view, size, Env::new(true, 1.0));
+                    rt.set_chrome_insets(frame::pretend(platform).unwrap());
+                    rt.update(|s, tx| {
+                        s.mini = mini;
+                        for _ in 0..i32::abs(zoom) {
+                            window::zoom(s, zoom.signum(), tx);
+                        }
+                    });
+                    for _ in 0..3 {
+                        rt.frame(0.0);
+                    }
+                    let all = rt.elements();
+                    let panel = all.iter().find(|e| e.key.as_deref() == Some("panel"));
+                    let [x, y, w, h] = panel.unwrap().rect;
+                    let k = rt.state.shell.zoom();
+                    // The insets as the view got them: in our points.
+                    let mut i = frame::pretend(platform).unwrap();
+                    i.leading /= k;
+                    i.trailing /= k;
+                    i.height /= k;
+                    let window = (size.0 / k, size.1 / k);
+                    let room = Room::new(&rt.state, window, Frame::new(i, k));
+                    let what = format!("{platform} {size:?} mini {mini} zoom {k} old {old}");
+                    assert!((room.width - (w - 2.0)).abs() < 1.0, "{what}: {room:?} {w}");
+                    assert!(
+                        (room.height - (h - 2.0)).abs() < 1.0,
+                        "{what}: {room:?} {h}"
+                    );
+                    assert!((x + w + 8.0 - window.0).abs() < 1.0, "{what}: {x} {w}");
+                    assert!((y + h + 8.0 - window.1).abs() < 1.0, "{what}: {y} {h}");
+                }
+            }
+        }
+    }
 }

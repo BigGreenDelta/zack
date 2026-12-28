@@ -10,41 +10,50 @@ const SAID: &str = "said";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
+    /// Every message has its own, also one that takes the place of another.
+    pub id: u64,
     pub text: String,
     pub act: ToastAct,
     pub problem: bool,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Toasts(ToastStack<Toast>);
+pub struct Toasts {
+    stack: ToastStack<Toast>,
+    ids: u64,
+}
 impl Toasts {
-    fn show(&mut self, key: &str, options: Toast, secs: Option<f64>) {
+    fn show(&mut self, key: &str, text: String, act: ToastAct, secs: Option<f64>) {
+        self.ids += 1;
         // Nobody asks for the time here. The clock starts with the next tick.
-        self.0.step(ToastEvent::Shown {
+        self.stack.step(ToastEvent::Shown {
             key: key.into(),
-            options,
+            options: Toast {
+                id: self.ids,
+                text,
+                act,
+                problem: secs.is_none(),
+            },
             secs,
             now: f64::NAN,
         });
     }
     pub(super) fn say(&mut self, text: String, act: ToastAct) {
-        let problem = false;
-        self.show(SAID, Toast { text, act, problem }, Some(SECS));
+        self.show(SAID, text, act, Some(SECS));
     }
     /// `key` is what the problem is about. The same one again replaces it.
     pub(super) fn fail(&mut self, key: &str, text: String, act: ToastAct) {
-        let problem = true;
-        self.show(key, Toast { text, act, problem }, None);
+        self.show(key, text, act, None);
     }
     /// The problem is dealt with.
-    pub(super) fn settle(&mut self, key: &str) {
-        let id = self.0.entries().iter().find(|e| e.key == key).map(|e| e.id);
+    pub(crate) fn settle(&mut self, key: &str) {
+        let id = self.entries().iter().find(|e| e.key == key).map(|e| e.id);
         if id.is_some() {
             self.close(id);
         }
     }
     /// Take back the message. Problems stay.
-    pub(super) fn hush(&mut self) {
+    pub(crate) fn hush(&mut self) {
         self.settle(SAID);
     }
     /// Somebody closed it. Returns what it was about.
@@ -55,40 +64,45 @@ impl Toasts {
     }
     fn close(&mut self, id: Option<u64>) {
         let now = f64::NAN;
-        self.0.step(ToastEvent::Dismissed { id, now });
+        self.stack.step(ToastEvent::Dismissed { id, now });
     }
     pub fn clear(&mut self) {
         self.close(None);
     }
     /// Whether the time of a message ran out.
     pub(super) fn tick(&mut self, now: f64) -> bool {
-        let done = self.0.step(ToastEvent::Tick { now });
+        let done = self.stack.step(ToastEvent::Tick { now });
         done.into_iter()
             .any(|e| matches!(e, ToastEffect::Closed(_)))
     }
     pub(super) fn due(&self) -> Option<f64> {
-        self.0.next_due()
+        self.stack.next_due()
     }
     /// The time stands still while the pointer is over the toasts.
     pub fn over(&mut self, over: bool, now: f64) {
-        self.0.step(if over {
+        self.stack.step(if over {
             ToastEvent::PointerOver { now }
         } else {
             ToastEvent::PointerLeft { now }
         });
     }
     pub(super) fn freeze(&mut self) {
-        for e in self.0.entries_mut() {
+        for e in self.stack.entries_mut() {
             e.timer = ToastTimer::Forever;
         }
     }
     /// Oldest first.
     pub fn entries(&self) -> &[ToastEntry<Toast>] {
-        self.0.entries()
+        self.stack.entries()
+    }
+    /// The message, if one is up. Problems are none.
+    pub fn said(&self) -> Option<&Toast> {
+        let mut all = self.entries().iter();
+        all.find(|e| e.key == SAID).map(|e| &e.options)
     }
     /// The newest one.
     pub fn as_ref(&self) -> Option<&Toast> {
-        self.0.front().map(|e| &e.options)
+        self.stack.front().map(|e| &e.options)
     }
     pub fn is_none(&self) -> bool {
         self.entries().is_empty()

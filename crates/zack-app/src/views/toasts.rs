@@ -1,16 +1,17 @@
 //! The toasts: at the right edge above whatever can be typed in there, else beside it.
 use super::*;
+use crate::state::wiki::{Do, field_key};
 use crate::state::{Overlay, Toast, ToastAct};
 use rune_headless::toast::{ToastEntry, VISIBLE};
 
 /// Everything a person types into, and the bar of a selection. No toast lies over them. A test walks
 /// through the app and fails if a field is missing here.
 pub const KEEP_FREE: [&str; 23] = [
+    "wiki-title",
     "issue-title",
     "issue-desc",
     "comment",
     "reply",
-    "block-edit",
     "contact-add",
     "contact-name",
     "contact-company",
@@ -61,22 +62,24 @@ fn place(
     })
 }
 
-pub fn view(s: &State, cx: &mut Cx<State>, size: (f32, f32)) -> Option<El> {
+/// `side` is how wide the sidebar is.
+pub fn view(s: &State, cx: &mut Cx<State>, size: (f32, f32), side: f32) -> Option<El> {
     let all = s.toast.entries();
     if all.is_empty() {
         return None;
     }
     let t = &s.t;
     let more = all.len().saturating_sub(VISIBLE);
-    let free: Vec<_> = KEEP_FREE
-        .iter()
-        .filter_map(|k| cx.window_layout(k))
-        .collect();
+    // A page is one field after the other. The one with the cursor stays free.
+    let block = s.wiki.ed.focus.filter(|_| s.screen == Screen::Wiki);
+    let block = block.map(field_key);
+    let free = KEEP_FREE.into_iter().chain(block.as_deref());
+    let free: Vec<_> = free.filter_map(|k| cx.window_layout(k)).collect();
     let own = cx.layout_size("toasts").unwrap_or([
         WIDTH.min(size.0 - 2.0 * EDGE),
         52.0 * all.len().min(VISIBLE + 1) as f32,
     ]);
-    let left = if s.mini { 52.0 } else { 220.0 } + EDGE;
+    let left = side + EDGE;
     let (right, lift) = place(own, left, size, &free).unwrap_or((true, size.1 - EDGE - own[1]));
     let rest = (more > 0).then(|| {
         let text = format!("{more} more");
@@ -106,16 +109,20 @@ pub fn view(s: &State, cx: &mut Cx<State>, size: (f32, f32)) -> Option<El> {
 
 fn card(s: &State, x: &ToastEntry<Toast>) -> El {
     let t = &s.t;
-    let Toast { text, act, problem } = &x.options;
+    let Toast {
+        id,
+        text,
+        act,
+        problem,
+    } = &x.options;
+    let small = |label: &str, act| micro(t, label, label.into(), act).ml(2.0).mr(5.0);
     let quiet = |label: &str, keys: &str, act| button(t, Kind::Quiet, None, label, keys, act);
     let action = match act {
         ToastAct::None => None,
         ToastAct::Undo => Some(quiet("Undo", "Z", Act::Undo { sure: true })),
-        ToastAct::Vault => Some(
-            micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault)
-                .ml(2.0)
-                .mr(5.0),
-        ),
+        ToastAct::Vault => Some(small("Open Vault", Act::OpenVault)),
+        ToastAct::Page(p) => Some(small("Open page", Act::OpenPage(p.clone()))),
+        ToastAct::Lost(p) => Some(small("Show my text", Act::Wiki(Do::Lost(p.clone())))),
         ToastAct::Comment(id) => Some(quiet("Edit", "", Act::EditComment(id.clone()))),
         // The draft is open already.
         ToastAct::Draft if matches!(s.ov, Some(Overlay::NewIssue)) => None,
@@ -132,24 +139,21 @@ fn card(s: &State, x: &ToastEntry<Toast>) -> El {
         })
         .gap(10.0)
         .items_center();
+    // What it says is said once, so it wraps and is never cut.
+    let words = para(&**text, MEDIUM, t.ink).min_w(0.0).shrink().py(6.0);
+    let e = e.py(6.0);
     let e = if *problem {
-        // All of it can be read, however long it is.
-        e.py(8.0)
-            .child(ic(&icons::BLOCK, 16.0, t.blocked.ink))
-            .child(para(text, MEDIUM, t.ink).min_w(0.0).shrink())
+        e.child(ic(&icons::BLOCK, 16.0, t.blocked.ink))
+            .child(words)
             .children(action)
             .child(icon_button(t, &icons::X, "Dismiss", Act::DropToast(x.id)))
             .key(format!("problem-{}", x.id))
             .role("alert")
     } else {
-        e.child(cut(text, MEDIUM, t.ink))
-            .children(action)
-            .key("toast")
-            .role("status")
+        e.child(words).children(action).key("toast").role("status")
     };
     // The shell has a name of its own, or the next toast would grow out of this one.
-    overlay(t, col().child(motion::rise(s.pointer, e.label(&**text))))
-        .key(format!("toast-{}", x.id))
+    overlay(t, col().child(motion::rise(s.pointer, e.label(&**text)))).key(format!("toast-{id}"))
 }
 
 #[cfg(test)]

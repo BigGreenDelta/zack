@@ -207,7 +207,7 @@ fn a_closed_workspace_only_offers_the_way_back() {
 }
 
 #[test]
-fn many_projects_scroll_and_the_rest_of_the_sidebar_stays() {
+fn many_projects_scroll_and_the_dock_stays() {
     let mut s = State::mock();
     let one = s.db.projects[0].clone();
     for n in 0..40 {
@@ -219,9 +219,8 @@ fn many_projects_scroll_and_the_rest_of_the_sidebar_stays() {
     let mut ui = Ui::of(s, 1000.0, 600.0);
     let fixed = |ui: &Ui| {
         let all = ui.0.elements();
-        let names = ["My Issues", "All Issues", "Projects", "Views"];
         let mut foot = 0.0f32;
-        for name in names.into_iter().chain(["Wiki & Memory"]) {
+        for name in ["Search or run a command", "Agents & Vault", "Theme"] {
             let e = all
                 .iter()
                 .find(|e| e.role == "button" && e.label.as_deref() == Some(name));
@@ -232,13 +231,11 @@ fn many_projects_scroll_and_the_rest_of_the_sidebar_stays() {
             );
             foot = y + h;
         }
-        let list = all
-            .iter()
-            .find(|e| e.key.as_deref() == Some("nav-projects"));
-        list.expect("the projects scroll").rect
+        let list = all.iter().find(|e| e.key.as_deref() == Some("places"));
+        list.expect("the places scroll").rect
     };
     let [_, top, _, h] = fixed(&ui);
-    assert!(h > 60.0, "{h} left for the projects");
+    assert!(h > 60.0, "{h} left for the places");
     // The open project is always in sight, wherever it was opened.
     for id in ["more-39", "more-0", "more-20"] {
         ui.run(Act::OpenProject(id.into()));

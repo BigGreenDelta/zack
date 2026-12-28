@@ -2,6 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 use zack_app::model::Remote;
+use zack_app::state::wiki::Do;
 use zack_app::state::{Act, ContactAct, Overlay, Screen, State};
 use zack_app::store::Pending;
 use zack_app::sync::News;
@@ -156,8 +157,8 @@ fn no_toast_covers_a_field() {
             ]),
         ),
         (
-            "a wiki block",
-            vec![Act::OpenPage("payments".into()), Act::Edit(0)],
+            "a wiki page",
+            vec![Act::OpenPage("payments".into()), Act::Wiki(Do::End)],
         ),
         ("a new issue", vec![Act::New(String::new())]),
         ("a new project", vec![Act::NewProject]),
@@ -180,8 +181,13 @@ fn no_toast_covers_a_field() {
             for e in all.iter().filter(|e| !e.exiting) {
                 let key = e.key.as_deref().unwrap_or_default();
                 let typed = matches!(e.role, "textbox" | "searchbox" | "text_input" | "textarea");
+                // In a page every block is a field, and only the one with the cursor counts.
+                let block = key.starts_with("text-") || key.starts_with("cell-");
+                if typed && block && !e.focused {
+                    continue;
+                }
                 assert!(
-                    !typed || KEEP_FREE.contains(&key),
+                    !typed || block || KEEP_FREE.contains(&key),
                     "{name}: {key} can be covered"
                 );
                 if !typed && key != "capsule" {
@@ -235,7 +241,7 @@ fn a_conflict_says_what_happened_and_marks_the_words() {
     assert!(matches!(ui.0.state.ov, Some(Overlay::Conflict(_))));
     let words = ui.words();
     for w in [
-        "This issue changed",
+        "Edit not saved",
         "Z-42 changed while you were editing",
         "Current title",
         "Your title",
@@ -264,6 +270,10 @@ fn evidence_says_what_waits_and_why() {
         stale: false,
         restored: false,
     }]);
+    ui.0.update(|s, tx| {
+        let now = tx.clock();
+        s.poll(now, tx);
+    });
     ui.settle();
     assert!(matches!(ui.0.state.ov, Some(Overlay::Evidence)));
     let words = ui.words();
@@ -276,5 +286,5 @@ fn evidence_says_what_waits_and_why() {
         assert!(words.contains(w), "{w}");
     }
     ui.key(Key::Escape);
-    assert!(ui.0.state.ov.is_none() && ui.0.state.proof_note.is_none());
+    assert!(ui.0.state.ov.is_none() && ui.0.state.proof_note().is_none());
 }

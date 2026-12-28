@@ -253,6 +253,7 @@ fn a_new_agent_and_a_refusal_are_heard() {
     s.receive(
         vec![News::Rejected {
             write,
+            before: None,
             text,
             stale: false,
             restored: false,
