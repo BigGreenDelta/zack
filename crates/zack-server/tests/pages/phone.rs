@@ -37,9 +37,18 @@ pub(super) fn filled(page: &Res, action: &str) -> Vec<(String, String)> {
         let rest = tag.split(&format!(" {name}=\"")).nth(1)?;
         Some(unescaped(rest.split('"').next()?))
     };
+    // A value may hold any sign but a quote.
+    let end = |tag: &str| {
+        let mut quoted = false;
+        let end = tag.find(|c| {
+            quoted ^= c == '"';
+            c == '>' && !quoted
+        });
+        end.unwrap()
+    };
     let mut out = vec![];
     for (at, _) in form.match_indices("<input ") {
-        let tag = &form[at..at + form[at..].find('>').unwrap()];
+        let tag = &form[at..at + end(&form[at..])];
         if value(tag, "type").as_deref() != Some("checkbox") {
             out.push((
                 value(tag, "name").unwrap(),

@@ -688,14 +688,13 @@ pub(super) async fn issue_page(
     let first = part == 1 && after.is_none();
     let _ = write!(
         main,
-        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"{path}/edit\">Edit</a></div><article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip {}\">{}</span>{}</div><h1>{}</h1>",
+        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"{path}/edit\">Edit</a></div><article class=\"card\"><div class=\"top\"><b>Z-{number}</b>{}{}</div><h1>{}</h1>",
         if first {
             "/issues\">← Issues".into()
         } else {
             format!("{path}\">← Z-{number}")
         },
-        tone(status),
-        words(status),
+        chip(&words(status), tone(status)),
         if issue.get::<&str, _>("scope") == "private" {
             "<span class=\"chip\">Private</span>"
         } else {

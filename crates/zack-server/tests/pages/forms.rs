@@ -367,7 +367,9 @@ async fn an_old_close_never_closes_again() {
     };
     // From wherever it was, closing is taken back in one tap.
     for before in ["triage", "backlog", "todo", "in_progress", "in_review"] {
-        sqlx::query("UPDATE issues SET status=$2,rev=rev+1 WHERE id=$1")
+        let set = "UPDATE issues SET status=$2,rev=rev+1,
+            expires_at=CASE WHEN $2='backlog' THEN now()+interval '30 days' END WHERE id=$1";
+        sqlx::query(set)
             .bind(id)
             .bind(before)
             .execute(&lab.pool)
@@ -530,7 +532,7 @@ async fn nobody_lets_through_what_the_card_does_not_show() {
             .is(200);
         format!("/approve/{id}")
     };
-    let long = |start: &str| format!("{start} {}THE END", "and more to think about ".repeat(60));
+    let long = |start: &str| format!("{start} {}THE END", "and more to think about ".repeat(80));
     for (question, options, press) in [
         (
             long("Which?"),

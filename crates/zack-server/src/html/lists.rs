@@ -111,6 +111,11 @@ pub(super) fn tone(status: &str) -> &'static str {
         _ => "",
     }
 }
+/// A word in a small frame, coloured by `tone`.
+pub(super) fn chip(text: &str, tone: &str) -> String {
+    let class = ["chip", tone].join(" ");
+    format!("<span class=\"{}\">{}</span>", class.trim_end(), esc(text))
+}
 /// As many rows as fit into `limit` bytes, at least one, and how many that are.
 pub(super) fn rows<T>(all: &[T], limit: usize, item: impl Fn(&T) -> Item) -> (String, usize) {
     let mut out = String::from("<ul class=\"rows\">");
@@ -123,10 +128,9 @@ pub(super) fn rows<T>(all: &[T], limit: usize, item: impl Fn(&T) -> Item) -> (St
             chip,
             tone,
         } = item(one);
-        let chip = if chip.is_empty() {
-            chip
-        } else {
-            format!("<span class=\"chip {tone}\">{}</span>", esc(&chip))
+        let chip = match chip.as_str() {
+            "" => String::new(),
+            text => self::chip(text, tone),
         };
         let piece = format!(
             "<li><a href=\"{}\"><span><b>{title}</b><small>{detail}</small></span>{chip}</a></li>",
