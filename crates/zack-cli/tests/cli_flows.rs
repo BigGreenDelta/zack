@@ -4298,6 +4298,83 @@ async fn the_next_answer_waits_for_the_session_to_finish() {
     assert_eq!(desk.starts().len(), 2);
 }
 
+/// Three times is enough. A window that takes nothing does not get a second client beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_that_takes_nothing_is_asked_three_times() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (pid, session) = (std::process::id(), Id::from_u128(1));
+    let entry = json!({"pid":pid,"sessionId":session,"cwd":"/","status":"idle"});
+    let list = format!("claude/sessions/{pid}.json");
+    desk.bench.home.write(&list, &entry.to_string());
+    let request = desk.answered(114, true, desk.seat(1));
+    let (mut child, socket) = listener(&desk.bench).await;
+    let line = UnixStream::connect(&socket).await.unwrap();
+    let (read, mut write) = line.into_split();
+    let mut read = BufReader::new(read).lines();
+    let news = json!({"type":"attach","open":[{"seat":desk.seat(1),"state":"idle"}]});
+    let sent = write.write_all(format!("{news}\n").as_bytes()).await;
+    sent.unwrap();
+    let mut wakes = HashSet::new();
+    for _ in 0..3 {
+        let post = tokio::time::timeout(Duration::from_secs(25), read.next_line()).await;
+        let post: Value = serde_json::from_str(&post.unwrap().unwrap().unwrap()).unwrap();
+        wakes.insert(post["wake"].to_string());
+        let failed = json!({"type":"posted","wake":post["wake"],"result":"failed"});
+        let sent = write.write_all(format!("{failed}\n").as_bytes()).await;
+        sent.unwrap();
+    }
+    let again = tokio::time::timeout(Duration::from_secs(5), read.next_line()).await;
+    assert!(again.is_err(), "{again:?}");
+    // The same wake-up each time, so the window can tell a repetition.
+    assert_eq!(wakes.len(), 1);
+    assert!(desk.starts().is_empty() && !desk.told(&request, "delivered"));
+    child.kill().await.unwrap();
+}
+
+/// People are away for a month. What the server still knows is not over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_question_still_gets_its_answer() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let old = |request: &str| {
+        let folder = desk.bench.store.dir(PROFILE).unwrap().join("asks");
+        let file = folder.join(format!("{request}.json"));
+        let mut ask: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let now = zack_proto::Time::from(std::time::SystemTime::now());
+        ask["at"] = json!(now - chrono::Duration::days(40));
+        fs::write(&file, ask.to_string()).unwrap();
+    };
+    let answered = desk.answered(115, true, desk.seat(1));
+    let open = desk.answered(116, true, desk.seat(2));
+    let pending = ("pending".into(), String::new());
+    desk.states.lock().unwrap().insert(open.clone(), pending);
+    old(&answered);
+    old(&open);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the receipt", || desk.told(&answered, "resumed")).await;
+    child.kill().await.unwrap();
+    assert!(desk.asks().get(open.parse().unwrap()).unwrap().is_some());
+    assert_eq!(desk.starts().len(), 1);
+}
+
+/// The question is asked all the same, and the agent hears that it has to wait itself.
+#[tokio::test]
+async fn an_ask_that_cannot_be_noted_says_so() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let asks = desk.asks();
+    let folder = desk.bench.store.dir(PROFILE).unwrap().join("asks");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let (input, reply) = (json!({"id":Id::from_u128(117)}), json!({"state":"pending"}));
+    let noted = asks.sending(Some(desk.seat(1)), &[("request.ask", &input)]);
+    let replies = [("request.ask", &input, &reply)];
+    let nobody = std::future::ready(None);
+    let (read, lost) = asks.after(noted, false, &replies, nobody).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(read.is_none() && lost);
+    let mut said = json!({"data":reply});
+    zack_cli::asks::say_lost(&mut said);
+    assert!(said["note"].as_str().unwrap().contains("request.wait"));
+}
+
 /// Two clients would write into the same session, so ours ends. The answer goes into the window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_who_opens_the_session_meanwhile_gets_the_answer_once() {
