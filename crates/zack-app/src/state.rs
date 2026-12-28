@@ -1885,7 +1885,13 @@ impl State {
     ) {
         // The workspace that was open goes with every typed word in it. They have to be on the disk
         // first, also because the same person reads them from there again.
-        let kept = match self.keep_text() {
+        let mut kept = self.keep_text();
+        // The store says what it had right after the first rows, and takes no draft before that is
+        // heard. It has said so by now.
+        if !self.drafts_known && self.hear() {
+            kept = self.keep_text();
+        }
+        let kept = match kept {
             Err(e) if !self.gone() || self.unsent().is_some() => Err(e),
             _ => Ok(()),
         };
