@@ -18,7 +18,7 @@ use rune_update::model::{
 };
 use rune_update::platform::{Platform, Report};
 use rune_update::service::{Answer, QuitDecision, QuitRequester, Ticket, UpdaterService};
-use rune_update::store::{ApplyFailureKind, FileUpdateStore, StoreData, UpdateStore};
+use rune_update::store::{ApplyFailureKind, FailedApply, FileUpdateStore, StoreData, UpdateStore};
 use rune_update::transport::UreqTransport;
 use rune_update::trust::{TrustPolicy, check_monotonic_sequence};
 use std::cmp::Ordering;
@@ -264,6 +264,12 @@ impl Feed for Named {
             return Err(UpdateError::io(format!("{} is in the way", what.display())));
         }
         let found = self.0.check(ctx)?;
+        // Before it is downloaded again, whoever asks.
+        if let FeedOutcome::Available(c) = &found
+            && failed(self.1.load()?.failed_apply.as_ref()) == Some(&c.offer.version)
+        {
+            return Ok(FeedOutcome::UpToDate);
+        }
         let named = match &found {
             FeedOutcome::Available(c) => {
                 Some((c.offer.sequence.unwrap_or(0), c.offer.version.clone()))
@@ -512,11 +518,11 @@ impl Update {
         });
         let made = config.clone();
         // So that the next start still knows which version did not run here.
-        let seen = dir().map(|d| Arc::new(Seen::new(&d)) as Arc<dyn UpdateStore>);
+        let seen = config.updates_dir.as_deref().map(Seen::new);
         self.service = Some(UpdaterService::start(
             &config,
             Box::new(move || platform(&std::env::current_exe().ok()?, &made)),
-            seen,
+            seen.map(|s| Arc::new(s) as Arc<dyn UpdateStore>),
             None,
             Some(quit),
             Some(Arc::new(move || {
@@ -621,10 +627,11 @@ fn say(s: &mut State, tx: &mut Tx, text: impl Into<String>) {
     s.say(text, ToastAct::None);
     s.arm(tx);
 }
-/// The version that was here and did not start. It is not offered again, only a newer one.
-fn failed(u: &UpdaterService) -> Option<String> {
-    let last = u.failed_apply()?;
-    (last.kind == ApplyFailureKind::ReplacementCrashed).then(|| last.version.clone())
+/// The version that was here and did not start. Only one above it is news.
+fn failed(last: Option<&FailedApply>) -> Option<&String> {
+    let last = last.filter(|f| f.kind == ApplyFailureKind::ReplacementCrashed)?;
+    let newer = compare_semver(&last.version, super::VERSION) == Some(Ordering::Greater);
+    newer.then_some(&last.version)
 }
 /// What a check somebody asked for ended with, in words.
 fn outcome(v: &View) -> Option<String> {
@@ -658,18 +665,15 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if proof() {
         println!("update: {:?}", u.snapshot().state);
     }
-    let failed = failed(u);
-    let back = |v: &String| {
+    let why = u.take_apply_error();
+    let back = failed(u.failed_apply()).map(|v| {
         let here = super::VERSION;
         format!("Zack {v} did not start, so you still have {here}")
-    };
-    let mut words = u.take_apply_error().and(failed.as_ref()).map(back);
+    });
+    let mut words = why.and(back.clone());
     if let Some(Answer::Checked(v)) = up.asked.and_then(|t| u.take_answer(t)) {
         up.asked = None;
-        words = match v {
-            View::Ready(v) if Some(&v) == failed.as_ref() => Some(back(&v)),
-            v => outcome(&v),
-        };
+        words = back.filter(|_| v == View::UpToDate).or_else(|| outcome(&v));
     }
     if let Some(Answer::Installed(done)) = up.install.and_then(|t| u.take_answer(t)) {
         up.install = None;
@@ -684,7 +688,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     let ready = match &u.snapshot().state {
-        View::Ready(v) if Some(v) == failed.as_ref() => None,
         View::Ready(v) | View::Installing(v) => Some((v.clone(), true)),
         View::DownloadRequired(v) => Some((v.clone(), false)),
         _ => None,
