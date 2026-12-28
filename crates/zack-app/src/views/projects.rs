@@ -146,7 +146,7 @@ fn archive(s: &State) -> El {
         let back = button(t, Kind::Quiet, None, "Bring back", "", back);
         table_row(t)
             .gap(8.0)
-            .children(sign)
+            .child(row().w(16.0).justify_center().children(sign))
             .child(cut(a.name(), MEDIUM, t.ink).grow(1.0))
             .child(back.key(format!("back-{}", a.id())))
     });
