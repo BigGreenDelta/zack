@@ -2005,7 +2005,14 @@ fn card(
         }
         out.push_str("</div>");
         if fixed {
-            out.push_str("<p class=\"fine\">This is the time that was asked for. Another one needs a new request.</p>");
+            let time = match d.minutes.unwrap_or_default() {
+                m if m > 60 && m % 60 == 0 => format!("{} hours", m / 60),
+                m => format!("{m} minutes"),
+            };
+            let _ = write!(
+                out,
+                "<p class=\"fine\">It asked for {time}. For more time it has to ask again.</p>"
+            );
         }
         out.push_str("</fieldset>");
     }

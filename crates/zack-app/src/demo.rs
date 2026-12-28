@@ -565,7 +565,7 @@ fn issues() -> Vec<Issue> {
                 Stored::InProgress,
                 "checkout",
                 4,
-                "codex-hetzner",
+                "claude-macbook",
                 "4m",
                 "Reject every webhook whose signature does not match. Unsigned events currently reach the ledger, so a forged call could mark an order as paid.",
             )
@@ -1062,7 +1062,7 @@ fn pages() -> Vec<Page> {
             name: s("Payments"),
             parent: None,
             editor: s("claude-macbook, 3h ago"),
-            md: [r#"Shops take cards directly in Zack Checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
+            md: [r#"Shops take cards directly in our checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
 
 ```mermaid
 "#, FLOW, r#"

@@ -48,6 +48,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` and `--sign-in-link` follow the same rule. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
+| `ZACK_LOCAL_ONLY` | in a container with a `localhost` origin | `1` confirms that the port is published on `127.0.0.1` only, as in `deploy/compose.yml`. Then requests for `localhost` that come through Docker count as local. Without it they get 403. It does nothing for an `https://` origin. Never set it when the port is open to the network |
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
@@ -59,6 +60,12 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 Notifications on phones need no setting. The server creates its own key on first use and seals it with `ZACK_REQUEST_SECRET_KEY`. It calls `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com` over HTTPS, so an outbound filter has to allow them. Browsers accept notifications only from an HTTPS address.
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
+
+### The published image
+
+Publishing a release `v2-desktop-<version>` also publishes `ghcr.io/duozokker/zack:<version>` through [server-image.yml](../.github/workflows/server-image.yml). `latest` moves only to the latest release on GitHub, so not to a prerelease. A version that is there is never replaced. The image brings `ZACK_RELEASE_BASE_URL` and `ZACK_RELEASE_PUBLIC_KEY` of its release along. The first push creates the package as private: make it public once, the workflow names the page.
+
+[`deploy/up.sh`](../deploy/up.sh) starts it with a Postgres on this computer, or with a domain and a certificate. `backup.sh` beside it saves the database, `.env` and the exact image, and `restore.sh` brings them back.
 
 ### People
 

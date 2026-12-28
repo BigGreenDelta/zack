@@ -45,7 +45,7 @@ fn lock<T>(map: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The release this server speaks for in health and MCP `serverInfo`.
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Largest page save is 256 KiB of Markdown, up to six times that as JSON escapes.
 pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -58,6 +58,9 @@ pub struct ServerConfig {
     /// Every connection comes through a TLS ingress that sets
     /// `X-Forwarded-Proto` and appends to `X-Forwarded-For`.
     pub trust_proxy: bool,
+    /// Whatever hands requests over, such as Docker, publishes the port on loopback only. Then
+    /// a peer from the network of the container is this machine too.
+    pub local_only: bool,
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
     pub github_webhook_secret: Option<String>,
@@ -85,6 +88,7 @@ impl ServerConfig {
         Self {
             workspace: get("ZACK_WORKSPACE_ID").and_then(|v| v.parse().ok()),
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
+            local_only: get("ZACK_LOCAL_ONLY").is_some_and(|v| v == "1" || v == "true"),
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
@@ -227,7 +231,18 @@ fn protected(app: &App, request: &Request) -> bool {
     }
     // Without a trusted ingress the header proves nothing, but it can still admit
     // that a local proxy received the request in the clear.
-    https != Some(false) && peer_ip(request.extensions()).is_some_and(|ip| ip.is_loopback())
+    let here = peer_ip(request.extensions()).is_some_and(|ip| ip.is_loopback());
+    https != Some(false) && (here || handed_over(app, request))
+}
+/// A request through a port that `ZACK_LOCAL_ONLY` vouches for. It never counts for a server with
+/// a public address, and the name it asks for has to be this machine as well, so a web page
+/// that points its own name at loopback stays outside.
+fn handed_over(app: &App, request: &Request) -> bool {
+    let host = text(request.headers(), "host")
+        .or_else(|| request.uri().authority().map(|name| name.as_str()));
+    app.config.local_only
+        && is_loopback(&app.core.public_origin)
+        && host.is_some_and(|host| is_loopback(&format!("http://{host}")))
 }
 /// Refuses cleartext before a credential is looked at or a body is read. Only the
 /// health probe, which hosts send without TLS, is exempt.
