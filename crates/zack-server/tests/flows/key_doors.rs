@@ -1450,14 +1450,15 @@ async fn cookies_of_a_secure_server_stay_on_it() {
         ..ServerConfig::default()
     };
     let server = lab.restarted(core, config);
+    // Before there is an owner, the start page asks nobody to sign in.
+    let (_, owner) = lab.owner().await;
     let page = server.get("/", "").await.is(200);
     let cookie = page.header("set-cookie");
     assert!(cookie.starts_with("__Host-zack_pre="), "{cookie}");
     assert!(cookie.contains("; Secure") && cookie.contains("Path=/;"));
     // Coming back from Slack clears its cookie, which a browser only does for a secure one.
-    let (_, cookie) = lab.owner().await;
     let back = Request::get("/api/slack/callback?state=x&error=access_denied")
-        .header(header::COOKIE, format!("__Host-{cookie}"));
+        .header(header::COOKIE, format!("__Host-{owner}"));
     let back = server.send(back.body(Body::empty()).unwrap()).await;
     let cleared = back.header("set-cookie");
     assert!(cleared.starts_with("zack_slack_state=;"), "{cleared}");

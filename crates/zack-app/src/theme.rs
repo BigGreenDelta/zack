@@ -49,6 +49,8 @@ pub enum Accent {
     Cobalt,
     Emerald,
     Indigo,
+    /// Any colour a look brings. Its shades are worked out.
+    Own([u8; 3]),
 }
 impl Accent {
     pub const ALL: [Accent; 5] = [
@@ -65,12 +67,27 @@ impl Accent {
             Accent::Cobalt => "Cobalt",
             Accent::Emerald => "Emerald",
             Accent::Indigo => "Indigo",
+            Accent::Own(_) => "",
         }
     }
+    /// `steel` or `#8f5a56`.
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|t| t.name().eq_ignore_ascii_case(s))
+        let named = |t: &Self| t.name().eq_ignore_ascii_case(s);
+        let own = || rune::hex(s).map(Self::of);
+        Self::ALL.into_iter().find(named).or_else(own)
+    }
+    pub fn text(self) -> String {
+        match self {
+            Accent::Own(_) => self.reference().hex()[..7].into(),
+            named => named.name().to_lowercase(),
+        }
+    }
+    pub fn of(color: Color) -> Self {
+        let named = Self::ALL.into_iter().find(|a| a.reference() == color);
+        named.unwrap_or_else(|| {
+            let ch = |x: f32| (crate::look::encode(x) * 255.0).round() as u8;
+            Accent::Own([ch(color.r), ch(color.g), ch(color.b)])
+        })
     }
     /// The reference hue, shown only in the picker swatch.
     pub fn reference(self) -> Color {
@@ -80,6 +97,7 @@ impl Accent {
             Accent::Cobalt => c(0x3B6FF5),
             Accent::Emerald => c(0x23A566),
             Accent::Indigo => c(0x6E6BF2),
+            Accent::Own([r, g, b]) => Color::srgb_u8(r, g, b),
         }
     }
 }
@@ -185,6 +203,8 @@ pub struct Tokens {
     /// Key cap edge on a solid fill.
     pub on_line: Color,
     pub clear: Color,
+    /// The surfaces are tints over a material of the system (`look.rs`).
+    pub real: bool,
 }
 impl std::ops::Deref for Tokens {
     type Target = Base;
@@ -205,26 +225,32 @@ impl Tokens {
             on2: a(
                 0xFFFFFF,
                 match accent {
-                    Accent::Ember => 0.94,
+                    Accent::Ember | Accent::Own(_) => 0.94,
                     Accent::Steel => 0.92,
                     _ => 0.88,
                 },
             ),
             on_line: a(0xFFFFFF, 0.5),
             clear: a(0x000000, 0.0),
+            real: false,
         }
     }
     pub fn bead(&self, b: Bead) -> Color {
         self.beads[b as usize]
     }
+    /// Panes are see-through, over a painted ground or over the desktop itself.
     pub fn glass(&self) -> bool {
-        self.theme == Theme::Glass
+        self.theme == Theme::Glass || self.real
     }
     /// Opaque paint for a sticky header whose top is at `y` of a `height` tall window. On glass it is
     /// exactly what the pane shows there, so rows never shine through and no band is visible.
     pub fn sticky(&self, y: f32, h: f32, height: f32) -> [Color; 2] {
         if !self.glass() {
             return [self.group; 2];
+        }
+        if self.real {
+            // Nobody knows what is behind this window, so the header is a pane of its own.
+            return [self.panel_solid.alpha(0.96); 2];
         }
         let at = |y: f32| {
             let k = (y / height.max(1.0)).clamp(0.0, 1.0);
@@ -284,7 +310,7 @@ impl Tokens {
     }
     /// Light falls off down a glass card. Everywhere else a card is one flat fill.
     pub fn card(&self) -> [Color; 2] {
-        if self.glass() {
+        if self.theme == Theme::Glass {
             [a(0xC9D8F0, 0.11), a(0xC9D8F0, 0.05)]
         } else {
             [self.elevated; 2]
@@ -549,6 +575,7 @@ fn base(t: Theme) -> Base {
 
 fn accent_colors(t: Theme, n: Accent) -> AccentColors {
     match (t, n) {
+        (_, Accent::Own(_)) => crate::look::accent(t.is_dark(), n.reference()),
         (Theme::Light, Accent::Steel) => AccentColors {
             solid: c(0x4C658C),
             hover: c(0x435A7E),
@@ -623,7 +650,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         (Theme::Black, n) => {
             let dark = accent_colors(Theme::Dark, n);
             let ink = match n {
-                Accent::Steel => dark.ink,
+                Accent::Steel | Accent::Own(_) => dark.ink,
                 Accent::Ember => c(0xED6638),
                 Accent::Cobalt => c(0x5A8BFF),
                 Accent::Emerald => c(0x23A566),
@@ -633,7 +660,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         }
         (Theme::Glass, n) => {
             let (mark, ink) = match n {
-                Accent::Steel => (0x7E96B9, 0xA1BADC),
+                Accent::Steel | Accent::Own(_) => (0x7E96B9, 0xA1BADC),
                 Accent::Ember => (0xED7046, 0xFFA182),
                 Accent::Cobalt => (0x6391FD, 0x97B7FE),
                 Accent::Emerald => (0x2CA96C, 0x62CC93),
@@ -753,6 +780,33 @@ mod tests {
                 assert!(c >= 5.5, "{theme:?}: {c}");
             }
         }
+    }
+
+    /// The approved looks, frozen. A number changes here only when the owner changed a look.
+    #[test]
+    fn a_ready_look_does_not_change_by_one_value() {
+        let sum = |theme| {
+            let mut sum = 0xCBF2_9CE4_8422_2325_u64;
+            for accent in Accent::ALL {
+                let t = Tokens::new(theme, accent);
+                let all = (t.base, t.accent, t.on, t.on2, t.on_line, t.clear);
+                let paint = (t.card(), t.overlay_shadow(), t.card_shadow());
+                let more = (t.overlay_blur(), t.sticky(40.0, 32.0, 900.0));
+                for b in format!("{all:?} {paint:?} {more:?}").bytes() {
+                    sum = (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+                }
+            }
+            sum
+        };
+        assert_eq!(
+            Theme::ALL.map(sum),
+            [
+                7531108887934705048,
+                6606896554048211543,
+                5395888430195752563,
+                4587757441289178389
+            ]
+        );
     }
 
     #[test]
