@@ -1299,6 +1299,8 @@ impl State {
         for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
             changed |= self.fire(t);
         }
+        changed |= self.window(tx.window_visible());
+        let replying = self.replying();
         let mut news = vec![];
         if let Some(live) = &mut self.live {
             news = live.drain();
@@ -1391,6 +1393,7 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
+        self.broken_off(replying, now);
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);

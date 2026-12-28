@@ -18,9 +18,14 @@ impl Ui {
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.enable_key_warnings();
         rt.frame(0.0);
-        // The first question has been in sight for a moment.
-        rt.frame(0.5);
-        Self(rt)
+        let mut ui = Self(rt);
+        ui.rest();
+        ui
+    }
+    /// The question has been in sight for a moment. The first frame reports that it came into sight.
+    fn rest(&mut self) {
+        self.0.frame(0.0);
+        self.0.frame(0.5);
     }
     fn press(&mut self, key: Key, mods: Mods) {
         self.0.key(KeyEvent { key, mods });
@@ -122,7 +127,7 @@ fn a_question_takes_no_answer_meant_for_the_one_before() {
     ui.key(Key::Enter);
     ui.keys("1e");
     assert_eq!(open(&ui), ["i2", "i3", "i4"]);
-    ui.0.frame(0.5);
+    ui.rest();
     ui.key(Key::Enter);
     assert_eq!(open(&ui), ["i3", "i4"]);
 
@@ -130,13 +135,13 @@ fn a_question_takes_no_answer_meant_for_the_one_before() {
     ui.click("option-1");
     assert_eq!(open(&ui), ["i3", "i4"]);
     assert!(!ui.s().db.leases.iter().any(|l| l.who == "hermes-fra"));
-    ui.0.frame(0.5);
+    ui.rest();
     ui.click("option-1");
     assert_eq!(open(&ui), ["i4"]);
 
     // Out of a dialog: Enter runs the command, the second Enter stays without effect.
     let mut ui = Ui::new();
-    ui.0.frame(0.5);
+    ui.rest();
     ui.press(
         Key::Command('k'),
         Mods {
@@ -200,7 +205,7 @@ fn a_plain_answer_can_be_undone() {
     // The question is back, and it takes a new answer after a moment like any other.
     ui.keys("1");
     assert_eq!(ui.s().db.inbox.len(), 4);
-    ui.0.frame(0.5);
+    ui.rest();
     ui.keys("1");
     assert_eq!(ui.s().db.inbox.len(), 3);
 }

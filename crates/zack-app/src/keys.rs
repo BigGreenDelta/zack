@@ -74,6 +74,10 @@ fn behind(s: &mut State, k: &K, tx: &mut Tx) -> bool {
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let k = key(e);
+    let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt);
+    if plain && !matches!(k, K::Esc | K::Tab | K::Other) && s.typed(tx.text_focused(), tx) {
+        return true;
+    }
     if tx.key_repeat() && commands(s, &k, e, tx) {
         return true;
     }
@@ -105,6 +109,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if matches!(k, K::Esc) {
             tx.instant();
             tx.blur();
+            s.done_typing();
             if s.editing.is_some() {
                 s.run(Act::EndEdit, tx);
             } else {
@@ -114,10 +119,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if step(&k) == 0 {
-        s.typed(tx.clock());
-    }
-    if e.mods.cmd || e.mods.ctrl || e.mods.alt {
+    if !plain {
         return false;
     }
     // A focused button keeps its own Enter and Space.
@@ -300,6 +302,9 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         let mut all: Vec<String> = s.db.inbox.iter().map(|a| a.id.clone()).collect();
         if !s.fold_quiet {
             all.extend(s.db.quiet.iter().map(|q| q.id.clone()));
+        }
+        if all.is_empty() {
+            return true;
         }
         let at = s
             .item
