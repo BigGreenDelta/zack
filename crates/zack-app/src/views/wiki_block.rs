@@ -672,7 +672,7 @@ fn figure(s: &State, b: &Block) -> El {
                         .pt(6.0)
                         .pb(16.0)
                         .role("image")
-                        .label("Diagram"),
+                        .label("Flow diagram"),
                 )
                 .child(gap()),
             // Never pretend: say that this is not the diagram, and why.
@@ -694,6 +694,7 @@ fn figure(s: &State, b: &Block) -> El {
         None => head.child(gap()),
     };
     col()
+        .key(format!("figure-{id}"))
         .radius(8.0)
         .border(1.0, t.line)
         .clip_rounded(8.0)
