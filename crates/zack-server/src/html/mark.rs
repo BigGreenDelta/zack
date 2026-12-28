@@ -12,17 +12,20 @@ pub(crate) fn one(name: &str) -> String {
     masked(mark::agent(name))
 }
 
-/// The tool's own colours, on the screen that connects it. A drawing that also borrows the text
-/// colour would lose that part as a picture, so it stays one colour.
+/// The tool's own colours, on the screen that connects it.
 pub(crate) fn colored(name: &str) -> String {
     let m = mark::agent(name);
-    match m.color {
-        Some(svg) if !svg.contains("currentColor") => format!(
-            "<img class=\"mk\" src=\"/marks/{}-color.svg\" alt=\"\" width=\"16\" height=\"16\">",
-            m.id
-        ),
-        _ => masked(m),
+    if published(m) {
+        format!("<i class=\"mk col-{}\" aria-hidden=\"true\"></i>", m.id)
+    } else {
+        masked(m)
     }
+}
+
+/// Whether the coloured drawing can be a picture of its own. One that also borrows the colour of
+/// the text would lose that part, so it stays one colour.
+fn published(m: &Mark) -> bool {
+    m.color.is_some_and(|svg| !svg.contains("currentColor"))
 }
 
 fn masked(m: &Mark) -> String {
@@ -53,13 +56,18 @@ mod tests {
         for m in mark::MARKS.iter().chain([&mark::NEUTRAL]) {
             let rule = format!(".mk-{}{{--mk:url(/marks/{}.svg)}}", m.id, m.id);
             assert!(super::super::CSS.contains(&rule), "{rule}");
+            let rule = format!(
+                ".col-{}{{background:url(/marks/{}-color.svg) center/contain no-repeat}}",
+                m.id, m.id
+            );
+            assert_eq!(super::super::CSS.contains(&rule), published(m), "{rule}");
         }
     }
 
     #[test]
     fn a_name_gets_its_tool_and_nothing_of_the_name_reaches_the_page() {
         assert!(one("codex-hetzner").contains("mk-codex"));
-        assert!(colored("claude-macbook").contains("/marks/claudecode-color.svg"));
+        assert!(colored("claude-macbook").contains("col-claudecode"));
         assert!(colored("cursor").contains("mk-cursor"));
         assert!(colored("kimi").contains("mk one mk-kimi"));
         for hostile in ["\"><script>", "../../etc"] {

@@ -2771,6 +2771,45 @@ async fn people_sign_in_and_out_on_the_front_page() {
     }
 }
 
+/// A tool's logo stands before an agent's name, never before a person's, whatever either is called.
+#[tokio::test]
+async fn only_agents_carry_the_logo_of_a_tool() {
+    let lab = Lab::new().await;
+    let (mara, email) = lab.human("mara", "owner").await;
+    let cookie = lab.sign_in(&email).await;
+    // A person who happens to be called like a tool.
+    let (claude, _) = lab.human("Claude", "member").await;
+    let id: Id = sqlx::query_scalar(
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,body,deadline)
+         VALUES($1,'ask',$2,$3,'pending',$4,$5) RETURNING id",
+    )
+    .bind(lab.ws)
+    .bind(claude)
+    .bind(mara)
+    .bind(json!({ "type": "ask", "question": "Lunch?" }))
+    .bind(Utc::now() + TimeDelta::minutes(60))
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(home.body.contains("<small>From Claude"));
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains("<div class=\"top\"><b>Claude</b>"));
+    assert!(!card.body.contains("mk-claudecode"));
+
+    // The consent page names the agent in the colours of its tool.
+    for (label, class) in [("Codex", "col-codex"), ("build-01", "one mk-agent")] {
+        let asked = lab.request_device(&keypair(), label, "zack-cli").await;
+        let path = format!("/connect/{}", asked["user_code"].as_str().unwrap());
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("connect, with a logo", &page);
+        let named = format!("<i class=\"mk {class}\" aria-hidden=\"true\"></i>{label}, your agent");
+        assert!(page.body.contains(&named), "{named}");
+    }
+    let drawing = lab.get("/marks/codex.svg", "").await.is(200);
+    assert_eq!(drawing.header("content-type"), "image/svg+xml");
+}
+
 #[tokio::test]
 async fn home_shows_only_what_this_person_may_see() {
     let lab = Lab::new().await;
@@ -2887,6 +2926,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("wiki", &"mine"),
         "Give Codex 1 key?".into(),
         "Ship it?".into(),
+        "<i class=\"mk one mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
         "Z-1 · Payments".into(),
         "Shared &lt;work&gt;".into(),

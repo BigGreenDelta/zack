@@ -45,3 +45,18 @@ pub fn offered(names: &[&str], ink: Color) -> El {
             icon(d.color.as_ref().unwrap_or(&d.one), 16.0).color(ink)
         }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_wins_over_the_handle_and_an_unknown_agent_stays_neutral() {
+        assert_eq!(
+            drawn(&["Build agent", "claude-studio"]).one.name,
+            "claudecode"
+        );
+        assert_eq!(drawn(&["Codex", "claude-studio"]).one.name, "codex");
+        assert_eq!(drawn(&["Build agent", "build-01"]).one.name, "agent");
+    }
+}

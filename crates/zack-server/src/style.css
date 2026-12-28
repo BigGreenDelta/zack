@@ -100,3 +100,9 @@ blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;c
 .mk-hermesagent{--mk:url(/marks/hermesagent.svg)}
 .mk-github{--mk:url(/marks/github.svg)}
 .mk-slack{--mk:url(/marks/slack.svg)}
+.col-claudecode{background:url(/marks/claudecode-color.svg) center/contain no-repeat}
+.col-codex{background:url(/marks/codex-color.svg) center/contain no-repeat}
+.col-antigravity{background:url(/marks/antigravity-color.svg) center/contain no-repeat}
+.col-gemini{background:url(/marks/gemini-color.svg) center/contain no-repeat}
+.col-qwen{background:url(/marks/qwen-color.svg) center/contain no-repeat}
+.col-slack{background:url(/marks/slack-color.svg) center/contain no-repeat}
