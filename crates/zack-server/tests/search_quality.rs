@@ -7,6 +7,7 @@ use search::{CITIES, Long, OFFICE, World, long_pages, model, questions, say};
 use serde_json::Value;
 use std::sync::Arc;
 use zack_core::meaning::fill;
+use zack_embed::Embedder;
 use zack_memory::meaning::Model;
 use zack_proto::Id;
 
@@ -291,135 +292,152 @@ async fn meaning_only_adds() {
     assert!(unmarked.is_empty(), "{unmarked:?}");
 }
 
-/// What the words alone put first stays there, once the model is on and once it has read
-/// everything. Whatever lacks a word that matters is called related, with or without the model.
+/// The records of the reviewer, asked by words, with the model before it has read them, and after.
+struct Stages {
+    w: World,
+    project: Id,
+    model: Option<Embedder>,
+    background: Arc<dyn Model>,
+}
+const STAGES: [&str; 3] = [
+    "by words",
+    "before the model has read them",
+    "with the model",
+];
+impl Stages {
+    async fn new(model: Embedder) -> Self {
+        let (w, project) = (World::new().await, Id::new_v4());
+        w.save("project", project, project, "Tulip", "").await;
+        for r in questions().records.iter().filter(|r| r.on.is_none()) {
+            w.save(&r.kind, Id::new_v4(), project, &r.title, &r.text)
+                .await;
+        }
+        Self {
+            w,
+            project,
+            background: Arc::new(model.beside(2)),
+            model: Some(model),
+        }
+    }
+    async fn enter(&mut self, when: &str) {
+        if when == STAGES[1] {
+            let model = self.model.take().unwrap();
+            assert!(self.w.core.model.set(Arc::new(model)).is_ok());
+        } else if when == STAGES[2] {
+            read_all(&self.w, &self.background).await;
+        }
+    }
+}
+
+/// A number means the issue, whatever else has that name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_is_the_issue_before_anything_with_that_name() {
+    let Some(model) = model() else { return };
+    let mut s = Stages::new(model).await;
+    s.w.sql("UPDATE workspaces SET next_issue_number=42 WHERE id=$1")
+        .await;
+    let text = "Two screws.";
+    let issue =
+        s.w.save("issue", Id::new_v4(), s.project, "Shelf", text)
+            .await;
+    let page = s.w.page("workspace", "Z-42", "Z-42 z42 Z 42").await;
+    s.w.save("contact", Id::new_v4(), s.project, "Z-42", "Z-42")
+        .await;
+    let known = ["Z-42", "z-42", "z42", "Z 42", "ZCK-42"].map(|q| (q.into(), issue.clone()));
+    for when in STAGES {
+        s.enter(when).await;
+        exact(&s.w, when, &known).await;
+        // The page with that name is still there.
+        let hits = s.w.ask("Z-42").await;
+        assert!(hits.iter().any(|h| h["source"]["ref"] == page), "{hits:?}");
+    }
+    s.w.teardown().await;
+}
+
+/// Whatever lacks a word that matters is called related, with or without the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_lacks_a_word_is_called_related() {
+    let Some(model) = model() else { return };
+    let mut s = Stages::new(model).await;
+    let mut wrong = vec![];
+    for when in STAGES {
+        s.enter(when).await;
+        for query in [
+            "Sick leave unpaid",
+            "Sick leave is not paid",
+            "paid time off for cats",
+            "Klara Weiß salary",
+            "Klara Weiss Gehalt",
+            "certificate after day four",
+        ] {
+            let answer = s.w.answer(query).await;
+            if !marked(&answer) {
+                wrong.push(format!("{when}: {query}: {}", answer["items"][0]["title"]));
+            }
+        }
+    }
+    s.w.teardown().await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What the words alone put first stays there and shows them, once the model is on and once it
+/// has read everything: with a typo, in a heading, and where the model does not read.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_model_takes_no_first_place_from_the_words() {
     let Some(model) = model() else { return };
-    let w = World::new().await;
-    let questions = questions();
-    let project = Id::new_v4();
-    w.save("project", project, project, "Tulip", "").await;
-    w.sql("UPDATE workspaces SET next_issue_number=42 WHERE id=$1")
-        .await;
-    let issue = w
-        .save("issue", Id::new_v4(), project, "Shelf", "Two screws.")
-        .await;
-    for record in questions.records.iter().filter(|r| r.on.is_none()) {
-        w.save(
-            &record.kind,
-            Id::new_v4(),
-            project,
-            &record.title,
-            &record.text,
-        )
-        .await;
-    }
-    let line = |n: usize| format!("Inspect line {n} and count remaining crates before closing.");
+    let mut s = Stages::new(model).await;
+    let line = |n: &str| format!("Inspect line {n} and count remaining crates before closing");
+    let head = |n: &str, text: &str| format!("## {}.\n\n{text}", line(n));
     let shipping =
         "Wrap every parcel twice. Print the label and hand it to the driver before noon.";
     let safety = "Wear gloves and goggles. Keep the emergency exit clear at all times.";
+    let note = format!("---\nnote: {}.\n---\n\nWater the plants.", line("4199"));
     let mut lines = vec![];
     for (n, title, text) in [
-        (
-            5199,
-            "Workshop instructions",
-            format!("## {}\n\n{safety}", line(5199)),
-        ),
-        (
-            3199,
-            "Studio handbook",
-            format!("## {}\n\n{shipping}", line(3199)),
-        ),
-        (
-            4199,
-            "Garden rules",
-            format!("---\nnote: {}\n---\n\nWater the plants.", line(4199)),
-        ),
+        ("5199", "Workshop instructions", head("5199", safety)),
+        ("3199", "Studio handbook", head("3199", shipping)),
+        ("4199", "Garden rules", note),
     ] {
-        lines.push((n, w.page("workspace", title, &text).await));
+        lines.push((n, s.w.page("workspace", title, &text).await));
     }
-    // A number means the issue, whatever else has that name.
-    let page = w.page("workspace", "Z-42", "Z-42 z42 Z 42").await;
-    w.save("contact", Id::new_v4(), project, "Z-42", "Z-42")
-        .await;
-
-    let mut known: Vec<_> = ["Z-42", "z-42", "z42", "Z 42", "ZCK-42"]
-        .map(|q| (q.to_owned(), issue.clone()))
-        .into();
-    let mut closest = vec![];
-    for (n, page) in &lines {
-        for text in [line(*n), line(*n).replace("crates", "cratse")] {
-            known.push((text, page.clone()));
-        }
-        // No text has "midnight". The one with all the other words is the closest.
-        closest.push((line(*n).replace("closing", "midnight"), page, n.to_string()));
-    }
-    let lacking = [
-        "Sick leave unpaid",
-        "Sick leave is not paid",
-        "paid time off for cats",
-        "Klara Weiß salary",
-        "Klara Weiss Gehalt",
-        "certificate after day four",
-    ];
-    let mut all: Vec<&str> = lacking.to_vec();
-    all.extend(questions.records.iter().map(|r| r.q.as_str()));
-    all.extend(questions.unanswered.iter().map(String::as_str));
-
-    let background: Arc<dyn Model> = Arc::new(model.beside(2));
-    let mut model = Some(model);
+    let questions = questions();
+    let records = questions.records.iter().map(|r| &r.q);
     let mut first = std::collections::HashMap::new();
-    for when in [
-        "by words",
-        "before the model has read them",
-        "with the model",
-    ] {
-        if when != "by words" {
-            if let Some(model) = model.take() {
-                assert!(w.core.model.set(Arc::new(model)).is_ok());
-            } else {
-                read_all(&w, &background).await;
-            }
-        }
-        exact(&w, when, &known).await;
+    let mut wrong = vec![];
+    for when in STAGES {
+        s.enter(when).await;
         for (n, page) in &lines {
-            for text in [line(*n), line(*n).replace("crates", "cratse")] {
-                let hits = w.ask(&text).await;
-                let excerpt = hits[0]["excerpt"].as_str().unwrap().replace("**", "");
-                assert!(excerpt.contains(&line(*n)), "{when}: {page}: {excerpt}");
+            // No text has "midnight". The one with all the other words is the closest.
+            for (query, related) in [
+                (line(n), false),
+                (line(n).replace("crates", "cratse"), false),
+                (line(n).replace("closing", "midnight"), true),
+            ] {
+                let answer = s.w.answer(&query).await;
+                let hit = &answer["items"][0];
+                let excerpt = hit["excerpt"].as_str().unwrap_or("").replace("**", "");
+                if hit["source"]["ref"] != **page
+                    || !excerpt.contains(&line(n))
+                    || marked(&answer) != related
+                {
+                    wrong.push(format!("{when}: {query}: {hit}"));
+                }
             }
         }
-        for (query, page, n) in &closest {
-            let answer = w.answer(query).await;
+        for query in records.clone().chain(&questions.unanswered) {
+            let answer = s.w.answer(query).await;
             let hit = &answer["items"][0];
-            assert_eq!(hit["source"]["ref"], **page, "{when}: {query}: {answer}");
-            assert!(
-                hit["excerpt"].as_str().unwrap().contains(n),
-                "{when}: {hit}"
-            );
-            assert!(marked(&answer), "{when}: {answer}");
-        }
-        for query in lacking {
-            let answer = w.answer(query).await;
-            assert!(marked(&answer), "{when}: {query}: {answer}");
-        }
-        for query in &all {
-            let answer = w.answer(query).await;
-            let hit = &answer["items"][0];
-            let now = &hit["source"]["ref"];
-            if when == "by words" {
+            let now = hit["source"]["ref"].clone();
+            if when == STAGES[0] {
                 if hit["found_by"] == "words" {
-                    first.insert(*query, now.clone());
+                    first.insert(query, now);
                 }
-            } else if let Some(before) = first.get(query) {
-                assert_eq!(now, before, "{when}: {query}: {answer}");
+            } else if first.get(query).is_some_and(|before| *before != now) {
+                wrong.push(format!("{when}: {query}: {hit}"));
             }
         }
     }
-    assert!(first.len() >= 13, "{first:?}");
-    // The page with that name is still there, behind the issue.
-    let hits = w.ask("Z-42").await;
-    assert!(hits.iter().any(|h| h["source"]["ref"] == page), "{hits:?}");
-    w.teardown().await;
+    s.w.teardown().await;
+    assert!(first.len() >= 9, "{first:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

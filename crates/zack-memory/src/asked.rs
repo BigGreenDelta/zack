@@ -1,5 +1,5 @@
 //! The words of a query that a text has to contain to count as found by its words.
-use crate::{Tx, wire::db};
+use crate::{Tx, index::FOLDED, scope::OBJECTS, wire::db};
 use zack_proto::{ErrorCode, Id};
 
 /// More words are a pasted text. Each has to be there as it is typed.
@@ -96,8 +96,9 @@ impl Asked {
     }
 }
 
-/// Every word of the workspace with one of these beginnings, read from the index one by one. Row
-/// security lets only bare columns into the index, so both ends of a range are given.
+/// Every word of the workspace with one of these beginnings, read from the index one by one, and
+/// those of texts that have no document yet. Row security lets only bare columns into the index,
+/// so both ends of a range are given.
 async fn known(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -117,7 +118,11 @@ async fn known(
         "WITH RECURSIVE known(term,last) AS (
             SELECT {},last FROM unnest($2::text[],$3::text[]) b(first,last)
             UNION ALL SELECT {},last FROM known k WHERE term IS NOT NULL
-         ) SELECT substr(term,2) FROM known WHERE term IS NOT NULL",
+         ), {OBJECTS} SELECT substr(term,2) FROM known WHERE term IS NOT NULL
+         UNION SELECT w FROM objects o CROSS JOIN LATERAL (SELECT {FOLDED}) f
+            CROSS JOIN LATERAL unnest(tsvector_to_array(to_tsvector('simple',f.title||' '||left(f.body,100000)))) w
+            WHERE o.id=ANY(ARRAY(SELECT object_id FROM search_sources WHERE workspace_id=$1 AND rev IS DISTINCT FROM document_rev))
+            AND EXISTS (SELECT FROM unnest($2::text[],$3::text[]) b(first,last) WHERE 'w'||w>b.first COLLATE \"C\" AND 'w'||w<b.last COLLATE \"C\")",
         next("b.first"),
         next("k.term")
     ))
