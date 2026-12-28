@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn catalog_bytes_survive_framing() {
         for (catalog, bytes) in [
-            (MCP_GROUPED_TOOLS_LIST_JSON, 2929),
+            (MCP_GROUPED_TOOLS_LIST_JSON, 2915),
             (MCP_CODE_TOOLS_LIST_JSON, 830),
         ] {
             let frame = framed(&json!(7), Ok(catalog.into()));

@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 19] = [
+const TABLES: [&str; 20] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -44,6 +44,7 @@ const TABLES: [&str; 19] = [
     "contacts",
     "contact_notes",
     "key_calls",
+    "invites",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints
@@ -57,7 +58,7 @@ const READY: &str = "SELECT (SELECT count(restores) FROM workspaces WHERE false)
     AND to_regclass('postings_by_term') IS NOT NULL
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
         AND conname='connectors_type_check')
-    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('notification_outbox') AND attname='post_outcome')";
+    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('notification_outbox') AND attname='slack_redacted')";
 
 async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
     let probe = sqlx::query_scalar::<_, bool>(READY)
@@ -68,7 +69,7 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             tokio::time::timeout(Duration::from_secs(3), probe).await,
             Ok(Ok(true))
         );
-    let mut slack = serde_json::json!({"running":false,"oldest_due_seconds":null});
+    let mut slack = serde_json::json!({"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false});
     if ready
         && let Ok(Ok(Some(summary))) =
             tokio::time::timeout(Duration::from_secs(1), slack_health(app, pool)).await

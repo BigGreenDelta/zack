@@ -12,3 +12,5 @@ out/
 tmp/
 *.log
 .tear-failures/
+__pycache__/
+*.pyc

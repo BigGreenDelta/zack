@@ -71,8 +71,6 @@ fn db(_: sqlx::Error) -> ErrorCode {
 struct Principal {
     human: bool,
     admin: bool,
-    /// Owns the workspace.
-    owner: bool,
     /// The person behind it: itself, or whoever owns the agent.
     person: zack_proto::Id,
 }
@@ -117,8 +115,7 @@ async fn check_connection(
     target: Target,
     lock: bool,
 ) -> Result<Principal, ErrorCode> {
-    let sql =
-        "SELECT a.kind='human',a.role IN ('owner','admin'),a.kind='human' AND a.role='owner',o.id
+    let sql = "SELECT a.kind='human',a.role IN ('owner','admin'),o.id
         FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
         JOIN actors o ON o.workspace_id=a.workspace_id
           AND o.id=CASE WHEN a.kind='human' THEN a.id ELSE a.owner_id END
@@ -132,7 +129,7 @@ async fn check_connection(
     } else {
         sql
     };
-    let (human, admin, owner, person) = sqlx::query_as(query)
+    let (human, admin, person) = sqlx::query_as(query)
         .bind(workspace)
         .bind(target.connection)
         .bind(target.actor)
@@ -143,7 +140,6 @@ async fn check_connection(
     Ok(Principal {
         human,
         admin,
-        owner,
         person,
     })
 }
