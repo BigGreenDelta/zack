@@ -297,6 +297,20 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// A change that somebody suggests. It is approved or rejected, never answered in words.
+    Proposal,
+}
+/// The answers to a suggestion. One that nobody can accept any more offers only the second.
+pub const APPROVE: &str = "Approve";
+pub const REJECT: &str = "Reject";
+
+/// What stands behind a finished or canceled issue, and whose word it is, as the server judges it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proof {
+    pub note: String,
+    pub quote: String,
+    pub by: &'static str,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

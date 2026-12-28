@@ -196,6 +196,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
+        AskKind::Proposal => "suggests",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -233,7 +234,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             .child(keys(s, a))
             .child(access(s, a, true, tight))
             .child(options(s, a, tight)),
-        AskKind::Single => body.child(options(s, a, tight)),
+        AskKind::Single | AskKind::Proposal => body.child(options(s, a, tight)),
         AskKind::Multi => body.child(ticks(s, a, tight)).child(confirm(s, a)),
     };
     let none = TextEdit::default();
@@ -252,6 +253,10 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             tx.blur();
         });
     let focused = edit.focused;
+    let card = |body: El| surface(s).role("article").label("Decision").child(body);
+    if a.kind == AskKind::Proposal {
+        return sheen(t, card(body));
+    }
     body = body.child(
         field(t, input, focused)
             .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
@@ -281,14 +286,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         foot = foot.child(txt(format!("Unblocks {}", i.blocks.join(", ")), META, t.ink3).pr(10.0));
     }
-    sheen(
-        t,
-        surface(s)
-            .child(body)
-            .child(foot)
-            .role("article")
-            .label("Decision"),
-    )
+    sheen(t, card(body).child(foot))
 }
 
 /// From → to, with the machines.
