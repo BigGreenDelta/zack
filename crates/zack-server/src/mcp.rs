@@ -542,7 +542,8 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
-                        "items" | "id" | "current" | "outcome" | "issue" => row,
+                        "items" | "id" | "current" | "outcome" => row,
+                        "issue" if row == Some("issue") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" => row,
@@ -957,6 +958,12 @@ mod tests {
             [named.rows, named.others]
                 .map(|set| set.iter().map(ToString::to_string).collect::<Vec<_>>())
         };
+        for (op, data) in [
+            ("issue.today", json!({"items":[{"id":id(1)}]})),
+            ("issue.next", json!({"issue":{"id":id(1)}})),
+        ] {
+            assert_eq!(list(op, data)[0], [named("issue", 1)]);
+        }
         let [rows, others] = list(
             "issue.get",
             json!({ "id": id(1), "creator": id(9), "children": [id(2)], "body": "Z-7",

@@ -793,6 +793,7 @@ pub fn capsule(s: &State) -> El {
         .child(b("Status", Prop::Status))
         .child(b("Assign", Prop::Who))
         .child(b("Priority", Prop::Priority))
+        .child(b("Plan", Prop::Plan))
         .child(b("Due", Prop::Due))
         .child(b("Project", Prop::Project))
         .child(icon_button(
