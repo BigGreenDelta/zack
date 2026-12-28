@@ -21,10 +21,11 @@ use zack_core::{
     access::{Viewer, Why, why, wrong_field},
     audit,
     rights::{self, Outline},
+    sync,
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, List, OpChannel,
-    OpSpec, Operation, OpsInput, Proposal, Ref, Rev, Seq, TypedInput, list_ops, operation,
+    ApiError, ApiReply, Card, CardKind, Change, ErrorCode, Id, Input, Kind, OpChannel, Operation,
+    OpsInput, Proposal, Ref, Rev, Seq, TypedInput, operation, ops_for_agents,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -111,7 +112,6 @@ fn review(mut value: Value) -> Result<Value, ErrorCode> {
 }
 
 async fn head(app: &App, caller: &Caller) -> Result<Seq, ErrorCode> {
-    let _slot = zack_core::read_slot().await;
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM workspaces WHERE id=$1")
@@ -173,9 +173,14 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
-        let page = ops_page(input, mcp)?;
+        let told = if mcp {
+            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+        } else {
+            let page = sync::ops(caller.principal, input)?;
+            serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
+        };
         return Ok(Reply {
-            data: Output::Public(serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?),
+            data: Output::Public(told),
             seq: before.unwrap_or_default(),
             event: None,
         });
@@ -200,12 +205,7 @@ pub(crate) async fn run(
     }
 }
 /// The answer to a committed write, with the sequence and event its receipt keeps.
-pub(crate) async fn written(
-    app: &App,
-    caller: &Caller,
-    data: Output,
-    key: &str,
-) -> Result<Reply, ErrorCode> {
+async fn written(app: &App, caller: &Caller, data: Output, key: &str) -> Result<Reply, ErrorCode> {
     let data = match data {
         Output::Public(value) if value["type"] == "proposal" => Output::Public(review(value)?),
         data => data,
@@ -214,42 +214,16 @@ pub(crate) async fn written(
     Ok(Reply { data, seq, event })
 }
 
-/// Keyset pages over the static registry. The cursor carries its own filter.
-fn ops_page(input: &OpsInput, mcp: bool) -> Result<List<OpSpec>, ErrorCode> {
-    let filter = sha256(format!("{:?}/{:?}/{mcp}", input.name, input.kind).as_bytes());
-    let start = match &input.cursor {
-        None => 0,
-        Some(cursor) => unb64(cursor)
-            .filter(|b| b.len() == 10 && b[2..] == filter[..8])
-            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
-            .ok_or(ErrorCode::CursorExpired)?,
-    };
-    let limit = input.limit.unwrap_or(25);
-    if !(1..=100).contains(&limit) {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let all = list_ops(input.name.as_deref(), input.kind, mcp);
-    let total = all.len();
-    let page = all.into_iter().skip(start).take(limit as usize);
-    let items: Vec<_> = page.map(zack_core::sync::compact).collect();
-    let end = start + items.len();
-    let cursor = (end < total).then(|| {
-        let at = u16::try_from(end).expect("registry size").to_be_bytes();
-        b64(&[at.as_slice(), &filter[..8]].concat())
-    });
-    Ok(List {
-        items,
-        cursor,
-        total_count: u32::try_from(total).expect("registry size"),
-    })
-}
-
 async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
-    let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri)
-        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use name, kind, limit and cursor."))?;
-    let page = ops_page(&input, false)?;
+    let Query(input) = Query::<OpsInput>::try_from_uri(&parts.uri).map_err(|_| {
+        Problem::new(
+            ErrorCode::InvalidInput,
+            "Use name, kind, output, limit and cursor.",
+        )
+    })?;
+    let page = sync::ops(caller.principal, &input)?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -266,7 +240,7 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
         .as_object()
         .map(|v| v.keys().cloned().collect())
         .unwrap_or_default();
-    let schema = op.spec().input_schema;
+    let schema = op.input(false);
     let known = schema.get("properties").and_then(|p| p.as_object());
     let required = schema.get("required").and_then(|r| r.as_array());
     let missing = required
@@ -741,44 +715,6 @@ fn private(bytes: Vec<u8>) -> Bytes {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ops_pages_cover_the_registry_once() {
-        for (mcp, total) in [(false, 58), (true, 55)] {
-            let mut input = OpsInput {
-                name: None,
-                kind: None,
-                limit: Some(20),
-                cursor: None,
-            };
-            let mut names = BTreeSet::new();
-            loop {
-                let page = ops_page(&input, mcp).unwrap();
-                assert_eq!(page.total_count, total);
-                names.extend(page.items.into_iter().map(|o| o.name));
-                input.cursor = page.cursor;
-                if input.cursor.is_none() {
-                    break;
-                }
-            }
-            assert_eq!(names.len(), total as usize);
-        }
-        let first = OpsInput {
-            name: None,
-            kind: None,
-            limit: Some(5),
-            cursor: None,
-        };
-        let cursor = ops_page(&first, false).unwrap().cursor;
-        let other = OpsInput {
-            kind: Some(Kind::Read),
-            cursor,
-            ..first
-        };
-        assert!(matches!(
-            ops_page(&other, false),
-            Err(ErrorCode::CursorExpired)
-        ));
-    }
     #[test]
     fn explanations_name_fields_only() {
         let op = operation("page.get").unwrap();

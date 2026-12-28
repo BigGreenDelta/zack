@@ -104,7 +104,7 @@ fn open_only(msg: &Value, id: Id) {
     assert_eq!(msg["channel"], "DA");
 }
 #[tokio::test]
-async fn release_and_takeover() {
+async fn release() {
     let l = setup().await;
     let id = Id::new_v4();
     l.op(l.b,"request.handoff",json!({"id":id,"domain":"code","need":"Review","reason":"Imports","success":"A verdict","form":"text","target":l.agent.actor,"deadline":soon()})).await;
@@ -117,18 +117,10 @@ async fn release_and_takeover() {
         json!({"id":id,"expected":"2","reply":{"type":"approve"}}),
     )
     .await;
-    let child = Id::new_v4();
-    l.op(
-        l.agent,
-        "request.takeover",
-        json!({"id":child,"parent":id,"instruction":"Sign in","where":"Console"}),
-    )
-    .await;
     l.drain().await;
     let f = l.fake.lock().unwrap();
-    assert_eq!(f.posts.len(), 2);
+    assert_eq!(f.posts.len(), 1);
     open_only(&f.posts[0].1, id);
-    open_only(&f.posts[1].1, child);
     assert_eq!(f.edits.len(), 1);
 }
 #[tokio::test]

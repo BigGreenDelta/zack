@@ -2,8 +2,8 @@
 //! fused by reciprocal rank. No model is called here.
 use crate::{
     Tx,
-    index::{self, FOLDED},
-    scope::{self, OBJECTS, Viewer, object_ref, open},
+    index::FOLDED,
+    scope::{OBJECTS, Viewer, object_ref, open},
     wire::{Cursor, count, db, from_micros, instant, nonblank, page_size, rev, word},
 };
 use std::cmp::Ordering;
@@ -380,64 +380,6 @@ async fn has_embeddings(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
     .fetch_one(&mut **tx)
     .await
     .map_err(db)
-}
-
-pub async fn embed(
-    tx: &mut Tx<'_>,
-    auth: AuthContext,
-    pgvector_enabled: bool,
-    input: MemoryEmbedInput,
-) -> Result<MemoryEmbedOutput, ErrorCode> {
-    let unit = unit_vector(&input.vector)?;
-    let viewer = &Viewer::load(tx, auth).await?;
-    scope::caller(tx, viewer).await?;
-    let source = scope::resolve(tx, viewer, &input.source.r#ref).await?;
-    if source.rev != input.source.rev.get() {
-        return Err(ErrorCode::StaleRevision);
-    }
-    if !pgvector_enabled || !has_embeddings(tx).await? {
-        return Err(ErrorCode::Unavailable);
-    }
-    let entity = index::refresh(tx, viewer.workspace, source.kind, source.id).await?;
-    // A model has one dimension within an audience. Everyone gets the same answer about a
-    // shared object, and only the owner of private vectors is held to them. The object's own
-    // vector counts too, so its replacement cannot redefine the model.
-    let private = scope::is_private(tx, viewer.workspace, &source).await?;
-    let audience = if private { viewer.reader } else { Id::nil() };
-    let conflict: bool = sqlx::query_scalar(&format!(
-        "WITH known AS (
-            SELECT vector_dims(d.embedding) AS dimensions FROM search_documents d
-            JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-            WHERE d.workspace_id=$1 AND d.model=$3 AND d.embedding IS NOT NULL
-            AND {}
-         ) SELECT EXISTS (SELECT FROM known) AND NOT EXISTS (SELECT FROM known WHERE dimensions=$4)",
-        open("e.kind", "e.object_id")
-    ))
-    .bind(viewer.workspace)
-    .bind(audience)
-    .bind(&input.vector.model)
-    .bind(unit.len() as i32)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    if conflict {
-        return Err(ErrorCode::InvalidInput);
-    }
-    sqlx::query(
-        "UPDATE search_documents SET model=$3,embedding=$4::vector WHERE workspace_id=$1 AND entity_id=$2",
-    )
-    .bind(viewer.workspace)
-    .bind(entity)
-    .bind(&input.vector.model)
-    .bind(vector_literal(&unit))
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(EmbeddingReceipt {
-        source: input.source,
-        dimensions: unit.len() as u32,
-        model: input.vector.model,
-    })
 }
 
 #[cfg(test)]

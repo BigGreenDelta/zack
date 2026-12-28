@@ -115,19 +115,14 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 impl Launch {
-    pub fn new(exe: &Path, profile: &str, code: bool) -> Result<Self> {
+    pub fn new(exe: &Path, profile: &str) -> Result<Self> {
         let command = exe
             .to_str()
             .filter(|_| exe.is_absolute())
             .ok_or_else(|| Error::invalid("The zack binary needs an absolute UTF-8 path."))?;
-        let mut args = vec!["mcp".to_owned()];
-        if code {
-            args.push("--code".into());
-        }
-        args.extend(["--profile".into(), profile.into()]);
         Ok(Self {
             command: command.into(),
-            args,
+            args: ["mcp", "--profile", profile].map(String::from).into(),
         })
     }
 }
@@ -436,15 +431,6 @@ fn listed(receipt: &Receipt, place: &Path) -> Option<(PathBuf, Installed)> {
     same.map(|(old, known)| (old.clone(), known.clone()))
 }
 
-/// Whether the entries on this machine start the two-tool surface.
-pub fn uses_code(receipt: &Receipt, profile: &str) -> bool {
-    let list = receipt.list();
-    list.clients
-        .values()
-        .map(|i| &i.launch)
-        .any(|l| l.args.iter().any(|a| a == "--code") && l.args.iter().any(|a| a == profile))
-}
-
 /// Callers hold the `lock_clients` lock.
 pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec<Report> {
     let mut reports = vec![];
@@ -702,7 +688,7 @@ pub fn unlisted(homes: &Homes, receipt: Option<&Receipt>) -> Vec<(&'static str, 
             one => Vec::from_iter(one.as_str()),
         });
         let words: Vec<&str> = words.collect();
-        // `Launch::new` writes nothing else.
+        // `Launch::new` writes and wrote nothing else.
         let (exe, args) = words.split_first()?;
         let ours = matches!(
             args,

@@ -160,7 +160,7 @@ impl Dir {
     /// through its own handle. Missing directories are created after everything above passed.
     /// The result only serves to reach entries. It cannot be synced.
     pub fn trusted(path: &Path) -> Result<Self> {
-        Self::walk(path, &Trust::new(Below::Profile))
+        Self::walk(path, &Trust::new())
     }
     /// The same walk for a person whose umask of 002 leaves folders writable for a group that
     /// only this person is in. The home folder is accepted like that. `close` is for
@@ -171,7 +171,7 @@ impl Dir {
         accounts: &Accounts,
         close: bool,
     ) -> Result<(Self, Vec<PathBuf>)> {
-        let mut trust = Trust::new(Below::Profile);
+        let mut trust = Trust::new();
         trust.alone = Some(Alone {
             home: fs::canonicalize(home).at(home.display())?,
             accounts,
@@ -181,20 +181,6 @@ impl Dir {
         let dir = Self::walk(path, &trust)?;
         let closed = trust.alone.map(|a| a.closed.into_inner());
         Ok((dir, closed.unwrap_or_default()))
-    }
-    /// The same walk for the directory of an export, which refuses every link. Missing
-    /// directories are created with 0755 at most, whatever the umask is, so that the next
-    /// export accepts them.
-    pub fn export_root(path: &Path) -> Result<Self> {
-        let full = std::path::absolute(path).at(path.display())?;
-        let here = Self::walk(&full, &Trust::new(Below::Export))?;
-        // The same directory again, now with a handle that can be synced.
-        let flags = sys::O_RDONLY | sys::O_DIRECTORY;
-        let handle = here.open_raw(c".", flags, 0).at(here.path.display())?;
-        Ok(Self {
-            handle: Arc::new(handle),
-            path: here.path,
-        })
     }
     /// `path` is absolute.
     fn walk(path: &Path, trust: &Trust) -> Result<Self> {
@@ -233,14 +219,7 @@ impl Dir {
             let flags = sys::TRAVERSE | sys::O_NOFOLLOW;
             let next = match here.open_at(&part, flags, 0) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    // Would leave the new directory again, for places not checked so far.
-                    if trust.below == Below::Export && rest.iter().any(|part| part == "..") {
-                        return Err(Error::invalid(format!(
-                            "{} does not exist, so \"..\" cannot follow it.",
-                            full.display()
-                        )));
-                    }
-                    here.make(&part, trust.below.mode())?;
+                    here.make(&part, 0o700)?;
                     here.open_at(&part, flags, 0)
                 }
                 next => next,
@@ -255,7 +234,7 @@ impl Dir {
                 }
                 Err(e) => {
                     let meta = here.entry(&part).at(full.display())?;
-                    if !meta.is_symlink() || trust.below == Below::Export {
+                    if !meta.is_symlink() {
                         return Err(here.explain(&part, e, true));
                     }
                     trust.owner(&meta, &full)?;
@@ -517,7 +496,7 @@ impl Dir {
         }
         self.handle.sync_all().at(self.path.display())
     }
-    /// For `door::own` and `door::export`. Everything else on this computer goes through `door::put`.
+    /// For `door::own`. Everything else on this computer goes through `door::put`.
     pub(super) fn replace(
         &self,
         name: impl AsRef<OsStr>,
@@ -591,36 +570,8 @@ fn check_owner(path: &Path, meta: &Metadata) -> Result<()> {
     )))
 }
 
-/// What the checked directories lead to.
-#[derive(Clone, Copy, PartialEq)]
-enum Below {
-    Profile,
-    Export,
-}
-impl Below {
-    /// For directories created on the way.
-    fn mode(self) -> u32 {
-        match self {
-            Self::Profile => 0o700,
-            Self::Export => 0o755,
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Profile => "Zack profile",
-            Self::Export => "export",
-        }
-    }
-    fn way_out(self) -> &'static str {
-        match self {
-            Self::Profile => "Set ZACK_HOME to a directory of your own.",
-            Self::Export => "Choose a directory of your own.",
-        }
-    }
-}
-/// Who may own the directories above the store or an export, and with which modes.
+/// Who may own the directories above the store, and with which modes.
 struct Trust<'a> {
-    below: Below,
     me: u32,
     hidden: Option<u32>,
     alone: Option<Alone<'a>>,
@@ -694,9 +645,8 @@ impl Alone<'_> {
     }
 }
 impl Trust<'_> {
-    fn new(below: Below) -> Self {
+    fn new() -> Self {
         Self {
-            below,
             me: effective_uid(),
             hidden: hidden_root(),
             alone: None,
@@ -708,10 +658,8 @@ impl Trust<'_> {
             return Ok(());
         }
         Err(Error::invalid(format!(
-            "{} belongs to another account, which could replace the {} below it. {}",
-            path.display(),
-            self.below.name(),
-            self.below.way_out()
+            "{} belongs to another account, which could replace the Zack profile below it. Set ZACK_HOME to a directory of your own.",
+            path.display()
         )))
     }
     /// Whoever can write to a directory can replace what is in it, unless it is sticky. A
@@ -729,8 +677,7 @@ impl Trust<'_> {
                 return Ok(());
             }
             return Err(Error::invalid(format!(
-                "Other accounts can replace the {} below {path}. Run: chmod go-w {path}",
-                self.below.name()
+                "Other accounts can replace the Zack profile below {path}. Run: chmod go-w {path}"
             )));
         }
         Ok(())

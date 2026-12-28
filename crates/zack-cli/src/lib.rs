@@ -14,7 +14,6 @@ pub mod daemon;
 pub mod document;
 pub mod door;
 pub mod error;
-pub mod export;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
@@ -52,7 +51,7 @@ pub(crate) fn now() -> Time {
     name = "zack",
     version,
     about = "Start with zack connect",
-    after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops --names\nFields of one operation: zack issue update --help"
+    after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops\nFields of one operation: zack issue update --help"
 )]
 pub struct Cli {
     /// Profile to use. Default: the last connected one.
@@ -75,9 +74,6 @@ pub enum Command {
         /// Report progress as one JSON object per line.
         #[arg(long)]
         json: bool,
-        /// Install the two-tool MCP surface.
-        #[arg(long)]
-        code: bool,
         /// Skip the background listener.
         #[arg(long)]
         no_daemon: bool,
@@ -142,19 +138,19 @@ pub enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Operations with their exact schemas.
+    /// The names of all operations, or the input of one.
     Ops {
         /// Only this operation, for example issue.update.
         #[arg(long)]
         name: Option<String>,
-        /// One line per operation with name, kind and MCP group, without schemas.
-        #[arg(long)]
+        /// Also what it answers.
+        #[arg(long, requires = "name")]
+        output: bool,
+        /// What it does without a name anyway.
+        #[arg(long, hide = true)]
         names: bool,
         #[arg(long, value_enum)]
         kind: Option<OpKind>,
-        /// At most this many operations.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-        limit: Option<u32>,
         /// Ask the server instead of this binary.
         #[arg(long)]
         remote: bool,
@@ -171,7 +167,7 @@ pub enum Command {
     /// list, record.
     #[command(override_help = commands::namespace_help("fact"))]
     Fact(OpArgs),
-    /// list, ask, handoff, claim, answer, takeover, deliver, stop, wait, ack.
+    /// list, ask, handoff, claim, answer, deliver, stop, wait, ack.
     #[command(override_help = commands::namespace_help("request"))]
     Request(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
@@ -181,7 +177,8 @@ pub enum Command {
     },
     /// MCP server on stdin and stdout.
     Mcp {
-        #[arg(long)]
+        /// Entries of older versions carry it. There is one set of tools.
+        #[arg(long, hide = true)]
         code: bool,
     },
     /// Import a v1 database into the one named by DATABASE_URL.
@@ -229,9 +226,6 @@ pub enum Command {
         name: String,
         #[arg(long)]
         idempotency_key: Option<String>,
-        /// Only for skill.export: write the files below this directory after checking them.
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
     },
     #[command(external_subcommand)]
     Other(Vec<String>),
@@ -423,7 +417,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
             url,
             switch,
             json,
-            code,
             no_daemon,
             label,
         } => {
@@ -436,7 +429,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 } else {
                     connect::Mode::Connect
                 },
-                code,
                 daemon: !no_daemon,
                 label,
                 exe: exe(&store)?,
@@ -453,7 +445,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let options = connect::Options {
                 url: Some(store.load(&id)?.origin.clone()),
                 mode: connect::Mode::Repair,
-                code: adapters::uses_code(&receipt::Receipt::of(&store)?, &id),
                 daemon: true,
                 label: None,
                 exe: exe(&store)?,
@@ -522,19 +513,16 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Ops {
             name,
-            names,
+            output,
             kind,
-            limit,
             remote,
+            ..
         } => {
             let kind = kind.map(Kind::from);
             let name = name.as_deref();
-            match (remote, names) {
-                (true, true) => commands::remote_op_names(&open()?, name, kind, limit).await?,
-                (true, false) => {
-                    commands::print_reply(&open()?.get_ops(name, kind, limit, None).await?)?;
-                }
-                (false, _) => commands::local_ops(name, kind, limit, names)?,
+            match remote {
+                true => commands::print_reply(&open()?.get_ops(name, kind).await?)?,
+                false => commands::local_ops(name, kind, output)?,
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
@@ -559,8 +547,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             commands::words(open, &commands::Words { name, args }).await?;
         }
         Command::Keys { action } => return run_keys(&open()?, action).await,
-        Command::Mcp { code } => {
-            let server = mcp_stdio::Server::new(Store::from_env()?, profile, code);
+        Command::Mcp { .. } => {
+            let server = mcp_stdio::Server::new(Store::from_env()?, profile);
             let input = tokio::io::BufReader::new(tokio::io::stdin());
             Arc::new(server)
                 .serve(input, tokio::io::stdout())
@@ -582,8 +570,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Op {
             name,
             idempotency_key,
-            out,
-        } => commands::op(open, &name, idempotency_key.as_deref(), out.as_deref()).await?,
+        } => commands::op(open, &name, idempotency_key.as_deref()).await?,
     }
     Ok(0)
 }
@@ -707,14 +694,15 @@ mod tests {
             "doctor",
             "disconnect",
             "connect --url https://example.org",
-            "connect --url https://example.org --code --no-daemon --label laptop",
+            "connect --url https://example.org --no-daemon --label laptop",
             "daemon --foreground --socket /tmp/z.sock",
             "daemon --install-service",
             "prime --since last",
             "wait --cursor 0",
             "mcp --code --profile p",
             "--profile p daemon --foreground",
-            "ops --name issue.update",
+            "ops --names",
+            "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",
             "proposal list --state pending",
             "keys set mail/KEY",

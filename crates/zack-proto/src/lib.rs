@@ -9,7 +9,7 @@ pub mod registry;
 pub mod types;
 pub use dto::*;
 pub use fixtures::*;
-pub use registry::{Input, OPERATIONS, Operation, list_ops, op_spec, operation};
+pub use registry::{Input, OPERATIONS, Operation, operation, ops_for_agents};
 pub use types::*;
 
 /// What happens to the values of released keys, the same words on every card. The sentence starts

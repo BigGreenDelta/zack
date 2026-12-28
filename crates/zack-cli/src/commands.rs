@@ -3,20 +3,17 @@ use crate::{
     asks::{self, Asks},
     client::{Client, Reply},
     error::{Context, Error, Result},
-    export, jsonc, keys,
+    jsonc, keys,
 };
 use serde_json::{Map, Value, json};
-use std::{
-    io::{IsTerminal, Read, Write},
-    path::{Path, PathBuf},
-};
+use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
-    Brief, Delivery, Id, Kind, List, OPERATIONS, OpSpec, Proof, Ref, RequestDeliverInput, Rev, Seq,
+    Brief, Delivery, Id, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput, Rev, Seq,
     card::spelled_json,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
-pub const BRIEF_LIMIT: usize = 1_500;
+pub const BRIEF_LIMIT: usize = 1_200;
 
 pub enum Since {
     Start,
@@ -191,18 +188,9 @@ pub async fn op(
     client: impl FnOnce() -> Result<Client>,
     name: &str,
     key: Option<&str>,
-    out: Option<&Path>,
 ) -> Result<()> {
     if zack_proto::operation(name).is_none() {
-        return Err(Error::invalid(format!(
-            "Unknown operation {name:?}. Run zack ops --names for the list."
-        )));
-    }
-    if out.is_some() && name != export::OPERATION {
-        return Err(Error::invalid(format!(
-            "--out works with {} only.",
-            export::OPERATION
-        )));
+        return Err(unknown(name));
     }
     let client = client()?;
     let mut body = read_stdin(4 * 1024 * 1024)?;
@@ -214,13 +202,7 @@ pub async fn op(
         Ok(input) if asks::concerns(name) => call_noted(&client, name, &input, key).await?,
         _ => (client.call_op_body(name, &body, key).await?, Reading(None)),
     };
-    read.done(&client, finish(&reply, out)).await
-}
-fn finish(reply: &Reply, out: Option<&Path>) -> Result<()> {
-    match out {
-        Some(dir) => print_line(&export::write(reply, dir)?.to_string()),
-        None => print_reply(reply),
-    }
+    read.done(&client, print_reply(&reply)).await
 }
 fn check_object(bytes: &[u8]) -> Result<Value> {
     let text =
@@ -252,88 +234,30 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Destructive => "destructive",
     }
 }
-/// `name  kind  group`, one operation per line. `-` marks one that MCP never offers.
-fn name_table<'a>(rows: impl Iterator<Item = (&'a str, Kind, Option<&'a str>)>) -> String {
+/// One operation per line.
+fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
     let rows: Vec<_> = rows.collect();
-    let width = rows.iter().map(|row| row.0.len()).max().unwrap_or(0);
-    let lines: Vec<String> = rows
-        .into_iter()
-        .map(|(name, kind, group)| {
-            let (kind, group) = (kind_name(kind), group.unwrap_or("-"));
-            format!("{name:width$}  {kind:11}  {group}")
-        })
-        .collect();
-    lines.join("\n")
-}
-/// Goes to stderr, so stdout keeps only operations.
-fn note_cut(shown: usize, total: usize) {
-    if shown < total {
-        eprintln!("Showing {shown} of {total} operations.");
-    }
+    let width = rows.iter().map(|op| op.name.len()).max().unwrap_or(0);
+    let lines = rows.iter();
+    let lines = lines.map(|op| format!("{:width$}  {}", op.name, kind_name(op.kind)));
+    lines.collect::<Vec<_>>().join("\n")
 }
 /// `zack ops` from this binary's own registry.
-pub fn local_ops(
-    name: Option<&str>,
-    kind: Option<Kind>,
-    limit: Option<u32>,
-    names: bool,
-) -> Result<()> {
-    let mut found: Vec<_> = OPERATIONS
+pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool) -> Result<()> {
+    if let Some(name) = name {
+        let op = zack_proto::operation(name).ok_or_else(|| unknown(name))?;
+        return print_line(&op.told(false, output).to_string());
+    }
+    let found = OPERATIONS
         .iter()
-        .filter(|op| name.is_none_or(|n| n == op.name) && kind.is_none_or(|k| k == op.kind))
-        .collect();
-    let total = found.len();
-    if total == 0 {
-        return Err(Error::invalid(
-            "Unknown operation. Run zack ops --names for the list.",
-        ));
-    }
-    found.truncate(limit.map_or(total, |n| n as usize));
-    if names {
-        print_line(&name_table(
-            found.iter().map(|op| (op.name, op.kind, op.group)),
-        ))?;
-    } else {
-        let specs: Vec<OpSpec> = found.iter().map(|op| op.spec()).collect();
-        print_line(&json!(specs).to_string())?;
-    }
-    note_cut(found.len(), total);
-    Ok(())
+        .filter(|op| kind.is_none_or(|k| k == op.kind));
+    let names: Vec<_> = found.map(|op| op.name).collect();
+    print_line(&names.join("\n"))
 }
-/// The same table from the server, which sends its registry in pages.
-pub async fn remote_op_names(
-    client: &Client,
-    name: Option<&str>,
-    kind: Option<Kind>,
-    limit: Option<u32>,
-) -> Result<()> {
-    const PAGE: u32 = 100;
-    let mut specs: Vec<OpSpec> = vec![];
-    let mut cursor: Option<String> = None;
-    let total = loop {
-        let left = limit.map_or(PAGE, |n| n - specs.len() as u32).min(PAGE);
-        let page: List<OpSpec> = client
-            .get_ops(name, kind, Some(left), cursor.as_deref())
-            .await?
-            .parse()?;
-        let empty = page.items.is_empty();
-        specs.extend(page.items);
-        specs.truncate(limit.map_or(usize::MAX, |n| n as usize));
-        cursor = page.cursor;
-        if empty || cursor.is_none() || limit.is_some_and(|n| specs.len() >= n as usize) {
-            break page.total_count as usize;
-        }
-    };
-    if specs.is_empty() {
-        return Err(Error::invalid("The server has no such operation."));
-    }
-    print_line(&name_table(
-        specs
-            .iter()
-            .map(|op| (&*op.name, op.kind, op.group.as_deref())),
-    ))?;
-    note_cut(specs.len(), total);
-    Ok(())
+fn unknown(name: &str) -> Error {
+    Error::invalid(format!(
+        "Unknown operation {name:?}. Run zack ops for the list."
+    ))
 }
 
 pub fn asks_help(arg: &str) -> bool {
@@ -349,10 +273,10 @@ pub fn namespace_help(noun: &str) -> String {
     let Some((first, _)) = verbs(noun).next() else {
         return String::new();
     };
-    let table = name_table(verbs(noun).map(|(_, op)| (op.name, op.kind, op.group)));
+    let table = name_table(verbs(noun).map(|(_, op)| op));
     let list: Vec<&str> = verbs(noun).map(|(verb, _)| verb).collect();
     let mut text = format!(
-        "zack {noun} {} [reference] [--field <value>]...\n\nOperations (name, kind, MCP group):\n",
+        "zack {noun} {} [reference] [--field <value>]...\n\nOperations:\n",
         list.join("|")
     );
     for line in table.lines() {
@@ -366,9 +290,9 @@ pub fn namespace_help(noun: &str) -> String {
         "\nFields of one operation: zack {noun} {first} --help\nExact schema: zack ops --name {noun}.{first}"
     )
 }
-pub fn usage(spec: &OpSpec) -> String {
-    let fields = Fields::new(spec);
-    let words = spec.name.replacen('.', " ", 1);
+pub fn usage(op: &Operation) -> String {
+    let fields = Fields::new(op);
+    let words = op.name.replacen('.', " ", 1);
     let mut text = format!("zack {words} [--json <object>|-]");
     for (name, required) in fields.names() {
         let flag = format!("--{}", name.replace('_', "-"));
@@ -378,46 +302,37 @@ pub fn usage(spec: &OpSpec) -> String {
             format!(" [{flag} <value>]")
         };
     }
-    if spec.kind != Kind::Read {
+    if op.kind != Kind::Read {
         text += " [--idempotency-key <key>]";
     }
-    if spec.name == export::OPERATION {
-        text += " [--out <dir>]";
-    }
-    text + &format!("\nFull schema: zack ops --name {}", spec.name)
+    text + &format!("\nFull schema: zack ops --name {}", op.name)
 }
 
 /// Input fields by name. Members of the nested object an operation is about
 /// (`fields`, `patch`, `filter`) and of `evidence` can be given directly.
-struct Fields<'a> {
-    spec: &'a OpSpec,
-}
+struct Fields(Map<String, Value>);
 const NESTED: [&str; 4] = ["fields", "patch", "filter", "evidence"];
-impl<'a> Fields<'a> {
-    fn new(spec: &'a OpSpec) -> Self {
-        Self { spec }
+impl Fields {
+    fn new(op: &Operation) -> Self {
+        Self(op.input(false))
     }
-    fn follow(&self, schema: &'a Value) -> &'a Value {
+    fn follow<'a>(&'a self, schema: &'a Value) -> &'a Value {
         let target = schema["$ref"]
             .as_str()
             .and_then(|r| r.strip_prefix("#/$defs/"));
         match target {
-            Some(name) => self
-                .spec
-                .input_schema
-                .get("$defs")
-                .map_or(schema, |d| &d[name]),
+            Some(name) => self.0.get("$defs").map_or(schema, |d| &d[name]),
             None => schema,
         }
     }
-    fn property(&self, name: &str) -> Option<&'a Value> {
-        self.spec.input_schema.get("properties")?.get(name)
+    fn property(&self, name: &str) -> Option<&Value> {
+        self.0.get("properties")?.get(name)
     }
-    fn nested(&self, parent: &str) -> Option<&'a Map<String, Value>> {
+    fn nested(&self, parent: &str) -> Option<&Map<String, Value>> {
         self.follow(self.property(parent)?)["properties"].as_object()
     }
     /// Path to the field and its schema.
-    fn find(&self, name: &str) -> Option<(Vec<&str>, &'a Value)> {
+    fn find(&self, name: &str) -> Option<(Vec<&'static str>, &Value)> {
         if let Some(schema) = self.property(name) {
             return Some((vec![], self.follow(schema)));
         }
@@ -427,20 +342,12 @@ impl<'a> Fields<'a> {
         })
     }
     fn required(&self, name: &str) -> bool {
-        let list = self
-            .spec
-            .input_schema
-            .get("required")
-            .and_then(Value::as_array);
+        let list = self.0.get("required").and_then(Value::as_array);
         list.is_some_and(|l| l.iter().any(|v| v == name))
     }
     fn names(&self) -> Vec<(String, bool)> {
         let mut names = vec![];
-        let own = self
-            .spec
-            .input_schema
-            .get("properties")
-            .and_then(Value::as_object);
+        let own = self.0.get("properties").and_then(Value::as_object);
         for name in own.into_iter().flat_map(Map::keys) {
             match self
                 .nested(name)
@@ -452,7 +359,7 @@ impl<'a> Fields<'a> {
         }
         names
     }
-    fn types(&self, schema: &'a Value) -> Vec<&'a str> {
+    fn types<'a>(&'a self, schema: &'a Value) -> Vec<&'a str> {
         let mut types: Vec<&str> = match &schema["type"] {
             Value::String(t) => vec![t],
             Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
@@ -466,7 +373,7 @@ impl<'a> Fields<'a> {
         }
         types
     }
-    fn coerce(&self, name: &str, schema: &'a Value, raw: &str) -> Result<Value> {
+    fn coerce(&self, name: &str, schema: &Value, raw: &str) -> Result<Value> {
         let types = self.types(schema);
         let bad =
             |want: &str| Error::invalid(format!("--{} needs {want}.", name.replace('_', "-")));
@@ -511,17 +418,14 @@ struct Parsed {
     credential: bool,
     /// An issue or page named by a readable reference where the operation needs its UUID.
     lookup: Option<(String, Ref)>,
-    /// Directory for the files of skill.export.
-    out: Option<PathBuf>,
 }
-fn parse_words(spec: &OpSpec, args: &[String]) -> Result<Parsed> {
-    let fields = Fields::new(spec);
+fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
+    let fields = Fields::new(op);
     let mut parsed = Parsed {
         input: json!({}),
         key: None,
         credential: false,
         lookup: None,
-        out: None,
     };
     let mut given = vec![];
     let mut positional = None;
@@ -538,7 +442,7 @@ fn parse_words(spec: &OpSpec, args: &[String]) -> Result<Parsed> {
             None => (flag, None),
         };
         let name = flag.replace('-', "_");
-        if name == "credential" && spec.name == "request.deliver" {
+        if name == "credential" && op.name == "request.deliver" {
             parsed.credential = true;
             continue;
         }
@@ -568,14 +472,13 @@ fn parse_words(spec: &OpSpec, args: &[String]) -> Result<Parsed> {
                 parsed.input = check_object(&bytes)?;
             }
             ("idempotency_key", None) => parsed.key = Some(value),
-            ("out", None) if spec.name == export::OPERATION => parsed.out = Some(value.into()),
             (_, Some((path, schema))) => {
                 given.push((path, name.clone(), fields.coerce(&name, schema, &value)?))
             }
             (_, None) => {
                 return Err(Error::invalid(format!(
                     "Unknown flag --{flag}.\n{}",
-                    usage(spec)
+                    usage(op)
                 )));
             }
         }
@@ -606,34 +509,29 @@ fn parse_words(spec: &OpSpec, args: &[String]) -> Result<Parsed> {
         }
         seen.push(name);
     }
-    if spec.name == "request.deliver" && parsed.input["result"]["type"] == "credential" {
+    if op.name == "request.deliver" && parsed.input["result"]["type"] == "credential" {
         return Err(Error::invalid(
             "Use --credential. The value is then read from hidden input or stdin.",
         ));
     }
     if parsed.lookup.is_none() {
-        fill_defaults(spec, &fields, &mut parsed.input);
+        fill_defaults(op, &fields, &mut parsed.input);
     }
     Ok(parsed)
 }
 /// Only values the contract already implies. A missing revision on an existing row stays an
 /// error, because guessing it would hide someone else's change.
-fn fill_defaults(spec: &OpSpec, fields: &Fields, input: &mut Value) {
+fn fill_defaults(op: &Operation, fields: &Fields, input: &mut Value) {
     let new_row = input["id"].is_null();
     let mut default = |name: &str, value: Value| {
         if fields.required(name) && input[name].is_null() {
             input[name] = value;
         }
     };
-    let creates = spec.name.ends_with(".save")
+    let creates = op.name.ends_with(".save")
         || matches!(
-            spec.name.as_str(),
-            "issue.create"
-                | "issue.comment"
-                | "fact.record"
-                | "request.ask"
-                | "request.handoff"
-                | "request.takeover"
+            op.name,
+            "issue.create" | "issue.comment" | "fact.record" | "request.ask" | "request.handoff"
         );
     if creates && new_row {
         default("id", json!(uuid::Uuid::new_v4()));
@@ -658,7 +556,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
             return print_line(&text);
         }
     }
-    let spec = zack_proto::op_spec(&words.name).ok_or_else(|| {
+    let op = zack_proto::operation(&words.name).ok_or_else(|| {
         let known: Vec<&str> = verbs(noun).map(|(verb, _)| verb).collect();
         Error::invalid(if known.is_empty() {
             format!("Unknown command {noun:?}. Run zack --help.")
@@ -667,9 +565,9 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
         })
     })?;
     if help {
-        return print_line(&usage(&spec));
+        return print_line(&usage(op));
     }
-    let mut parsed = parse_words(&spec, &words.args)?;
+    let mut parsed = parse_words(op, &words.args)?;
     let client = client()?;
     if let Some((name, reference)) = parsed.lookup.take() {
         let read = if matches!(reference, Ref::Wiki(_)) {
@@ -684,7 +582,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
                     .call_op(read, &json!({"ref":reference}), None)
                     .await?;
                 let row = found.data();
-                if parsed.input["expected"].is_null() && Fields::new(&spec).required("expected") {
+                if parsed.input["expected"].is_null() && Fields::new(op).required("expected") {
                     return Err(Error::invalid(format!(
                         "{reference} is at revision {}. Repeat with --expected {} to change that version.",
                         row["rev"].as_str().unwrap_or("?"),
@@ -694,15 +592,14 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
                 row["id"].clone()
             }
         };
-        fill_defaults(&spec, &Fields::new(&spec), &mut parsed.input);
+        fill_defaults(op, &Fields::new(op), &mut parsed.input);
     }
     if parsed.credential {
         return deliver_credential(&client, parsed).await;
     }
     let key = parsed.key.as_deref();
-    let (reply, read) = call_noted(&client, &spec.name, &parsed.input, key).await?;
-    let printed = finish(&reply, parsed.out.as_deref());
-    read.done(&client, printed).await
+    let (reply, read) = call_noted(&client, op.name, &parsed.input, key).await?;
+    read.done(&client, print_reply(&reply)).await
 }
 async fn deliver_credential(client: &Client, parsed: Parsed) -> Result<()> {
     let field = |name: &str| parsed.input[name].clone();
@@ -733,7 +630,7 @@ mod tests {
 
     fn input(op: &str, args: &[&str]) -> Result<Value> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        parse_words(&zack_proto::op_spec(op).unwrap(), &args).map(|p| p.input)
+        parse_words(zack_proto::operation(op).unwrap(), &args).map(|p| p.input)
     }
     #[test]
     fn flags_follow_the_schema() {
@@ -798,7 +695,7 @@ mod tests {
     #[test]
     fn usage_covers_every_operation() {
         for op in zack_proto::OPERATIONS {
-            assert!(usage(&op.spec()).contains("--json"), "{}", op.name);
+            assert!(usage(op).contains("--json"), "{}", op.name);
         }
     }
     #[test]

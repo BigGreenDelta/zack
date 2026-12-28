@@ -703,7 +703,6 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         let body = r.get::<Value, _>("body");
         let fallback = match category {
             "ask" => "Zack question",
-            "takeover" => "Zack takeover",
             "handoff" => "Zack handoff",
             "key" => "Zack key request",
             _ => return Err(Skip("unsupported")),
@@ -744,7 +743,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             && r.get::<bool, _>("timely")
             && matches!(
                 (category, state),
-                ("handoff", "pending_release") | ("key" | "takeover", "pending")
+                ("handoff", "pending_release") | ("key", "pending")
             )
         {
             format!("{fallback} needs your decision.")

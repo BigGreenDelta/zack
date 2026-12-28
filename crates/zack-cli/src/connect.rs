@@ -50,7 +50,6 @@ pub struct Options {
     /// Default: the server of the current profile, else `home_server`.
     pub url: Option<String>,
     pub mode: Mode,
-    pub code: bool,
     pub daemon: bool,
     pub label: Option<String>,
     pub exe: PathBuf,
@@ -172,7 +171,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         }
     }
 
-    let launch = Launch::new(&options.exe, &id, options.code)?;
+    let launch = Launch::new(&options.exe, &id)?;
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
@@ -202,7 +201,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
         Some(Err(why)) => problems.push(why),
     }
-    if let Err(e) = verify(&launch, store, options.code).await {
+    if let Err(e) = verify(&launch, store).await {
         problems.push(format!("The Zack server for agents does not start. {e}"));
     }
     if options.daemon {
@@ -1112,12 +1111,7 @@ fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Opt
 }
 
 /// Starts the installed command the way a client does and checks both handshake replies.
-async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
-    let expected = if code {
-        zack_proto::MCP_CODE_TOOLS_LIST_JSON
-    } else {
-        zack_proto::MCP_GROUPED_TOOLS_LIST_JSON
-    };
+async fn verify(launch: &Launch, store: &Store) -> Result<()> {
     let mut command = tokio::process::Command::new(&launch.command);
     command
         .args(&launch.args)
@@ -1146,7 +1140,7 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
         let hello: Value = serde_json::from_str(&first).unwrap_or_default();
         let second = lines.next_line().await.at("stdout")?.unwrap_or_default();
         let named = hello["result"]["serverInfo"]["name"] == "zack";
-        if named && second.contains(expected) {
+        if named && second.contains(zack_proto::MCP_TOOLS_LIST_JSON) {
             Ok(())
         } else {
             Err(failed())

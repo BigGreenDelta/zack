@@ -315,10 +315,8 @@ pub(crate) const OBJECTS: &str = r#"objects(kind,id,rev,title,body,at,changed_at
 pub(crate) struct Object {
     pub kind: EntityKind,
     pub id: Id,
-    pub rev: i64,
     pub title: String,
     pub body: String,
-    pub changed_at: Time,
 }
 impl Object {
     pub fn canonical(&self) -> Ref {
@@ -376,8 +374,8 @@ pub(crate) async fn resolve(
     };
     if kind == "page" {
         let id = id.ok_or(ErrorCode::NotFound)?;
-        let (rev, title, body, changed_at) = sqlx::query_as(&format!(
-            "SELECT rev,title,markdown,updated_at FROM pages WHERE workspace_id=$1 AND id=$3 AND {}",
+        let (title, body) = sqlx::query_as(&format!(
+            "SELECT title,markdown FROM pages WHERE workspace_id=$1 AND id=$3 AND {}",
             open("'page'", "$3")
         ))
         .bind(viewer.workspace)
@@ -390,15 +388,13 @@ pub(crate) async fn resolve(
         return Ok(Object {
             kind: EntityKind::Page,
             id,
-            rev,
             title,
             body,
-            changed_at,
         });
     }
-    let row: Option<(i64, String, String, Time)> = sqlx::query_as(&format!(
+    let row: Option<(String, String)> = sqlx::query_as(&format!(
         "WITH {OBJECTS}
-         SELECT o.rev,o.title,coalesce(o.body,''),o.changed_at FROM objects o WHERE o.kind=$3 AND o.id=$4 AND {}",
+         SELECT o.title,coalesce(o.body,'') FROM objects o WHERE o.kind=$3 AND o.id=$4 AND {}",
         open("$3", "$4")
     ))
     .bind(viewer.workspace)
@@ -408,14 +404,12 @@ pub(crate) async fn resolve(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let ((rev, title, body, changed_at), id) = row.zip(id).ok_or(ErrorCode::NotFound)?;
+    let ((title, body), id) = row.zip(id).ok_or(ErrorCode::NotFound)?;
     Ok(Object {
         kind: unword(kind)?,
         id,
-        rev,
         title,
         body,
-        changed_at,
     })
 }
 

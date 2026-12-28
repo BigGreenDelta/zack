@@ -26,7 +26,6 @@ pub enum Event {
     Reject,
     Answer,
     Progress,
-    Takeover,
     Deliver(Form),
     KeyGrant(bool),
     Stop,
@@ -40,7 +39,6 @@ pub enum Effect {
     ReceivingOwnerCard,
     Release,
     Progress,
-    OpenChild,
     CloseChildren,
     Apply,
     Invalidate,
@@ -51,20 +49,18 @@ pub enum Effect {
 pub struct Ctx {
     pub auth: Context,
     pub target_human: bool,
-    pub parent_released: bool,
     pub has_capability: bool,
     pub eligible: bool,
     pub auto_release: bool,
     pub receiving_owner: bool,
     pub requester_owner: bool,
-    pub pending_child: bool,
     pub proof_valid: bool,
     pub batch_validated: bool,
 }
 pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Effect>), ErrorCode> {
     use ErrorCode::{Forbidden, InvalidInput, InvalidTransition};
     use Event::*;
-    use RequestKind::{Approval, Ask, Handoff, Key, Takeover as Child};
+    use RequestKind::{Approval, Ask, Handoff, Key, Takeover};
     use RequestState::*;
     c.auth.check()?;
     let actor = c.auth.actor;
@@ -79,15 +75,13 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
         else {
             return Err(InvalidTransition);
         };
-        if (kind == Child) != deadline.is_none()
-            || deadline.is_some_and(|d| d <= c.auth.now)
+        // Version 0.1 opened takeovers. Those are read and closed with their handoff.
+        if kind == Takeover
+            || deadline.is_none_or(|d| d <= c.auth.now)
             || fallback && kind != Ask
             || (kind == Handoff) != form.is_some()
         {
             return Err(InvalidInput);
-        }
-        if kind == Child && !c.parent_released {
-            return Err(InvalidTransition);
         }
         if kind == Handoff {
             if target.is_none() && !c.has_capability {
@@ -134,22 +128,6 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
             }
             (Answered, notify())
         }
-        (Child, Pending, Approve | Reject) => {
-            if !recipient {
-                return Err(Forbidden);
-            }
-            if !c.parent_released {
-                return Err(InvalidTransition);
-            }
-            (
-                if matches!(event, Approve) {
-                    Answered
-                } else {
-                    Rejected
-                },
-                notify(),
-            )
-        }
         (Handoff, RequestState::Open, Claim) => {
             if !c.eligible || s.target.is_some_and(|t| t != actor) {
                 return Err(Forbidden);
@@ -171,16 +149,13 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
                 (Rejected, notify())
             }
         }
-        (Handoff, Released, Progress | Takeover | Deliver(_)) => {
+        (Handoff, Released, Progress | Deliver(_)) => {
             if s.claimant != Some(actor) {
                 return Err(Forbidden);
             }
             match event {
                 Progress => (Released, vec![Effect::Progress]),
-                Takeover if !c.pending_child => (Released, vec![Effect::OpenChild]),
-                Deliver(form) if !c.pending_child && Some(form) == s.form && c.proof_valid => {
-                    (Delivered, notify())
-                }
+                Deliver(form) if Some(form) == s.form && c.proof_valid => (Delivered, notify()),
                 _ => return Err(InvalidTransition),
             }
         }

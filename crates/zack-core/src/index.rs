@@ -151,7 +151,7 @@ pub(crate) async fn announce_request(
         Some((SignalKind::Approval, [recipient])) => {
             let people = sqlx::query_scalar(
                 "SELECT $3::uuid FROM requests WHERE workspace_id=$1 AND id=$2 AND
-                  ((kind IN ('ask','takeover','key') AND state='pending' AND target_id=$3)
+                  ((kind IN ('ask','key') AND state='pending' AND target_id=$3)
                    OR (kind='handoff' AND state='pending_release'))",
             )
             .bind(workspace)

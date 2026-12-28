@@ -1,13 +1,12 @@
 //! The one door. Nothing outside of this file removes, renames or replaces a file of this
 //! computer. `clippy.toml` forbids the calls of the standard library, and those of `dir.rs` are
-//! private to this module. There are three ways in:
+//! private to this module. There are two ways in:
 //!
 //! 1. Files among those of other tools. `take` removes a thing that still is what the receipt says,
 //!    `shift` renames one, `put` replaces a file, and `edit_file` changes one of another tool: read,
 //!    check strictly, change, check again, write. A file that its own tool could not read is never
 //!    touched, and neither is a link: the file behind it changes in its own folder.
 //! 2. `own`: the state in Zack's private folder, which it rewrites all the time.
-//! 3. `export`: the files of `zack skill export`, in the folder that the person names.
 #![allow(clippy::disallowed_methods)]
 use crate::{
     adapters::Outcome,
@@ -46,10 +45,6 @@ pub mod own {
     pub fn remove_tree(dir: &Dir, name: impl AsRef<OsStr>) -> Result<()> {
         dir.remove_tree(name)
     }
-}
-/// Writes one file of `zack skill export`, over an earlier one but over no link and no folder.
-pub fn export(dir: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
-    dir.replace(name, bytes, 0o644, || dir.check_replaceable(name))
 }
 
 /// What has to be true of a thing right before it goes.

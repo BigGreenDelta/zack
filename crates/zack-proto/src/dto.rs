@@ -243,11 +243,14 @@ pub enum NotStarted {
 pub struct Brief {
     pub actor: Id,
     pub through: Seq,
+    #[serde(default)]
     pub open: Vec<Id>,
+    #[serde(default)]
     pub unread: Vec<Id>,
+    #[serde(default)]
     pub changes: Vec<Ref>,
     pub more: bool,
-    /// What waits, in words, when the caller asks for it. Then `open` and `unread` are empty.
+    /// What waits, in words, when the caller asks for it. Then empty lists stay out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
 }
@@ -266,15 +269,10 @@ pub struct OpSpec {
     #[schemars(length(min = 1, max = 180))]
     pub name: String,
     pub kind: Kind,
+    /// Both are empty in a list, and the second one unless it was asked for. Readers of version
+    /// 0.1 expect them.
     pub input_schema: serde_json::Map<String, serde_json::Value>,
     pub output_schema: serde_json::Map<String, serde_json::Value>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "String")]
-    pub group: Option<String>,
     pub channel: OpChannel,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1494,15 +1492,6 @@ pub struct Fact {
     #[schemars(with = "Id")]
     pub superseded_by: Option<Id>,
 }
-#[derive(
-    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    In,
-    Out,
-    Both,
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphEdge {
@@ -1522,27 +1511,6 @@ pub struct Vector {
     pub model: String,
     #[schemars(length(min = 1, max = 4096))]
     pub values: Vec<f64>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddingReceipt {
-    pub source: VersionedRef,
-    pub model: String,
-    pub dimensions: u32,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Bundle {
-    pub through: Seq,
-    pub as_of: Time,
-    pub files: Vec<File>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct File {
-    pub path: String,
-    pub markdown: String,
-    pub sha256: String,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -2364,6 +2332,14 @@ pub struct OpsInput {
     )]
     #[schemars(with = "Kind")]
     pub kind: Option<Kind>,
+    /// Also the schema of the result.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub output: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3194,74 +3170,6 @@ pub struct FactRecordInput {
 pub type FactRecordOutput = Fact;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GraphGetInput {
-    pub r#ref: Ref,
-    pub direction: Direction,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(range(min = 1, max = 100))]
-    #[schemars(with = "u32")]
-    pub limit: Option<u32>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "String")]
-    pub cursor: Option<String>,
-}
-pub type GraphGetOutput = List<GraphEdge>;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GraphLinkInput {
-    pub from: Ref,
-    pub to: Ref,
-    #[serde(deserialize_with = "text::<_, 180>")]
-    #[schemars(length(max = 180))]
-    pub predicate: String,
-    pub source_ref: Ref,
-    pub remove: bool,
-    pub expected: Rev,
-}
-pub type GraphLinkOutput = GraphEdge;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryEmbedInput {
-    pub source: VersionedRef,
-    pub vector: Vector,
-}
-pub type MemoryEmbedOutput = EmbeddingReceipt;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SkillExportInput {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Id")]
-    pub project: Option<Id>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Vec<Id>")]
-    pub pages: Option<Vec<Id>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Time")]
-    pub as_of: Option<Time>,
-}
-pub type SkillExportOutput = Bundle;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RequestListInput {
     #[serde(
         default,
@@ -3416,19 +3324,6 @@ pub struct RequestAnswerInput {
     pub reply: Reply,
 }
 pub type RequestAnswerOutput = Request;
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RequestTakeoverInput {
-    pub id: Id,
-    pub parent: Id,
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub instruction: String,
-    #[serde(deserialize_with = "text::<_, 4000>")]
-    #[schemars(length(max = 4000))]
-    pub r#where: String,
-}
-pub type RequestTakeoverOutput = Request;
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequestDeliverInput {
