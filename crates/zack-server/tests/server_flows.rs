@@ -346,9 +346,9 @@ impl Lab {
         let path = link(&asked);
         let page = self.get(&path, cookie).await.is(200);
         let csrf = page.hidden("csrf");
-        self.submit(&path, cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        self.submit(&path, cookie, &press).await.is(303);
         let code = asked["device_code"].as_str().unwrap();
         let tokens = self.poll(&key, client, code, VERIFIER).await.is(200).json();
         Device { key, tokens }
@@ -499,10 +499,27 @@ fn hmac_hex(secret: &str, parts: &[&[u8]]) -> String {
 /// Size, no script, no foreign resource, and the headers every page carries.
 #[track_caller]
 fn check_page(name: &str, page: &Res) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    let low = page.body.to_lowercase();
+    // The page for keys has one script of ours, and its policy lets no other one run.
+    let ours = page.body.split_once("<script>").map(|(_, rest)| {
+        let script = rest.split("</script>").next().unwrap();
+        let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
+        let policy = page.header("content-security-policy");
+        assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
+        format!("<script>{script}</script>")
+    });
+    assert_eq!(
+        ours.is_some(),
+        page.body.contains("<h1>Add key</h1>"),
+        "{name}"
+    );
+    let low = page
+        .body
+        .replacen(&ours.unwrap_or_default(), "", 1)
+        .to_lowercase();
     for bad in [
         "<script",
         "javascript:",
@@ -1904,10 +1921,14 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     assert!(!page.body.contains("MacBook") && !page.body.contains(user));
     assert!(!page.body.contains("Approve connection"));
     let page = lab.get(&path, &cookie).await.is(200);
-    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
+    assert!(page.body.contains("Mara&#39;s MacBook") && !page.body.contains(user));
     assert!(page.body.contains("Approve connection") && page.body.contains(">Deny<"));
     let csrf = page.hidden("csrf");
-    let approve = [("csrf", csrf.as_str()), ("action", "approve")];
+    let approve = [
+        ("csrf", csrf.as_str()),
+        ("action", "approve"),
+        ("code", user),
+    ];
     // A forged token and a foreign origin decide nothing.
     let forged = [("csrf", "AAAA"), ("action", "approve")];
     lab.submit(&path, &cookie, &forged).await.is(403);
@@ -2061,7 +2082,12 @@ async fn one_approval_connects_the_app_and_the_agents() {
         }
         assert_eq!(page.body.matches("class=\"p\"").count(), 1);
         let csrf = page.hidden("csrf");
-        let mut press = vec![("csrf", csrf.as_str()), ("action", "approve")];
+        let user = asked["user_code"].as_str().unwrap();
+        let mut press = vec![
+            ("csrf", csrf.as_str()),
+            ("action", "approve"),
+            ("code", user),
+        ];
         press.extend(private.then_some(("private", "1")));
         // A second tap changes nothing.
         let (a, b) = tokio::join!(
@@ -2577,9 +2603,9 @@ async fn sign_ins_wait_without_holding_a_family() {
         let asked = lab.request_device(&device.key, step, "zack-cli").await;
         let path = link(&asked);
         let csrf = lab.get(&path, &cookie).await.is(200).hidden("csrf");
-        lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        lab.submit(&path, &cookie, &press).await.is(303);
         let mut held = lab.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
             .bind(lab.ws)
@@ -4074,6 +4100,18 @@ async fn questions_are_answered_from_the_page() {
         .unwrap();
     let path = format!("/approve/{late}");
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("so the agent goes on with: I wait"));
+    // Nobody may believe that an agent hears what comes after it went on.
+    let read = json!({ "session_id": Id::new_v4(), "state": "working", "listener": true, "receipts": [
+        { "request": late, "state": "working", "at": Utc::now(), "client": "codex", "fallback": true }] });
+    agent
+        .op(&lab, "session.beat", read, "beat-000000000001")
+        .await
+        .is(200);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, after the fallback", &page);
+    assert!(page.body.contains("already went on with “I wait”"));
+    assert!(page.body.contains("does not reach it by itself"));
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let own = [
         ("csrf", csrf.as_str()),
@@ -4082,6 +4120,17 @@ async fn questions_are_answered_from_the_page() {
         ("answer", "Go ahead"),
     ];
     lab.submit(&path, &cookie, &own).await.is(303);
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, answered too late", &page);
+    for text in [
+        "already went on with “I wait”",
+        "Go ahead",
+        "came too late",
+        "under Handled",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("This is answered."));
 }
 
 /// The text of a request is as private as the issue it belongs to, also after the fact.
@@ -4426,17 +4475,23 @@ async fn download_links_name_released_files() {
     println!("downloads: {files:?}");
     assert_eq!(files.len(), 9);
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
-    // The names are agreed with the packaging, which may arrive after this page.
-    let packaged = workflow.contains("Zack.dmg");
+    // The list of the job that signs them.
+    let list = workflow.split_once("files=(").unwrap().1;
+    let list = list.split_once("\n          )").unwrap().0;
+    let sums = ["SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sshsig"];
+    let mut built = HashSet::from(sums.map(String::from));
+    assert!(sums.iter().all(|s| workflow.contains(s)));
+    for word in list.split_whitespace() {
+        match word.split_once('{') {
+            Some((before, rest)) => {
+                let (all, after) = rest.split_once('}').unwrap();
+                built.extend(all.split(',').map(|one| format!("{before}{one}{after}")));
+            }
+            None => _ = built.insert(word.to_owned()),
+        }
+    }
     for file in files {
-        let built = match file.strip_prefix("zack-") {
-            Some(target) => workflow
-                .lines()
-                .any(|l| l.contains(&format!("target: {target}")) && l.contains("cli: true")),
-            None if file.starts_with("SHA256SUMS") => workflow.contains(file),
-            None => !packaged || workflow.contains(file),
-        };
-        assert!(built, "{file} is never released");
+        assert!(built.contains(file), "{file} is never released");
     }
 }
 
