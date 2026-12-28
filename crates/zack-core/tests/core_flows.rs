@@ -2868,6 +2868,56 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     assert!(!waiting().await.contains("ANSWERED"));
 }
 
+/// The link into T3 Code leads to the computer of one person, so nobody else gets it.
+#[tokio::test]
+async fn a_thread_is_shown_to_the_person_of_its_agent() {
+    let w = World::new().await;
+    let beat = |more: Value| {
+        let mut beat = json!({"session_id":w.ws,"state":"working","listener":true});
+        beat.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        beat
+    };
+    let row = async |who| {
+        let rows = snapshot(&w, who, 100).await.rows;
+        let mut rows = rows.into_iter();
+        let found = rows.find(|((kind, _), _)| kind == "agent_session");
+        json!(found.unwrap().1)["data"].clone()
+    };
+    let t3 = json!({"environment":id(),"thread":"thread:a%3Ab","label":"hetzner"});
+    w.ok(w.ada_agent, "session.beat", beat(json!({}))).await;
+    let old = snapshot(&w, w.ada, 100).await;
+    let reply = w
+        .ok(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+        .await;
+    assert!(reply.get("t3").is_none(), "released listeners refuse it");
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for other in [w.bob, w.bob_agent, w.ada_agent] {
+        assert_eq!(row(other).await.get("t3"), None);
+    }
+    // It is news once, and a beat without it changes nothing.
+    assert_eq!(
+        delta(&w, w.ada, &old).await.unwrap(),
+        snapshot(&w, w.ada, 100).await
+    );
+    let head = w.head().await;
+    for more in [json!({"t3":t3}), json!({})] {
+        w.ok(w.ada_agent, "session.beat", beat(more)).await;
+    }
+    assert_eq!(w.head().await, head);
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for (field, wrong) in [("thread", "a b"), ("thread", ""), ("label", "a\nb")] {
+        let mut t3 = t3.clone();
+        t3[field] = json!(wrong);
+        assert_eq!(
+            w.err(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+                .await,
+            InvalidInput
+        );
+    }
+}
+
 /// Whoever answered sees the request too, and so do neighbours. None of them can say that the agent
 /// goes on, and nobody can before there is an answer. What was read stays read, however much follows.
 #[tokio::test]

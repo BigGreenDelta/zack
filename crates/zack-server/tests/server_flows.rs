@@ -293,20 +293,29 @@ impl Lab {
         (id, self.sign_in(&email).await)
     }
     async fn request_device(&self, key: &Ed25519KeyPair, label: &str, client: &str) -> Value {
+        let asked = self.request_device_with(key, label, client, None).await;
+        asked.is(200).json()
+    }
+    async fn request_device_with(
+        &self,
+        key: &Ed25519KeyPair,
+        label: &str,
+        client: &str,
+        offers: Option<&str>,
+    ) -> Res {
         let challenge = keys::b64(&keys::sha256(VERIFIER.as_bytes()));
         let key = keys::b64(key.public_key().as_ref());
-        let fields = [
+        let mut fields = vec![
             ("client_id", client),
             ("label", label),
-            ("proof_public_key", &key),
-            ("code_challenge", &challenge),
+            ("proof_public_key", &*key),
+            ("code_challenge", &*challenge),
             ("code_challenge_method", "S256"),
         ];
+        fields.extend(offers.map(|offers| ("offers", offers)));
         let request = Request::post("/oauth/device/code").header(header::CONTENT_TYPE, FORM);
         self.send(request.body(Body::from(form(&fields))).unwrap())
             .await
-            .is(200)
-            .json()
     }
     async fn poll(&self, key: &Ed25519KeyPair, client: &str, code: &str, verifier: &str) -> Res {
         let body = form(&[
@@ -2141,6 +2150,78 @@ async fn one_approval_connects_the_app_and_the_agents() {
     let person = request_app(&lab, &app, "nonsense").await.is(400);
     assert_eq!(person.json()["error"], "invalid_request");
     request_app(&lab, &app, with).await.is(400);
+}
+
+/// The computer names its further places for Zack. What the person ticks goes back to it, on both
+/// ways: for the agents alone, and together with the app.
+#[tokio::test]
+async fn the_page_asks_where_the_agents_get_zack() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (cli, app) = (keypair(), keypair());
+    let offers = json!({"t3":true,"accounts":["Claude Code: <Work>","Codex: Two"]}).to_string();
+    let ask = async |offers| {
+        lab.request_device_with(&cli, "Laptop", "zack-cli", offers)
+            .await
+    };
+    for linked in [false, true] {
+        let agents = ask(Some(&*offers)).await.is(200).json();
+        let with = agents["device_code"].as_str().unwrap();
+        let shown = match linked {
+            true => request_app(&lab, &app, with).await.is(200).json(),
+            false => agents.clone(),
+        };
+        let path = link(&shown);
+        let page = lab.get(&path, &cookie).await.is(200);
+        check_page("connect, places", &page);
+        for n in 0..3 {
+            let ticked = format!("name=\"on{n}\" value=\"1\" checked");
+            assert!(page.body.contains(&ticked), "{n}");
+        }
+        assert!(
+            page.body
+                .contains("Every thread on this computer, whoever starts it")
+        );
+        assert!(page.body.contains("Claude Code: &lt;Work&gt;"));
+        let csrf = page.hidden("csrf");
+        // A wrong code shows the page again, with the ticks as they were.
+        let wrong = [
+            ("csrf", &*csrf),
+            ("action", "approve"),
+            ("code", "BBBB-0000"),
+            ("on2", "1"),
+        ];
+        let page = lab.submit(&path, &cookie, &wrong).await.is(403);
+        assert!(page.body.contains("name=\"on1\" value=\"1\"><span>"));
+        assert!(page.body.contains("name=\"on2\" value=\"1\" checked"));
+        let user = shown["user_code"].as_str().unwrap();
+        let press = [
+            ("csrf", &*csrf),
+            ("action", "approve"),
+            ("code", user),
+            ("on2", "1"),
+            ("on9", "1"),
+        ];
+        lab.submit(&path, &cookie, &press).await.is(303);
+        let reply = lab
+            .poll(&cli, "zack-cli", with, VERIFIER)
+            .await
+            .is(200)
+            .json();
+        assert_eq!(reply["chosen"], json!({"t3":false,"accounts":[1]}));
+    }
+    // Whoever does not ask hears nothing of it.
+    let device = lab.connect(&cookie, "Old", "zack-cli").await;
+    assert!(device.tokens.get("chosen").is_none());
+    let many = json!({"accounts":vec!["x"; 31]}).to_string();
+    for wrong in [
+        "{",
+        "{\"accounts\":[\"\"]}",
+        "{\"accounts\":[\"a\\nb\"]}",
+        &many,
+    ] {
+        ask(Some(wrong)).await.is(400);
+    }
 }
 
 #[tokio::test]
