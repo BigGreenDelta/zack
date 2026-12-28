@@ -37,7 +37,7 @@ pub enum News {
 }
 enum Cmd {
     Vault(bool),
-    Write(Pending, Option<String>),
+    Write(Pending, Option<String>, Option<String>),
     /// Never queued: a key value goes to the server now or not at all.
     Key(KeyName, Secret),
     Retry(String, String),
@@ -53,9 +53,11 @@ pub struct Handle {
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
     tx: chan::UnboundedSender<Cmd>,
-    rx: mpsc::Receiver<(u64, News)>,
+    rx: mpsc::Receiver<(u64, News, Option<String>)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
     sent: u64,
+    // The last replica actually delivered to this window.
+    restores: Option<String>,
     reported_stop: bool,
 }
 impl Handle {
@@ -85,6 +87,7 @@ impl Handle {
                 base_rev,
             },
             replaces,
+            self.restores.clone(),
         ));
         key
     }
@@ -118,8 +121,15 @@ impl Handle {
         let sent = self.sent;
         self.rx
             .try_iter()
-            .filter(|(seen, n)| *seen >= sent || !matches!(n, News::Db(_)))
-            .map(|x| x.1)
+            .filter_map(|(seen, n, restores)| {
+                if matches!(n, News::Db(_)) {
+                    if seen < sent {
+                        return None;
+                    }
+                    self.restores = restores;
+                }
+                Some(n)
+            })
             .collect()
     }
 }
@@ -435,6 +445,7 @@ pub fn start(
         tx,
         rx,
         sent: 0,
+        restores: None,
         reported_stop: false,
     })
 }
@@ -444,7 +455,7 @@ struct Worker {
     login: Login,
     http: reqwest::Client,
     store: Store,
-    out: mpsc::Sender<(u64, News)>,
+    out: mpsc::Sender<(u64, News, Option<String>)>,
     wake: Box<dyn Fn() + Send>,
     seen: u64,
     /// Server receipts keyed by the exact local write that produced them.
@@ -508,7 +519,7 @@ impl Worker {
         login: Login,
         http: reqwest::Client,
         store: Store,
-        out: mpsc::Sender<(u64, News)>,
+        out: mpsc::Sender<(u64, News, Option<String>)>,
         wake: Box<dyn Fn() + Send>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
@@ -537,7 +548,10 @@ impl Worker {
         }
     }
     fn tell(&self, n: News) {
-        if self.out.send((self.seen, n)).is_ok() {
+        self.tell_at(n, None);
+    }
+    fn tell_at(&self, n: News, restores: Option<String>) {
+        if self.out.send((self.seen, n, restores)).is_ok() {
             (self.wake)();
         }
     }
@@ -680,7 +694,12 @@ impl Worker {
             return;
         }
         self.stale = false;
-        let (Ok(mut rows), Ok(pending)) = (self.store.rows(), self.store.pending()) else {
+        let Ok(store::View {
+            mut rows,
+            pending,
+            restores,
+        }) = self.store.view()
+        else {
             self.stale = true;
             return self.tell(News::Say(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
@@ -691,11 +710,14 @@ impl Worker {
                 r.data["leases"] = leases.clone();
             }
         }
-        self.tell(News::Db(Box::new(project(
-            overlay(rows, &pending),
-            Local::now().date_naive(),
-            self.actor,
-        ))));
+        self.tell_at(
+            News::Db(Box::new(project(
+                overlay(rows, &pending),
+                Local::now().date_naive(),
+                self.actor,
+            ))),
+            restores,
+        );
     }
 
     async fn run(mut self, mut cmds: chan::UnboundedReceiver<Cmd>) {
@@ -862,7 +884,7 @@ impl Worker {
                     }
                 };
             }
-            Cmd::Write(mut p, replaces) => {
+            Cmd::Write(mut p, replaces, restores) => {
                 if matches!(p.op.as_str(), "page.save" | "project.save") {
                     let Ok(rows) = self.store.rows() else {
                         return self.tell(News::Say(
@@ -879,7 +901,11 @@ impl Worker {
                     p.input["expected"] = json!(to);
                     p.base_rev = to.clone();
                 }
-                if self.store.push_replacing(&p, replaces.as_deref()).is_err() {
+                if self
+                    .store
+                    .push_replacing(&p, replaces.as_deref(), restores.as_deref())
+                    .is_err()
+                {
                     let text = "Not saved. Check disk space and try again.".to_string();
                     if matches!(p.op.as_str(), "issue.create" | "issue.comment")
                         || p.input.get("evidence").is_some()
@@ -1182,6 +1208,8 @@ impl Worker {
         let mut staged: Option<(Seq, Seq, Vec<Row>)> = None;
         // The commit that all pages of a delta lead up to.
         let mut pinned: Option<Seq> = None;
+        let saved_restores = self.store.restore_counter().map_err(sql)?;
+        let mut page_restores = None;
         let mut changed = false;
         loop {
             let mut target = format!("/api/v1/sync?since={since}&limit=500");
@@ -1206,6 +1234,9 @@ impl Worker {
                 x => x?,
             };
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
+            if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
+                return Err(invalid());
+            }
             // The same place again would never end.
             if page.next.is_some() && page.next == cursor {
                 return Err(invalid());
@@ -1240,7 +1271,11 @@ impl Worker {
                         Delta::Upsert(row) => row.kind == "key_collection",
                         Delta::Remove { kind, .. } => kind == "key_collection",
                     });
-                    changed |= !deltas.is_empty();
+                    if saved_restores.is_some() && page.restores != saved_restores {
+                        return Err(Fail::Reset);
+                    }
+                    // A server upgrade can introduce the counter on an empty delta.
+                    changed |= !deltas.is_empty() || page.restores != saved_restores;
                     since = page.through;
                     self.store
                         .apply_from(

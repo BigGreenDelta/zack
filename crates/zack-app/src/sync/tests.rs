@@ -2509,10 +2509,38 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         tx,
         rx,
         sent: 0,
+        restores: None,
         reported_stop: false,
     };
     drop(cmds);
     handle.send("issue.create", "0".into(), json!({}));
     assert!(matches!(&handle.drain()[..],[News::Locked(t)] if t.contains("Restart")));
     assert!(handle.drain().is_empty());
+}
+
+#[test]
+fn an_edit_uses_the_counter_shown_to_its_window() {
+    let (tx, mut cmds) = chan::unbounded_channel();
+    let (out, rx) = mpsc::channel();
+    let mut handle = Handle {
+        origin: String::new(),
+        bound: false,
+        legacy: vec![],
+        tx,
+        rx,
+        sent: 0,
+        restores: None,
+        reported_stop: false,
+    };
+    let frame = || News::Db(Box::new(project(vec![], today(), None)));
+    out.send((0, frame(), Some("7".into()))).unwrap();
+    assert_eq!(handle.drain().len(), 1);
+    // The newer replica was published, but skipped because the UI had already edited.
+    out.send((0, frame(), Some("8".into()))).unwrap();
+    handle.send("issue.update", "4".into(), edit("One"));
+    assert!(handle.drain().is_empty());
+    handle.send("issue.update", "4".into(), edit("Two"));
+    for _ in 0..2 {
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Write(_, _, Some(counter))) if counter == "7"));
+    }
 }

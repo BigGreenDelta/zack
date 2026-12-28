@@ -177,6 +177,12 @@ pub struct Pending {
     pub base_rev: String,
 }
 
+pub(crate) struct View {
+    pub rows: Vec<Row>,
+    pub pending: Vec<Pending>,
+    pub restores: Option<String>,
+}
+
 pub(crate) struct Delivery {
     pub write: Pending,
     pub attempt: String,
@@ -401,6 +407,18 @@ impl Store {
             .exists([])
     }
 
+    /// Read one consistent frame even if another window is syncing to this file.
+    pub(crate) fn view(&self) -> Result<View> {
+        let tx = self.db.unchecked_transaction()?;
+        let view = View {
+            rows: self.rows()?,
+            pending: self.pending()?,
+            restores: restores(&tx)?,
+        };
+        tx.commit()?;
+        Ok(view)
+    }
+
     pub fn rows(&self) -> Result<Vec<Row>> {
         let mut q = self
             .db
@@ -465,6 +483,10 @@ impl Store {
         tx.commit()
     }
 
+    pub(crate) fn restore_counter(&self) -> Result<Option<String>> {
+        restores(&self.db)
+    }
+
     /// Saved cursor and epoch.
     pub fn checkpoint(&self, ws: &str) -> Result<Option<(String, String)>> {
         self.db
@@ -491,27 +513,25 @@ impl Store {
     }
 
     pub fn push(&mut self, p: &Pending) -> Result<()> {
-        // Reading the original fields and appending the intent must see
-        // the same queue, including when a second window is open.
+        self.push_replacing(p, None, restores(&self.db)?.as_deref())
+    }
+    /// Only retire a refused draft once its replacement is on disk.
+    pub(crate) fn push_replacing(
+        &mut self,
+        p: &Pending,
+        replaces: Option<&str>,
+        restores: Option<&str>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::insert(&tx, p)?;
+        Self::insert(&tx, p, restores)?;
+        if let Some(key) = replaces {
+            tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
+        }
         tx.commit()
     }
-    /// Only retire a refused comment once its edited replacement is on disk.
-    pub fn push_replacing(&mut self, p: &Pending, replaces: Option<&str>) -> Result<()> {
-        let Some(key) = replaces else {
-            return self.push(p);
-        };
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::insert(&tx, p)?;
-        tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
-        tx.commit()
-    }
-    fn insert(db: &Connection, p: &Pending) -> Result<()> {
+    fn insert(db: &Connection, p: &Pending, restores: Option<&str>) -> Result<()> {
         // Each edit needs its own base. A pull can replace the replica before
         // this write gets its turn, including between two delivery attempts.
         let mut input = p.input.clone();
@@ -563,9 +583,8 @@ impl Store {
         };
         db.execute(
             "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
-             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),
-                    (SELECT restores FROM checkpoint WHERE workspace=?6))",
-            params![p.key, p.op, input.to_string(), base, before, MAIN],
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6)",
+            params![p.key, p.op, input.to_string(), base, before, restores],
         )?;
         Ok(())
     }
@@ -685,6 +704,7 @@ impl Store {
                 input: serde_json::json!({"event_id":event}),
                 base_rev: "0".into(),
             },
+            restores(tx)?.as_deref(),
         )
     }
 
@@ -816,6 +836,7 @@ impl Store {
                 input,
                 base_rev: rev,
             },
+            restores(&tx)?.as_deref(),
         )?;
         tx.commit()?;
         Ok(true)
@@ -835,6 +856,16 @@ fn put(tx: &Connection, r: &Row) -> Result<()> {
     tx.prepare_cached("INSERT OR REPLACE INTO replica(kind,id,rev,json) VALUES(?1,?2,?3,?4)")?
         .execute(params![r.kind, r.id, r.rev, r.data.to_string()])?;
     Ok(())
+}
+fn restores(db: &Connection) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT restores FROM checkpoint WHERE workspace=?1",
+            [MAIN],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 fn checkpoint(
     tx: &Connection,
@@ -940,8 +971,11 @@ mod tests {
             input: json!({"id":A,"expected":"1","patch":{"title":"Mine"}}),
             base_rev: "1".into(),
         };
-        s.push(&p).unwrap();
+        let shown = s.view().unwrap();
         s.replace_from(MAIN, &[row(A, "2")], "6", "2", Some("9"))
+            .unwrap();
+        // Another window has already refreshed the file before this edit arrives.
+        s.push_replacing(&p, None, shown.restores.as_deref())
             .unwrap();
         s.rebase(&p, "2").unwrap();
         let next = s.next_write(&Default::default()).unwrap().unwrap();
@@ -1068,7 +1102,7 @@ mod tests {
         )
         .unwrap();
         assert!(s.retry("k2", "replacement").is_err());
-        assert!(s.push_replacing(&write("4"), Some("k2")).is_err());
+        assert!(s.push_replacing(&write("4"), Some("k2"), None).is_err());
         assert_eq!(s.conflicts().unwrap(), c);
         s.db.execute_batch("DROP TRIGGER full").unwrap();
         assert!(s.retry("k2", "replacement").unwrap());
