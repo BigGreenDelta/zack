@@ -144,10 +144,15 @@ fn shift_v_changes_theme_and_accent_live() {
     let mut ui = Ui::new();
     ui.keys("V");
     assert!(ui.has("theme-popover"));
-    for (n, t) in Theme::ALL.into_iter().enumerate() {
+    let first = ["glass", "light", "dark", "black"];
+    let looks: Vec<String> = ui.s().looks.all().map(|l| l.id.clone()).collect();
+    assert_eq!(looks[..4], first, "glass is the first in the list");
+    for (n, id) in looks.iter().enumerate().take(9) {
         ui.keys(&(n + 1).to_string());
-        assert_eq!(ui.s().t.theme, t);
+        assert_eq!(ui.s().t.choice.id, *id);
     }
+    ui.keys("3");
+    assert_eq!(ui.s().t.theme, Theme::Dark);
     ui.key(Key::Right);
     assert_eq!(ui.s().t.accent_name, Accent::Ember);
     ui.key(Key::Left);
@@ -158,18 +163,77 @@ fn shift_v_changes_theme_and_accent_live() {
 }
 
 #[test]
+fn every_turn_of_a_look_goes_back_with_one_press() {
+    let mut ui = Ui::new();
+    let looks = |ui: &Ui| ui.s().t.text();
+    ui.keys("V");
+    let mut was = vec![looks(&ui)];
+    ui.click("theme-evening");
+    was.push(looks(&ui));
+    ui.click("accent-ember");
+    was.push(looks(&ui));
+    // A slider that is dragged is one step, not twenty.
+    let (x, y) = ui.0.find("contrast").unwrap();
+    ui.0.pointer_down(x, y);
+    for n in 1..20 {
+        ui.0.pointer_move(x + n as f32, y);
+    }
+    ui.0.pointer_up(x + 20.0, y);
+    ui.0.frame(1.0 / 60.0);
+    assert!(ui.s().t.seeds.contrast > 50);
+    for before in was.iter().rev() {
+        ui.keys("z");
+        assert_eq!(looks(&ui), *before);
+    }
+    assert!(!ui.s().can_go_back());
+    ui.click("look-back");
+    ui.keys("z");
+    assert_eq!(looks(&ui), was[0], "there is nothing before the first");
+}
+
+#[test]
+fn any_color_can_be_typed_and_keys_do_not_leak_out_of_the_field() {
+    let mut ui = Ui::new();
+    ui.keys("V");
+    ui.click("accent-any");
+    assert!(ui.has("color-field") && ui.has("color-hue"));
+    ui.click("color-hex");
+    ui.press(
+        Key::Text("a".into()),
+        Mods {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    );
+    ui.keys("#3a7f5c");
+    ui.key(Key::Enter);
+    assert_eq!(ui.s().t.accent_name, Accent::Own([0x3a, 0x7f, 0x5c]));
+    assert!(ui.has("theme-popover"));
+    // The field shows black at the bottom, whatever the hue.
+    let (x, y) = ui.0.find("color-field").unwrap();
+    ui.0.pointer_down(x, y);
+    ui.0.pointer_up(x, y);
+    ui.0.frame(1.0 / 60.0);
+    let Accent::Own([r, g, b]) = ui.s().t.accent_name else {
+        panic!("a picked color is an own one");
+    };
+    assert!(g > r && g > b, "the hue stays: {r} {g} {b}");
+}
+
+#[test]
 fn glass_belongs_to_a_look_and_moves_with_keys_and_pointer() {
     let mut s = State::mock();
     zack_app::platform::glass::imagine(&mut s, zack_app::look::Behind::Blur);
     let mut ui = Ui::of(s, 1440.0, 900.0);
-    ui.keys("V2");
+    ui.keys("V3");
     assert_eq!(ui.s().t.seeds.glass, 0, "Obsidian Dark starts solid");
     ui.key(Key::Up);
     ui.key(Key::Up);
     assert_eq!(ui.s().t.seeds.glass, 20);
-    ui.keys("4");
+    ui.keys("1");
     assert_eq!(ui.s().t.seeds.glass, 60, "Subtle Glass is glass by itself");
-    ui.keys("2");
+    ui.keys("3");
     assert_eq!(ui.s().t.seeds.glass, 20, "and each look keeps its own");
     for _ in 0..3 {
         ui.key(Key::Down);

@@ -4,11 +4,10 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::*;
-use crate::theme::{Accent, Theme, Tokens};
+use crate::theme::Tokens;
 use rune::{
     Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, secret_input, text_input,
 };
-use rune_headless::Slider;
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -61,11 +60,11 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
-fn close(s: &mut State, tx: &mut rune::Tx) {
+pub(super) fn close(s: &mut State, tx: &mut rune::Tx) {
     s.run(Act::CloseOverlay, tx);
 }
 /// Popovers opened by pointer grow in 120 ms. Keyboard opens are instant.
-fn grow(s: &State, e: El) -> El {
+pub(super) fn grow(s: &State, e: El) -> El {
     let small = Transition::asymmetric(
         Transition::scale(0.97).combined(Transition::opacity()),
         Transition::none(),
@@ -86,7 +85,7 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     let body = col()
         .key("dialog")
         .w(w.min(size.0 - 32.0))
-        .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
+        .child(body.max_h((size.1 * 0.72).round()).clip_rounded(t.r(12.0)))
         .role("dialog")
         .label(name.to_string())
         .modal_tx(true, close);
@@ -105,7 +104,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         Overlay::Palette { sel } => palette(s, size, *sel),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
-        Overlay::Theme => theme(s),
+        Overlay::Theme => super::looks::popover(s, size),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
         Overlay::AddKey { col } => add_key(s, size, col),
@@ -157,7 +156,12 @@ fn palette(s: &State, size: (f32, f32), sel: usize) -> El {
         Ok(i) => {
             let at = n;
             n += 1;
-            let mut e = row().h(36.0).px(10.0).gap(10.0).items_center().radius(6.0);
+            let mut e = row()
+                .h(36.0)
+                .px(10.0)
+                .gap(10.0)
+                .items_center()
+                .radius(t.r(6.0));
             if at == sel {
                 e = e.fill(t.selected);
             }
@@ -312,7 +316,12 @@ fn menu(s: &State, m: &Menu) -> El {
         e = e.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
     }
     e = e.children(m.items.iter().enumerate().map(|(n, i)| {
-        let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
+        let mut r = row()
+            .h(32.0)
+            .px(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(t.r(6.0));
         r = if n == m.sel {
             r.fill(t.selected)
         } else {
@@ -344,204 +353,6 @@ fn menu(s: &State, m: &Menu) -> El {
     )
 }
 
-/// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
-/// Each tile is drawn from the tokens of the theme it stands for.
-fn theme(s: &State) -> El {
-    let t = &s.t;
-    let tile = |n: usize, th: Theme| {
-        let p = Tokens::new(th, t.accent_name);
-        let on_ = t.theme == th;
-        let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
-        let bg = match p.ground {
-            Some([a, b]) => row().gradient(a, b),
-            None => row().fill(p.canvas),
-        };
-        let pane = col()
-            .grow(1.0)
-            .px(5.0)
-            .py(5.0)
-            .gap(3.0)
-            .radius(3.0)
-            .fill(p.panel)
-            .border(1.0, p.line2)
-            .child(line(22.0, p.ink, 1.0))
-            .child(line(14.0, p.ink3, 1.0))
-            .child(
-                el().size(12.0, 5.0)
-                    .mt(1.0)
-                    .radius(2.0)
-                    .fill(p.accent.solid),
-            );
-        let preview = bg
-            .size(60.0, 36.0)
-            .radius(5.0)
-            .clip_rounded(5.0)
-            .py(4.0)
-            .pr(4.0)
-            .child(
-                col()
-                    .w(15.0)
-                    .px(4.0)
-                    .py(2.0)
-                    .gap(3.0)
-                    .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
-            )
-            .child(pane)
-            // The thumbnail's own edge, or a black theme vanishes in a black popover.
-            .child(
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .radius(5.0)
-                    .border(1.0, t.line2)
-                    .inert(),
-            );
-        let mut e = row()
-            .h(46.0)
-            .pl(5.0)
-            .pr(5.0)
-            .gap(9.0)
-            .items_center()
-            .radius(8.0)
-            .child(preview)
-            .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
-            .child(cap(t, Cap::T(&(n + 1).to_string()), false));
-        e = if on_ {
-            e.fill(t.selected).border(1.5, t.accent.mark)
-        } else {
-            e.hover_fill(t.hover)
-        };
-        let e = e
-            .key(format!("theme-{}", th.id()))
-            .role("radio")
-            .checked(on_)
-            .label(th.name());
-        focusable(e.on_press(on(Act::Theme(th))), t)
-    };
-    let swatch = |a: Accent| {
-        let on_ = t.accent_name == a;
-        let mut c = el()
-            .size(16.0, 16.0)
-            .radius(8.0)
-            .items_center()
-            .justify_center()
-            .fill(a.reference());
-        if on_ {
-            c = c.child(ic(&icons::TICK, 10.0, t.on));
-        }
-        let e = row()
-            .h(28.0)
-            .w(0.0)
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .radius(6.0)
-            .child(c);
-        let e = if on_ {
-            e.fill(t.selected)
-        } else {
-            e.hover_fill(t.hover)
-        };
-        let e = e
-            .key(format!("accent-{}", a.name().to_lowercase()))
-            .role("radio")
-            .checked(on_)
-            .label(a.name())
-            .on_hover_change(move |s: &mut State, over, _| {
-                if over {
-                    s.accent_over = Some(a);
-                } else if s.accent_over == Some(a) {
-                    s.accent_over = None;
-                }
-            });
-        focusable(e.on_press(on(Act::Accent(a))), t)
-    };
-    let named = s.accent_over.unwrap_or(t.accent_name);
-    let e = col()
-        .key("theme-popover")
-        .w(204.0)
-        .padding(7.0)
-        .role("dialog")
-        .label("Theme")
-        .child(
-            col().gap(2.0).role("radiogroup").label("Theme").children(
-                Theme::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, th)| tile(n, th)),
-            ),
-        )
-        .child(hair(t.line).my(7.0))
-        .child(
-            row()
-                .px(6.0)
-                .mb(4.0)
-                .child(txt("Accent", META, t.ink3))
-                .child(gap())
-                .child(txt(named.name(), META_M, t.ink)),
-        )
-        .child(
-            row()
-                .role("radiogroup")
-                .label("Accent")
-                .children(Accent::ALL.map(swatch)),
-        )
-        .child(hair(t.line).my(7.0))
-        .child(glass(s));
-    let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
-    grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
-}
-
-/// How much of the desktop shines through. Where the system cannot do it, the line says why.
-fn glass(s: &State) -> El {
-    const KNOB: f32 = 14.0;
-    let t = &s.t;
-    let why = s.shell.glass.why();
-    let now = if why.is_some() { 0 } else { t.seeds.glass };
-    let value = match now {
-        0 => "Solid".into(),
-        n => format!("{n} %"),
-    };
-    let share = f32::from(now) / 100.0;
-    let bar = |c| el().h(3.0).radius(1.5).fill(c);
-    let track = row()
-        .h(20.0)
-        .items_center()
-        .child(bar(t.accent.solid).w(0.0).grow(share))
-        .child(
-            el().size(KNOB, KNOB)
-                .radius(KNOB / 2.0)
-                .fill(t.accent.solid)
-                .border(3.0, t.on),
-        )
-        .child(bar(t.line2).w(0.0).grow(1.0 - share));
-    let slider = Slider::new("glass", f32::from(now))
-        .range(0.0..=100.0)
-        .step(5.0)
-        .knob_size(KNOB)
-        .label("Glass")
-        .value_text(&*value)
-        .disabled(why.is_some())
-        .on_change_tx(|s: &mut State, v, done, tx| {
-            s.pointer = true;
-            let to = v.round() as u8;
-            s.run(Act::Glass { to, done }, tx);
-        })
-        .content(if why.is_some() {
-            track.opacity(0.4)
-        } else {
-            track
-        })
-        .build();
-    let head = row().px(6.0).child(txt("Glass", META, t.ink3)).child(gap());
-    let head = match why {
-        None => head.child(txt(value, num(META_M), t.ink)),
-        Some(_) => head,
-    };
-    col()
-        .child(head)
-        .children(why.map(|w| txt(w, META, t.ink3).px(6.0).mt(2.0)))
-        .child(slider.mx(6.0))
-}
-
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
     let t = &s.t;
     let e = row()
@@ -549,7 +360,7 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
         .px(9.0)
         .gap(6.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .border(1.0, t.line)
         .hover_fill(t.hover);
     let e = e
@@ -838,7 +649,7 @@ fn command(t: &Tokens, line: String, copy: Act) -> El {
         .pr(4.0)
         .gap(8.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r(8.0))
         .fill(t.recess)
         .border(1.0, t.line)
         .child(cut(line, MONO, t.ink).grow(1.0))
@@ -1126,6 +937,14 @@ pub fn toast(s: &State) -> Option<El> {
             "Edit",
             "",
             Act::EditComment(id.clone()),
+        )),
+        ToastAct::Look(id) => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Use it",
+            "",
+            Act::Look(LookAct::Choose(id.clone())),
         )),
         ToastAct::Retry(k) => e.child(button(
             t,

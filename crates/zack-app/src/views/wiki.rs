@@ -74,7 +74,7 @@ fn tree(s: &State) -> El {
             .pr(8.0)
             .gap(9.0)
             .items_center()
-            .radius(6.0);
+            .radius(t.r(6.0));
         e = if cur {
             e.fill(t.selected)
         } else {
@@ -106,7 +106,7 @@ fn tree(s: &State) -> El {
         .px(8.0)
         .gap(9.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .hover_fill(t.hover);
     let new = new
         .child(ic(&icons::PLUS, 14.0, t.ink3))
@@ -314,7 +314,7 @@ fn doc(s: &State, p: &Page) -> El {
                 .px(8.0)
                 .gap(8.0)
                 .items_center()
-                .radius(6.0)
+                .radius(t.r(6.0))
                 .hover_fill(t.hover);
             let x = x
                 .child(ic(&icons::PAGE, 14.0, t.ink3))
@@ -437,7 +437,7 @@ fn figure(s: &State, src: &str, n: usize) -> El {
             FlowchartGeometry::default()
                 .rect_min_size([48.0, 34.0])
                 .rect_padding([10.0, 7.0])
-                .rect_radius(6.0)
+                .rect_radius(t.r(6.0))
                 .node_spacing(22.0)
                 .rank_spacing(23.0),
         );
@@ -454,9 +454,9 @@ fn figure(s: &State, src: &str, n: usize) -> El {
     col()
         .mt(4.0)
         .mb(16.0)
-        .radius(8.0)
+        .radius(t.r(8.0))
         .border(1.0, t.line)
-        .clip_rounded(8.0)
+        .clip_rounded(t.r(8.0))
         .child(tabs)
         .child(body)
         .child(el())

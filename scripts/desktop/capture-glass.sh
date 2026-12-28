@@ -30,11 +30,11 @@ python3 "$here/loud.py" "$work/loud.png"
 wall() { case $1 in lake | loud) echo "$work/$1.png" ;; *) echo "#$1" ;; esac >&3; sleep 1.2; }
 
 pid() { pgrep -f "$app/Contents/MacOS/zack-app" | head -1; }
-start() { # start <theme> <glass> [x y width height]
+start() { # start <look> <glass, or nothing for its own> [x y width height]
   home=$(mktemp -d "$work/home.XXXX")
   data="$home/Library/Application Support/zack-app"
   mkdir -p "$data"
-  echo "$1 steel $1:$2" > "$data/theme"
+  echo "$1 steel${2:+ $1:$2}" > "$data/theme"
   printf '{"position":[%s,%s],"size":[%s,%s],"scale":1.0,"maximized":false}' "${3:-160}" "${4:-110}" "${5:-1440}" "${6:-820}" > "$data/window.json"
   open -n -a "$app" --env HOME="$home" --stderr "$work/err" --args --mock
   for _ in $(seq 40); do win; [ -z "$W" ] || break; sleep 0.25; done
@@ -77,6 +77,9 @@ for t in glass light; do
   check "the desktop shines through $t" far "$a" "$b" 12
 done
 
+# Every other look, as it wants to be ------------------------------------------------------------------
+for t in evening forest nocturne paper frost blossom; do wall lake; start "$t" ""; shot "look-$t"; quit; done
+
 # Beside a window by Apple ----------------------------------------------------------------------------
 for dark in true false; do
   t=$([ $dark = true ] && echo glass || echo light)
@@ -96,7 +99,7 @@ osascript -e 'tell application "System Events" to keystroke "V"' > /dev/null 2>&
 for _ in 1 2 3 4 5 6; do osascript -e 'tell application "System Events" to key code 126' > /dev/null 2>&1; done; sleep 0.8; shot slider-60
 check "the slider turns a solid window into glass" far "$(at slider-0 260 590)" "$(at slider-60 260 590)" 4
 note "saved as: $(cat "$data/theme")"
-desk drag 286 822 206 822; sleep 0.8; shot slider-by-pointer
+desk drag 286 721 206 721; sleep 0.8; shot slider-by-pointer
 check "and follows the pointer ($(cat "$data/theme"))" grep -qE "dark:(5|10|15|20|25)$" "$data/theme"
 quit
 start glass 100

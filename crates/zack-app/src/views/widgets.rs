@@ -352,7 +352,7 @@ pub fn button(
         .px(10.0)
         .gap(6.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .press_scale(0.98);
     e = match kind {
         Kind::Primary => e.fill(t.accent.solid).hover_fill(t.accent.hover),
@@ -376,7 +376,7 @@ pub fn micro(t: &Tokens, label: &str, name: String, act: Act) -> El {
         .h(22.0)
         .px(8.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .fill(t.control)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
@@ -390,7 +390,7 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .h(24.0)
         .px(8.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .hover_border(t.line2)
@@ -401,7 +401,7 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
     let e = el()
         .size(28.0, 28.0)
-        .radius(6.0)
+        .radius(t.r(6.0))
         .items_center()
         .justify_center()
         .hover_fill(t.hover)
@@ -424,7 +424,7 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
         .px(2.0)
         .gap(2.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .fill(t.track)
         .border(1.0, t.line2)
         .role("radiogroup")
@@ -483,7 +483,7 @@ pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
         .px(7.0)
         .gap(5.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .border(1.0, t.line2)
         .child(ic(i, 12.0, t.ink2))
         .child(txt(format!("#{n}"), num(META), t.ink2));
@@ -501,7 +501,7 @@ pub fn issue_chip(s: &State, id: &str, title: bool) -> El {
         .px(8.0)
         .gap(6.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .border(1.0, t.line2)
         .hover_fill(t.hover)
         .max_w_full()
@@ -525,7 +525,7 @@ pub fn field(t: &Tokens, input: El, focused: bool) -> El {
         .pr(8.0)
         .gap(8.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r(8.0))
         .fill(t.field);
     let e = if focused {
         e.border(1.0, t.accent.mark)
@@ -551,7 +551,7 @@ pub fn sheen(t: &Tokens, e: El) -> El {
 }
 /// Fill, edge, blur, top light and shadow of everything that floats.
 pub fn overlay(t: &Tokens, e: El) -> El {
-    let mut e = e.fill(t.overlay).border(1.0, t.line2).radius(12.0);
+    let mut e = e.fill(t.overlay).border(1.0, t.line2).radius(t.r(12.0));
     if t.glass() {
         e = e.backdrop_blur(t.overlay_blur());
     }
@@ -574,7 +574,7 @@ pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Ve
                     .clip_x()
                     .py(4.0)
                     .children(tabs.into_iter().map(|(l, active, act)| {
-                        let x = row().h(26.0).px(9.0).items_center().radius(6.0);
+                        let x = row().h(26.0).px(9.0).items_center().radius(t.r(6.0));
                         let x = if active {
                             x.fill(t.selected)
                         } else {

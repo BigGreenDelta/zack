@@ -1,7 +1,7 @@
 //! Keyboard. Every shortcut ends in the same [`Act`] a click would send, and lands in the next frame.
 use crate::model::*;
 use crate::state::*;
-use crate::theme::{Accent, Theme};
+use crate::theme::Accent;
 use rune::{Key, KeyEvent, Tx};
 
 enum K<'a> {
@@ -213,21 +213,35 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             }
         },
         Overlay::Theme => {
-            if let Some(t) = digit(k).and_then(|n| Theme::ALL.get(n - 1)) {
-                return go(s, Act::Theme(*t));
+            if tx.text_focused() {
+                return false;
+            }
+            if e.is_command('c') {
+                return go(s, Act::Look(LookAct::Copy));
+            }
+            if e.is_command('v') {
+                return go(s, Act::Look(LookAct::Paste));
+            }
+            if e.mods.cmd || e.mods.ctrl || e.mods.alt {
+                return true;
+            }
+            if let Some(l) = digit(k).and_then(|n| s.looks.all().nth(n - 1)) {
+                let id = l.id.clone();
+                return go(s, Act::Look(LookAct::Choose(id)));
             }
             let at = Accent::ALL
                 .iter()
                 .position(|a| *a == s.t.accent_name)
                 .unwrap_or(0);
             match k {
-                K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
-                K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
+                K::Right => go(s, Act::Look(LookAct::Accent(Accent::ALL[(at + 1) % 5]))),
+                K::Left => go(s, Act::Look(LookAct::Accent(Accent::ALL[(at + 4) % 5]))),
                 K::Up | K::Down if s.shell.glass.why().is_none() => {
                     let by = if matches!(k, K::Up) { 10 } else { -10 };
                     let to = s.t.seeds.glass.saturating_add_signed(by).min(100);
-                    go(s, Act::Glass { to, done: true })
+                    go(s, Act::Look(LookAct::Glass { to, done: true }))
                 }
+                K::Char("z" | "Z") => go(s, Act::Look(LookAct::Back)),
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
                 _ => true,
             }

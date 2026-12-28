@@ -103,7 +103,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
         .py(9.0)
         .gap(10.0)
         .items_start()
-        .radius(6.0);
+        .radius(t.r(6.0));
     if cur {
         e = e.fill(t.cursor).child(tick(t));
     } else {
@@ -145,7 +145,7 @@ fn surface(s: &State) -> El {
         .max_w(592.0)
         .gradient(top, bottom)
         .border(1.0, t.line)
-        .radius(12.0);
+        .radius(t.r(12.0));
     if let Some(x) = t.card_shadow() {
         e = e.box_shadow(x);
     }
@@ -392,7 +392,7 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
     }
     col()
         .mt(16.0)
-        .radius(8.0)
+        .radius(t.r(8.0))
         .border(1.0, t.line)
         .children(rows.into_iter().enumerate().map(|(n, (k, v))| {
             let e = row().px(12.0).py(9.5).child(
@@ -438,7 +438,7 @@ fn option(
         .pr(13.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r(8.0))
         .press_scale(0.98);
     let (ink, sub) = if filled {
         (t.on, t.on2)
@@ -524,7 +524,7 @@ fn keys(s: &State, a: &Ask) -> El {
     let t = &s.t;
     col()
         .mt(18.0)
-        .radius(8.0)
+        .radius(t.r(8.0))
         .border(1.0, t.line)
         .children(a.keys.iter().enumerate().map(|(n, k)| {
             let mut e = row()
@@ -563,7 +563,7 @@ fn ticks(s: &State, a: &Ask, tight: bool) -> El {
                 .pr(13.0)
                 .gap(10.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r(8.0))
                 .press_scale(0.98);
             e = if o.on {
                 e.fill(t.accent.tint).border(1.0, t.accent.mark)
@@ -609,7 +609,7 @@ fn confirm(s: &State, a: &Ask) -> El {
     )
     .h(36.0)
     .px(14.0)
-    .radius(8.0);
+    .radius(t.r(8.0));
     row()
         .mt(12.0)
         .child(if on_.is_empty() { b.opacity(0.45) } else { b })

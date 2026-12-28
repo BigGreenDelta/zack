@@ -18,16 +18,22 @@ fn palette(s: &mut State, q: &str) {
     at(s, [Act::Palette]);
     s.query = TextEdit::new(q);
 }
+fn choose(id: &str) -> Act {
+    Act::Look(LookAct::Choose(id.into()))
+}
+fn look(s: &mut State, id: &str) {
+    at(s, [Act::Go(Screen::Inbox), choose(id)]);
+}
 /// The open handoff, with nothing over it. The launch film cuts between these.
 fn theme(s: &mut State, t: Theme) {
-    at(s, [Act::Go(Screen::Inbox), Act::Theme(t)]);
+    at(s, [Act::Go(Screen::Inbox), choose(t.id())]);
 }
 fn theme_popover(s: &mut State, t: Theme) {
     theme(s, t);
     at(s, [Act::ThemePicker]);
 }
 fn accent(s: &mut State, a: Accent) {
-    at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
+    at(s, [Act::Go(Screen::Inbox), Act::Look(LookAct::Accent(a))]);
 }
 fn projects(s: &mut State, t: PTab) {
     at(s, [Act::Go(Screen::Projects), Act::ProjectTab(t)]);
@@ -60,6 +66,16 @@ pub static SCENES: &[Scene] = &[
     ("theme-glass", |s| theme(s, Theme::Glass)),
     ("theme-popover-glass", |s| theme_popover(s, Theme::Glass)),
     ("theme-popover-light", |s| theme_popover(s, Theme::Light)),
+    ("theme-popover-color", |s| {
+        theme_popover(s, Theme::Glass);
+        at(s, [Act::Look(LookAct::Picker)]);
+    }),
+    ("look-evening", |s| look(s, "evening")),
+    ("look-forest", |s| look(s, "forest")),
+    ("look-nocturne", |s| look(s, "nocturne")),
+    ("look-paper", |s| look(s, "paper")),
+    ("look-frost", |s| look(s, "frost")),
+    ("look-blossom", |s| look(s, "blossom")),
     ("accent-ember", |s| accent(s, Accent::Ember)),
     ("accent-cobalt", |s| accent(s, Accent::Cobalt)),
     ("accent-emerald", |s| accent(s, Accent::Emerald)),

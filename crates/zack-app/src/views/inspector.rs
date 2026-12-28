@@ -49,7 +49,7 @@ pub fn view(s: &State) -> El {
                 .py(6.0)
                 .gap(8.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r(8.0))
                 .border(1.0, t.idle)
                 .border_dash(3.0, 3.0)
                 .child(cut(format!("Draft by {}", s.db.name(&i.who)), BODY, t.ink).grow(1.0))
@@ -202,7 +202,7 @@ fn line(s: &State, id: &str) -> El {
         .px(8.0)
         .gap(8.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .hover_fill(t.hover);
     focusable(
         e.role("button")
@@ -220,7 +220,7 @@ fn props(s: &State, i: &Issue) -> El {
             .px(9.0)
             .gap(6.0)
             .items_center()
-            .radius(6.0)
+            .radius(t.r(6.0))
             .border(1.0, t.line)
             .hover_fill(t.hover)
             .child(g)
@@ -258,7 +258,7 @@ fn props(s: &State, i: &Issue) -> El {
     e.children(
         i.labels
             .iter()
-            .map(|l| tag(t, l).h(26.0).px(9.0).radius(6.0)),
+            .map(|l| tag(t, l).h(26.0).px(9.0).radius(t.r(6.0))),
     )
 }
 
@@ -287,7 +287,7 @@ pub fn stand(s: &State, x: &Stand, full: bool) -> El {
         .px(13.0)
         .py(11.0)
         .gap(4.0)
-        .radius(8.0)
+        .radius(t.r(8.0))
         .border(1.0, t.line)
         .role("group")
         .label("Handoff stand")

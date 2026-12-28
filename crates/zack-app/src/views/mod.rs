@@ -3,6 +3,7 @@ pub mod agents;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
+mod looks;
 pub mod overlays;
 pub mod projects;
 pub mod widgets;
@@ -106,10 +107,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("panel")
         .grow(1.0)
         .min_h(0.0)
-        .radius(10.0)
+        .radius(t.r(10.0))
         .fill(t.panel)
         .border(1.0, t.line)
-        .clip_rounded(10.0)
+        .clip_rounded(t.r(10.0))
         .child(content);
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
@@ -159,7 +160,7 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         .py(8.0)
         .gap(10.0)
         .items_center()
-        .radius(10.0)
+        .radius(t.r(10.0))
         .fill(t.panel)
         .border(1.0, t.line)
         .role("status")
@@ -188,7 +189,7 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
         .px(8.0)
         .gap(9.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r(6.0))
         .hover_fill(t.hover);
     if active {
         e = e.fill(t.selected).hover_fill(t.selected);
@@ -247,7 +248,7 @@ fn sidebar(s: &State, f: Frame) -> El {
             .justify_center()
             .child(focusable(
                 el().size(36.0, 32.0)
-                    .radius(6.0)
+                    .radius(t.r(6.0))
                     .items_center()
                     .justify_center()
                     .hover_fill(t.hover)
@@ -291,7 +292,7 @@ fn sidebar(s: &State, f: Frame) -> El {
         .hover_fill(t.hover)
         .child(ic(&icons::SEARCH, 14.0, t.ink3));
     find = if s.mini {
-        find.radius(8.0).justify_center()
+        find.radius(t.r(8.0)).justify_center()
     } else {
         find.radius(16.0)
             .pl(12.0)
@@ -354,7 +355,7 @@ fn sidebar(s: &State, f: Frame) -> El {
                 .pr(8.0)
                 .gap(9.0)
                 .items_center()
-                .radius(6.0)
+                .radius(t.r(6.0))
                 .hover_fill(t.hover);
             if active {
                 k = k.fill(t.selected).hover_fill(t.selected);
@@ -516,7 +517,7 @@ fn presence(s: &State) -> El {
         .px(8.0)
         .gap(if lead.is_empty() { 7.0 } else { 6.0 })
         .items_center()
-        .radius(8.0)
+        .radius(t.r(8.0))
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .child(badges);

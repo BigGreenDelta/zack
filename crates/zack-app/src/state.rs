@@ -1,6 +1,8 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
 use crate::look::Look;
+pub use crate::look::acts::LookAct;
+use crate::look::shelf::Shelf;
 use crate::model::*;
 use crate::store::{Legacy, Pending};
 use crate::theme::{Accent, Bead, Theme};
@@ -167,13 +169,7 @@ pub enum Act {
     SubmitEvidence,
     CloseOverlay,
     ThemePicker,
-    Theme(Theme),
-    Accent(Accent),
-    /// 0 solid to 100 clear. `done` once the slider rests.
-    Glass {
-        to: u8,
-        done: bool,
-    },
+    Look(LookAct),
     Team,
     Mini,
     Undo {
@@ -205,6 +201,8 @@ pub enum ToastAct {
     Vault,
     Comment(String),
     Retry(String),
+    /// Use the look with this id.
+    Look(String),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
@@ -269,6 +267,8 @@ pub fn key_name(s: &str) -> String {
 pub struct State {
     pub db: Db,
     pub t: Look,
+    /// Every look there is to choose.
+    pub looks: Shelf,
     pub screen: Screen,
     /// Selected inbox entry.
     pub item: Option<String>,
@@ -402,6 +402,7 @@ impl State {
             access: HashMap::new(),
             db,
             t: Look::new(theme, accent),
+            looks: Shelf::ready(),
             screen: Screen::Inbox,
             cur: String::new(),
             view: "All".into(),
@@ -499,8 +500,11 @@ impl State {
     }
     /// Remember theme and accent on this device.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
+        if let Some(dir) = path.parent() {
+            self.looks = Shelf::open(dir.join("looks"));
+        }
         if let Ok(text) = std::fs::read_to_string(&path) {
-            self.t = self.t.parse(&text);
+            self.t = self.t.parse(&text, |id| self.looks.find(id));
         }
         self.prefs = Some(path);
         self
@@ -1244,17 +1248,14 @@ impl State {
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.prefs = self.prefs.take();
+        s.looks = std::mem::replace(&mut self.looks, Shelf::ready());
         s.live = self.live.take();
         s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
         *self = s;
     }
 
-    fn set_look(&mut self, look: Look) {
-        self.t = look;
-        self.save_look();
-    }
-    fn save_look(&self) {
+    pub(crate) fn save_look(&self) {
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -1275,6 +1276,9 @@ impl State {
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
+        }
+        if let Act::Look(a) = &act {
+            self.look_tx(a, tx);
         }
         if let Act::CopyCommand = act {
             tx.copy(self.key_command());
@@ -1601,8 +1605,7 @@ impl State {
                 | Act::CopyPrompt
                 | Act::CopyLink(_)
                 | Act::OpenUrl(_)
-                | Act::Theme(_)
-                | Act::Accent(_)
+                | Act::Look(_)
                 | Act::Mini
         );
         if !stays && self.holding() {
@@ -2411,16 +2414,9 @@ impl State {
                 self.team = false;
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
+                self.open_looks();
             }
-            Act::Theme(t) => self.set_look(self.t.with(t, self.t.seeds.accent)),
-            Act::Accent(a) => self.set_look(self.t.with(self.t.seeds.theme, a)),
-            Act::Glass { to, done } => {
-                self.t = self.t.with_glass(to);
-                // A slider under the pointer moves often. Only where it stops is worth a write.
-                if done {
-                    self.save_look();
-                }
-            }
+            Act::Look(a) => self.look_act(a),
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
@@ -2873,11 +2869,11 @@ impl State {
                 "Shift V",
             ),
         ];
-        v.extend(Theme::ALL.map(|t| {
+        v.extend(self.looks.all().map(|l| {
             c(
-                &format!("Theme: {}", t.name()),
+                &format!("Theme: {}", l.name),
                 &icons::PALETTE,
-                Act::Theme(t),
+                Act::Look(LookAct::Choose(l.id.clone())),
                 "",
             )
         }));
@@ -2885,7 +2881,7 @@ impl State {
             c(
                 &format!("Accent: {}", a.name()),
                 &icons::PALETTE,
-                Act::Accent(a),
+                Act::Look(LookAct::Accent(a)),
                 "",
             )
         }));

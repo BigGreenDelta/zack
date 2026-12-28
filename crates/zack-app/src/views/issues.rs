@@ -193,7 +193,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         .px(8.0)
         .gap(10.0)
         .items_center()
-        .radius(6.0);
+        .radius(t.r(6.0));
     if sel {
         e = e.fill(t.accent.tint);
     } else if cur {
@@ -260,7 +260,7 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         e = e.child(
             dashed(s)
                 .pin(Some(0.0), Some(4.0), Some(0.0), Some(4.0))
-                .radius(6.0),
+                .radius(t.r(6.0)),
         );
     }
     e.key(format!("row-{}", i.id))
@@ -310,7 +310,7 @@ fn board(s: &State, width: f32) -> El {
             let list: Vec<&Issue> = pool.iter().copied().filter(|i| i.st == st).collect();
             let over = s.drop_on == Some(st);
             let count = txt(list.len().to_string(), num(BODY), t.ink3);
-            let mut e = col().key(format!("col-{st:?}")).radius(8.0);
+            let mut e = col().key(format!("col-{st:?}")).radius(t.r(8.0));
             if over {
                 e = e.fill(t.hover);
             }
@@ -415,7 +415,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
         .mb(6.0)
         .px(13.0)
         .py(11.0)
-        .radius(8.0)
+        .radius(t.r(8.0))
         .fill(t.elevated)
         .child(
             row()

@@ -234,10 +234,10 @@ fn roadmap(s: &State) -> El {
                 .left_frac(x(p.from))
                 .w_frac(x(p.to - p.from))
                 .h(BAR_H)
-                .radius(6.0)
+                .radius(t.r(6.0))
                 .fill(t.plate)
                 .border(1.0, t.line2)
-                .clip_rounded(6.0)
+                .clip_rounded(t.r(6.0))
                 .child(
                     el().absolute(0.0, 0.0)
                         .h(BAR_H)
