@@ -397,6 +397,10 @@ pub fn hosted(host: Host) -> bool {
     if var(WOKEN).is_some() {
         return false;
     }
+    // T3 Code runs all three clients and says so here.
+    if var("T3CODE_THREAD_ID").is_some() {
+        return true;
+    }
     let has = |args: &[String], what: &str| args.iter().any(|a| a == what);
     match host {
         // `cli` is a terminal. The others are scripts, editors and apps.

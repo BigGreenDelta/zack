@@ -295,7 +295,7 @@ class Day:
         link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=40)
         headers = {"Origin": self.env["origin"], "Cookie": self.cookie, "Content-Type": "application/json",
                    "Idempotency-Key": f"owner-{uuid.uuid4()}"}
-        link.request(method, path, body and json.dumps(body), headers)
+        link.request(method, path, None if body is None else json.dumps(body), headers)
         reply = link.getresponse()
         data = json.loads(reply.read())
         if reply.status not in (200, 202):

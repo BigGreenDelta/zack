@@ -310,6 +310,7 @@ impl Bench {
             .env("CLAUDE_CONFIG_DIR", self.home.0.join("claude"))
             .env("CLAUDE_CODE_ENTRYPOINT", "cli")
             .env_remove(seat::WOKEN)
+            .env_remove("T3CODE_THREAD_ID")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
