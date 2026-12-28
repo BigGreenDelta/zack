@@ -55,20 +55,16 @@ pub fn view(s: &State, width: f32) -> El {
         }
     };
     let key = s.item.clone().unwrap_or_default();
-    row()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(list)
-        .child(
-            scroll(&format!("card-{key}"))
-                .fill(t.recess)
-                .px(32.0)
-                .pt(32.0)
-                .pb(24.0)
-                .items_center()
-                .child(body),
-        )
-        .children(s.watch())
+    let page = row().grow(1.0).min_h(0.0).children(s.watch());
+    page.child(list).child(
+        scroll(&format!("card-{key}"))
+            .fill(t.recess)
+            .px(32.0)
+            .pt(32.0)
+            .pb(24.0)
+            .items_center()
+            .child(body),
+    )
 }
 
 fn group(s: &State, name: &str, n: usize, folded: Option<bool>) -> El {

@@ -237,6 +237,14 @@ fn a_reply_belongs_to_the_version_it_was_written_for() {
     d.enter();
     assert_eq!(d.answered("i2")["reply"]["text"], "yes");
 
+    // Whoever starts to write at once and keeps writing need not pause before Enter.
+    let mut d = Desk::new("i1");
+    d.enter();
+    d.answered("i1");
+    d.keys("rmerge them and keep the newest one");
+    d.enter();
+    d.answered("i2");
+
     // A text begun after the change was written for the new version.
     let mut d = Desk::new("i2");
     d.sync(|d| d.inbox[0].q = "Delete the contacts?".into());

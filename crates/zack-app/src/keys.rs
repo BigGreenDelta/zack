@@ -77,9 +77,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() && commands(s, &k, e, tx) {
         return true;
     }
-    if step(&k) == 0 {
-        s.typed(tx.clock());
-    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -116,6 +113,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if step(&k) == 0 {
+        s.typed(tx.clock());
     }
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
