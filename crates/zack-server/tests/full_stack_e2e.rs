@@ -932,8 +932,16 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
         zack_binary().await.display(),
         first.unwrap_or_default()
     );
-    fs::write(&cli, script).unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    // Another test that starts a program right now would hold a file that this process writes, and
+    // Linux starts no program that somebody still writes. So a program of its own writes this one.
+    let mut writes = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(&cli)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut writes.stdin.take().unwrap(), script.as_bytes()).unwrap();
+    assert!(writes.wait().unwrap().success());
     app_sign_in_with(stack, root, first.map(|_| cli)).await
 }
 async fn app_sign_in_with(stack: &Stack, root: PathBuf, cli: Option<PathBuf>) -> SignedIn {
@@ -1058,10 +1066,22 @@ async fn another_person_in_the_app_takes_the_agents_along() {
     assert!(ended);
     assert_eq!(stack.count(alive).await, 1);
 
-    // The first person comes back and gets the agents back.
+    // The first person comes back and gets the agents back. The earlier listener cannot go, because
+    // somebody changed its file, and the app says so.
     stack.cookie = theirs;
+    let id = text(&now["profile_id"]);
+    let file = format!(".config/systemd/user/zack-{id}.service");
+    let file = home.0.join(file);
+    let changed = fs::read_to_string(&file).unwrap() + "# mine\n";
+    fs::write(&file, &changed).unwrap();
     let (_, _, note) = app_sign_in(&stack, &home).await;
-    assert!(note.unwrap().ends_with("no longer for noor."));
+    let note = note.unwrap();
+    assert!(
+        note.contains("no longer for noor. The listener is still set up in"),
+        "{note}"
+    );
+    assert!(note.contains(&*file.to_string_lossy()), "{note}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), changed);
     assert_eq!(profile()["profile_id"], before["profile_id"]);
     assert_eq!(stack.count(alive).await, 1);
 }

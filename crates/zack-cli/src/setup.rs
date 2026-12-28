@@ -681,6 +681,13 @@ mod tests {
             assert_eq!(without_line(&own, &ours), None, "{own:?}");
         }
     }
+    /// This system has no `codesign`. An app that nobody could check is not called changed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_check_that_does_not_start_is_no_answer() {
+        let why = is_sealed(Path::new("/Zack.app")).unwrap_err().to_string();
+        assert!(why.starts_with("codesign: "), "{why}");
+    }
     #[test]
     fn an_app_is_zack_by_its_identifier_only() {
         let dir = std::env::temp_dir().join(unique());

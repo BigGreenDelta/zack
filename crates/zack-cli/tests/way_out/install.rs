@@ -180,6 +180,20 @@ fn the_app_says_what_stays_and_why_it_cannot_go() {
     assert!(life.left().is_empty(), "{:?}", life.left());
 }
 
+#[test]
+fn an_app_that_cannot_be_unpacked_says_why() {
+    let mut life = Life::new("Darwin", &[]);
+    let full = life.home.join("full");
+    fs::write(&full, "").unwrap();
+    let said = life.no(&[]);
+    assert!(
+        said.contains("could not be unpacked. ditto: No space left"),
+        "{said}"
+    );
+    fs::remove_file(&full).unwrap();
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
 /// Without its program nobody can take the rest of the app away.
 #[test]
 fn an_app_without_its_program_is_not_called_removed() {

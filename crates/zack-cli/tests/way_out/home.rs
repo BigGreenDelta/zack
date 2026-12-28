@@ -150,7 +150,7 @@ esac"#;
         );
         let system = "case $1 in -s) echo $SYSTEM;; *) echo x86_64;; esac";
         program(&bin.join("uname"), system);
-        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\nexec cp -R \"$1\" \"$2\"";
+        let ditto = "[ \"$1\" != -x ] || { mkdir -p \"$4\"; exec tar -xf \"$3\" -C \"$4\"; }\n[ ! -e \"$HOME/full\" ] || { echo 'ditto: No space left' >&2; exit 1; }\nexec cp -R \"$1\" \"$2\"";
         program(&bin.join("ditto"), ditto);
         for (name, text) in [("open", ""), ("nohup", ""), ("sysctl", "exit 1"), ("pgrep", "exit 1")] {
             program(&bin.join(name), text);
