@@ -1559,8 +1559,6 @@ fn base_skill_is_installed_byte_for_byte() {
     install_skills(&homes, &bench.store);
     assert_eq!(fs::read_to_string(&claude).unwrap(), "edited");
 }
-/// Only Windows has this one so far.
-#[cfg(windows)]
 #[test]
 fn opencode_alone_has_the_skill_too() {
     let (bench, other) = (Bench::new(), Bench::new());

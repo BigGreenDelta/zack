@@ -585,8 +585,7 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
         ("Antigravity skill", &gemini, gemini.join("config/skills")),
         ("OpenCode skill", &opencode, opencode.join("skills")),
     ] {
-        // So far only Windows has the one for OpenCode.
-        if !marker.is_dir() || !cfg!(windows) && *marker == opencode {
+        if !marker.is_dir() {
             continue;
         }
         let dir = root.join("zack");
