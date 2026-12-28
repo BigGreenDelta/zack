@@ -19,11 +19,13 @@ const CANARY: &str = "synthetic-slack-canary";
 #[derive(Default)]
 struct Fake {
     posts: Vec<(Instant, Value)>,
+    views: Vec<Value>,
     edits: Vec<Value>,
     error: u16,
     revoked: bool,
     deleted: bool,
     paged: bool,
+    truncated: bool,
     fail_lookup: bool,
     duplicate: bool,
     slow: bool,
@@ -99,10 +101,15 @@ async fn fake(
         }
         "conversations.history" => {
             let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
-            json!({"ok":true,"has_more":false,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+            json!({"ok":true,"has_more":f.truncated,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+        }
+        "views.open" => {
+            f.views.push(args);
+            json!({"ok":true,"view":{"id":"V1"}})
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
+                403 => return Json(json!({"ok":false,"error":"missing_scope"})).into_response(),
                 429 => {
                     return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "73")], "")
                         .into_response();
@@ -151,30 +158,31 @@ impl Lab {
         )
         .await
         .unwrap();
-        let a = zack_core::auth::bootstrap_workspace(
-            &db,
-            &Id::new_v4().to_string(),
-            "A",
-            "a@example.test",
+        let ws: Id = sqlx::query_scalar(
+            "INSERT INTO workspaces(slug) VALUES('test-'||gen_random_uuid()) RETURNING id",
         )
+        .fetch_one(&db)
         .await
         .unwrap();
-        let ws = a.workspace;
-        let mut more = vec![];
-        for (name, kind, owner, email) in [
-            ("B", "human", None, Some("b@example.test")),
-            ("worker", "agent", Some(a.actor), None),
+        let mut people: Vec<Principal> = vec![];
+        for (name, kind, role, email) in [
+            ("A", "human", "owner", Some("a@example.test")),
+            ("B", "human", "member", Some("b@example.test")),
+            ("worker", "agent", "member", None),
         ] {
-            let actor=sqlx::query_scalar("INSERT INTO actors(workspace_id,name,handle,kind,owner_id,verified_email) VALUES($1,$2,$2,$3,$4,$5) RETURNING id")
-                .bind(ws).bind(name).bind(kind).bind(owner).bind(email).fetch_one(&db).await.unwrap();
+            let owner = (kind == "agent").then(|| people[0].actor);
+            let actor=sqlx::query_scalar("INSERT INTO actors(workspace_id,name,handle,kind,role,owner_id,verified_email) VALUES($1,$2,lower($2),$3,$4,$5,$6) RETURNING id")
+                .bind(ws).bind(name).bind(kind).bind(role).bind(owner).bind(email).fetch_one(&db).await.unwrap();
             let connection=sqlx::query_scalar("INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'test','test','') RETURNING id")
                 .bind(ws).bind(actor).fetch_one(&db).await.unwrap();
-            more.push(Principal {
+            people.push(Principal {
+                workspace: ws,
                 actor,
                 connection,
-                ..a
+                private: true,
             });
         }
+        let [a, b, agent] = people[..].try_into().unwrap();
         let state = Arc::new(Mutex::new(Fake::default()));
         let api = Router::new()
             .route("/{method}", any(fake))
@@ -200,6 +208,7 @@ impl Lab {
             taps: Default::default(),
             core,
             slack: Api { base, ..Api::new() },
+            push: crate::webpush::Post::new(),
             config: ServerConfig {
                 workspace: Some(ws),
                 slack_signing_secret: Some("local".into()),
@@ -226,8 +235,8 @@ impl Lab {
             ws,
             db,
             a,
-            b: more[0],
-            agent: more[1],
+            b,
+            agent,
             fake: state,
             cookie: format!("zack_session={session}"),
         }
@@ -315,14 +324,27 @@ impl Lab {
         id
     }
     async fn press(&self, msg: &Value, uid: &str, nonce: &str) -> (StatusCode, Value) {
+        let button = msg["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["elements"][0])
+            .find(|b| b["action_id"] == "zack.answer.0")
+            .unwrap();
         let data = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":uid},"channel":{"id":msg["channel"]},
-            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":msg["blocks"][1]["elements"][0]["action_id"],
-            "value":msg["blocks"][1]["elements"][0]["value"]}]});
+            "container":{"message_ts":msg["ts"]},"actions":[{"action_ts":nonce,"action_id":button["action_id"],
+            "value":button["value"]}]});
         self.signed("/api/slack/actions", json!({"payload":data.to_string()}))
             .await
     }
     async fn signed(&self, path: &str, data: Value) -> (StatusCode, Value) {
-        let body = data.to_string();
+        let (parts, body) = if data["payload"].is_string() {
+            axum::Form(data).into_response()
+        } else {
+            Json(data).into_response()
+        }
+        .into_parts();
+        let body = String::from_utf8(to_bytes(body, 65536).await.unwrap().to_vec()).unwrap();
         let now = Utc::now().timestamp();
         use ring::hmac;
         let tag = hmac::sign(
@@ -333,7 +355,7 @@ impl Lab {
             .router()
             .oneshot(
                 Request::post(path)
-                    .header("content-type", "application/json")
+                    .header("content-type", &parts.headers["content-type"])
                     .header("x-slack-request-timestamp", now)
                     .header(
                         "x-slack-signature",
@@ -374,7 +396,8 @@ impl Lab {
         .unwrap()
     }
     async fn enable(&mut self) {
-        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery = Some("all".into());
+        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery =
+            Some(format!("{},{}", self.a.actor, self.b.actor));
         start(&self.app).await.unwrap();
     }
 }
@@ -664,14 +687,15 @@ async fn incomplete_history_root_rotation_and_signed_uninstall() {
     l.ask().await;
     let job = claim(&l.app, l.ws).await.unwrap().unwrap();
     deliver(&l.app, &job).await.unwrap();
-    // Simulate Slack having no retained message when the sender comes back.
+    // The provider truncated history without a continuation cursor.
+    l.fake.lock().unwrap().truncated = true;
     l.fake.lock().unwrap().posts.clear();
     l.sql("UPDATE notification_outbox SET claim_until=now() WHERE workspace_id=$1")
         .await;
     l.drain().await;
     assert!(l.fake.lock().unwrap().posts.is_empty());
     assert_eq!(
-        l.count("status='parked' AND reason='unknown_delivery'")
+        l.count("status='pending' AND reason='unknown_delivery'")
             .await,
         1
     );
