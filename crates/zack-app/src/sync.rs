@@ -30,6 +30,8 @@ pub enum News {
         text: String,
     },
     Say(String),
+    /// Text the last window of this login left behind, right after the first list.
+    Drafts(Option<Value>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
@@ -41,6 +43,8 @@ enum Cmd {
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
+    /// Typed text no queue has. Takes the place of what was there.
+    Drafts(Option<Value>),
     /// Answers once everything before it is in the store, or with the reason it is not.
     Settle(mpsc::SyncSender<Result<(), String>>),
 }
@@ -82,6 +86,14 @@ impl Handle {
         self.hurry.notify_one();
         done.recv_timeout(SETTLE)
             .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+    }
+    /// Not a write: nobody but this disk hears of it.
+    pub fn drafts(&mut self, drafts: Option<Value>) {
+        let _ = self.tx.send(Cmd::Drafts(drafts));
+    }
+    /// The worker ended, so waiting any longer saves nothing.
+    pub fn gone(&self) -> bool {
+        self.tx.is_closed()
     }
     pub fn send(&mut self, op: &str, base_rev: String, input: Value) -> String {
         self.send_replacing(op, base_rev, input, None)
@@ -488,6 +500,8 @@ struct Worker {
     sending: Option<String>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<(Pending, Option<String>)>,
+    /// The same for typed text.
+    undrafted: Option<Option<Value>>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
@@ -544,6 +558,7 @@ impl Worker {
             hurry,
             sending: None,
             unstored: vec![],
+            undrafted: None,
             unsaved: None,
             seen: 0,
             done: HashMap::new(),
@@ -669,6 +684,10 @@ impl Worker {
                     text: "Not saved. Edit and resend.".into(),
                 });
             }
+        }
+        match self.store.drafts() {
+            Ok(d) => self.tell(News::Drafts(d)),
+            Err(e) => tracing::warn!("drafts not read: {e}"),
         }
     }
     /// Clear the screen and keep the queue where it is. Whatever comes next has to be confirmed anew,
@@ -891,10 +910,20 @@ impl Worker {
                 return false;
             }
         }
-        true
+        if let Some(d) = &self.undrafted
+            && self.store.set_drafts(d.as_ref()).is_ok()
+        {
+            self.undrafted = None;
+        }
+        self.undrafted.is_none()
     }
 
     async fn take(&mut self, c: Cmd) {
+        if let Cmd::Drafts(d) = c {
+            self.undrafted = Some(d);
+            self.store_rest();
+            return;
+        }
         if let Cmd::Settle(answer) = c {
             let stored = self.store_rest();
             let why = self.unsaved.take();
@@ -926,17 +955,15 @@ impl Worker {
             Ok(self.login.reload().is_some())
         };
         match (&admitted, &c) {
-            (Ok(true), _) => {}
+            // The store belongs to whoever typed this, also after the login ended. It is sent once
+            // the server confirms that login again.
+            (Ok(true), _) | (_, Cmd::Write(..)) => {}
             (Err(Fail::Later(_) | Fail::Reset), Cmd::Key(name, _)) if !self.locked => {
                 let why = refusal(&admitted);
                 return self.tell(News::Say(format!("{name} was not saved. {why}")));
             }
             _ => {
-                let why = format!("Not saved. {}", refusal(&admitted));
-                if matches!(c, Cmd::Write(..)) {
-                    self.unsaved = Some(why.clone());
-                }
-                self.lock(why);
+                self.lock(format!("Not saved. {}", refusal(&admitted)));
                 self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
                 return;
             }
@@ -972,6 +999,10 @@ impl Worker {
                         stale: false,
                     });
                 }
+                if !matches!(admitted, Ok(true)) {
+                    self.lock(refusal(&admitted).into());
+                    self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
+                }
                 return;
             }
             Cmd::Undo(mut keys) => {
@@ -993,7 +1024,7 @@ impl Worker {
                 };
                 return self.tell(News::Say(msg.into()));
             }
-            Cmd::Settle(_) => return,
+            Cmd::Settle(_) | Cmd::Drafts(_) => return,
             Cmd::Retry(key, new_key) => self.store.retry(&key, &new_key),
             Cmd::Keep(key, kept) => self.store.keep(&key, kept),
         };

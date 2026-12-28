@@ -245,11 +245,17 @@ pub fn run(args: Args) -> Result<(), String> {
     }
     // Snapshots and scripts must not depend on this machine's saved theme.
     let still = platform::still();
-    if !platform::claim(args.mock || args.url.is_some() || args.profile.is_some()) {
+    let start = args.start(still, |k| std::env::var_os(k))?;
+    let what = match &start {
+        Start::Mock => None,
+        Start::Demo(_) => Some("demo".into()),
+        Start::Live(login) => Some(login.identity().file_name()),
+    };
+    if !platform::claim(what.as_deref(), data_dir().as_deref())? {
         return Ok(());
     }
     let prefs = data_dir().filter(|_| !still).map(|d| d.join("theme"));
-    let mut state = match args.start(still, |k| std::env::var_os(k))? {
+    let mut state = match start {
         Start::Mock => {
             let mut s = State::mock();
             if !still {

@@ -275,7 +275,8 @@ mod tests {
                 go(&mut s, &mut tx);
                 assert_eq!(format!("{:?}", s.ov), before, "{open:?} {way}");
                 assert!(s.holding(), "{open:?} {way}");
-                assert_eq!(s.unsent().unwrap_or_default(), what, "{way}");
+                let left = s.unsent().map(|u| u.words()).unwrap_or_default();
+                assert_eq!(left.trim_end_matches(" is"), what, "{way}");
                 assert_eq!(s.screen, Screen::Inbox, "{open:?} {way}");
                 // The person closes the dialog. Only now the link may go on.
                 s.run(Act::CloseOverlay, &mut tx);
@@ -297,7 +298,7 @@ mod tests {
         s.run(Act::Open("Z-42".into()), &mut tx);
         s.comment = TextEdit::new("Half a thought");
         opened(&mut s, "zack://issue/Z-45", &mut tx);
-        assert!(s.comment.text.is_empty() && s.unsent() == Some("comment"));
+        assert!(s.comment.text.is_empty() && s.unsent().unwrap().words() == "comment is");
         opened(&mut s, "zack://wiki", &mut tx);
         opened(&mut s, "zack://issue/Z-42", &mut tx);
         assert_eq!(s.comment.text, "Half a thought");

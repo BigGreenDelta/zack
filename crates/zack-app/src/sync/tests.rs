@@ -2568,8 +2568,11 @@ fn an_edit_the_disk_refuses_keeps_the_window_open() {
     )
     .unwrap();
     ui.update(|s, _| s.title_edit = rune::TextEdit::new("Mine"));
-    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
-    assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+    // Asking again changes nothing about the disk.
+    for _ in 0..3 {
+        assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+        assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+    }
     round_now(&mut ui);
     let mine = |s: &State| s.db.issue("Z-42").is_some_and(|i| i.title == "Mine");
     wait(&mut ui, "the edit on screen", mine);
@@ -2583,11 +2586,7 @@ fn an_edit_the_disk_refuses_keeps_the_window_open() {
 #[test]
 fn a_new_issue_the_disk_refuses_comes_back() {
     let (_fake, device, mut ui) = open_window();
-    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
-    disk.execute_batch(
-        "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
-    )
-    .unwrap();
+    let disk = full_disk(&device);
     ui.update(|s, tx| {
         s.run(Act::New("Mine".into()), tx);
         s.run(Act::Create, tx);
@@ -2596,4 +2595,269 @@ fn a_new_issue_the_disk_refuses_comes_back() {
     wait(&mut ui, "the draft", |s| {
         s.draft.title.text == "Mine" && s.holding()
     });
+    disk.execute_batch("DROP TRIGGER full_drafts").unwrap();
+    // There is room for the text now, though not for the issue.
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+}
+
+/// Takes neither an edit nor what somebody is still typing.
+fn full_disk(device: &Device) -> rusqlite::Connection {
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;
+         CREATE TRIGGER full_drafts BEFORE INSERT ON conflicts
+            BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    disk
+}
+/// The next start of the app on this device.
+fn reopened(device: &Device, old: Window) -> Window {
+    drop(old);
+    let mut ui = window(device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui
+}
+fn on_screen(ui: &mut Window, text: &str) -> bool {
+    ui.frame(0.0);
+    let all = ui.elements();
+    all.iter().any(|e| {
+        let texts = [&e.text, &e.label];
+        texts.into_iter().flatten().any(|t| t.contains(text))
+    })
+}
+
+/// A comment the disk refused keeps the window open wherever the person goes, until it is saved.
+#[test]
+fn a_comment_the_disk_refuses_stays_unsent_until_it_is_saved() {
+    let (fake, device, mut ui) = open_window();
+    fake.lock().unwrap().down = true;
+    let disk = full_disk(&device);
+    ui.update(|s, tx| {
+        s.comment = rune::TextEdit::new("Half a thought");
+        s.run(Act::Comment, tx);
+    });
+    let other = ui.state.db.issues.iter().find(|i| i.id != "Z-42");
+    let other = other.unwrap().id.clone();
+    let places = [Act::Open("Z-42".into()), Act::Open(other), Act::Palette];
+    for place in places {
+        ui.update(|s, tx| s.run(place, tx));
+        for _ in 0..3 {
+            assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+            assert!(toasted(&ui.state, "disk space"), "{:?}", ui.state.toast);
+        }
+    }
+    assert_eq!(kept(&device), (0, 0));
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
+        .unwrap();
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+
+    // The next start has it where it was written, and sending it takes it from the disk.
+    let mut ui = reopened(&device, ui);
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    wait(&mut ui, "the text", |s| s.comment.text == "Half a thought");
+    ui.update(|s, tx| s.run(Act::Comment, tx));
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    assert_eq!(kept(&device), (1, 0));
+    let mut ui = reopened(&device, ui);
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    assert_eq!(ui.state.comment.text, "");
+}
+
+/// Emptying the field is how somebody throws a refused comment away.
+#[test]
+fn an_emptied_comment_is_no_longer_unsent() {
+    let (_fake, device, mut ui) = open_window();
+    let _disk = full_disk(&device);
+    ui.update(|s, tx| {
+        s.comment = rune::TextEdit::new("Half a thought");
+        s.run(Act::Comment, tx);
+    });
+    wait(&mut ui, "the text", |s| s.comment.text == "Half a thought");
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    ui.update(|s, _| s.comment.clear());
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    assert_eq!(kept(&device), (0, 0));
+}
+
+/// Evidence that was refused while another dialog is open waits behind it, also over a restart.
+#[test]
+fn evidence_the_disk_refuses_waits_for_the_open_dialog() {
+    let (_fake, device, mut ui) = open_window();
+    let disk = full_disk(&device);
+    ui.update(|s, tx| {
+        s.run(Act::New("Something else".into()), tx);
+        let mut change = edit("Mine");
+        change["evidence"] = json!({"note": "Because of this", "source_ref": "Z-1"});
+        let live = s.live.as_mut().unwrap();
+        live.send("issue.update", "4".into(), change);
+    });
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    assert_eq!(ui.state.draft.title.text, "Something else");
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
+        .unwrap();
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    let mut ui = reopened(&device, ui);
+    wait(&mut ui, "the issue", |s| {
+        s.holding() && s.draft.title.text == "Something else"
+    });
+    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    wait(&mut ui, "the evidence", |s| {
+        s.evidence.text == "Because of this" && s.source_ref.text == "Z-1"
+    });
+    ui.update(|s, tx| s.run(Act::SubmitEvidence, tx));
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    assert_eq!(kept(&device).1, 0, "sent, and still offered again");
+}
+
+/// Types into every place that keeps text in the window alone, and into the inspector.
+fn type_everywhere(ui: &mut Window) {
+    ui.update(|s, tx| {
+        s.comment = rune::TextEdit::new("TypedComment");
+        s.title_edit = rune::TextEdit::new("TypedTitle");
+        s.reply
+            .insert("Z-42".into(), rune::TextEdit::new("TypedAnswer"));
+        s.run(Act::New("TypedIssue".into()), tx);
+        s.draft.desc = rune::TextEdit::new("TypedBody");
+    });
+}
+fn sign_out_at_the_server(fake: &Mutex<Fake>, ui: &mut Window) {
+    deny(fake, "", 401, "unauthenticated");
+    round_now(ui);
+}
+
+fn assert_everywhere(ui: &mut Window) {
+    wait(ui, "the dialog", |s| {
+        s.holding() && s.draft.title.text == "TypedIssue" && s.draft.desc.text == "TypedBody"
+    });
+    ui.update(|s, tx| {
+        s.run(Act::CloseOverlay, tx);
+        s.run(Act::Open("Z-42".into()), tx);
+    });
+    assert_eq!(ui.state.comment.text, "TypedComment");
+    assert_eq!(ui.state.reply["Z-42"].text, "TypedAnswer");
+}
+
+/// The login ends in the middle of a sentence and comes back in the same window.
+#[test]
+fn a_lock_gives_every_typed_word_back() {
+    let (fake, _device, mut ui) = open_window();
+    type_everywhere(&mut ui);
+    sign_out_at_the_server(&fake, &mut ui);
+    wait(&mut ui, "the lock", |s| s.locked.is_some());
+    assert!(!on_screen(&mut ui, "Typed"));
+    fake.lock().unwrap().denied.clear();
+    round_now(&mut ui);
+    assert_everywhere(&mut ui);
+    wait(&mut ui, "the title", |_| {
+        let f = fake.lock().unwrap();
+        let mut sent = f.seen.iter().filter(|s| s.line.contains(UPDATE));
+        sent.any(|s| s.body.to_string().contains("TypedTitle"))
+    });
+}
+
+/// Nothing of it stays on screen, nobody else sees it, and a restart has all of it.
+#[test]
+fn a_lock_keeps_every_typed_word_for_its_person() {
+    let (fake, device, mut ui) = open_window();
+    let origin = device.login().origin;
+    type_everywhere(&mut ui);
+    sign_out_at_the_server(&fake, &mut ui);
+    wait(&mut ui, "the lock", |s| s.locked.is_some());
+    assert_closed(&mut ui, SIGNED_OUT);
+    assert!(!on_screen(&mut ui, "Typed"));
+    assert_eq!(kept(&device).1, 1);
+    drop(ui);
+
+    // Somebody else on the same device.
+    let who = ("other-token".to_string(), [1, 9, 9]);
+    fake.lock().unwrap().who.extend([who]);
+    device.sign_in_as(&origin, "other-token", [1, 9, 9]);
+    let mut other = window(&device);
+    wait(&mut other, "their rows", |s| s.db.issue("Z-42").is_some());
+    other.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    wait(&mut other, "their list", |s| s.current);
+    assert!(!on_screen(&mut other, "Typed") && !other.state.holding());
+    assert_eq!(other.state.comment.text, "");
+    drop(other);
+
+    fake.lock().unwrap().denied.clear();
+    device.sign_in(&origin, "old-token");
+    assert_everywhere(&mut window(&device));
+}
+
+/// No room for the text: the login ended, and the screen still keeps it until there is.
+#[test]
+fn a_lock_clears_nothing_the_disk_refuses() {
+    let (fake, device, mut ui) = open_window();
+    let disk = full_disk(&device);
+    type_everywhere(&mut ui);
+    sign_out_at_the_server(&fake, &mut ui);
+    let start = Instant::now();
+    let later = |ui: &mut Window, f: &dyn Fn(&State) -> bool| {
+        let end = Instant::now() + Wait::from_secs(15);
+        while !f(&ui.state) {
+            assert!(Instant::now() < end, "never");
+            ui.update(|s, tx| {
+                s.poll(start.elapsed().as_secs_f64(), tx);
+            });
+            std::thread::sleep(Wait::from_millis(5));
+        }
+    };
+    later(&mut ui, &|s| toasted(s, "disk space"));
+    // Longer than it takes to try again.
+    let more = start.elapsed() + Wait::from_secs(3);
+    later(&mut ui, &|s| {
+        assert!(s.locked.is_none());
+        assert_eq!(s.draft.title.text, "TypedIssue");
+        assert_eq!(s.comment.text, "TypedComment");
+        start.elapsed() > more
+    });
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    disk.execute_batch("DROP TRIGGER full; DROP TRIGGER full_drafts")
+        .unwrap();
+    later(&mut ui, &|s| s.locked.is_some());
+    assert!(!on_screen(&mut ui, "Typed"));
+    assert_eq!(kept(&device), (1, 1));
+}
+
+/// The value of a key is the one text that never goes to the disk, so leaving asks.
+#[test]
+fn a_typed_key_value_is_asked_about_and_never_on_the_disk() {
+    let (_fake, device, mut ui) = open_window();
+    ui.update(|s, tx| {
+        s.run(Act::AddKey, tx);
+        s.key_name = rune::TextEdit::new("MAIL_KEY");
+        s.key_value.insert("canary-4722");
+        s.comment = rune::TextEdit::new("TypedComment");
+    });
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Defer);
+    assert!(toasted(&ui.state, "key is not"), "{:?}", ui.state.toast);
+    assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
+    let disk = device.on_disk();
+    let has = |t: &[u8]| disk.windows(t.len()).any(|w| w == t);
+    assert!(has(b"TypedComment") && !has(b"canary-4722"));
+}
+
+/// What a link names may be new. While the server is away nothing says it is missing.
+#[test]
+fn a_link_opened_offline_waits_for_the_next_list() {
+    let (fake, _device, mut ui) = open_window();
+    wait(&mut ui, "a list", |s| s.current);
+    fake.lock().unwrap().gone = true;
+    round_now(&mut ui);
+    wait(&mut ui, "no connection", |s| s.offline);
+    ui.update(|s, tx| crate::platform::links::opened(s, "zack://issue/Z-999", tx));
+    assert!(
+        toasted(&ui.state, "once Zack is connected"),
+        "{:?}",
+        ui.state.toast
+    );
+    assert!(ui.state.shell.link.is_some());
+    fake.lock().unwrap().gone = false;
+    round_now(&mut ui);
+    wait(&mut ui, "an answer", |s| {
+        toasted(s, "not in your workspace")
+    });
+    assert!(ui.state.shell.link.is_none());
 }

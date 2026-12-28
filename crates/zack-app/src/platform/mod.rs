@@ -2,12 +2,15 @@
 //! `zack://` links, the remembered window, updates and context menus.
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
+mod alone;
 pub mod context;
 pub mod frame;
+mod install;
 pub mod leave;
 pub mod links;
 pub mod menu;
 pub mod notify;
+mod owned;
 pub mod update;
 pub mod window;
 
@@ -65,17 +68,23 @@ pub fn still() -> bool {
             .any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--scene" | "--script"))
 }
 
-/// True if this process may open a window. A second plain launch hands its link to the first one.
-/// Launches with a server or profile flag ask for a window of their own.
-pub fn claim(own_window: bool) -> bool {
+/// True if this process may open a window. `what` names its workspace. A second launch for the same
+/// one hands its link to the first. The sample of `--mock` has none and always gets a window.
+/// An error says why not, and the person has seen it.
+pub fn claim(what: Option<&str>, dir: Option<&std::path::Path>) -> Result<bool, String> {
     if still() {
-        return true;
+        return Ok(true);
     }
-    if !own_window && !rune::single_instance(APP_ID) {
-        return false;
+    leave::enter(dir).inspect_err(|e| {
+        rune_update::dialog::alert(rune_update::dialog::Kind::Error, NAME, e);
+    })?;
+    if let Some(what) = what
+        && !alone::claim(what, dir)
+    {
+        return Ok(false);
     }
     notify::register();
-    true
+    Ok(true)
 }
 
 /// Adds the desktop to the app. `dir` is where the window is remembered.
@@ -94,10 +103,13 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         // The red button hides the window. The Dock icon brings it back.
         app = app.keep_running().on_close_request(leave::hide);
     }
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(install::refresh);
     let handle = app.handle();
     notify::on_click(handle.clone());
+    alone::listen(&handle);
     leave::on_signal(handle.clone());
-    let here = leave::Leave::new(dir.as_deref());
+    let here = leave::entered();
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
@@ -141,7 +153,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
-    linked | updated | asked
+    let ended = leave::poll(s);
+    linked | updated | asked | ended
 }
 
 #[cfg(test)]
@@ -152,10 +165,11 @@ mod tests {
     fn the_desktop_side_outlives_the_workspace_on_screen() {
         let mut s = State::mock();
         s.shell.focused = true;
-        s.shell.update.pretend_ready("9.9.9");
+        let offer = update::Offer::Restart("9.9.9".into());
+        s.shell.update.pretend(offer.clone());
         s.lock("Somebody else signed in".into());
-        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
+        assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
         s.apply(crate::state::Act::ResetDemo);
-        assert!(s.shell.focused && s.shell.update.ready() == Some("9.9.9"));
+        assert!(s.shell.focused && s.shell.update.offer() == Some(&offer));
     }
 }

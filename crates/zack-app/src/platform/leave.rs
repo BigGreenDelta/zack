@@ -1,50 +1,99 @@
 //! Leaving. What was typed is on the disk before the window goes, whoever asks it to go: the person,
 //! an update, the system. Nobody waits for the network.
-use crate::state::{State, ToastAct};
+use crate::state::{State, ToastAct, Unsent};
 use rune::{AppHandle, CloseResponse, QuitReason, QuitResponse, Tx};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Whoever asks again this soon has read the warning.
-const AGAIN: Duration = Duration::from_secs(10);
+/// How long a start waits for an update to finish.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Leave {
-    warned: Option<Instant>,
+    warning: Option<Warning>,
+    /// The message that said why the window stays.
+    said: Option<u64>,
     /// Held shared by every window process of this device. An update needs it alone, because the
-    /// updater ends the others.
+    /// updater ends the others. Without it Zack runs, but does not update itself.
     here: Option<Arc<File>>,
 }
+/// What asking again would throw away: this text, on this way out, while this message is on screen.
+#[derive(Clone, Debug, PartialEq)]
+struct Warning {
+    update: bool,
+    text: Unsent,
+    toast: u64,
+}
+
+fn open(dir: &Path) -> io::Result<Arc<File>> {
+    std::fs::create_dir_all(dir)?;
+    let mut how = OpenOptions::new();
+    how.read(true).write(true).create(true).truncate(false);
+    how.open(dir.join("open")).map(Arc::new)
+}
 impl Leave {
-    pub(super) fn new(dir: Option<&Path>) -> Self {
-        let open = |dir: &Path| {
-            std::fs::create_dir_all(dir)?;
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(dir.join("open"))
+    /// Waits until no update runs. `handed` is the new version, which the updater itself started and
+    /// waits for.
+    fn enter(dir: Option<&Path>, handed: bool, patience: Duration) -> Result<Self, String> {
+        let none = |e: &dyn std::fmt::Display| {
+            tracing::warn!("no updates, the lock is not usable: {e}");
+            Ok(Self::default())
         };
-        let here = dir.and_then(|d| open(d).inspect_err(|e| tracing::warn!("{e}")).ok());
-        let leave = Self {
-            warned: None,
-            here: here.map(Arc::new),
+        let here = match dir.map(open) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return none(&e),
+            None => return Ok(Self::default()),
         };
-        leave.share();
-        leave
-    }
-    /// True once no other window is open. Until [`Leave::share`], or the end of this process.
-    pub(super) fn alone(&self) -> bool {
-        let Some(f) = &self.here else { return true };
-        let _ = f.unlock();
-        let alone = f.try_lock().is_ok();
-        if !alone {
-            self.share();
+        let start = Instant::now();
+        loop {
+            match here.try_lock_shared() {
+                Ok(()) => break,
+                Err(TryLockError::Error(e)) => return none(&e),
+                Err(TryLockError::WouldBlock) if handed => {
+                    let later = here.clone();
+                    std::thread::spawn(move || later.lock_shared());
+                    break;
+                }
+                Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(
+                        "Zack is still being updated. Wait a moment and start it again. If \
+                                this stays, restart the computer."
+                            .into(),
+                    );
+                }
+            }
         }
-        alone
+        Ok(Self {
+            here: Some(here),
+            ..Self::default()
+        })
+    }
+    /// Takes this device for an update. Until [`Leave::share`], or the end of this process.
+    pub(super) fn alone(&self) -> Result<(), &'static str> {
+        let Some(f) = &self.here else {
+            return Err("Zack cannot write to its data folder, so it does not update itself");
+        };
+        let _ = f.unlock();
+        match f.try_lock() {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                self.share();
+                Err(match why {
+                    TryLockError::WouldBlock => {
+                        "Another Zack window is open. Close it, then restart to update"
+                    }
+                    TryLockError::Error(_) => {
+                        "Zack cannot see whether another window is open, so it does not update"
+                    }
+                })
+            }
+        }
     }
     pub(super) fn share(&self) {
         if let Some(f) = &self.here {
@@ -54,68 +103,122 @@ impl Leave {
             }
         }
     }
-    /// A warning is on screen. Nothing else may talk over it.
-    pub(super) fn warned(&self) -> bool {
-        self.warned.is_some_and(|t| t.elapsed() < AGAIN)
+}
+
+static ENTERED: Mutex<Option<Leave>> = Mutex::new(None);
+
+/// Before a window opens and before this process claims its workspace: nothing opens while an update
+/// replaces the program. An error is a sentence for the person.
+pub(super) fn enter(dir: Option<&Path>) -> Result<(), String> {
+    let handed = rune::handoff::ready_dir_cached().is_some();
+    let leave = Leave::enter(dir, handed, PATIENCE)?;
+    *ENTERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(leave);
+    Ok(())
+}
+pub(super) fn entered() -> Leave {
+    let mut entered = ENTERED.lock().unwrap_or_else(|e| e.into_inner());
+    entered.take().unwrap_or_default()
+}
+/// In the updater's own process, which outlives the window that started it: as soon as that window
+/// is gone the lock is ours, until the new version runs.
+pub(super) fn hold(dir: &Path) {
+    if let Ok(f) = open(dir) {
+        std::thread::spawn(move || {
+            let _ = f.lock();
+            // The end of the process gives it back.
+            std::mem::forget(f);
+        });
     }
 }
 
-/// Hands open editors over and waits until the local store has everything.
+/// Every typed word on this disk, or why not.
 pub(super) fn save(s: &mut State) -> Result<(), String> {
-    s.commit();
-    s.live.as_mut().map_or(Ok(()), |l| l.settle())
+    s.hear();
+    let done = s.keep_text();
+    // What the store or the server refused is typed text again, and may still fit on the disk.
+    if s.hear() { s.keep_text() } else { done }
 }
 
-/// True if the window may go. Otherwise it says why not, and asking again is the answer.
-fn may_go(s: &mut State, why: Option<String>, tx: &mut Tx) -> bool {
-    let Some(why) = why else { return true };
-    if s.shell.leave.warned() {
-        s.shell.leave.warned = None;
-        return true;
-    }
-    s.shell.leave.warned = Some(Instant::now());
+/// The window stays and says why.
+fn stay(s: &mut State, why: String, tx: &mut Tx) -> Option<u64> {
     super::links::front(s, None);
     s.say(why, ToastAct::None);
     s.arm(tx);
-    false
+    s.shell.leave.said = s.toast.as_ref().map(|t| t.id);
+    s.shell.leave.said
+}
+/// True if the message on screen is the one that said why the window stays.
+pub(super) fn spoke(s: &State) -> bool {
+    let shown = s.toast.as_ref().map(|t| t.id);
+    shown.is_some() && shown == s.shell.leave.said
+}
+/// A warning is worth what it says. Any edit, another dialog or the end of the message ends it.
+pub(super) fn poll(s: &mut State) -> bool {
+    let Some(w) = &s.shell.leave.warning else {
+        return false;
+    };
+    let shown = s.toast.as_ref().is_some_and(|t| t.id == w.toast);
+    let same = s.unsent().as_ref() == Some(&w.text);
+    if shown && same {
+        return false;
+    }
+    s.shell.leave.warning = None;
+    if shown {
+        s.toast = None;
+    }
+    shown
 }
 
-/// `App::on_quit_request_with_reason`.
+/// `App::on_quit_request_with_reason`. Also when the system logs out: it asks, and takes a no.
 pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
-    let saved = save(s);
-    // The system does not wait for an answer, and it asks at the worst moment.
-    if reason.is_session_end() {
+    // Ends a warning that is about something else by now.
+    poll(s);
+    let before = s.shell.leave.warning.take();
+    let update = reason.is_update();
+    let again = if update { "Restart" } else { "Quit" };
+    if let Err(e) = save(s) {
+        // The disk may have room in a moment. Only when nothing works on it any more is staying
+        // pointless, and then the text in the dialogs decides.
+        if !s.live.as_ref().is_some_and(|l| l.gone()) {
+            stay(
+                s,
+                format!("{e} The window stays open until it is saved."),
+                tx,
+            );
+            return QuitResponse::Defer;
+        }
+    }
+    let Some(text) = s.unsent() else {
+        return QuitResponse::Quit;
+    };
+    if before.is_some_and(|w| w.update == update && w.text == text) {
         return QuitResponse::Quit;
     }
-    let again = if reason.is_update() {
-        "Restart"
-    } else {
-        "Quit"
-    };
-    let why = match (saved, s.unsent()) {
-        (Err(e), _) => Some(format!("{e} {again} again to leave without it.")),
-        (_, Some(what)) => Some(format!(
-            "Your {what} is not sent. {again} again to discard it."
-        )),
-        _ => None,
-    };
-    if may_go(s, why, tx) {
-        QuitResponse::Quit
-    } else {
-        QuitResponse::Defer
-    }
+    let why = format!(
+        "Your {} not sent. {again} again to discard it.",
+        text.words()
+    );
+    s.shell.leave.warning = stay(s, why, tx).map(|toast| Warning {
+        update,
+        text,
+        toast,
+    });
+    QuitResponse::Defer
 }
 
 /// The red button on macOS. The window only hides, so text in dialogs is safe. Edits still go to the
 /// disk: nobody expects a hidden window to hold anything back.
 pub(super) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
-    let why = save(s)
-        .err()
-        .map(|e| format!("{e} Close again to hide anyway."));
-    if may_go(s, why, tx) {
-        CloseResponse::Close
-    } else {
-        CloseResponse::Defer
+    match save(s) {
+        Err(e) if !s.live.as_ref().is_some_and(|l| l.gone()) => {
+            stay(
+                s,
+                format!("{e} The window stays open until it is saved."),
+                tx,
+            );
+            CloseResponse::Defer
+        }
+        _ => CloseResponse::Close,
     }
 }
 
@@ -152,26 +255,92 @@ mod tests {
     use crate::state::Act;
     use rune::TextEdit;
 
+    const STAY: QuitResponse = QuitResponse::Defer;
+    const GO: QuitResponse = QuitResponse::Quit;
+
     #[test]
     fn unsent_text_asks_once() {
         for (reason, word) in [
             (QuitReason::User, "Quit again"),
             (QuitReason::Update, "Restart again"),
+            // The system asks as well, and an answer costs nobody a text.
+            (QuitReason::SessionEnd, "Quit again"),
         ] {
             let (mut s, mut tx) = (State::mock(), Tx::default());
-            assert_eq!(quit(&mut s, reason, &mut tx), QuitResponse::Quit);
+            assert_eq!(quit(&mut s, reason, &mut tx), GO);
             s.run(Act::New("Mine".into()), &mut tx);
-            assert_eq!(quit(&mut s, reason, &mut tx), QuitResponse::Defer);
+            assert_eq!(quit(&mut s, reason, &mut tx), STAY);
             let said = s.toast.as_ref().unwrap().text.clone();
-            assert!(said.contains("new issue") && said.contains(word), "{said}");
-            assert_eq!(quit(&mut s, reason, &mut tx), QuitResponse::Quit);
-            // Later it is a new question.
-            assert_eq!(quit(&mut s, reason, &mut tx), QuitResponse::Defer);
-            // A hidden window keeps it, a shutdown does not wait.
+            assert!(
+                said.contains("new issue is not") && said.contains(word),
+                "{said}"
+            );
+            // A hidden window keeps it.
             assert_eq!(hide(&mut s, &mut tx), CloseResponse::Close);
-            let end = quit(&mut s, QuitReason::SessionEnd, &mut tx);
-            assert_eq!(end, QuitResponse::Quit);
+            assert_eq!(quit(&mut s, reason, &mut tx), GO);
         }
+    }
+    /// The warning was about one text. It never gives another one away, however fast somebody is.
+    #[test]
+    fn a_warning_covers_only_the_text_it_was_about() {
+        let user = QuitReason::User;
+        type Change = fn(&mut State, &mut Tx);
+        let changes: [(&str, Change); 7] = [
+            ("another issue", |s, tx| {
+                s.run(Act::CloseOverlay, tx);
+                s.run(Act::New("DraftBravo".into()), tx);
+            }),
+            ("a project instead", |s, tx| {
+                s.run(Act::CloseOverlay, tx);
+                s.run(Act::NewProject, tx);
+                s.draft.title = TextEdit::new("DraftAlpha");
+            }),
+            ("one more letter", |s, _| {
+                s.draft.title = TextEdit::new("DraftAlphas");
+            }),
+            ("a longer description", |s, _| {
+                s.draft.desc = TextEdit::new("With more to it");
+            }),
+            ("a comment as well", |s, _| {
+                s.comment = TextEdit::new("And this");
+            }),
+            ("the message is gone", |s, _| s.toast = None),
+            ("another message", |s, _| s.say("Hello", ToastAct::None)),
+        ];
+        for (what, change) in changes {
+            let (mut s, mut tx) = (State::mock(), Tx::default());
+            s.run(Act::New("DraftAlpha".into()), &mut tx);
+            assert_eq!(quit(&mut s, user, &mut tx), STAY);
+            change(&mut s, &mut tx);
+            assert_eq!(quit(&mut s, user, &mut tx), STAY, "{what}");
+            assert!(s.unsent().is_some(), "{what}");
+            // That was a warning of its own.
+            assert_eq!(quit(&mut s, user, &mut tx), GO, "{what}");
+        }
+        // The same text typed anew is a new text, once the window saw it gone.
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        s.run(Act::New("DraftAlpha".into()), &mut tx);
+        assert_eq!(quit(&mut s, user, &mut tx), STAY);
+        s.run(Act::CloseOverlay, &mut tx);
+        s.poll(0.0, &mut tx);
+        super::super::poll(&mut s, 0.0, &mut tx);
+        assert!(s.toast.is_none(), "it still offers to discard something");
+        s.run(Act::New("DraftAlpha".into()), &mut tx);
+        assert_eq!(quit(&mut s, user, &mut tx), STAY);
+        // And a warning about quitting is none about an update.
+        assert_eq!(quit(&mut s, QuitReason::Update, &mut tx), STAY);
+    }
+    #[test]
+    fn a_warning_names_everything_that_would_be_lost() {
+        let (mut s, mut tx) = (State::mock(), Tx::default());
+        s.comment = TextEdit::new("Half a thought");
+        s.run(Act::New("Mine".into()), &mut tx);
+        assert_eq!(quit(&mut s, QuitReason::User, &mut tx), STAY);
+        let said = &s.toast.as_ref().unwrap().text;
+        assert!(
+            said.contains("new issue and comment are not sent"),
+            "{said}"
+        );
     }
     #[test]
     fn open_editors_are_handed_over() {
@@ -186,16 +355,57 @@ mod tests {
         assert_eq!(hide(&mut s, &mut tx), CloseResponse::Close);
         assert_eq!(s.db.page("payments").unwrap().name, "Money");
     }
+    struct Dir(std::path::PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("zack-leave-{}", uuid::Uuid::new_v4())))
+        }
+        fn enter(&self, handed: bool, wait: u64) -> Result<Leave, String> {
+            Leave::enter(Some(&self.0), handed, Duration::from_millis(wait))
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn an_update_waits_for_other_windows() {
-        let dir = std::env::temp_dir().join(format!("zack-leave-{}", uuid::Uuid::new_v4()));
-        let one = Leave::new(Some(&dir));
-        assert!(one.alone());
+        let dir = Dir::new();
+        let one = dir.enter(false, 0).unwrap();
+        assert!(one.alone().is_ok());
         one.share();
-        let two = Leave::new(Some(&dir));
-        assert!(!one.alone() && !two.alone());
+        let two = dir.enter(false, 0).unwrap();
+        for w in [&one, &two] {
+            assert!(w.alone().unwrap_err().contains("Another Zack window"));
+        }
         drop(two);
-        assert!(one.alone());
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(one.alone().is_ok());
+    }
+    #[test]
+    fn nothing_opens_while_an_update_runs() {
+        let dir = Dir::new();
+        let old = dir.enter(false, 0).unwrap();
+        old.alone().unwrap();
+        // Somebody starts Zack. It waits, and says so if that takes too long.
+        assert!(dir.enter(false, 150).unwrap_err().contains("being updated"));
+        // The new version is part of the update.
+        assert!(dir.enter(true, 0).is_ok());
+        std::thread::scope(|s| {
+            let start = s.spawn(|| dir.enter(false, 20_000).is_ok());
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!start.is_finished());
+            drop(old);
+            assert!(start.join().unwrap());
+        });
+    }
+    #[test]
+    fn a_lock_nobody_can_open_stops_updates_and_not_the_app() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(dir.0.join("open")).unwrap();
+        let start = Instant::now();
+        let here = dir.enter(false, 20_000).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(here.alone().unwrap_err().contains("data folder"));
     }
 }

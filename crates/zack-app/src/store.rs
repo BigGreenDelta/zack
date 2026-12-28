@@ -26,6 +26,8 @@ pub const SCHEMA: &str = r#"
 
 /// The replica's one checkpoint row. It also says whose replica this is.
 pub const MAIN: &str = "main";
+/// The row of `conflicts` with text that was still being typed.
+const DRAFTS: &str = "drafts";
 
 /// Whose replica this is. Cached rows and queued writes belong to exactly one of these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,10 +580,33 @@ impl Store {
         tx.commit()
     }
 
+    /// Typed text that is in no queue yet, one value for all of it.
+    pub fn drafts(&self) -> Result<Option<Value>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT json_extract(local,'$.input') FROM conflicts WHERE key=?1")?;
+        q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
+    }
+    pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+        match drafts {
+            Some(d) => self.db.execute(
+                "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
+                params![
+                    DRAFTS,
+                    serde_json::json!({"op": DRAFTS, "input": d}).to_string()
+                ],
+            ),
+            None => self
+                .db
+                .execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
+        }
+        .map(drop)
+    }
+
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
         let mut q = self.db.prepare_cached(
             "SELECT key,local,remote FROM conflicts
-                WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
+                WHERE coalesce(json_extract(local,'$.kept'),0)=0 AND key<>'drafts' ORDER BY rowid",
         )?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
         rows.collect()

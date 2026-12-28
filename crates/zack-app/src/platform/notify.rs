@@ -7,7 +7,7 @@ use super::links::{self, Link};
 use crate::model::Ask;
 use crate::state::State;
 use rune::{AppHandle, Taskbar, Tx};
-use rune_notify::{Click, Identity, Notification, PermissionOptions};
+use rune_notify::{Click, Identity, Notification, PermissionOptions, Urgency};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -21,11 +21,15 @@ const SUMMARY: &str = "needs-you";
 pub struct Notes {
     /// Questions already known. `None` until the workspace has arrived once.
     known: Option<BTreeSet<String>>,
-    /// Notifications still on screen or in the system's list.
-    shown: BTreeSet<String>,
+    /// The one that stands for many is in the system's list.
+    summary: bool,
     count: Option<usize>,
     /// Whether the questions come from a server.
     live: bool,
+    /// What an earlier run of Zack left in the system's list was compared with the inbox.
+    settled: bool,
+    /// Nothing of a workspace is outside the window: no count, no notification.
+    blank: bool,
 }
 
 /// What changed since the last look.
@@ -35,6 +39,8 @@ pub struct Next {
     pub post: Vec<String>,
     /// Or their number, announced together.
     pub summary: Option<usize>,
+    /// The number in that notification is no longer right. It changes without a sound.
+    pub recount: Option<usize>,
     /// Notifications to take back, their questions are answered.
     pub remove: Vec<String>,
     /// The new count, if it changed.
@@ -43,16 +49,27 @@ pub struct Next {
 
 impl Notes {
     /// After a sign-in, or on the way into the sample, another workspace is on screen. What it
-    /// already asks is no news.
-    fn workspace(&mut self, live: bool) {
-        if std::mem::replace(&mut self.live, live) != live {
-            self.known = None;
-        }
+    /// already asks is no news. True if the last one's notifications have to go.
+    fn workspace(&mut self, live: bool) -> bool {
+        let had = self.known.is_some();
+        std::mem::replace(&mut self.live, live) != live && self.wipe() && had
+    }
+    /// The workspace is closed. Whoever sits here now must not read its questions. True the first
+    /// time, also right after a start: an earlier run may have left some.
+    fn wipe(&mut self) -> bool {
+        let done = self.blank;
+        *self = Self {
+            live: self.live,
+            blank: true,
+            ..Self::default()
+        };
+        !done
     }
     /// `looking`: the person has the window in front. The inbox and its count tell them there.
     pub fn next(&mut self, open: &[Ask], looking: bool) -> Next {
         let ids: BTreeSet<_> = open.iter().map(|a| a.id.clone()).collect();
         let mut out = Next::default();
+        self.blank = false;
         if self.count != Some(ids.len()) {
             self.count = Some(ids.len());
             out.count = self.count;
@@ -69,30 +86,41 @@ impl Notes {
                 out.post.clear();
             }
         }
-        self.known = Some(ids.clone());
         // An answered question takes its notification along, wherever it was answered.
-        out.remove = self
-            .shown
-            .iter()
-            .filter(|id| !ids.contains(*id) && (*id != SUMMARY || ids.is_empty()))
-            .cloned()
-            .collect();
-        self.shown.retain(|id| !out.remove.contains(id));
-        self.shown.extend(out.post.iter().cloned());
+        let known = self.known.iter().flatten();
+        out.remove = known.filter(|id| !ids.contains(*id)).cloned().collect();
         if out.summary.is_some() {
-            self.shown.insert(SUMMARY.into());
+            self.summary = true;
+        } else if self.summary && ids.is_empty() {
+            self.summary = false;
+            out.remove.push(SUMMARY.into());
+        } else if self.summary {
+            out.recount = out.count;
         }
+        self.known = Some(ids);
         out
     }
 }
 
 /// Gives the process its name in the system's list of notifications. Before any window opens.
+///
+/// On Windows this writes nothing. The installer put the name into the registry, and a copy that was
+/// only unpacked, or a sample, must not leave anything there. Such a copy has no notifications of its
+/// own. A click comes back as a `zack:` link, unless another program answers those.
 pub(super) fn register() {
-    let mut id = Identity::new(super::APP_ID, super::NAME).activation(super::SCHEME);
+    let mut id = Identity::new(super::APP_ID, super::NAME);
+    if super::update::answers_links() {
+        id = id.activation(super::SCHEME);
+    }
     if cfg!(target_os = "linux") {
         id = id.icon_name("zack-app");
     }
-    if let Err(e) = rune_notify::register(&id) {
+    let done = if cfg!(windows) {
+        rune_notify::adopt(&id)
+    } else {
+        rune_notify::register(&id)
+    };
+    if let Err(e) = done {
         tracing::warn!("notifications not registered: {e}");
     }
     rune_notify::prepare();
@@ -144,16 +172,53 @@ fn count(n: usize) -> String {
     }
 }
 
+/// The one notification that stands for many.
+fn summary(n: usize) -> Notification {
+    let body = "Open the inbox to answer them.".into();
+    let inbox = format!("{}://inbox", super::SCHEME);
+    note(SUMMARY, count(n), body, inbox)
+}
+fn post(n: &Notification) {
+    if !rune_notify::post(n) {
+        tracing::warn!("the system refused a notification");
+    }
+}
+/// Which of the notifications an earlier run left are about nothing that is open now.
+fn stale(delivered: impl Iterator<Item = String>, open: &BTreeSet<String>) -> Vec<String> {
+    delivered.filter(|id| !open.contains(id)).collect()
+}
+fn take_back(ids: &[String]) {
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    if !ids.is_empty() {
+        rune_notify::remove(&ids);
+    }
+}
+fn take_back_all() {
+    rune_notify::remove_group(SUMMARY);
+    rune_notify::delivered(|all| {
+        take_back(&stale(all.into_iter().map(|n| n.id), &BTreeSet::new()));
+    });
+}
+
 pub(super) fn poll(s: &mut State) {
     // Without a window nobody is told anything: tests, pictures, the first moments of a start.
     let Some(window) = s.shell.window.clone() else {
         return;
     };
+    if s.locked.is_some() {
+        if s.shell.notes.wipe() {
+            window.set_taskbar(Taskbar::new().badge(0, String::new()));
+            take_back_all();
+        }
+        return;
+    }
     if s.live.is_some() && s.db.who.is_empty() {
         return;
     }
     let looking = s.shell.focused;
-    s.shell.notes.workspace(s.live.is_some());
+    if s.shell.notes.workspace(s.live.is_some()) {
+        take_back_all();
+    }
     let first = s.shell.notes.known.is_none();
     let next = s.shell.notes.next(&s.db.inbox, looking);
     if first && (s.live.is_some() || s.shell.rehearsal.due.is_some()) {
@@ -162,31 +227,39 @@ pub(super) fn poll(s: &mut State) {
             tracing::info!("notifications: {p:?}");
         });
     }
+    // What this device remembers may be old. The server's first answer decides.
+    if s.current && !std::mem::replace(&mut s.shell.notes.settled, true) {
+        let open: BTreeSet<_> = s.db.inbox.iter().map(|a| a.id.clone()).collect();
+        let summary = s.shell.notes.summary;
+        rune_notify::delivered(move |all| {
+            let old = stale(all.into_iter().map(|n| n.id), &open);
+            let old: Vec<_> = old
+                .into_iter()
+                .filter(|id| !summary || id != SUMMARY)
+                .collect();
+            take_back(&old);
+        });
+    }
     if let Some(n) = next.count {
         window.set_taskbar(Taskbar::new().badge(n as u32, count(n)));
     }
-    let gone: Vec<_> = next.remove.iter().map(String::as_str).collect();
-    if !gone.is_empty() {
-        rune_notify::remove(&gone);
-    }
-    let mut post: Vec<_> = next
-        .post
-        .iter()
-        .filter_map(|id| s.db.inbox.iter().find(|a| a.id == *id))
-        .map(|a| {
+    take_back(&next.remove);
+    for id in &next.post {
+        if let Some(a) = s.db.inbox.iter().find(|a| a.id == *id) {
             let (title, body) = words(s, a);
-            note(&a.id, title, body, link(&a.id))
-        })
-        .collect();
-    if let Some(n) = next.summary {
-        let body = "Open the inbox to answer them.".into();
-        let inbox = format!("{}://inbox", super::SCHEME);
-        post.push(note(SUMMARY, count(n), body, inbox));
-    }
-    for n in &post {
-        if !rune_notify::post(n) {
-            tracing::warn!("the system refused a notification");
+            post(&note(&a.id, title, body, link(&a.id)));
         }
+    }
+    if let Some(n) = next.summary {
+        post(&summary(n));
+    }
+    if let Some(n) = next.recount {
+        // Only where it still is. Somebody may have put it away.
+        rune_notify::delivered(move |all| {
+            if all.iter().any(|d| d.id == SUMMARY) {
+                post(&summary(n).sound(false).urgency(Urgency::Low));
+            }
+        });
     }
 }
 
@@ -309,8 +382,38 @@ mod tests {
         n.next(&[], false);
         let all = n.next(&asks(9), false);
         assert_eq!((all.post.len(), all.summary), (0, Some(9)));
-        assert!(n.next(&asks(4), false).remove.is_empty());
-        assert_eq!(n.next(&[], false).remove, [SUMMARY]);
+        // Answered one by one, here or elsewhere, its number stays right and it says nothing new.
+        let some = n.next(&asks(4), false);
+        assert_eq!((some.summary, some.recount), (None, Some(4)));
+        assert_eq!(some.remove, ["q4", "q5", "q6", "q7", "q8"]);
+        assert_eq!(n.next(&asks(4), false), Next::default());
+        assert!(n.next(&[], false).remove.contains(&SUMMARY.to_string()));
+        // A single question afterwards has nothing to do with it.
+        let one = n.next(&asks(1), false);
+        assert_eq!((one.post.len(), one.recount), (1, None));
+    }
+    #[test]
+    fn a_closed_workspace_leaves_nothing_outside_the_window() {
+        let mut n = Notes::default();
+        // Also what an earlier run left, before this one knew any question.
+        assert!(n.wipe() && !n.wipe());
+        n.next(&[], false);
+        n.next(&asks(9), false);
+        assert!(n.wipe() && !n.wipe());
+        // Back in, nothing is news and the count is set again.
+        let again = n.next(&asks(2), false);
+        assert_eq!(
+            (again.post.len(), again.count, again.recount),
+            (0, Some(2), None)
+        );
+        // Another workspace on screen is the same.
+        assert!(n.workspace(true) && !n.workspace(true));
+    }
+    #[test]
+    fn a_start_takes_back_what_was_answered_meanwhile() {
+        let open = BTreeSet::from(["q1".to_string()]);
+        let left = ["q0", "q1", SUMMARY].map(String::from);
+        assert_eq!(stale(left.into_iter(), &open), ["q0", SUMMARY]);
     }
     #[test]
     fn a_notification_says_who_and_what_and_leads_there() {
