@@ -73,8 +73,10 @@ jobs:
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       # Whoever tries out a branch takes the programs this job tested instead of building them again.
+      # That is a service, so its failure never decides about the pull request.
       - name: Collect the programs
         if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
           mkdir programs
           for name in zack zack-server zack-app; do
@@ -82,6 +84,8 @@ jobs:
           done
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
         with:
           name: programs
           path: programs/
