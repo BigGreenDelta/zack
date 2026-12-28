@@ -1429,8 +1429,15 @@ pub fn team(s: &State) -> El {
                     AgentState::Waiting if mine => Some(Act::Answer(a.on.clone())),
                     _ => Some(Act::Open(a.on.clone())),
                 };
-                let quiet = a.quiet(d).map(|q| txt(q, META, t.ink3));
-                line(&a.id, &a.on, act).children(quiet)
+                let e = line(&a.id, &a.on, act);
+                match s.agent_line(a).filter(|_| st == AgentState::Working) {
+                    // Below the name, so a long line takes nothing from the title.
+                    Some(does) if !s.lives.is_empty() => col()
+                        .child(e)
+                        .child(life(t, &does).pl(42.0).pr(14.0).mt(-8.0).pb(8.0)),
+                    Some(quiet) => e.child(txt(quiet.words, META, t.ink3)),
+                    None => e,
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -1485,6 +1492,21 @@ pub fn team(s: &State) -> El {
                     .pb(4.0),
             )
             .child(focusable(connect, t));
+    }
+    if !s.lives.is_empty() {
+        let large = row()
+            .key("team-wall")
+            .h(40.0)
+            .px(14.0)
+            .gap(10.0)
+            .items_center()
+            .role("button")
+            .label("Show large")
+            .hover_fill(t.hover)
+            .child(txt("Show large", MEDIUM, t.ink).grow(1.0))
+            .children(caps(t, "G N"))
+            .on_press(on(Act::Wall));
+        held = held.child(hair(t.line)).child(focusable(large, t));
     }
     let e = col()
         .key("team")

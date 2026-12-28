@@ -2,6 +2,7 @@
 //! can never drift apart.
 use crate::look::{Look, file};
 use crate::model::*;
+use crate::now::Lives;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
@@ -265,6 +266,8 @@ pub enum Act {
     OpenPage(String),
     Item(String),
     Answer(String),
+    /// Opens this question and never another one of its issue.
+    Question(String),
     Choose(String, usize),
     Reply(String),
     Tick(String, usize),
@@ -356,6 +359,7 @@ pub enum Act {
     LookFolder,
     Sounds,
     Team,
+    Wall,
     Mini,
     Undo {
         sure: bool,
@@ -449,7 +453,7 @@ enum Timer {
     LiveEvents,
     AgentConnects,
     Lease,
-    /// A minute more that an agent on screen is quiet.
+    /// A word about time on the screen is over, see [`State::ages`].
     Quiet,
     SavePage,
     /// What was typed since the last action goes to the disk.
@@ -559,6 +563,11 @@ pub struct State {
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
+    /// What every agent of yours does, over the whole window and large enough for the other end of
+    /// the room.
+    pub wall: bool,
+    /// See [`crate::now`].
+    pub lives: Lives,
     pub mini: bool,
     pub offline: bool,
     pub queued: usize,
@@ -767,6 +776,8 @@ impl State {
             vault_unavailable: false,
             ov: None,
             team: false,
+            wall: false,
+            lives: Lives::default(),
             mini: false,
             offline: false,
             queued: 0,
@@ -2243,6 +2254,12 @@ impl State {
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
+        if let Act::Question(id) = act {
+            // Exactly this one. Somebody can have answered it since the button was drawn, and then
+            // the person hears that instead of getting the next one.
+            let link = crate::platform::links::Link::Ask(id);
+            return crate::platform::links::follow(self, link, None, tx);
+        }
         match &act {
             Act::CopyLook => {
                 if let Some(text) = self.t.sheet() {
@@ -2378,21 +2395,20 @@ impl State {
     pub(crate) fn arm(&mut self, tx: &mut Tx) {
         crate::platform::frame::dress(self, tx);
         let now = tx.clock();
-        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Quiet));
-        if !ticks && self.shows_quiet() {
-            self.after(60.0, Timer::Quiet);
+        // The word that is over first counts. Another one can have come since this was set.
+        let set = self.timers.iter().find(|t| t.1 == Timer::Quiet);
+        let due = self.ages().map(|secs| now + secs);
+        let due = due.map(|due| set.map_or(due, |t| t.0.min(due)));
+        self.timers.retain(|t| t.1 != Timer::Quiet);
+        self.timers.extend(due.map(|due| (due, Timer::Quiet)));
+        if let Some(live) = &self.live {
+            live.lives(self.wants_lives(tx.window_visible()));
         }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
         if let Some(due) = self.timers.iter().map(|t| t.0).min_by(f64::total_cmp) {
             tx.wake_at(due);
         }
-    }
-    /// Whether an agent is on screen that is quiet or may become it.
-    fn shows_quiet(&self) -> bool {
-        let table = self.screen == Screen::Agents && !self.vault_tab;
-        let works = |a: &Agent| a.state == AgentState::Working && a.heard.is_some();
-        (table || self.team) && self.db.agents.iter().any(works)
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -2661,6 +2677,8 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Now(_) if self.locked.is_some() => {}
+                sync::News::Now(now) => self.lives = Lives::from(*now),
                 // Nothing of a workspace that closed meanwhile.
                 sync::News::Found(..) if self.locked.is_some() => {}
                 sync::News::Found(query, hits) => self.found = (query, hits),
@@ -2772,7 +2790,7 @@ impl State {
                 self.connect_studio();
                 true
             }
-            Timer::Quiet => self.shows_quiet(),
+            Timer::Quiet => self.ages().is_some(),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -2803,6 +2821,7 @@ impl State {
             if db.agent(ID).is_none() {
                 let a = Agent {
                     id: ID.into(),
+                    session: String::new(),
                     state: AgentState::Idle,
                     on: String::new(),
                     machine: "Mac Studio".into(),
@@ -3056,7 +3075,7 @@ impl State {
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.cur = self.first();
             }
             Act::OpenProject(p) => {
@@ -3066,7 +3085,7 @@ impl State {
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.cur = self.first();
             }
             Act::OpenPage(p) => {
@@ -3076,7 +3095,7 @@ impl State {
                 self.page = p;
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
             }
             Act::Item(v) => {
                 self.commit_inspector();
@@ -3253,7 +3272,7 @@ impl State {
                 }
                 self.open = Some(id);
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.offer_comment();
                 self.load_inspector();
             }
@@ -3778,7 +3797,7 @@ impl State {
             }
             Act::Palette => {
                 self.query.clear();
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.pick_first();
             }
             Act::PaletteRun(id) => {
@@ -3855,7 +3874,7 @@ impl State {
             }
             Act::CheckUpdates => self.shell.update.wanted = true,
             Act::ThemePicker => {
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
                 if let Some(dir) = self.look_dir() {
@@ -3877,8 +3896,9 @@ impl State {
                 }
             }
             // These need the system, see `run`.
-            Act::CopyLook | Act::PasteLook | Act::LookFolder => {}
+            Act::CopyLook | Act::PasteLook | Act::LookFolder | Act::Question(_) => {}
             Act::Team => self.team = !self.team,
+            Act::Wall => (self.team, self.wall) = (false, !self.wall),
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
             Act::New(title) => {

@@ -20,7 +20,12 @@ mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
+use zack_proto::{
+    ErrorCode, Id, Seq,
+    now::{Live, Now},
+    origin::is_loopback,
+    proof,
+};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -74,6 +79,8 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// What the agents of this person do right now. Only sent when that changed.
+    Now(Box<Now>),
     /// What the server found for exactly this text, best first.
     Found(String, Vec<Hit>),
     /// Something did not happen. It is said as a warning.
@@ -185,6 +192,8 @@ pub struct Handle {
     tx: chan::UnboundedSender<Cmd>,
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
+    /// Whether the window shows what the agents do right now. Nobody asks for it otherwise.
+    lives: watch::Sender<bool>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -205,6 +214,7 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
+            lives: watch::channel(false).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -384,6 +394,11 @@ impl Handle {
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
+    }
+    /// Answered by [`News::Now`], again and again as long as it is shown.
+    pub fn lives(&self, shown: bool) {
+        self.lives
+            .send_if_modified(|on| std::mem::replace(on, shown) != shown);
     }
     pub fn find(&self, query: &str) {
         self.query.send_replace(query.into());
@@ -680,6 +695,7 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
+    let (lives, shown) = watch::channel(false);
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -694,13 +710,16 @@ pub fn start(
             let (found, woken) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
+            let tell = move |n| {
                 if found.send((0, n, Frame::default())).is_ok() {
                     (woken.lock().unwrap_or_else(|e| e.into_inner()))();
                 }
-            });
+            };
+            let now = now(w.logins.subscribe(), w.http.clone(), shown, tell.clone());
+            let find = find(w.logins.subscribe(), w.http.clone(), queries, tell);
             rt.block_on(async {
                 tokio::spawn(find);
+                tokio::spawn(now);
                 w.run().await;
             });
             w.store.close();
@@ -712,6 +731,7 @@ pub fn start(
         agents,
         tx,
         query,
+        lives,
         hurry,
         rx,
         sent: 0,
@@ -2355,6 +2375,46 @@ async fn find(
     }
 }
 
+/// Ask what the agents of this person do right now, every few seconds and only while a window shows
+/// it. No hint says that it changed: it does so all the time, and it is no row of the replica. A
+/// failure is silent, because the line has its age.
+async fn now(
+    logins: watch::Receiver<Option<Login>>,
+    http: reqwest::Client,
+    mut shown: watch::Receiver<bool>,
+    tell: impl Fn(News),
+) {
+    use std::time::Duration;
+    const TARGET: &str = "/api/v1/now";
+    let mut told: Option<(Login, Vec<Live>)> = None;
+    while shown.wait_for(|on| *on).await.is_ok() {
+        let mut wait = Duration::from_secs(3);
+        let login = logins.borrow().clone();
+        if let Some(login) = login
+            && let Ok(url) = login.url(TARGET)
+        {
+            let ask = login.sign(http.get(url), "GET", TARGET, b"");
+            let answer = response(ask.timeout(Duration::from_secs(10)), None, &mut None).await;
+            // The login may have been refused while the answer was on its way.
+            let same = |l: &Login| l.same_credentials(&login);
+            match answer.map(serde_json::from_value::<Now>) {
+                Ok(Ok(now)) if logins.borrow().as_ref().is_some_and(same) => {
+                    let known = |(l, old): &(Login, Vec<Live>)| same(l) && *old == now.sessions;
+                    if !told.as_ref().is_some_and(known) {
+                        told = Some((login, now.sessions.clone()));
+                        tell(News::Now(Box::new(now)));
+                    }
+                }
+                // A server from before this, or one with words that this program does not know.
+                Err(Fail::No(_)) | Ok(Err(_)) => wait = Duration::from_secs(600),
+                _ => {}
+            }
+        }
+        // Whoever looks away and back again hears at once how it is by then.
+        let _ = tokio::time::timeout(wait, shown.wait_for(|on| !*on)).await;
+    }
+}
+
 /// Keep the hint stream open, with a confirmed login only. Any hint only means "pull", so bursts
 /// collapse into one.
 async fn stream(
@@ -3232,6 +3292,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .and_then(|t| t["device_label"].as_str());
         db.agents.push(Agent {
             id,
+            session: r.id.clone(),
             state,
             on: number(&r.data["issue"]),
             machine: target.unwrap_or("Unknown").into(),
@@ -3264,6 +3325,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {
             id,
+            session: String::new(),
             state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
             machine: target["device_label"].as_str().unwrap_or("Unknown").into(),

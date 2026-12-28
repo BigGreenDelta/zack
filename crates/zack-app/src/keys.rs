@@ -215,7 +215,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // The team sheet is a layer like the others: what lies behind it takes no keys.
-    if s.team && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
+    if (s.team || s.wall) && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
         return behind(s, &k, tx);
     }
     let now = tx.clock();
@@ -244,6 +244,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         K::Esc => {
             let a = if s.sure.is_some() {
                 Act::Sure(None)
+            } else if s.wall {
+                Act::Wall
             } else if s.team {
                 Act::Team
             } else if s.open.is_some() {

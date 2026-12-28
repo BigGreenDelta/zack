@@ -1,12 +1,19 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{Ask, AskKind, Db, Suggested};
+use crate::model::{AgentState, Ask, AskKind, Db, St, Suggested};
+use crate::now::{Life, Lives};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
+use chrono::{TimeDelta, Utc};
 use rune::TextEdit;
 use serde_json::json;
-use zack_proto::card::{Base, suggestion};
+use std::collections::HashSet;
+use zack_proto::{
+    Presence,
+    card::{Base, suggestion},
+    now::{Doing, Verb},
+};
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -150,6 +157,103 @@ fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     at(s, acts.map(Act::Contact));
 }
 
+/// `n` sessions of the person's agents, each at an issue of the sample as long as there are some.
+fn lives(s: &mut State, n: usize) {
+    use Presence::*;
+    let doing = |verb, object: &str| {
+        let object = (!object.is_empty()).then(|| object.into());
+        Some(Doing { verb, object })
+    };
+    let kinds = [
+        (
+            Working,
+            doing(Verb::Edit, "crates/checkout/src/webhooks.rs"),
+            8,
+        ),
+        (WaitingForHuman, doing(Verb::Zack, ""), 40),
+        (Working, doing(Verb::Run, "cargo test"), 47),
+        (Working, doing(Verb::Run, "docker compose up"), 372),
+        (Working, doing(Verb::Search, ""), 2),
+        (Idle, doing(Verb::Read, "README.md"), 5400),
+        (Working, None, 12),
+        (HandingOff, None, 61),
+    ];
+    // The ones with an agent come first, so the team and the table show the same.
+    let on = s.db.agents.iter().map(|a| a.on.clone());
+    let open = s.db.issues.iter().filter(|i| !i.draft && i.st != St::Done);
+    let mut on: Vec<String> = on.chain(open.map(|i| i.id.clone())).collect();
+    let mut seen = HashSet::new();
+    on.retain(|id| seen.insert(id.clone()));
+    let at = Utc::now();
+    let all = (0..n).map(|n| {
+        let agent = s.db.agents[n % s.db.agents.len()].id.clone();
+        let (state, doing, ago) = kinds[n % kinds.len()].clone();
+        Life {
+            session: match n < s.db.agents.len() {
+                true => agent.clone(),
+                false => format!("session-{n}"),
+            },
+            agent,
+            issue: on.get(n).cloned(),
+            state,
+            doing,
+            sign: Some(at - TimeDelta::seconds(ago)),
+        }
+    });
+    let all: Vec<Life> = all.collect();
+    // What the workspace says about them is the same.
+    for life in &all {
+        if let Some(a) = s.db.agent_mut(&life.session) {
+            a.state = match life.state {
+                Working => AgentState::Working,
+                WaitingForHuman => AgentState::Waiting,
+                HandingOff => AgentState::HandingOff,
+                Idle => AgentState::Idle,
+            };
+        }
+    }
+    s.lives = Lives::new(all, at);
+}
+fn board(s: &mut State, t: Theme, n: usize) {
+    at(
+        s,
+        [Act::Theme(t), Act::Go(Screen::Issues), Act::Board(true)],
+    );
+    lives(s, n);
+}
+fn list(s: &mut State, t: Theme, n: usize) {
+    at(
+        s,
+        [Act::Theme(t), Act::Go(Screen::Issues), Act::Board(false)],
+    );
+    lives(s, n);
+}
+fn wall(s: &mut State, t: Theme, n: usize) {
+    at(s, [Act::Theme(t), Act::Go(Screen::Issues), Act::Wall]);
+    lives(s, n);
+}
+/// Every name that a line can have, longer than its place.
+fn long_lives(s: &mut State) {
+    lives(s, 6);
+    for p in &mut s.db.projects {
+        p.name = format!("{} for international deliveries and communications", p.name);
+    }
+    for i in &mut s.db.issues {
+        let i = std::sync::Arc::make_mut(i);
+        i.title = format!(
+            "{}, also for every country that joined after the first release",
+            i.title
+        );
+    }
+    let file = format!("{}.rs", "a_very_long_name_of_a_file_".repeat(2));
+    s.lives.each(|life| {
+        life.doing = Some(Doing {
+            verb: Verb::Edit,
+            object: Some(file.clone()),
+        });
+    });
+}
+
 type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
@@ -247,6 +351,49 @@ pub static SCENES: &[Scene] = &[
     ("welcome-sample", |s| {
         *s = State::demo();
         at(s, [Act::Go(Screen::Inbox)]);
+    }),
+    ("now-board-dark", |s| board(s, Theme::Dark, 6)),
+    ("now-board-light", |s| board(s, Theme::Light, 6)),
+    ("now-board-many", |s| board(s, Theme::Dark, 40)),
+    ("now-board-long", |s| {
+        board(s, Theme::Light, 6);
+        long_lives(s);
+    }),
+    ("now-list-dark", |s| list(s, Theme::Dark, 6)),
+    ("now-list-light", |s| list(s, Theme::Light, 6)),
+    ("now-list-long", |s| {
+        list(s, Theme::Dark, 6);
+        long_lives(s);
+    }),
+    ("now-team-dark", |s| {
+        list(s, Theme::Dark, 6);
+        at(s, [Act::Team]);
+    }),
+    ("now-team-light", |s| {
+        list(s, Theme::Light, 6);
+        at(s, [Act::Team]);
+    }),
+    ("now-agents-dark", |s| {
+        lives(s, 6);
+        at(s, [Act::Theme(Theme::Dark), Act::Go(Screen::Agents)]);
+    }),
+    ("now-agents-light", |s| {
+        lives(s, 6);
+        at(s, [Act::Theme(Theme::Light), Act::Go(Screen::Agents)]);
+    }),
+    ("now-none-dark", |s| wall(s, Theme::Dark, 0)),
+    ("now-none-light", |s| wall(s, Theme::Light, 0)),
+    ("now-three-dark", |s| wall(s, Theme::Dark, 3)),
+    ("now-three-light", |s| wall(s, Theme::Light, 3)),
+    ("now-forty-dark", |s| wall(s, Theme::Dark, 40)),
+    ("now-forty-light", |s| wall(s, Theme::Light, 40)),
+    ("now-long-dark", |s| {
+        wall(s, Theme::Dark, 6);
+        long_lives(s);
+    }),
+    ("now-long-light", |s| {
+        wall(s, Theme::Light, 6);
+        long_lives(s);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

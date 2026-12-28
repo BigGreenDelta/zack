@@ -2,11 +2,13 @@
 pub use super::motion::{self, Held};
 use crate::icons;
 use crate::model::*;
+use crate::now::Line;
 use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
 use rune::{Color, El, Icon, ScrollSpec, Shape, TextStyle, col, el, icon, row, text};
+use zack_proto::now::Standing;
 
 const TNUM: &str = "'tnum' 1";
 
@@ -177,6 +179,42 @@ pub fn health_dot(t: &Tokens, h: Health) -> El {
         Health::Unknown => el().size(6.0, 6.0).radius(3.0).border(1.5, t.idle),
     };
     e.role("image").label(h.name())
+}
+/// How a session stands. Next to it stand the words, a dot is never alone.
+pub fn life_dot(t: &Tokens, standing: Standing, size: f32) -> El {
+    match standing {
+        Standing::Needs => dot(size, t.needs.glyph),
+        Standing::Working => dot(size, t.working.glyph),
+        Standing::Quiet | Standing::Idle => el()
+            .size(size, size)
+            .radius(size / 2.0)
+            .border((size / 5.0).max(1.5), t.idle),
+    }
+}
+/// What a session does, in one quiet line.
+pub fn life(t: &Tokens, line: &Line) -> El {
+    row()
+        .gap(6.0)
+        .min_w(0.0)
+        .items_center()
+        .child(life_dot(t, line.standing, 6.0))
+        .child(cut(&line.words, num(META), t.ink2))
+}
+/// The questions about an issue that wait for this person. A press opens the first of them.
+pub fn questions(s: &State, i: &Issue) -> Option<El> {
+    // While issues are picked a press picks.
+    let (first, n) = s.db.questions(&i.id).filter(|_| s.sel.is_empty())?;
+    let words = asked(n);
+    let label = format!("{words} about {}", i.number());
+    let act = Act::Question(first.into());
+    Some(micro(&s.t, &words, label, act).key(format!("questions-{}", i.id)))
+}
+/// The one place that turns the number into words.
+pub fn asked(n: usize) -> String {
+    match n {
+        1 => "1 question".into(),
+        n => format!("{n} questions"),
+    }
 }
 /// Marks the row the keyboard is on. The parent row is at least 36 high.
 pub fn tick(t: &Tokens) -> El {

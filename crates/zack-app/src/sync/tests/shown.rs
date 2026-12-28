@@ -22,6 +22,7 @@ impl Desk {
             legacy: vec![],
             tx,
             query: watch::channel(String::new()).0,
+            lives: watch::channel(false).0,
             rx,
             sent: 0,
             frame: Frame::default(),

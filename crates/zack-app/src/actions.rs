@@ -90,6 +90,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             out.push(row(&icons::SEARCH, "Peek", "Space", 0, peek));
             out.push(row(&icons::CHECK, "Select", "X", 0, Act::Pick(id.clone())));
         }
+        if let Some((first, n)) = s.db.questions(&i.id) {
+            let name = format!("Answer {}", crate::views::widgets::asked(n));
+            let act = Act::Question(first.into());
+            out.push(row(&icons::INBOX, &name, "Q", 0, act));
+        }
         if i.draft {
             let yes = Act::Approve(id.clone());
             out.push(row(&icons::CHECK, "Approve", "", 1, yes));
@@ -195,6 +200,10 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
+        Row {
+            also: "team working large screen monitor",
+            ..c(&icons::USERS, "Go to Now", "G N", Act::Wall)
+        },
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];

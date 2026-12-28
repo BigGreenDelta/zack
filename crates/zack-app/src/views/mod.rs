@@ -5,6 +5,7 @@ pub mod inbox;
 pub mod inspector;
 pub mod issues;
 pub mod motion;
+pub mod now;
 pub mod overlays;
 pub mod projects;
 pub mod welcome;
@@ -139,6 +140,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root
             .child(welcome::view(s, room))
             .children(overlays::view(s, room))
+            .children(overlays::toast(s));
+        return crate::platform::glass::below(s, size, root);
+    }
+    if s.wall && s.locked.is_none() && !s.connecting() {
+        let root = root
+            .child(now::view(s, (size.0, size.1 - f.down)))
+            .children(overlays::view(s, size))
             .children(overlays::toast(s));
         return crate::platform::glass::below(s, size, root);
     }
