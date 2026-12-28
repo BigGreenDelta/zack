@@ -150,7 +150,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
         .items_start()
         .radius(6.0);
     if cur {
-        e = e.fill(t.cursor).child(tick(t));
+        e = e.fill(t.cursor);
     } else {
         e = e.hover_fill(t.hover);
     }
@@ -164,7 +164,8 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
     } else {
         format!("{issue}, {}", s.db.name(from))
     };
-    e.child(badge(s, from))
+    let e = e
+        .child(badge(s, from))
         .child(
             col()
                 .grow(1.0)
@@ -173,8 +174,10 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
                 .child(para(whole(s, q), style, ink).wrap_anywhere())
                 .child(cut(who, META.lh(20.0), t.ink3)),
         )
-        .child(txt(at, num(META).lh(20.0), t.ink3))
-        .key(format!("item-{id}"))
+        .child(txt(at, num(META).lh(20.0), t.ink3));
+    // Last and with a key, so the rest of the row keeps its place and its identity.
+    let e = if cur { e.child(tick(t).key("tick")) } else { e };
+    e.key(format!("item-{id}"))
         .role("option")
         .label(q)
         .checked(cur)
@@ -496,6 +499,11 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
     let s = sheet.s;
     let t = &s.t;
     let now = s.access_of(a);
+    if s.in_browser(a) {
+        let time = format!("{} asked for, then it ends by itself", access_label(now));
+        let e = sheet.text("access", &time, BODY, t.ink);
+        return if standalone { e.mt(12.0) } else { e };
+    }
     let parts = ACCESS
         .map(|m| {
             (
@@ -555,7 +563,12 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32) -> El {
                     .child(sheet.text("key", &a.key, name, t.ink))
                     .child(sheet.text("scope", scope, what, t.ink2)),
             )
-            .child(sheet.text("value", "Value stays in the vault", META, t.ink3));
+            .child(sheet.text(
+                "value",
+                &format!("{} {}", a.to, zack_proto::receives(1)),
+                META,
+                t.ink3,
+            ));
         rows.push(("Key", key));
         rows.push(("Access", access(sheet, a, false, room < TIGHT)));
     }
@@ -681,6 +694,10 @@ fn options(sheet: &Sheet, a: &Ask, room: f32) -> El {
         .gap(6.0)
         .children(a.opts.iter().enumerate().map(|(n, o)| {
             let act = Act::Choose(a.id.clone(), n);
+            if n == 0 && s.in_browser(a) {
+                let words = ["Release in browser", "Opens the decision page"];
+                return option(sheet, 0, words, true, room, act);
+            }
             if a.kind == AskKind::Keys {
                 let blocked = format!("{} stays blocked", a.issue);
                 return match (n, picked) {
@@ -727,24 +744,26 @@ fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
         .radius(8.0)
         .border(1.0, t.line)
         .children(a.keys.iter().enumerate().map(|(n, k)| {
-            let mut e = row()
-                .min_h(40.0)
-                .px(12.0)
-                .gap(10.0)
-                .items_center()
-                .hover_fill(t.hover);
+            let mut e = row().min_h(40.0).px(12.0).gap(10.0).items_center();
             if n > 0 {
                 e = e.border_sides([1.0, 0.0, 0.0, 0.0], t.line);
             }
-            let e = e.child(checkbox(t, k.on)).child(pair(
+            // All keys of a request are released together, so there is nothing to tick.
+            let whole = s.in_browser(a);
+            let e = if whole { e } else { e.child(checkbox(t, k.on)) };
+            let e = e.child(pair(
                 sheet,
                 &format!("key-{n}"),
                 (&k.name, MONO, t.ink),
                 (&k.right, META, t.ink3),
                 room - 54.0,
             ));
+            if whole {
+                return e;
+            }
             focusable(
-                e.role("checkbox")
+                e.hover_fill(t.hover)
+                    .role("checkbox")
                     .checked(k.on)
                     .label(format!("{}, {}", k.name, k.right))
                     .on_press(on(Act::TickKey(a.id.clone(), n))),

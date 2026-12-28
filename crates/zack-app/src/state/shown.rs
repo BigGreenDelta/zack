@@ -221,6 +221,7 @@ impl State {
     fn covered(&self) -> bool {
         self.screen != Screen::Inbox
             || self.locked.is_some()
+            || self.welcome.is_some()
             || self.ov.is_some()
             || self.team
             || self.open.is_some()
@@ -285,8 +286,9 @@ impl State {
     /// Layout moved something. Its reports come one by one, so none of them is judged by itself: what
     /// counts is read from the finished layout, the pane and every text at once.
     fn measure(&self, tx: &mut Tx) {
-        for at in self.sight.lines.keys().cloned() {
-            tx.read_layout(key(&at), move |s: &mut State, rect, tx| {
+        for slot in self.sight.lines.keys() {
+            let at = slot.clone();
+            tx.read_layout(key(slot), move |s: &mut State, rect, tx| {
                 if let Some(l) = s.sight.lines.get_mut(&at) {
                     l.next = rect;
                 }
@@ -381,6 +383,10 @@ impl State {
         let Some(a) = self.ask(id) else {
             return false;
         };
+        if *n == 0 && self.in_browser(a) {
+            // That only opens the page where the keys are released.
+            return false;
+        }
         match (self.offered(a).get(*n).map(|o| o.does), a.kind) {
             (Some(Does::Answer), AskKind::Keys) => *n == 0,
             (Some(Does::Answer), AskKind::Handoff) => *n == 0 || (*n == 1 && !a.key.is_empty()),
