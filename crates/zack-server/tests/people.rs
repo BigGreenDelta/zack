@@ -66,6 +66,12 @@ impl Res {
         let at = self.body.find(&start).expect(name) + start.len();
         self.body[at..].split('"').next().unwrap().into()
     }
+    /// What the address field is filled with.
+    fn hidden_email(&self) -> String {
+        let field = self.body.split("name=\"email\"").nth(1).expect("a field");
+        let value = field.split("value=\"").nth(1).expect("a value");
+        value.split('"').next().unwrap().into()
+    }
     /// The path of the link that the page shows once.
     fn link(&self) -> String {
         let start = format!("{ORIGIN}/join/");
@@ -1437,6 +1443,102 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     lab.done().await;
 }
 
+/// Without mail, or with a dead address, no code reaches anybody. The machine of the server helps.
+#[tokio::test]
+async fn whoever_runs_the_server_lets_a_locked_out_person_back_in() {
+    let lab = Lab::new().await;
+    let pool = lab.runtime().await;
+    let link = async |who: Option<&str>| {
+        let link = people::sign_in_link(&pool, ORIGIN, lab.ws, who).await;
+        link.map(|link| link.strip_prefix(ORIGIN).unwrap().to_owned())
+    };
+    assert!(link(None).await.unwrap_err().contains("nobody is here yet"));
+    let owner = lab.owner().await;
+    let (noor, _) = lab.colleague(&owner, "Noor", "member").await;
+    lab.exec("UPDATE token_families SET expires_at=now()-interval '1 second'")
+        .await;
+    // The page where they get stuck names the way out.
+    let front = lab.get("/", &owner).await.is(200);
+    let fields = [
+        ("csrf", front.hidden("csrf")),
+        ("action", "email".into()),
+        ("email", "mara@example.test".into()),
+    ];
+    let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let stuck = lab.submit("/", &front.cookie("zack_pre"), &fields).await;
+    check_page("locked out", &stuck);
+    stuck.is(503).says("zack-server --sign-in-link");
+
+    // A newer link ends the one before, and an hour ends any.
+    let old = link(None).await.unwrap();
+    let path = link(None).await.unwrap();
+    lab.get(&old, "").await.is(404).says(GONE);
+    let hour: bool = sqlx::query_scalar(
+        "SELECT expires_at<=now()+interval '1 hour' FROM invites WHERE accepted_at IS NULL AND revoked_at IS NULL",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(hour);
+    let page = lab.get(&path, "").await.is(200).says("Sign in as Mara");
+    check_page("sign in again", &page);
+    assert_eq!(page.hidden_email(), "mara@example.test");
+    // Not with the address of somebody else, but with a new one of their own.
+    lab.join_from(&page, &path, &[("email", "noor@example.test")])
+        .await
+        .is(409);
+    let back = lab
+        .join_from(&page, &path, &[("email", "new@example.test")])
+        .await
+        .is(303);
+    assert_eq!(back.header("location"), "/");
+    let owner = back.cookie("zack_session");
+    lab.get("/", &owner)
+        .await
+        .is(200)
+        .says("Signed in as <b>Mara</b>");
+    lab.get(&path, "").await.is(404).says(GONE);
+    let row: (String, String) =
+        sqlx::query_as("SELECT role,verified_email FROM actors WHERE name='Mara'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("owner".into(), "new@example.test".into()));
+    let history = "SELECT count(*) FROM audit_events WHERE op=";
+    let made = lab.count(&format!("{history}'person.sign_in_link'")).await;
+    let used = lab.count(&format!("{history}'person.sign_in'")).await;
+    assert_eq!((made, used), (2, 1));
+
+    // Colleagues get stuck the same way. They stay who they are.
+    let path = link(Some(" Noor@example.test ")).await.unwrap();
+    let noors = lab
+        .join(&path, &[("email", "noor@example.test")])
+        .await
+        .is(303)
+        .cookie("zack_session");
+    let own = format!("/people/{noor}");
+    lab.get(&own, &noors).await.is(403);
+    assert!(link(Some("stranger@example.test")).await.is_err());
+    // With two owners somebody has to say which one. A role or a removal ends an open link.
+    lab.act(&own, &owner, &[("action", "role"), ("role", "owner")])
+        .await
+        .is(303);
+    let which = link(None).await.unwrap_err();
+    assert!(which.contains("noor@example.test") && which.contains("new@example.test"));
+    let path = link(Some("noor@example.test")).await.unwrap();
+    lab.act(&own, &owner, &[("action", "role"), ("role", "member")])
+        .await
+        .is(303);
+    lab.get(&path, "").await.is(404).says(GONE);
+    let path = link(Some("noor@example.test")).await.unwrap();
+    lab.act(&own, &owner, &[("action", "remove_now")])
+        .await
+        .is(303);
+    lab.get(&path, "").await.is(404).says(GONE);
+    assert!(link(Some("noor@example.test")).await.is_err());
+    lab.done().await;
+}
+
 #[tokio::test]
 async fn removed_addresses_come_back_only_by_name() {
     let lab = Lab::new().await;
@@ -1464,12 +1566,14 @@ struct Server {
     link: Option<String>,
     origin: String,
 }
-async fn boot(admin: &str, database: &str) -> Server {
+/// The program with the settings of a server, and nothing else from around it.
+fn program(admin: &str, database: &str) -> tokio::process::Command {
     let options = admin.parse::<PgConnectOptions>().unwrap();
     let old = options.get_database().unwrap().to_owned();
     let url = admin.replacen(&format!("/{old}"), &format!("/{database}"), 1);
     let mark = if url.contains('?') { '&' } else { '?' };
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_zack-server"))
+    let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_zack-server"));
+    program
         .env_clear()
         .env(
             "DATABASE_URL",
@@ -1486,9 +1590,11 @@ async fn boot(admin: &str, database: &str) -> Server {
         .env("RUST_LOG", "zack_server=info,warn")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true);
+    program
+}
+async fn boot(admin: &str, database: &str) -> Server {
+    let mut child = program(admin, database).spawn().unwrap();
     let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = child.stderr.take().unwrap();
     let origin = tokio::time::timeout(Duration::from_secs(60), async {
@@ -1569,6 +1675,26 @@ async fn an_empty_database_becomes_a_server_with_an_owner() {
     // Once somebody is there, no start prints a link.
     let server = boot(&admin, &database).await;
     assert_eq!(server.link, None);
+    // The same program next to it lets the owner back in. The running server knows the link.
+    let said = program(&admin, &database)
+        .arg("--sign-in-link")
+        .output()
+        .await
+        .unwrap();
+    let link = String::from_utf8(said.stdout).unwrap();
+    assert!(said.status.success(), "{link}");
+    assert_eq!(link.lines().count(), 1, "nothing but the link: {link}");
+    let path = link.trim().rsplit_once("/join/").expect("a link").1;
+    let page = http.get(format!("{}/join/{path}", server.origin));
+    let page = page.send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains("Sign in as Mara"));
+    let said = program(&admin, &database)
+        .args(["--sign-in-link", "nobody@example.test"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!said.status.success() && said.stdout.is_empty());
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
         .fetch_one(&pool)
         .await

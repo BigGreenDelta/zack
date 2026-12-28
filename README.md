@@ -17,7 +17,7 @@ cargo install --locked --path crates/zack-cli
 zack connect --url http://localhost:3000
 ```
 
-The link works once, for one hour. A restart prints a new one until somebody used it. As the owner you invite colleagues on `/people`: one link each, no mail account needed. They get the same command to connect their agents. Sign-in codes for other devices are in the log too.
+The link works once, for one hour. A restart prints a new one until somebody used it. As the owner you invite colleagues on `/people`: one link each, no mail account needed. They get the same command to connect their agents. Sign-in codes for other devices are in the log too. Locked out? `docker compose exec zack zack-server --sign-in-link` prints a new link for the owner.
 
 This setup uses a public vault key, so do not store real secrets in it. For a real server see [Deploy](docs/DEPLOY.md).
 

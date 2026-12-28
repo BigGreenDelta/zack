@@ -61,7 +61,8 @@ The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on 
 - **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days. Work can be assigned to the person right away. A new link, or removing the person, ends the one before.
 - **With mail set up**, whoever opens an invitation also has to enter a code sent to their address. If the invitation names an address, only that one works, so forwarding the link does not help. Without mail, whoever holds the link gets in.
 - **Removing** somebody ends their sessions, their agents and their keys at once. What they wrote stays under their name. The last owner cannot be removed.
-- Only an owner in a browser can do this. There is no operation for it, so no agent and no token can.
+- **Locked out**, because no mail is set up or an address no longer works? On the machine of the server, `zack-server --sign-in-link` prints a link that signs the owner in. With Docker: `docker compose exec zack zack-server --sign-in-link`. Add an address for somebody else, or when there are several owners. The link works once, for one hour, lets them enter a new address, and shows up in the history. It needs the login of the database, so it never works over the network. Only the link goes to standard output.
+- Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
 
 ### Vault keys
 

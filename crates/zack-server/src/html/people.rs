@@ -19,12 +19,13 @@ pub(super) fn nobody_yet() -> Response {
         "<h1>Nobody is here yet</h1><p>The log of this server has a link. Whoever opens it becomes the owner.</p><p>It works once, for one hour. Restart the server to get a new one.</p>",
     )
 }
+/// The way back in for everybody whom no code reaches.
+pub(super) const LOCKED_OUT: &str = "<p class=\"fine\">No code? Whoever runs this server can print a sign-in link on its own machine, never over the network:</p><pre class=\"link\">zack-server --sign-in-link</pre><p class=\"fine\">With Docker: <code>docker compose exec zack zack-server --sign-in-link</code></p>";
 pub(super) fn no_mail() -> Response {
-    notice(
-        503,
-        "This server sends no mail yet",
-        "Without mail there is no sign-in code. Ask an owner of this server for a link.",
-    )
+    let body = format!(
+        "<h1>This server sends no mail yet</h1><p>Without mail there is no sign-in code.</p>{LOCKED_OUT}<a class=\"b\" href=\"/\">Back</a>"
+    );
+    page(503, "No mail", &body)
 }
 
 // Opening a link
@@ -67,6 +68,12 @@ impl Opened<'_> {
         if self.link.first {
             return "<h1>This server is yours</h1><p>You are the first one here, so you become the owner.</p>".into();
         }
+        if self.link.server {
+            return format!(
+                "<h1>Sign in as {}</h1><p>This link comes from the machine of the server. Does your address no longer work? Enter the new one.</p>",
+                cut(&self.link.name, 80)
+            );
+        }
         let only = self.link.email.as_ref().map_or(String::new(), |email| {
             format!("<p>This link is for <b>{}</b>.</p>", cut(email, 254))
         });
@@ -108,6 +115,8 @@ impl Opened<'_> {
             "<button class=\"p\" name=\"action\" value=\"join\">{}</button>",
             if self.link.first {
                 "Start"
+            } else if self.link.server {
+                "Sign in"
             } else if team::mails(self.app) {
                 "Send me a code"
             } else {
@@ -166,7 +175,7 @@ impl Opened<'_> {
         };
         // Whoever read the log of the server needs no other proof. Everybody else does, where
         // the server can ask for one.
-        let done = if !verify && !self.link.first && team::mails(self.app) {
+        let done = if !verify && !self.link.server && team::mails(self.app) {
             team::send_code(self.app, &self.link, &email)
                 .await
                 .map(|id| self.code(pre, 200, None, id, &email))
@@ -174,7 +183,8 @@ impl Opened<'_> {
             team::join(self.app, &self.link, name, &email, pre)
                 .await
                 .map(|cookie| {
-                    let mut reply = redirect("/download");
+                    let again = self.link.server && !self.link.first;
+                    let mut reply = redirect(if again { "/" } else { "/download" });
                     reply.headers_mut().insert(header::SET_COOKIE, cookie);
                     reply
                 })
@@ -215,12 +225,16 @@ async fn open(State(app): AppRef, Path(token): Path<String>, request: Request) -
             return Ok(page(200, "Join", &body));
         }
         let pre = pre_cookie(&parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
+        let typed = Form {
+            email: link.address.clone().unwrap_or_default(),
+            ..Form::default()
+        };
         let opened = Opened {
             app: &app,
             path,
             link,
         };
-        Ok(opened.show(&pre, 200, None, &Form::default()))
+        Ok(opened.show(&pre, 200, None, &typed))
     };
     run.await.unwrap_or_else(failed)
 }
@@ -343,7 +357,7 @@ async fn list_page(
             role_field(role)
         );
         if !team::mails(app) {
-            main += "<section class=\"card\"><h2>This server sends no mail yet</h2><p>People get in with their link. After 30 days, or on a second device, they need a code by mail. Set RESEND_API_KEY and RESEND_FROM on the server.</p></section>";
+            main += "<section class=\"card\"><h2>This server sends no mail yet</h2><p>People get in with their link. After 30 days, or on a second device, they need a code by mail. Set RESEND_API_KEY and RESEND_FROM on the server. Until then its machine prints a link: <code>zack-server --sign-in-link ADDRESS</code></p></section>";
         }
         if !gone.is_empty() {
             let _ = write!(
