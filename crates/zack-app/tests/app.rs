@@ -66,6 +66,11 @@ impl Ui {
             .and_then(|e| e.label.clone())
             .unwrap_or_default()
     }
+    fn focused(&self) -> String {
+        let all = self.0.elements();
+        let focus = all.iter().find(|e| e.focused);
+        focus.and_then(|e| e.key.clone()).unwrap_or_default()
+    }
     fn first_result(&self) -> String {
         self.label(&format!("pal-{}", self.s().result_ids()[0]))
     }
@@ -281,6 +286,74 @@ fn shift_v_changes_theme_and_accent_live() {
     assert_eq!(ui.s().t.accent_name, Accent::Indigo);
     ui.key(Key::Escape);
     assert!(!ui.has("theme-popover"));
+}
+
+#[test]
+fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
+    let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+    let mut ui = Ui::of(State::mock().with_prefs(dir.join("theme")), 960.0, 600.0);
+    let clip = rune::clipboard::memory();
+    ui.0.use_clipboard(&clip);
+    ui.keys("V");
+    // Tab walks through the popover, and Enter presses what has the focus.
+    for want in ["look-evening", "look-frost"] {
+        for _ in 0..30 {
+            if ui.focused() == want {
+                break;
+            }
+            ui.key(Key::Tab);
+        }
+        assert_eq!(ui.focused(), want);
+        ui.key(Key::Enter);
+        assert_eq!(format!("look-{}", ui.s().t.file.as_ref().unwrap().id), want);
+    }
+    ui.key(Key::Right);
+    ui.0.update(|s, tx| s.run(Act::CopyLook, tx));
+    ui.0.frame(0.0);
+    let sent = clip.text().unwrap().replace("Frost", "Fjord");
+    assert!(sent.contains("glass = 80"), "{sent}");
+    clip.set_text(&sent);
+    ui.0.update(|s, tx| s.run(Act::PasteLook, tx));
+    ui.0.frame(0.1);
+    assert!(ui.has("look-my-fjord"));
+    let saved = || std::fs::read_to_string(dir.join("theme")).unwrap();
+    assert_eq!(saved().trim(), ui.s().t.text());
+    assert_eq!(saved(), "my-fjord - -\n");
+    // An edited file counts, now and after the next start, whatever was turned before.
+    ui.key(Key::Right);
+    assert_eq!(saved(), "my-fjord ember -\n");
+    let edited = sent.replace("#6b84a8", "#3b6ff5").replace("80", "35");
+    std::fs::write(dir.join("looks/fjord.toml"), edited).unwrap();
+    ui.key(Key::Escape);
+    ui.keys("V");
+    let again = State::mock().with_prefs(dir.join("theme"));
+    for s in [ui.s(), &again] {
+        assert_eq!((s.t.accent_name, s.t.glass), (Accent::Cobalt, 35));
+    }
+    // The next start finds it. A file that broke meanwhile changes nothing.
+    let again = State::mock().with_prefs(dir.join("theme"));
+    assert_eq!(again.t.text(), saved().trim());
+    std::fs::write(dir.join("looks/fjord.toml"), "name = ").unwrap();
+    ui.key(Key::Escape);
+    ui.keys("V");
+    assert_eq!(ui.s().t.text(), saved().trim());
+    assert_eq!(ui.s().t.shelf.broken.len(), 1);
+    // All of it fits into the smallest window, with the slider too.
+    for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
+        ui.0.set_window_backdrop_supported(kind, true);
+    }
+    ui.0.frame(0.0);
+    assert!(ui.has("glass"));
+    let all = ui.0.elements();
+    let popover = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("theme-popover"));
+    assert!(
+        popover.unwrap().rect[1] >= 0.0,
+        "{:?}",
+        popover.unwrap().rect
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

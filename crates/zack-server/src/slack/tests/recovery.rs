@@ -463,15 +463,23 @@ async fn legacy_duplicate_redactions_keep_the_active_lease() {
 #[tokio::test]
 async fn queue_and_privacy_lookups_have_matching_indexes() {
     let l = setup().await;
-    let mut tx = l.app.scoped(l.ws, l.a.actor).await.unwrap();
-    sqlx::query("SET LOCAL enable_seqscan=off")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    let mut tx = l.db.begin().await.unwrap();
+    // Copies with only these indexes. Which one of several gets picked depends on the statistics.
+    sqlx::raw_sql(concat!(
+        "CREATE TEMP TABLE notification_outbox ON COMMIT DROP AS SELECT * FROM public.notification_outbox WHERE false;
+         CREATE TEMP TABLE requests ON COMMIT DROP AS SELECT * FROM public.requests WHERE false;
+         SET LOCAL enable_seqscan=off;",
+        include_str!("../../../../../migrations/0014_slack_indexes.sql")
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     let plan:Vec<String>=sqlx::query_scalar("EXPLAIN (COSTS OFF) SELECT id FROM notification_outbox
         WHERE workspace_id=$1 AND connector_id=$2 AND recipient=$3 AND item=$4 AND status IN ('pending','claimed')
         ORDER BY commit_seq,id LIMIT 1").bind(l.ws).bind(Id::new_v4()).bind(l.a.actor).bind("request:example").fetch_all(&mut *tx).await.unwrap();
-    assert!(plan.join(" ").contains("slack_pending_item"), "{plan:?}");
+    let text = plan.join(" ");
+    assert!(text.contains("slack_pending_item"), "{text}");
+    assert!(!text.contains("Sort") && !text.contains("Filter"), "{text}");
     let plan: Vec<String> = sqlx::query_scalar(
         "EXPLAIN (COSTS OFF) SELECT id FROM requests WHERE workspace_id=$1 AND issue_id=$2",
     )
@@ -481,6 +489,7 @@ async fn queue_and_privacy_lookups_have_matching_indexes() {
     .await
     .unwrap();
     assert!(plan.join(" ").contains("requests_by_issue"), "{plan:?}");
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
