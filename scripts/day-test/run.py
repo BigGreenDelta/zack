@@ -1056,7 +1056,8 @@ class Side(Shop):
 class Relay:
     """An issue that goes from one computer to the other."""
 
-    def __init__(self, day, first="claude", second="claude"):
+    def __init__(self, day, first="claude", second="claude", steps=None):
+        """`steps` says what the first client does, once both sides and the number are known."""
         self.day = day
         name = f"relay-{uuid.uuid4().hex[:8]}"
         self.origin = day.dir.resolve() / name
@@ -1072,7 +1073,7 @@ class Relay:
             subprocess.run(["git", "-C", str(seed), *words.split()], check=True)
         self.a = Side(day, day.a, project, self.origin, name, first)
         self.b = Side(day, day.b, project, self.origin, name, second)
-        issue = self.a.issue(lambda number, folder: [{"think": 300}])
+        issue = self.a.issue(lambda number, folder: steps(self, number) if steps else [{"think": 300}])
         self.id, self.number = issue["id"], issue["number"]
         self.begins(self.a)
 
@@ -1218,6 +1219,33 @@ def handover_goes_wrong(day):
     relay.once(relay.a)
     if relay.files(relay.a) != relay.files(relay.b, folder) or not (relay.a.folder(relay.number) / "late").exists():
         raise Wrong("the files of a stopped client stayed behind")
+    relay.close()
+
+
+@case("claude")
+def handover_by_its_own_wish(day):
+    """An agent asks to give its work away. It goes on with it until its person says yes, and then it goes like after a pick."""
+    card = str(uuid.uuid4())
+
+    def asks(relay, number):
+        issue, = [i["id"] for i in day.owner("issue.list", {"filter": {"project": relay.a.project}})["items"] if i["number"] == number]
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        return [relay.a.zack_step("request.handoff", {
+            "id": card, "issue": issue, "gives_issue": True, "target": relay.b.agent, "domain": "code", "need": "Go on",
+            "reason": "Nothing left here", "success": "It is handed in", "form": "text", "deadline": soon}), {"think": 300}]
+
+    relay = Relay(day, steps=asks)
+    old = relay.a.folder(relay.number)
+    until("the card", lambda: (day.request(card) or {}).get("state") == "pending_release")
+    (old / "new").write_text("x")
+    relay.once(relay.a)
+    if relay.a.get(relay.id)["assignee"] != relay.a.agent or (relay.origin / f"refs/heads/zack/z-{relay.number}").exists():
+        raise Wrong("it went away before anybody said yes")
+    day.owner("request.answer", {"id": card, "expected": day.request(card)["rev"], "reply": {"type": "approve"}})
+    relay.once(relay.b)
+    if relay.files(relay.b) != relay.files(relay.a, old):
+        raise Wrong("the files are not the same")
+    relay.came(relay.b)
     relay.close()
 
 

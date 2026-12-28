@@ -202,6 +202,31 @@ async fn a_crash_after_the_push_changes_nothing_about_what_goes_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_answer_asks_nobody_again() {
+    let shop = Shop::new().await;
+    shop.holds(1);
+    shop.desk_of(1);
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("the desk", || shop.desk.starts().len() == 1).await;
+    shop.says(json!({"leaving":shop.leaving(),"down":"/left"}));
+    shop.desk.news.notify_one();
+    until("a try", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    // The server had heard it. Somebody else has the issue now.
+    shop.says(json!({}));
+    let tries = shop.left().len();
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("a look", || {
+        let ask = shop.desk.asks().get(ISSUE).unwrap();
+        ask.unwrap().leaves.is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    child.kill().await.unwrap();
+    assert_eq!((shop.asked(), shop.left().len()), (1, tries));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nobody_takes_files_from_under_a_window_at_work() {
     let shop = Shop::new().await;
     shop.holds(1);

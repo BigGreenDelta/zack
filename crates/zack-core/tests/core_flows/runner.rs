@@ -896,13 +896,19 @@ async fn an_old_computer_gets_nothing_that_it_cannot_go_on_with() {
 async fn one_yes_on_the_card_is_the_same_as_the_pick() {
     let shop = Shop::new().await;
     let (w, other) = (&shop.w, shop.other().await);
-    for (gives, yes, goes) in [
-        (true, "approve", true),
-        (false, "approve", false),
-        (true, "reject", false),
+    let slug = w.collection(&[w.ada_agent, other]).await;
+    let keys = json!({"refs":[{"ref":format!("{slug}/TOKEN"),"version":"1"}],"minutes":30});
+    for (gives, keys, yes, goes) in [
+        (true, None, "approve", true),
+        (true, Some(&keys), "approve", true),
+        (false, None, "approve", false),
+        (true, None, "reject", false),
     ] {
         let issue = shop.at_work().await;
-        let ask = json!({"issue":issue["id"],"target":other.actor,"gives_issue":gives});
+        let mut ask = json!({"issue":issue["id"],"target":other.actor,"gives_issue":gives});
+        if let Some(keys) = keys {
+            ask["key_batch"] = keys.clone();
+        }
         let ask = w.handoff(w.ada_agent, ask).await;
         let offers = shop.asks(other, None).await.unwrap().offers;
         assert_eq!(offers.len(), usize::from(gives));
@@ -919,6 +925,11 @@ async fn one_yes_on_the_card_is_the_same_as_the_pick() {
         w.ok(shop.ada, "request.answer", yes).await;
         let held = shop.held(w.ada_agent, &issue).await;
         assert_eq!(held.is_some(), goes);
+        // The keys still ask for a yes of their own.
+        let pending = "SELECT count(*) FROM key_batches WHERE workspace_id=$1 AND state='pending'";
+        assert_eq!(w.count(pending).await, i64::from(keys.is_some()));
+        w.sql("UPDATE key_batches SET state='rejected' WHERE workspace_id=$1 AND state='pending'")
+            .await;
         let Some(held) = held else { continue };
         shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT))
             .await
