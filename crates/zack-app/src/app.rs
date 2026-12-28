@@ -221,16 +221,22 @@ pub fn spec() -> AppSpec<State> {
     }
 }
 
-/// The queued writes of a cache file as JSON, for a person to read or keep.
+/// What a cache file holds that no server has, as JSON for a person to read or keep: the queued writes
+/// and those a server refused, with what it said.
 fn export(file: &Path) -> Result<String, String> {
     let broken = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-    let edits: Vec<_> = store::unsent(file)
-        .map_err(|e| broken(&e))?
+    let queued = store::unsent(file).map_err(|e| broken(&e))?;
+    let mut edits: Vec<_> = queued
         .into_iter()
         .map(|p| {
             serde_json::json!({"key": p.key, "op": p.op, "input": p.input, "base_rev": p.base_rev})
         })
         .collect();
+    let refused = store::refused(file).map_err(|e| broken(&e))?;
+    edits.extend(refused.into_iter().map(|(key, local, remote)| {
+        serde_json::json!({"key": key, "op": local["op"], "input": local["input"],
+            "refused": remote})
+    }));
     serde_json::to_string_pretty(&edits).map_err(|e| broken(&e))
 }
 
@@ -492,9 +498,18 @@ mod tests {
             input: serde_json::json!({"id": "i1", "patch": {"title": "Kept"}}),
             base_rev: "4".into(),
         };
-        store::Store::open(Some(&file))
+        let mut cache = store::Store::open(Some(&file)).unwrap();
+        cache.push(&write).unwrap();
+        // Words of a page that waits for a decision, or is no longer there.
+        let page = serde_json::json!({"op": "page.save", "input": {"markdown": "My words"}});
+        let why = serde_json::json!({"code": "not_found"});
+        drop(cache);
+        rusqlite::Connection::open(&file)
             .unwrap()
-            .push(&write)
+            .execute(
+                "INSERT INTO conflicts(key,local,remote) VALUES('p',?1,?2)",
+                [page.to_string(), why.to_string()],
+            )
             .unwrap();
         let flags = ["--unsent".into(), file.display().to_string()];
         let asked = Args::parse(flags).unwrap().unsent.unwrap();
@@ -503,6 +518,10 @@ mod tests {
         assert_eq!(
             (&edits[0]["op"], &edits[0]["input"]),
             (&"issue.update".into(), &write.input)
+        );
+        assert_eq!(
+            (&edits[1]["op"], &edits[1]["input"], &edits[1]["refused"]),
+            (&page["op"], &page["input"], &why)
         );
         // A wrong name is an error, not a new empty file.
         let missing = home.0.join("missing.sqlite3");

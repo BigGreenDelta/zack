@@ -193,6 +193,36 @@ pub(crate) struct Delivery {
     pub restores: Option<String>,
 }
 
+/// Everything about one page that only this disk has. What waits for a person and what waits to be sent
+/// are one thing: words of the same page, one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Work {
+    /// The edit a person has to decide about. There is never more than one, see [`Work::unite`].
+    pub kept: Vec<Held>,
+    /// What the server refused and has no words of its own: to move the page, or to put it away. It
+    /// never becomes part of an edit.
+    pub other: Vec<Held>,
+    /// What waits to be sent, in its order.
+    pub queue: Vec<Queued>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Held {
+    /// Another one whenever its words change without the window that shows them.
+    pub key: String,
+    pub input: Value,
+    /// What the server said.
+    pub remote: Value,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Queued {
+    pub write: Pending,
+    /// The key of the request that carries it.
+    pub attempt: String,
+    /// Only of a new one: what its editor showed.
+    pub restores: Option<String>,
+    pub seen: Option<Row>,
+}
+
 pub(crate) enum Resolution {
     Done(Option<String>),
     Rebase,
@@ -230,6 +260,12 @@ impl Pending {
     pub(crate) fn is_save(&self) -> bool {
         matches!(self.op.as_str(), "contact.save" | "note.save")
             || !full_fields(&self.op).is_empty()
+    }
+
+    /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
+    /// questions are asked in the page. The comparison by field is for every other save.
+    pub(crate) fn is_merged(&self) -> bool {
+        self.op == "page.save" && self.input["base"].is_object()
     }
 
     pub(crate) fn reviewable(&self) -> bool {
@@ -283,7 +319,7 @@ impl Pending {
             .unwrap_or(&self.input)
             .as_object()?
             .clone();
-        fields.retain(|k, _| !matches!(k.as_str(), "id" | "expected"));
+        fields.retain(|k, _| !matches!(k.as_str(), "id" | "expected" | "base" | "own" | "from"));
         // Match the values stored by the server, both when comparing a
         // receipt and when applying it locally. Keep the POST bytes intact.
         match self.op.as_str() {
@@ -426,10 +462,33 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
     // Not `immutable`: after a crash the newest edits are still in the write-ahead log.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
-    let any = db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending'")?
-        .exists([])?;
-    if any { queue(&db) } else { Ok(vec![]) }
+    if has_table(&db, "pending")? {
+        queue(&db)
+    } else {
+        Ok(vec![])
+    }
+}
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1")?
+        .exists([name])
+}
+/// Edits of any replica file that the server did not take: key, edit, and what the server said.
+pub fn refused(path: &Path) -> Result<Vec<(String, Value, Value)>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(path, flags)?;
+    if has_table(&db, "conflicts")? {
+        conflicts(&db)
+    } else {
+        Ok(vec![])
+    }
+}
+fn conflicts(db: &Connection) -> Result<Vec<(String, Value, Value)>> {
+    let mut q = db.prepare_cached(
+        "SELECT key,local,remote FROM conflicts
+            WHERE coalesce(json_extract(local,'$.kept'),0)=0 AND key<>'drafts' ORDER BY rowid",
+    )?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
+    rows.collect()
 }
 fn queue(db: &Connection) -> Result<Vec<Pending>> {
     let mut q = db.prepare_cached("SELECT key,op,input,base_rev FROM pending ORDER BY order_no")?;
@@ -558,6 +617,11 @@ impl Store {
             .exists([])
     }
 
+    /// Another number whenever somebody else wrote to this file, and not after a write of our own.
+    pub(crate) fn others(&self) -> Result<i64> {
+        self.db.query_row("PRAGMA data_version", [], |r| r.get(0))
+    }
+
     /// Read one consistent frame even if another window is syncing to this file.
     pub(crate) fn view(&self) -> Result<View> {
         let tx = self.db.unchecked_transaction()?;
@@ -583,6 +647,19 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+    /// The page as this replica has it.
+    pub(crate) fn page(&self, id: &str) -> Result<Option<Value>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT json,rev FROM replica WHERE kind='page' AND id=?1")?;
+        let row = q.query_row([id], |r| {
+            let mut page = json(r.get(0)?);
+            page["rev"] = Value::String(r.get(1)?);
+            Ok(page)
+        });
+        row.optional()
     }
 
     /// Replace the whole replica and move the checkpoint, all or nothing.
@@ -813,7 +890,9 @@ impl Store {
         if undo != Some(false) {
             return Ok(Resolution::Done(None));
         }
-        let Some(fields) = p.patch().filter(|m| !m.is_empty() || p.has_command()) else {
+        // A page that says what it started from was merged already, word by word.
+        let fields = p.patch().filter(|m| !m.is_empty() || p.has_command());
+        let Some(fields) = fields.filter(|_| !p.is_merged()) else {
             return Ok(Resolution::Compare);
         };
         if let Some(rev) = rev {
@@ -923,6 +1002,16 @@ impl Store {
         queue(&self.db)
     }
 
+    /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
+    pub(crate) fn work<T>(&mut self, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = work(&tx, page, f)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     fn inverse(tx: &Connection, event: &str, position: Option<i64>) -> Result<()> {
         let key = uuid::Uuid::new_v4().to_string();
         Self::insert(
@@ -975,6 +1064,68 @@ impl Store {
         Ok(queued)
     }
 
+    /// The server took `sent`, a save of a page, and has `now` since. In one step the replica has it,
+    /// or no longer has a page that was put away, `follow` sees to the rest of the queue, and both the
+    /// save and the kept edit it was made from are gone. Words another window put into it meanwhile
+    /// stay, as an edit of `was`: the save as it was typed.
+    pub(crate) fn settle_page(
+        &mut self,
+        sent: &Pending,
+        event: Option<&str>,
+        was: &Value,
+        now: Option<&Row>,
+        follow: impl FnOnce(&mut Work),
+    ) -> Result<bool> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(row) = now {
+            let known: Option<String> = tx
+                .query_row(
+                    "SELECT rev FROM replica WHERE kind=?1 AND id=?2",
+                    params![row.kind, row.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let number = |rev: &str| rev.parse::<u64>().unwrap_or(0);
+            // A repeated request answers with what it did the first time.
+            let news = known.is_none_or(|k| number(&k) < number(&row.rev));
+            if news && sent.input["archived"] == true {
+                tx.execute(
+                    "DELETE FROM replica WHERE kind=?1 AND id=?2",
+                    params![row.kind, row.id],
+                )?;
+            } else if news {
+                put(&tx, row)?;
+            }
+        }
+        work(&tx, sent.subject(), follow)?;
+        let from = &sent.input["from"];
+        if let (Some(page), Some(key)) = (from["page"].as_str(), from["key"].as_str()) {
+            work(&tx, page, |w| w.kept.retain(|k| k.key != key))?;
+        }
+        let mine = tx
+            .query_row(
+                "SELECT key,op,input,base_rev FROM pending WHERE key=?1",
+                [&sent.key],
+                pending_row,
+            )
+            .optional()?;
+        let inverse = taken(&tx, &sent.key, event)?;
+        if let Some(mut more) = mine.filter(|p| !inverse && p.input != sent.input) {
+            more.key = uuid::Uuid::new_v4().to_string();
+            more.base_rev.clone_from(&sent.base_rev);
+            more.input["expected"] = Value::String(sent.base_rev.clone());
+            more.input["base"] = was.clone();
+            if let Some(o) = more.input.as_object_mut() {
+                o.remove("own");
+            }
+            Self::insert(&tx, &more, restores(&tx)?.as_deref(), None, None)?;
+        }
+        tx.commit()?;
+        Ok(inverse)
+    }
+
     pub fn settle(
         &mut self,
         key: &str,
@@ -1020,18 +1171,7 @@ impl Store {
                 params![kind, id, from, row.to_string(), to],
             )?;
         }
-        // Another window may have settled this same idempotent receipt.
-        let (inverse, position): (bool, i64) = tx
-            .query_row(
-                "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
-                [key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .unwrap_or_default();
-        if inverse && let Some(event) = event {
-            Self::inverse(&tx, event, Some(position))?;
-        }
+        let inverse = taken(&tx, key, event)?;
         tx.commit()?;
         Ok(inverse)
     }
@@ -1049,7 +1189,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let before = before.filter(|_| p.is_save()).map(json);
+        let before = before.filter(|_| p.is_save() && !p.is_merged()).map(json);
         let local = serde_json::json!({ "op": p.op, "input": p.input, "before":before });
         tx.execute(
             "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",
@@ -1083,12 +1223,7 @@ impl Store {
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
-        let mut q = self.db.prepare_cached(
-            "SELECT key,local,remote FROM conflicts
-                WHERE coalesce(json_extract(local,'$.kept'),0)=0 AND key<>'drafts' ORDER BY rowid",
-        )?;
-        let rows = q.query_map([], |r| Ok((r.get(0)?, json(r.get(1)?), json(r.get(2)?))))?;
-        rows.collect()
+        conflicts(&self.db)
     }
 
     pub fn keep(&self, key: &str, kept: bool) -> Result<bool> {
@@ -1133,10 +1268,12 @@ impl Store {
             input: local["input"].clone(),
             base_rev: String::new(),
         };
+        // A page that says what it started from is merged with what is there now, never written over it.
+        let replaces = write.is_save() && !write.is_merged();
         let before = reviewed
             .or_else(|| local.get("before"))
-            .filter(|v| write.is_save() && v.is_object());
-        if write.is_save() && before.is_none() {
+            .filter(|v| replaces && v.is_object());
+        if replaces && before.is_none() {
             return Err(rusqlite::Error::InvalidQuery);
         }
         // The refusal may be older than this replica. Without the row there
@@ -1154,7 +1291,7 @@ impl Store {
                 .unwrap_or("0")
                 .into()
         };
-        if write.input.get("expected").is_some() {
+        if write.input.get("expected").is_some() && !write.is_merged() {
             write.input["expected"] = serde_json::json!(write.base_rev);
         }
         Self::insert(&tx, &write, restores(&tx)?.as_deref(), None, before)?;
@@ -1163,6 +1300,89 @@ impl Store {
     }
 }
 
+fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
+    let held = tx
+        .prepare_cached(
+            "SELECT key,json_extract(local,'$.input'),remote FROM conflicts
+             WHERE json_extract(local,'$.op')='page.save' AND json_extract(local,'$.input.id')=?1
+             AND json_type(local,'$.input.base')='object' ORDER BY rowid",
+        )?
+        .query_map([page], |r| {
+            Ok(Held {
+                key: r.get(0)?,
+                input: json(r.get(1)?),
+                remote: json(r.get(2)?),
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let queue = tx
+        .prepare_cached(
+            "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending
+             WHERE op='page.save' AND json_extract(input,'$.id')=?1 AND undo_after=0
+             ORDER BY order_no",
+        )?
+        .query_map([page], |r| {
+            Ok(Queued {
+                write: pending_row(r)?,
+                attempt: r.get(4)?,
+                restores: None,
+                seen: None,
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let (kept, other) = held.into_iter().partition(Held::has_words);
+    let was = Work { kept, other, queue };
+    let mut now = was.clone();
+    now.unite();
+    let out = f(&mut now);
+    let held = |w: &Work| [&w.kept[..], &w.other].concat();
+    let (old, new) = (held(&was), held(&now));
+    for k in old.iter().filter(|k| !new.contains(k)) {
+        tx.execute("DELETE FROM conflicts WHERE key=?1", [&k.key])?;
+    }
+    for k in new.iter().filter(|k| !old.contains(k)) {
+        let local = serde_json::json!({"op": "page.save", "input": k.input});
+        tx.execute(
+            "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",
+            params![k.key, local.to_string(), k.remote.to_string()],
+        )?;
+    }
+    for old in &was.queue {
+        let p = &old.write;
+        match now.queue.iter().find(|q| q.write.key == p.key) {
+            Some(new) if new == old => {}
+            Some(new) => {
+                let q = &new.write;
+                tx.execute(
+                    "UPDATE pending SET input=?2,base_rev=?3,attempt=?4 WHERE key=?1",
+                    params![q.key, q.input.to_string(), q.base_rev, new.attempt],
+                )?;
+            }
+            None => _ = tx.execute("DELETE FROM pending WHERE key=?1", [&p.key])?,
+        }
+    }
+    let known = |q: &&Queued| was.queue.iter().any(|old| old.write.key == q.write.key);
+    for q in now.queue.iter().filter(|q| !known(q)) {
+        Store::insert(tx, &q.write, q.restores.as_deref(), q.seen.as_ref(), None)?;
+    }
+    Ok(out)
+}
+/// The queue lets go of a write the server took. True when somebody took it back meanwhile.
+fn taken(tx: &Connection, key: &str, event: Option<&str>) -> Result<bool> {
+    // Another window may have settled this same idempotent receipt.
+    let (inverse, position): (bool, i64) = tx
+        .query_row(
+            "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    if inverse && let Some(event) = event {
+        Store::inverse(tx, event, Some(position))?;
+    }
+    Ok(inverse)
+}
 fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
 }
