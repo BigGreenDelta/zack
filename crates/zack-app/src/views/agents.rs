@@ -72,8 +72,8 @@ fn agents(s: &State) -> El {
             &["claude", "codex", "opencode", "hermes"],
             t.ink,
         ))
-        .child(cut(note, BODY, t.ink2))
-        .child(gap())
+        // Two lines in a narrow window: cut off, it lost the names beside the logos.
+        .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(if s.conn == 1 {
             copy(Kind::Secondary, "Copy again")
         } else {
