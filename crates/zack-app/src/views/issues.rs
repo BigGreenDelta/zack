@@ -491,6 +491,7 @@ pub(super) fn columns(key: &str) -> El {
         .padding(12.0)
         .gap(8.0)
         .scroll_x()
+        .child(several_lists())
 }
 
 fn board(s: &State, width: f32) -> El {

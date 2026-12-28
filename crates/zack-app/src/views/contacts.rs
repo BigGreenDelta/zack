@@ -167,6 +167,7 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5]) -> El {
         .label("Contacts")
         .pb(72.0)
         .children(groups)
+        .child(several_lists())
 }
 
 /// Ring, words and day of the next step. Only a day that has passed is colored.
