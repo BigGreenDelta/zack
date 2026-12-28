@@ -1414,14 +1414,24 @@ async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
         for (op, input) in [
             ("issue.get", json!({ "id": issue })),
             ("page.get", json!({ "id": page })),
-            ("search", json!({ "query": "diagnosis" })),
             ("key.list", json!({})),
         ] {
             all += &lab.own_op(cookie, op, input).await.body;
         }
+        // An answer may repeat the word somebody looked for.
+        let found = lab
+            .own_op(cookie, "search", json!({ "query": "diagnosis" }))
+            .await;
+        all += &found.body.replace("diagnosis", "");
         all + &lab.get("/", cookie).await.body
     };
-    let old = ["Medical note", "diagnosis", "noor-personal", "Doctors"];
+    let old = [
+        "Medical note",
+        "Diary",
+        "diagnosis",
+        "noor-personal",
+        "Doctors",
+    ];
     let before = seen(&session).await;
     for word in old {
         assert!(before.contains(word), "she sees {word} herself");
@@ -1445,12 +1455,6 @@ async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
     for cookie in [&again, &owner] {
         let now = seen(cookie).await;
         for word in old {
-            // The search says back what was asked for.
-            let word = if word == "diagnosis" {
-                "\"diagnosis\\n"
-            } else {
-                word
-            };
             assert!(!now.contains(word), "{word} in {now}");
         }
     }

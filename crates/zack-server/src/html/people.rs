@@ -283,7 +283,7 @@ async fn list_post(State(app): AppRef, request: Request) -> Response {
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
-        let page = form.challenge.ok_or(ErrorCode::InvalidInput)?;
+        let page = form.challenge.unwrap_or_else(Id::new_v4);
         if form.action != "invite" || !ROLES.iter().any(|r| r.0 == form.role) {
             return Err(ErrorCode::InvalidInput);
         }

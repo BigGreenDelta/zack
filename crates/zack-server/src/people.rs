@@ -85,7 +85,7 @@ pub async fn home(pool: &PgPool) -> Result<Id, String> {
     set_scope(&mut tx, id, Id::nil())
         .await
         .map_err(|c| c.to_string())?;
-    sqlx::query("INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::text,8))")
+    sqlx::query("INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::uuid::text,8))")
         .bind(id)
         .execute(&mut *tx)
         .await
@@ -494,7 +494,7 @@ pub(crate) async fn invite(
     sqlx::query(
         "INSERT INTO actors(workspace_id,id,name,handle,kind,role)
          SELECT $1,$2,$3,CASE WHEN EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND handle=$4)
-           THEN $4||'-'||left($2::text,8) ELSE $4 END,'human',$5
+           THEN $4||'-'||left($2::uuid::text,8) ELSE $4 END,'human',$5
          ON CONFLICT (workspace_id,id) DO NOTHING",
     )
     .bind(team.workspace)
