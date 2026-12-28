@@ -33,8 +33,9 @@ pub const FILES: [(&str, &str); 2] = [
 pub const NEEDED: u64 = 320 << 20;
 /// Below this similarity a passage is not shown. It cannot tell an answer from a neighbour:
 /// questions without an answer reach 0.64, and some right answers have only 0.39. At this
-/// value 6 of 20 such questions still show something, always marked (`search_quality.rs`).
-pub const FLOOR: f32 = 0.475;
+/// value about half of such questions still show something, always marked as related.
+/// A higher one hides right answers as well (`search_quality.rs`).
+pub const FLOOR: f32 = 0.42;
 const WIDTH: usize = 384;
 
 #[derive(Debug, PartialEq)]

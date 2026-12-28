@@ -101,14 +101,18 @@ async fn people_find_the_right_page() {
         long.add(q, &pages[page], answer, &w.ask(q).await);
     }
     say(format!("20 new questions about long pages: {long:?}"));
-    let mut silent = [0, 0];
+    let (mut silent, mut unmarked) = ([0, 0], vec![]);
     for (n, set) in [&questions.nothing, &questions.missing]
         .into_iter()
         .enumerate()
     {
         for question in set {
-            let hits = w.ask(question).await;
+            let answer = w.answer(question).await;
+            let hits = answer["items"].as_array().unwrap();
             silent[n] += usize::from(hits.is_empty());
+            if !marked(&answer) {
+                unmarked.push((question, answer.clone()));
+            }
             if let Some(hit) = hits.first() {
                 println!("  {} hits | {question} | {}", hits.len(), hit["title"]);
             }
@@ -125,6 +129,15 @@ async fn people_find_the_right_page() {
     // Written before any tuning.
     assert!(long.first >= 12 && long.five >= 15, "{long:?}");
     assert!(silent[0] >= 8, "{silent:?}");
+    assert!(unmarked.is_empty(), "{unmarked:?}");
+}
+
+/// Nothing in an answer passes for more than it is: every hit is called related, and the answer
+/// says so at the top.
+fn marked(answer: &Value) -> bool {
+    let hits = answer["items"].as_array().unwrap();
+    hits.iter().all(|h| h["found_by"] == "similarity")
+        && hits.is_empty() == answer.get("hint").is_none()
 }
 
 /// Asks for something by its title, name, number, a quoted phrase or with a typo. It has to be
@@ -196,8 +209,7 @@ async fn meaning_only_adds() {
             shown += 1;
             println!("  {} hits | {query} | {}", hits.len(), hit["title"]);
         }
-        let marked = hits.iter().all(|h| h["found_by"] == "similarity");
-        if !marked || hits.is_empty() == answer.get("hint").is_some() {
+        if !marked(&answer) {
             unmarked.push((query, answer));
         }
     }
@@ -273,7 +285,6 @@ async fn meaning_only_adds() {
     exact(&w, "newly read", &known).await;
     w.teardown().await;
 
-    assert!(score.first >= 20 && score.five >= 21, "{score:?}");
+    assert!(score.first >= 24 && score.five >= 24, "{score:?}");
     assert!(unmarked.is_empty(), "{unmarked:?}");
-    assert!(shown <= 6, "{shown} of 20");
 }
