@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Output, Stdio},
     sync::{Arc, Mutex},
@@ -430,7 +430,7 @@ fn beside(home: &Path) -> Vec<String> {
     fs::read_dir(home)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.contains("backup"))
+        .filter(|name| name.contains("backup") && !name.ends_with(".zack-lock"))
         .collect()
 }
 
@@ -758,6 +758,100 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     assert!(without.contains("Fix the printer"));
 }
 
+/// Stands between `zack` and the C library: kills before or after a chosen rename, saves files
+/// at the moment of the exchange, or makes a step on the old export fail.
+const SHIM: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#define REAL(name) __typeof__(&name) real = (__typeof__(&name))dlsym(RTLD_NEXT, #name)
+
+static int exchanged;
+static void point(void) {
+    static int passed;
+    const char *at = getenv("KILL_AT");
+    if (at && ++passed == atoi(at)) raise(SIGKILL);
+}
+/* As an editor saves: the name gets a new file. */
+static void save(const char *variable) {
+    const char *path = getenv(variable);
+    if (!path) return;
+    unlink(path);
+    FILE *file = fopen(path, "w");
+    fputs("saved late", file);
+    fclose(file);
+}
+int rename(const char *from, const char *to) {
+    REAL(rename);
+    point();
+    int done = real(from, to);
+    point();
+    return done;
+}
+int renameat(int a, const char *from, int b, const char *to) {
+    REAL(renameat);
+    point();
+    int done = real(a, from, b, to);
+    point();
+    return done;
+}
+int renameat2(int a, const char *from, int b, const char *to, unsigned flags) {
+    REAL(renameat2);
+    save("SAVE_NEW");
+    save("SAVE_OVER");
+    save("SAVE_OURS");
+    point();
+    int done = real(a, from, b, to, flags);
+    exchanged = 1;
+    point();
+    return done;
+}
+int linkat(int a, const char *from, int b, const char *to, int flags) {
+    REAL(linkat);
+    if (exchanged && getenv("FAIL_LATE_LINK")) { errno = EPERM; return -1; }
+    return real(a, from, b, to, flags);
+}
+int unlink(const char *path) {
+    REAL(unlink);
+    if (getenv("KEEP_OLD")) { errno = EPERM; return -1; }
+    return real(path);
+}
+"#;
+
+fn shim(folder: &Path) -> PathBuf {
+    let (source, library) = (folder.join("shim.c"), folder.join("shim.so"));
+    fs::write(&source, SHIM).unwrap();
+    let built = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&library, &source])
+        .arg("-ldl")
+        .status()
+        .unwrap();
+    assert!(built.success());
+    library
+}
+
+/// `zack export zack-backup --force` with the shim told what to do.
+async fn shimmed(cli: &Cli, library: &Path, orders: &[(&str, &Path)]) -> Output {
+    let mut command = cli.command(&["export", "zack-backup", "--force"]);
+    command.env("LD_PRELOAD", library);
+    command.envs(orders.iter().copied());
+    command.output().await.unwrap()
+}
+
+/// Removes what an export left beside the target.
+fn tidy(home: &Path) {
+    for name in beside(home) {
+        if name.starts_with('.') {
+            fs::remove_dir_all(home.join(name)).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_update_never_takes_what_a_person_added() {
     let stack = Stack::new().await;
@@ -775,6 +869,23 @@ async fn an_update_never_takes_what_a_person_added() {
     mara.issue("Second", json!({})).await;
     let home = &cli.home.0;
     let out = home.join("zack-backup");
+
+    // Killed at every rename of a first export: no folder, or a complete one.
+    let tools = Temp::new();
+    let library = shim(&tools.0);
+    for point in 1.. {
+        let at = PathBuf::from(point.to_string());
+        let run = shimmed(&cli, &library, &[("KILL_AT", &at)]).await;
+        if run.status.success() {
+            assert!(point > 2, "no rename was hit");
+            break;
+        }
+        assert_eq!(run.status.signal(), Some(9), "{}", text(&run.stderr));
+        assert!(!out.exists() || out.join(".zack-export").is_file());
+        tidy(home);
+        let _ = fs::remove_dir_all(&out);
+    }
+    fs::remove_dir_all(&out).unwrap();
 
     // An empty folder is as good as none.
     fs::create_dir(&out).unwrap();
@@ -818,6 +929,105 @@ async fn an_update_never_takes_what_a_person_added() {
         assert_eq!(beside(home), ["zack-backup"]);
     }
 
+    // Killed at every rename of an update: the folder keeps its name and what she added.
+    for point in 1.. {
+        let at = PathBuf::from(point.to_string());
+        let run = shimmed(&cli, &library, &[("KILL_AT", &at)]).await;
+        if run.status.success() {
+            assert!(point > 2, "no rename was hit");
+            break;
+        }
+        assert_eq!(run.status.signal(), Some(9), "{}", text(&run.stderr));
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            "call the printer people"
+        );
+        assert!(out.join("README.md").is_file(), "after point {point}");
+        links_lead_to_files(&out);
+        tidy(home);
+    }
+
+    // Saved while the export runs: a new file, a note saved again, and a file of ours.
+    let late = out.join("just-saved.md");
+    let run = shimmed(
+        &cli,
+        &library,
+        &[
+            ("SAVE_NEW", &late),
+            ("SAVE_OVER", &note),
+            ("SAVE_OURS", &changed),
+        ],
+    )
+    .await;
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(fs::read_to_string(&late).unwrap(), "saved late");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "saved late");
+    assert!(
+        fs::read_to_string(&changed)
+            .unwrap()
+            .starts_with("# Z-2 Second\n")
+    );
+    assert!(text(&run.stdout).contains("issues/Z-2 second (your version 2).md"));
+    let kept = out.join("issues/Z-2 second (your version 2).md");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "saved late");
+    assert_eq!(beside(home), ["zack-backup"]);
+
+    // A late file that cannot be carried keeps the old folder, and is named.
+    let late = out.join("too-late.md");
+    let yes = Path::new("1");
+    let run = shimmed(
+        &cli,
+        &library,
+        &[("SAVE_NEW", &late), ("FAIL_LATE_LINK", yes)],
+    )
+    .await;
+    let why = text(&run.stderr);
+    assert!(!run.status.success(), "{why}");
+    assert!(why.contains("These files of yours are still in"), "{why}");
+    assert!(
+        why.contains("too-late.md") && !why.contains("emove it"),
+        "{why}"
+    );
+    let left: Vec<String> = beside(home)
+        .into_iter()
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    let stayed = home.join(&left[0]).join("too-late.md");
+    assert_eq!(fs::read_to_string(stayed).unwrap(), "saved late");
+    tidy(home);
+
+    // An old export that cannot be removed is an error: it holds private text.
+    let run = shimmed(&cli, &library, &[("KEEP_OLD", yes)]).await;
+    let why = text(&run.stderr);
+    assert!(!run.status.success(), "{why}");
+    assert!(why.contains("could not be removed"), "{why}");
+    assert!(why.contains(".zack-backup.zack-partial-"), "{why}");
+    assert!(out.join("README.md").is_file());
+    tidy(home);
+
+    // Rights stay as she set them, also where nothing may be written.
+    let own = out.join("ro-notes");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join("a.txt"), "read only").unwrap();
+    let rights = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let locked = [own.clone(), out.join("issues"), out.clone()];
+    for path in &locked {
+        rights(path, 0o500);
+    }
+    cli.export(&["zack-backup", "--force"]).await;
+    for path in &locked {
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o500, "{}", path.display());
+    }
+    assert_eq!(fs::read_to_string(own.join("a.txt")).unwrap(), "read only");
+    assert_eq!(beside(home), ["zack-backup"]);
+    for path in locked.iter().rev() {
+        rights(path, 0o700);
+    }
+
     // Her own file where the export now needs one: nothing is written.
     fs::create_dir_all(out.join("wiki")).unwrap();
     fs::write(out.join("wiki/notes.md"), "mine").unwrap();
@@ -845,6 +1055,24 @@ async fn an_update_never_takes_what_a_person_added() {
         );
     }
     assert_eq!(fs::read_to_string(other.join("cat.jpg")).unwrap(), "meow");
+    // The list is input from outside: one odd entry, and the folder counts as not ours.
+    let digest = "0".repeat(64);
+    let odd = home.join("backup-odd");
+    fs::create_dir_all(odd.join("my-empty-folder")).unwrap();
+    fs::write(odd.join("mine.txt"), "mine").unwrap();
+    for list in [
+        format!(r#"{{"../../outside": "{digest}"}}"#),
+        format!(r#"{{"/abs/path": "{digest}"}}"#),
+        format!(r#"{{"my-empty-folder/..": "{digest}"}}"#),
+        r#"{"mine.txt": "deadbeef"}"#.to_owned(),
+        "{}".to_owned(),
+    ] {
+        fs::write(odd.join(".zack-export"), &list).unwrap();
+        let why = cli.refused(&["backup-odd", "--force"]).await;
+        assert!(why.contains("no list of what Zack wrote"), "{list}: {why}");
+        assert!(odd.join("my-empty-folder").is_dir(), "{list}");
+        assert_eq!(files(&odd).len(), 2, "{list}");
+    }
     // Neither a file, nor a link, nor the folder one stands in.
     fs::write(home.join("backup-file"), "keep").unwrap();
     assert!(cli.refused(&["backup-file"]).await.contains("not a folder"));
@@ -1033,12 +1261,19 @@ async fn a_half_export_never_takes_the_final_name() {
     assert_eq!(issues.len(), 210);
 
     // An update that is cut off leaves the earlier export as it was.
+    fs::write(home.join("zack-backup/my note.md"), "mine").unwrap();
     let before = files(&home.join("zack-backup"));
     let (origin, reached) = gate(&stack, Gate::Hold).await;
     cli.point_at(&origin);
     let mut update = cli.command(&["export", "zack-backup", "--force"]);
     let mut child = update.spawn().unwrap();
     until("the second page", || reached.lock().unwrap().then_some(())).await;
+    // One export at a time, and the second one touches nothing.
+    let why = cli.refused(&["zack-backup", "--force"]).await;
+    assert!(
+        why.contains("Another export into this folder is running."),
+        "{why}"
+    );
     child.kill().await.unwrap();
     assert!(files(&home.join("zack-backup")) == before);
     for name in beside(&home) {

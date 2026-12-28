@@ -4,26 +4,30 @@
 //! and no texts. The readable files are written from those rows. All of it happens in a folder
 //! beside the target, which takes the final name only when it is complete.
 //!
-//! An earlier export is updated by the same rule as everything else here: only what Zack can
-//! prove it wrote, by the list in it, is ever removed.
+//! An earlier export is updated by one rule: only what Zack can prove it wrote, by the list in
+//! it, is ever removed. The person's folder never leaves its name: the new one, with their files
+//! linked into it, takes its place in one step.
 use crate::{
     client::Client,
     commands,
     dir::{Access, Dir},
     error::{Context, Error, Result},
 };
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
-    fs::{self, File, FileType, Permissions},
+    fs::{self, DirBuilder, File, Metadata, Permissions, TryLockError},
     io::{self, BufWriter, Write},
-    os::unix::fs::{FileExt, PermissionsExt},
+    ops::Range,
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tokio::signal::unix::{SignalKind, signal};
+use unicode_normalization::UnicodeNormalization;
 use zack_proto::{Id, REPLICA_KINDS};
 
 /// Tells an export from any other folder: every file Zack wrote into it, with its SHA-256.
@@ -46,14 +50,16 @@ pub struct Args {
 pub async fn run(client: &Client, args: Args) -> Result<()> {
     let target = Target::new(&args.dir, args.force)?;
     target.name_leftovers();
-    let summary = tokio::select! {
-        done = export(client, &target) => done?,
+    let (said, problem) = tokio::select! {
+        done = export(client, &target, &args.dir) => done?,
         stopped = stopped() => {
             stopped?;
             return Err(Error::invalid("Stopped. Nothing was written."));
         }
     };
-    commands::print_line(&summary.text(&args.dir))
+    commands::print_line(&said)?;
+    // The new export is in place, but the old one could not be taken away.
+    problem.map_or(Ok(()), |problem| Err(Error::invalid(problem)))
 }
 
 /// Ctrl-C, a closed terminal or a plain kill. The unfinished folder is removed on the way out.
@@ -70,11 +76,17 @@ async fn stopped() -> Result<()> {
     Ok(())
 }
 
-async fn export(client: &Client, target: &Target) -> Result<Summary> {
+async fn export(client: &Client, target: &Target, dir: &Path) -> Result<(String, Option<String>)> {
     let partial = Partial::new(target)?;
-    let mut summary = fill(client, &partial.dir).await?;
-    summary.kept = partial.publish(target)?;
-    Ok(summary)
+    let mut said = fill(client, &partial.dir, dir).await?;
+    let published = partial.publish(target)?;
+    if !published.kept.is_empty() {
+        said.push_str("\nYou had changed these. Your version is beside the new one:");
+        for path in &published.kept {
+            said.push_str(&format!("\n  {path}"));
+        }
+    }
+    Ok((said, published.problem))
 }
 
 // ---- The target and the folder beside it ----
@@ -84,6 +96,8 @@ struct Target {
     name: OsString,
     path: PathBuf,
     force: bool,
+    /// Held as long as the run: one export at a time per folder.
+    _lock: File,
 }
 impl Target {
     fn new(dir: &Path, force: bool) -> Result<Self> {
@@ -95,11 +109,24 @@ impl Target {
                 "Name a folder of its own, for example: zack export ./zack-backup",
             ));
         };
+        let parent = Dir::export_root(parent)?;
+        let lock = format!("{}lock", prefix(name));
+        let held = parent.private_file(&lock, Access::Lock)?;
+        match held.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::invalid(
+                    "Another export into this folder is running.",
+                ));
+            }
+            Err(TryLockError::Error(e)) => return Err(e).at(lock),
+        }
         let target = Self {
-            parent: Dir::export_root(parent)?,
+            parent,
             name: name.to_owned(),
             path: path.clone(),
             force,
+            _lock: held,
         };
         target.existing()?;
         Ok(target)
@@ -118,12 +145,7 @@ impl Target {
         if dir.names()?.is_empty() {
             return Ok(None);
         }
-        let listed = dir.entry(MANIFEST).is_ok_and(|m| m.is_file());
-        let wrote = listed
-            .then(|| fs::read(dir.path().join(MANIFEST)).ok())
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let Some(wrote) = wrote else {
+        let Some(wrote) = manifest(&dir) else {
             return Err(Error::invalid(format!(
                 "{shown} is not empty and has no list of what Zack wrote, so nothing is written \
                  over it. Name a new folder."
@@ -136,28 +158,30 @@ impl Target {
         }
         Ok(Some(wrote))
     }
-    /// A sibling of the target that only this program names.
-    fn sibling(&self, what: &str) -> OsString {
+    /// The unfinished export beside the target, under a name only this program uses.
+    fn partial(&self) -> OsString {
         let unique = uuid::Uuid::new_v4().simple().to_string();
-        OsString::from(format!("{}{what}-{}", self.prefix(), &unique[..8]))
+        let prefix = prefix(&self.name);
+        OsString::from(format!("{prefix}partial-{}", &unique[..8]))
     }
-    fn prefix(&self) -> String {
-        let name: String = self.name.to_string_lossy().chars().take(40).collect();
-        format!(".{name}.zack-")
-    }
-    /// A killed run cannot tidy up. What it left behind holds private text, so say where.
+    /// A killed run cannot tidy up. What it left may be the only place of a file, so it is
+    /// named, and never called safe to remove.
     fn name_leftovers(&self) {
-        let prefix = self.prefix();
+        let start = format!("{}partial-", prefix(&self.name));
         for name in self.parent.names().unwrap_or_default() {
-            if name.to_string_lossy().starts_with(&prefix) {
-                let path = self.parent.path().join(&name);
+            if name.to_string_lossy().starts_with(&start) {
                 eprintln!(
-                    "An earlier export was cut off and left {}. Remove it when no export is running.",
-                    shown(&path)
+                    "{} is left from an export that was cut off. It holds a copy of the workspace \
+                     and maybe files of yours.",
+                    shown(&self.parent.path().join(&name))
                 );
             }
         }
     }
+}
+fn prefix(name: &OsStr) -> String {
+    let name: String = name.to_string_lossy().chars().take(40).collect();
+    format!(".{name}.zack-")
 }
 
 /// The unfinished export. Dropping it removes it.
@@ -169,7 +193,7 @@ struct Partial {
 }
 impl Partial {
     fn new(target: &Target) -> Result<Self> {
-        let name = target.sibling("partial");
+        let name = target.partial();
         let dir = target.parent.private_child(&name)?;
         Ok(Self {
             parent: target.parent.clone(),
@@ -178,34 +202,36 @@ impl Partial {
             published: false,
         })
     }
-    /// Takes the final name. No step here waits, so a signal cannot cut it in half. Returns
-    /// the files the person had changed, under the names they have now.
-    fn publish(mut self, target: &Target) -> Result<Vec<String>> {
-        let old = match target.existing()? {
-            Some(wrote) => Some(carry(&target.path, self.dir.path(), &wrote)?),
-            None => None,
-        };
-        flush_to_disk();
-        let Some((old, kept)) = old else {
+    /// Takes the final name. No step here waits, so a signal cannot cut it in half.
+    fn publish(mut self, target: &Target) -> Result<Published> {
+        let new = self.parent.path().join(&self.name);
+        let Some(wrote) = target.existing()? else {
+            sync_folders(&new)?;
             // An empty folder gives way to the rename, anything else makes it fail.
-            self.rename(&self.name, &target.name)?;
+            self.parent
+                .rename(&self.name, &target.name)
+                .at(shown(&target.path))?;
             self.published = true;
-            return Ok(vec![]);
+            sync(self.parent.path())?;
+            return Ok(Published::default());
         };
-        let aside = target.sibling("old");
-        self.rename(&target.name, &aside)?;
-        if let Err(e) = self.rename(&self.name, &target.name) {
-            let _ = self.rename(&aside, &target.name);
-            return Err(e);
-        }
-        self.published = true;
-        remove_old(&self.parent.path().join(aside), &old);
-        Ok(kept)
-    }
-    fn rename(&self, from: &OsStr, to: &OsStr) -> Result<()> {
+        let carried = carry(&target.path, &new, &wrote)?;
+        sync_folders(&new)?;
         self.parent
-            .rename(from, to)
-            .at(shown(&self.parent.path().join(to)))
+            .exchange(&self.name, &target.name)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => Error::invalid(
+                    "This drive cannot replace a folder in one step. Export into a new folder.",
+                ),
+                _ => Error::Io {
+                    what: shown(&target.path),
+                    source: e,
+                },
+            })?;
+        // From here on the name of the unfinished folder holds the old export.
+        self.published = true;
+        let _ = sync(self.parent.path());
+        Ok(settle(&new, &target.path, &wrote, carried))
     }
 }
 impl Drop for Partial {
@@ -219,34 +245,59 @@ impl Drop for Partial {
     }
 }
 
-/// Everything written so far reaches the disk before the folder gets its name.
-fn flush_to_disk() {
-    unsafe extern "C" {
-        safe fn sync();
+fn sync(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .at(shown(path))
+}
+/// The names in every folder below `root` reach the disk. The files did when they were written.
+fn sync_folders(root: &Path) -> Result<()> {
+    for (path, meta) in walk(root)? {
+        if meta.is_dir() {
+            sync(&root.join(path))?;
+        }
     }
-    sync();
+    sync(root)
 }
 
 // ---- What an earlier export holds ----
 
 /// Paths below the export and the SHA-256 of what Zack wrote there.
 type Wrote = BTreeMap<String, String>;
-/// Paths below a folder, what a folder holds before the folder itself.
-type Found = Vec<(PathBuf, FileType)>;
 
-/// Everything below `root`. No link is followed.
-fn walk(root: &Path, under: &Path, found: &mut Found) -> Result<()> {
-    let folder = root.join(under);
-    for entry in fs::read_dir(&folder).at(shown(&folder))? {
-        let entry = entry.at(shown(&folder))?;
-        let kind = entry.file_type().at(shown(&folder))?;
-        let path = under.join(entry.file_name());
-        if kind.is_dir() {
-            walk(root, &path, found)?;
-        }
-        found.push((path, kind));
+/// The list in a folder. It is input from outside: anything but plain relative paths with
+/// their digests, and the folder counts as not made by Zack.
+fn manifest(dir: &Dir) -> Option<Wrote> {
+    if !dir.entry(MANIFEST).is_ok_and(|m| m.is_file()) {
+        return None;
     }
-    Ok(())
+    let wrote: Wrote = serde_json::from_slice(&fs::read(dir.path().join(MANIFEST)).ok()?).ok()?;
+    let sound = |(path, digest): (&String, &String)| {
+        path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    (!wrote.is_empty() && wrote.iter().all(sound)).then_some(wrote)
+}
+
+/// Everything below `root`, what a folder holds before the folder itself. No link is followed.
+fn walk(root: &Path) -> Result<Vec<(PathBuf, Metadata)>> {
+    fn below(root: &Path, under: &Path, found: &mut Vec<(PathBuf, Metadata)>) -> Result<()> {
+        let folder = root.join(under);
+        for entry in fs::read_dir(&folder).at(shown(&folder))? {
+            let entry = entry.at(shown(&folder))?;
+            let meta = entry.metadata().at(shown(&folder))?;
+            let path = under.join(entry.file_name());
+            if meta.is_dir() {
+                below(root, &path, found)?;
+            }
+            found.push((path, meta));
+        }
+        Ok(())
+    }
+    let mut found = vec![];
+    below(root, Path::new(""), &mut found)?;
+    Ok(found)
 }
 
 fn digest(path: &Path) -> Result<String> {
@@ -258,11 +309,9 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 fn write_manifest(root: &Dir) -> Result<()> {
-    let mut found = vec![];
-    walk(root.path(), Path::new(""), &mut found)?;
     let mut wrote = Wrote::new();
-    for (path, kind) in found {
-        if kind.is_file() {
+    for (path, meta) in walk(root.path())? {
+        if meta.is_file() {
             let digest = digest(&root.path().join(&path))?;
             wrote.insert(path.to_string_lossy().into_owned(), digest);
         }
@@ -271,39 +320,67 @@ fn write_manifest(root: &Dir) -> Result<()> {
     write(root, &[MANIFEST.into()], &list)
 }
 
-/// Puts into the new export what the person added to the old one or changed in it. The old one
-/// stays as it is, because files are linked and not moved: a run that stops here lost nothing.
-/// Returns what the old folder held, and the new names of the changed files.
-fn carry(old: &Path, new: &Path, wrote: &Wrote) -> Result<(Found, Vec<String>)> {
-    let mut found = vec![];
-    walk(old, Path::new(""), &mut found)?;
-    let folders: HashSet<&Path> = wrote
+fn listed<'a>(wrote: &'a Wrote, path: &Path) -> Option<&'a String> {
+    path.to_str().and_then(|path| wrote.get(path))
+}
+/// Whether the file at `path` still is what Zack wrote there.
+fn ours(root: &Path, path: &Path, meta: &Metadata, wrote: &Wrote) -> Result<bool> {
+    Ok(match listed(wrote, path) {
+        Some(then) if meta.is_file() => digest(&root.join(path))? == *then,
+        _ => false,
+    })
+}
+/// The folders Zack made: those that hold a listed file, and the export itself.
+fn made(wrote: &Wrote) -> HashSet<&Path> {
+    wrote
         .keys()
         .flat_map(|path| Path::new(path).ancestors().skip(1))
-        .collect();
-    let mut kept = vec![];
-    for (path, kind) in &found {
-        let from = old.join(path);
-        let ours = path.to_str().and_then(|path| wrote.get(path));
-        let done = if path == Path::new(MANIFEST) {
-            continue;
-        } else if kind.is_dir() {
+        .collect()
+}
+
+fn folder(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+/// Gives the file at `from` a second name. Neither a copy nor a move.
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    if let Some(parent) = to.parent() {
+        folder(parent)?;
+    }
+    fs::hard_link(from, to)
+}
+
+/// What of the old export is in the new one now.
+struct Carried {
+    /// Old path to the path in the new folder, and the file that was linked there.
+    files: BTreeMap<PathBuf, (PathBuf, u64)>,
+    /// The folders of the old export with their modes. The empty path is the export itself.
+    folders: Vec<(PathBuf, u32)>,
+}
+
+/// Links into the new export what the person added to the old one or changed in it. The old
+/// one stays as it is, so a run that stops here has lost nothing.
+fn carry(old: &Path, new: &Path, wrote: &Wrote) -> Result<Carried> {
+    let made = made(wrote);
+    let (mut files, mut folders) = (BTreeMap::new(), vec![]);
+    for (path, meta) in walk(old)? {
+        let from = old.join(&path);
+        let mut to = path.clone();
+        let done = if meta.is_dir() {
+            folders.push((path, meta.mode()));
             // A folder of the person, even an empty one. Ours appear when something is in them.
-            if folders.contains(path.as_path()) {
+            if made.contains(to.as_path()) {
                 continue;
             }
-            fs::create_dir_all(new.join(path))
+            folder(&new.join(to))
+        } else if path == Path::new(MANIFEST) || ours(old, &path, &meta, wrote)? {
+            continue;
         } else {
-            let mut to = path.clone();
-            if let Some(digest_then) = ours {
-                if kind.is_file() && digest(&from)? == *digest_then {
-                    continue;
-                }
-                to = beside(old, new, path);
-                kept.push(to.display().to_string());
+            if listed(wrote, &path).is_some() {
+                to = beside(old, new, &path);
             }
-            let to = new.join(to);
-            fs::create_dir_all(to.parent().unwrap_or(new)).and_then(|()| fs::hard_link(&from, &to))
+            let done = link(&from, &new.join(&to));
+            files.insert(path, (to, meta.ino()));
+            done
         };
         done.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => Error::invalid(format!(
@@ -316,8 +393,94 @@ fn carry(old: &Path, new: &Path, wrote: &Wrote) -> Result<(Found, Vec<String>)> 
             },
         })?;
     }
+    let meta = fs::symlink_metadata(old).at(shown(old))?;
+    folders.push((PathBuf::new(), meta.mode()));
+    Ok(Carried { files, folders })
+}
+
+#[derive(Default)]
+struct Published {
+    /// Files the person had changed, under the names they have now.
+    kept: Vec<String>,
+    /// Why the old export is still there.
+    problem: Option<String>,
+}
+
+/// After the exchange. Carries what was saved while the export ran, then removes the old
+/// export, and never a file that is neither ours nor in the new one.
+fn settle(old: &Path, new: &Path, wrote: &Wrote, carried: Carried) -> Published {
+    // Entries leave only a folder that may be written to.
+    for (path, _) in &carried.folders {
+        let _ = fs::set_permissions(old.join(path), Permissions::from_mode(0o700));
+    }
+    let inode = |path: &Path| fs::symlink_metadata(path).ok().map(|m| m.ino());
+    let moved = carried.files.iter().filter(|(from, (to, _))| *from != to);
+    let mut kept: Vec<String> = moved.map(|(_, (to, _))| to.display().to_string()).collect();
+    let mut left = vec![];
+    let made = made(wrote);
+    for (path, meta) in walk(old).unwrap_or_default() {
+        let at = old.join(&path);
+        if meta.is_dir() {
+            // One that appeared meanwhile is carried like the others before it goes.
+            if made.contains(path.as_path()) || folder(&new.join(&path)).is_ok() {
+                let _ = fs::remove_dir(at);
+            }
+            continue;
+        }
+        let seen = carried.files.get(&path);
+        let there = new.join(seen.map_or(&path, |(to, _)| to));
+        if path == Path::new(MANIFEST)
+            || ours(old, &path, &meta, wrote).unwrap_or(false)
+            || inode(&there) == Some(meta.ino())
+        {
+            let _ = fs::remove_file(at);
+            continue;
+        }
+        let done = match seen {
+            // The new folder still has the earlier save: this one takes its place.
+            Some((_, earlier)) if inode(&there) == Some(*earlier) => fs::rename(&at, &there),
+            _ => {
+                let mut to = path.clone();
+                if listed(wrote, &path).is_some() || inode(&new.join(&path)).is_some() {
+                    to = beside(old, new, &path);
+                }
+                link(&at, &new.join(&to)).map(|()| {
+                    if to != path {
+                        kept.push(to.display().to_string());
+                    }
+                    let _ = fs::remove_file(&at);
+                })
+            }
+        };
+        if done.is_err() {
+            left.push(path.display().to_string());
+        }
+    }
+    let _ = fs::remove_dir(old);
+    // Carried folders keep their mode. New ones are 0700.
+    for (path, mode) in &carried.folders {
+        let path = new.join(path);
+        if path.is_dir() {
+            let _ = fs::set_permissions(path, Permissions::from_mode(mode & 0o7777));
+        }
+    }
     kept.sort();
-    Ok((found, kept))
+    let problem = if !left.is_empty() {
+        Some(format!(
+            "The export is updated. These files of yours are still in {}: {}",
+            shown(old),
+            left.join(", ")
+        ))
+    } else {
+        inode(old).map(|_| {
+            format!(
+                "The export is updated, but the old one could not be removed: {}. It holds \
+                 private issues.",
+                shown(old)
+            )
+        })
+    };
+    Published { kept, problem }
 }
 
 /// A free name for the person's version of a file that Zack writes anew.
@@ -326,35 +489,19 @@ fn beside(old: &Path, new: &Path, path: &Path) -> PathBuf {
     let end = path
         .extension()
         .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
-    let free = |to: &PathBuf| {
-        let taken = |root: &Path| root.join(to).symlink_metadata().is_ok();
-        !taken(old) && !taken(new)
-    };
-    let name = |number: String| path.with_file_name(format!("{stem} (your version{number}){end}"));
-    let first = name(String::new());
-    if free(&first) {
-        return first;
-    }
-    let mut n = 2;
-    while !free(&name(format!(" {n}"))) {
-        n += 1;
-    }
-    name(format!(" {n}"))
-}
-
-/// Removes what `carry` saw, and nothing that appeared since: a folder with something new in it
-/// cannot be removed, so it stays and is named.
-fn remove_old(old: &Path, found: &Found) {
-    for (path, kind) in found {
-        let path = old.join(path);
-        let _ = if kind.is_dir() {
-            fs::remove_dir(path)
+    let mut n = 1;
+    loop {
+        let number = if n == 1 {
+            String::new()
         } else {
-            fs::remove_file(path)
+            format!(" {n}")
         };
-    }
-    if let Err(e) = fs::remove_dir(old) {
-        eprintln!("The export is updated, but {} stays: {e}", shown(old));
+        let to = path.with_file_name(format!("{stem} (your version{number}){end}"));
+        let taken = |root: &Path| root.join(&to).symlink_metadata().is_ok();
+        if !taken(old) && !taken(new) {
+            return to;
+        }
+        n += 1;
     }
 }
 
@@ -444,7 +591,7 @@ impl Spool {
         kinds.dedup();
         for kind in kinds {
             let name = format!("{kind}.json");
-            let mut out = BufWriter::new(new_file(&dir, &name)?);
+            let mut out = BufWriter::new(dir.private_file(&name, Access::New)?);
             out.write_all(b"[").at(&name)?;
             let rows = self.index.get(kind).into_iter().flatten();
             for (n, (_, at)) in rows.enumerate() {
@@ -458,13 +605,14 @@ impl Spool {
                 b"\n]\n"
             };
             out.write_all(end).at(&name)?;
-            out.flush().at(&name)?;
+            let file = out.into_inner().map_err(|e| e.into_error()).at(&name)?;
+            file.sync_all().at(&name)?;
         }
         Ok(())
     }
 }
 
-async fn fill(client: &Client, root: &Dir) -> Result<Summary> {
+async fn fill(client: &Client, root: &Dir, dir: &Path) -> Result<String> {
     let mut spool = Spool::new(root)?;
     let mut cursor: Option<String> = None;
     loop {
@@ -490,10 +638,10 @@ async fn fill(client: &Client, root: &Dir) -> Result<Summary> {
     spool.out.flush().at("export rows")?;
     spool.write_data(root)?;
     let book = Book::read(&spool)?;
-    let summary = book.write(&spool, root).await?;
+    book.write(&spool, root).await?;
     root.remove(SPOOL).at(SPOOL)?;
     write_manifest(root)?;
-    Ok(summary)
+    Ok(book.said(dir))
 }
 
 // ---- What the rows say, as far as the readable files need it ----
@@ -657,7 +805,7 @@ impl Book {
         book.read_pages(spool)?;
         for id in spool.ids("comment") {
             let comment: Comment = spool.get("comment", id)?;
-            book.seen(&comment.at);
+            book.newest = comment.at.clone().max(book.newest);
             let list = book.comments.entry(comment.issue).or_default();
             list.push((comment.at, id));
         }
@@ -685,7 +833,7 @@ impl Book {
         }
         for id in spool.ids("fact") {
             let fact: Fact = spool.get("fact", id)?;
-            book.seen(&fact.valid_from);
+            book.newest = fact.valid_from.clone().max(book.newest);
             book.facts
                 .entry(fact.page)
                 .or_default()
@@ -695,12 +843,6 @@ impl Book {
             list.sort();
         }
         Ok(book)
-    }
-    fn seen(&mut self, time: &str) {
-        let time = minute(time);
-        if time > self.newest {
-            self.newest = time;
-        }
     }
     fn read_projects(&mut self, spool: &Spool) -> Result<()> {
         let mut rows = vec![];
@@ -723,7 +865,10 @@ impl Book {
     fn read_issues(&mut self, spool: &Spool) -> Result<()> {
         for id in spool.ids("issue") {
             let issue: Issue = spool.get("issue", id)?;
-            self.seen(&issue.updated_at);
+            self.newest = issue
+                .updated_at
+                .clone()
+                .max(std::mem::take(&mut self.newest));
             self.private += usize::from(issue.scope.as_deref() == Some("private"));
             // Numbers are unique, so these names are too.
             let start = format!("Z-{}", issue.number);
@@ -762,7 +907,10 @@ impl Book {
         let mut rows = vec![];
         for id in spool.ids("page") {
             let page: WikiPage = spool.get("page", id)?;
-            self.seen(&page.updated_at);
+            self.newest = page
+                .updated_at
+                .clone()
+                .max(std::mem::take(&mut self.newest));
             let private = page.scope.as_deref() == Some("private");
             self.private += usize::from(private);
             let found = PageRef {
@@ -899,43 +1047,29 @@ impl Book {
 
 // ---- The readable files ----
 
-struct Summary {
-    issues: usize,
-    projects: usize,
-    pages: usize,
-    private: usize,
-    /// Files the person had changed, under the names they have now.
-    kept: Vec<String>,
-}
-impl Summary {
-    fn text(&self, dir: &Path) -> String {
+const PRIVATE_HINT: &str = "No private issue or page is in it. If you have some, run zack connect again and tick \
+     \"Also let it read my private issues and pages\".";
+
+impl Book {
+    /// What the command prints.
+    fn said(&self, dir: &Path) -> String {
         let mut text = format!(
             "{}, {}, {} in {}\nNot in it: history of changes, key values, files behind links, \
              other people's private things, archived items. See README.md.",
-            count(self.issues, "issue"),
-            count(self.projects, "project"),
-            count(self.pages, "page"),
+            count(self.issues.len(), "issue"),
+            count(self.projects.len(), "project"),
+            count(self.pages.len(), "page"),
             shown(dir),
         );
         if self.private == 0 {
             text.push('\n');
             text.push_str(PRIVATE_HINT);
         }
-        if !self.kept.is_empty() {
-            text.push_str("\nYou had changed these. Your version is beside the new one:");
-            for path in &self.kept {
-                text.push_str(&format!("\n  {path}"));
-            }
-        }
         text
     }
-}
-const PRIVATE_HINT: &str = "No private issue or page is in it. If you have some, run zack connect again and tick \
-     \"Also let it read my private issues and pages\".";
 
-impl Book {
     /// Writing thousands of files gives a signal its turn after each one.
-    async fn write(&self, spool: &Spool, root: &Dir) -> Result<Summary> {
+    async fn write(&self, spool: &Spool, root: &Dir) -> Result<()> {
         for (id, issue) in &self.issues {
             let text = self.issue_file(spool, *id, issue)?;
             write(root, &issue.place, &text)?;
@@ -952,15 +1086,7 @@ impl Book {
         }
         let memory: Place = vec!["memory".into(), "facts.md".into()];
         write(root, &memory, &self.facts_file(spool, &memory)?)?;
-        let summary = Summary {
-            issues: self.issues.len(),
-            projects: self.projects.len(),
-            pages: self.pages.len(),
-            private: self.private,
-            kept: vec![],
-        };
-        write(root, &["README.md".into()], &self.readme(spool, &summary))?;
-        Ok(summary)
+        write(root, &["README.md".into()], &self.readme(spool))
     }
 
     fn issue_file(&self, spool: &Spool, id: Id, at: &IssueRef) -> Result<String> {
@@ -1072,10 +1198,12 @@ impl Book {
     fn page_file(&self, spool: &Spool, id: Id, at: &PageRef) -> Result<String> {
         let page: WikiPage = spool.get("page", id)?;
         let from = &at.place;
-        let body = page.markdown.trim_start();
-        let front = body.strip_prefix("---\n").and_then(|b| b.find("\n---\n"));
-        let (front, body) = body.split_at(front.map_or(0, |end| end + 9));
-        let mut text = format!("{front}# {}\n\n", plain(&page.title));
+        let (front, body) = page.markdown.split_at(front_matter(&page.markdown));
+        let mut text = front.to_owned();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("# {}\n\n", plain(&page.title)));
         if let Some(project) = page.project.and_then(|p| self.projects.get(&p)) {
             let name = plain(&project.row.name);
             text.push_str(&format!(
@@ -1097,7 +1225,8 @@ impl Book {
         // The title is above already.
         let body = body.trim_start();
         let body = body
-            .strip_prefix(&format!("# {}\n", page.title))
+            .strip_prefix(&format!("# {}", page.title))
+            .filter(|rest| rest.is_empty() || rest.starts_with(['\r', '\n']))
             .map_or(body, str::trim_start);
         text.push_str(&self.markdown(from, body));
         Ok(text)
@@ -1238,18 +1367,18 @@ impl Book {
         Ok(text)
     }
 
-    fn readme(&self, spool: &Spool, summary: &Summary) -> String {
+    fn readme(&self, spool: &Spool) -> String {
         let from: Place = vec!["README.md".into()];
         let mut text = format!(
             "# Zack export\n\n{} · {} · {} · {} · {}\n",
-            count(summary.issues, "issue"),
-            count(summary.projects, "project"),
-            count(summary.pages, "page"),
+            count(self.issues.len(), "issue"),
+            count(self.projects.len(), "project"),
+            count(self.pages.len(), "page"),
             count(spool.count("comment"), "comment"),
             count(spool.count("fact"), "fact"),
         );
         if !self.newest.is_empty() {
-            text.push_str(&format!("Newest change in it: {}\n", self.newest));
+            text.push_str(&format!("Newest change in it: {}\n", minute(&self.newest)));
         }
         let mut projects: Vec<(&Id, &ProjectRef)> = self.projects.iter().collect();
         projects.sort_by(|a, b| a.1.place.cmp(&b.1.place));
@@ -1273,14 +1402,16 @@ impl Book {
             "\n## Memory\n\n- [Facts and their sources](memory/facts.md)\n\n\
              ## Data\n\n`data/` holds the same and more, complete, one file per kind, each row as \
              the server sends it (`kind`, `id`, `rev`, `data`). Requests, proposals, saved views, \
-             pull request links and the names of keys are only there.\n\n\
+             pull request links, agent sessions, connectors, the links between texts and the names \
+             of keys are only there.\n\n\
              ## Not in here\n\n\
              - The history of changes: who changed what, and when. Older versions of pages.\n\
              - The values of keys. Only their names are here.\n\
              - Files behind links. A link stays a link.\n\
              - Private things of other people, and whatever else this computer's connection may \
              not read.\n\
-             - Archived issues, pages and other archived things. Archived projects are here.\n",
+             - Archived issues, pages and other archived things. Archived projects are here.\n\
+             - A link that uses a page's former name stays as `[[…]]`.\n",
         );
         if self.private == 0 {
             text.push_str(&format!("- {PRIVATE_HINT}\n"));
@@ -1344,7 +1475,14 @@ fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            c if c.is_control() => out.push(' '),
+            // Line separators and marks that turn the reading direction.
+            c if c.is_control()
+                || matches!(c,
+                    '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}') =>
+            {
+                out.push(' ')
+            }
             '\\' | '[' | ']' | '<' => {
                 out.push('\\');
                 out.push(c);
@@ -1367,85 +1505,83 @@ fn link(label: &str, from: &[String], to: &[String]) -> String {
     format!("[{label}]({href})")
 }
 
-/// Calls `link` for every `[[…]]` and `{Z-n}` outside code and puts in what it returns. A code
-/// block left open is closed, so it cannot swallow what follows.
+/// Puts in what `link` returns for every `[[…]]` and `{Z-n}` of the running text: not in code,
+/// raw HTML or a link of any kind. A fence left open is closed, so it cannot swallow what
+/// follows.
 fn rewrite(text: &str, link: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut fence: Option<(char, usize)> = None;
-    for line in text.lines() {
-        // A fence may sit in a quote or a list.
-        let start = line.trim_start_matches([' ', '\t', '>', '-', '*', '+']);
-        let mark = start.chars().next().unwrap_or(' ');
-        let run = start.chars().take_while(|c| *c == mark).count();
-        match fence {
-            Some((open, len)) => {
-                if mark == open && run >= len && start[run..].trim().is_empty() {
-                    fence = None;
-                }
-                out.push_str(line);
-            }
-            None if matches!(mark, '`' | '~')
-                && run >= 3
-                && (mark == '~' || !start[run..].contains('`')) =>
-            {
-                fence = Some((mark, run));
-                out.push_str(line);
-            }
-            None => rewrite_line(line, &link, &mut out),
+    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(text, options);
+    let definitions = parser.reference_definitions().iter();
+    let mut closed: Vec<Range<usize>> = definitions.map(|(_, d)| d.span.clone()).collect();
+    for (event, range) in parser.into_offset_iter() {
+        if matches!(
+            event,
+            Event::Code(_)
+                | Event::Html(_)
+                | Event::InlineHtml(_)
+                | Event::Start(
+                    Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::Link { .. } | Tag::Image { .. }
+                )
+        ) {
+            closed.push(range);
         }
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut done = 0;
+    for (at, _) in text.match_indices(['[', '{']) {
+        let Some((inner, len)) = wiki_link(&text[at..]).filter(|_| at >= done) else {
+            continue;
+        };
+        let before = &text[..at];
+        let escaped = (before.len() - before.trim_end_matches('\\').len()) % 2 == 1;
+        // A bare address is a link to many readers, though not to the parser.
+        let word = before
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default();
+        let inside = closed.iter().any(|c| c.start < at + len && at < c.end);
+        if escaped || inside || word.contains("://") {
+            continue;
+        }
+        if let Some(replaced) = link(inner) {
+            out.push_str(&text[done..at]);
+            out.push_str(&replaced);
+            done = at + len;
+        }
+    }
+    out.push_str(&text[done..]);
+    if !out.ends_with('\n') {
         out.push('\n');
     }
-    if let Some((mark, len)) = fence {
-        out.extend(std::iter::repeat_n(mark, len));
+    if let Some(fence) = open_fence(&out) {
+        out.push_str(&fence);
         out.push('\n');
     }
     out
 }
-fn rewrite_line(line: &str, link: &impl Fn(&str) -> Option<String>, out: &mut String) {
-    let mut rest = line;
-    while let Some(at) = rest.find(['\\', '`', '[', '{']) {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let taken = if let Some(escaped) = rest.strip_prefix('\\') {
-            let next = escaped.chars().next().map_or(0, char::len_utf8);
-            out.push_str(&rest[..1 + next]);
-            1 + next
-        } else if rest.starts_with('`') {
-            let ticks = rest.len() - rest.trim_start_matches('`').len();
-            let end = closing_ticks(&rest[ticks..], ticks).map_or(ticks, |end| ticks + end);
-            out.push_str(&rest[..end]);
-            end
-        } else if let Some((inner, len)) = wiki_link(rest)
-            && let Some(replaced) = link(inner)
-        {
-            out.push_str(&replaced);
-            len
-        } else {
-            out.push_str(&rest[..1]);
-            1
-        };
-        rest = &rest[taken..];
-    }
-    out.push_str(rest);
-}
-/// Where the code span that began with `ticks` ticks ends.
-fn closing_ticks(text: &str, ticks: usize) -> Option<usize> {
-    let mut at = 0;
-    while let Some(start) = text[at..].find('`').map(|i| at + i) {
-        let run = text[start..].len() - text[start..].trim_start_matches('`').len();
-        at = start + run;
-        if run == ticks {
-            return Some(at);
+/// The closing line a text needs: without it, what is written after it is code.
+fn open_fence(text: &str) -> Option<String> {
+    let probe = format!("{text}\nx\n");
+    let mut blocks = Parser::new(&probe).into_offset_iter();
+    blocks.find_map(|(event, range)| {
+        let code = matches!(
+            event,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+        );
+        if !code || range.end <= text.len() + 1 {
+            return None;
         }
-    }
-    None
+        let start = probe[range.start..].trim_start();
+        let mark = start.chars().next()?;
+        Some(start.chars().take_while(|c| *c == mark).collect())
+    })
 }
 /// The inside of `[[…]]` or `{Z-n}` at the start of `text`, and its whole length.
 fn wiki_link(text: &str) -> Option<(&str, usize)> {
     if let Some(body) = text.strip_prefix("[[") {
         let end = body.find("]]")?;
         let inner = &body[..end];
-        return (!inner.contains("[[")).then_some((inner, end + 4));
+        return (!inner.contains("[[") && !inner.contains('\n')).then_some((inner, end + 4));
     }
     let body = text.strip_prefix('{')?;
     let end = body.find('}')?;
@@ -1454,13 +1590,36 @@ fn wiki_link(text: &str) -> Option<(&str, usize)> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some((inner, end + 2))
 }
 
+/// How many bytes at the start of a page are front matter: a closed block between `---` lines
+/// in which every line reads as a key with its value, a list item or nothing.
+fn front_matter(text: &str) -> usize {
+    let mut at = 0;
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        at += line.len();
+        let line = line.trim_end_matches(['\r', '\n']);
+        let inner = line.trim_start();
+        let field = inner.split_once(':').is_some_and(|(key, value)| {
+            !key.is_empty() && !key.contains(' ') && (value.is_empty() || value.starts_with(' '))
+        });
+        match n {
+            0 if line != "---" => return 0,
+            0 => {}
+            _ if line == "---" => return at,
+            _ if field || inner.is_empty() || inner.starts_with("- ") => {}
+            _ => return 0,
+        }
+    }
+    0
+}
+
 // ---- File names ----
 
 /// A title as a part of a file name that every system takes: no separators, nothing Windows
 /// refuses, no dots, no invisible direction marks. Letters of any script and emoji stay.
 fn clean(title: &str) -> String {
     let mut out = String::new();
-    for c in title.to_lowercase().chars() {
+    // One spelling per name: macOS takes the composed and the decomposed form for the same.
+    for c in title.nfc().collect::<String>().to_lowercase().chars() {
         let drop = c.is_whitespace()
             || c.is_control()
             || (c.is_ascii() && !c.is_ascii_alphanumeric())
@@ -1500,7 +1659,8 @@ fn named(name: &str, fallback: &str) -> String {
         name.to_owned()
     }
 }
-/// A name no sibling has, even on a file system that ignores case.
+/// A name no sibling has, even on a file system that ignores case. The names are composed
+/// already, and upper then lower case folds what lower case alone does not, such as `ß`.
 fn unique(
     used: &mut HashSet<String>,
     folder: &str,
@@ -1518,7 +1678,7 @@ fn unique(
         let room = end.len() + number.len();
         let base = cut(name, NAME_CHARS - room, NAME_BYTES - room);
         let file = format!("{}{number}{end}", named(&base, fallback));
-        if used.insert(format!("{folder}/{file}").to_lowercase()) {
+        if used.insert(format!("{folder}/{file}").to_uppercase().to_lowercase()) {
             return file;
         }
         n += 1;
@@ -1527,13 +1687,6 @@ fn unique(
 
 // ---- Writing ----
 
-/// A new file that only its owner reads.
-fn new_file(dir: &Dir, name: &str) -> Result<File> {
-    let file = dir.private_file(name, Access::New)?;
-    file.set_permissions(Permissions::from_mode(0o600))
-        .at(dir.path().join(name).display())?;
-    Ok(file)
-}
 fn write(root: &Dir, place: &[String], text: &str) -> Result<()> {
     let Some((name, folders)) = place.split_last() else {
         return Ok(());
@@ -1542,8 +1695,9 @@ fn write(root: &Dir, place: &[String], text: &str) -> Result<()> {
     for folder in folders {
         dir = dir.private_child(folder)?;
     }
-    new_file(&dir, name)?
-        .write_all(text.as_bytes())
+    let mut file = dir.private_file(name, Access::New)?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
         .at(dir.path().join(name).display())
 }
 
@@ -1586,14 +1740,60 @@ mod tests {
     }
 
     #[test]
+    fn only_front_matter_is_front_matter() {
+        for (text, front) in [
+            (
+                "---\ntags: [a]\nlist:\n  - b\n\n---\n# T",
+                "---\ntags: [a]\nlist:\n  - b\n\n---\n",
+            ),
+            (
+                "---\r\ntitle: T\r\n---\r\n# T",
+                "---\r\ntitle: T\r\n---\r\n",
+            ),
+            ("---\nSome words between two rules.\n---\nmore", ""),
+            ("---\nHe said: no\n---\n", ""),
+            ("---\nkey: value\nnever closed", ""),
+            ("\n---\nkey: value\n---\n", ""),
+        ] {
+            assert_eq!(&text[..front_matter(text)], front, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_has_one_spelling() {
+        assert_eq!(clean("Cafe\u{301}"), clean("Café"));
+        let mut used = HashSet::new();
+        assert_eq!(unique(&mut used, "wiki", "straße", "page", ""), "straße");
+        assert_eq!(
+            unique(&mut used, "wiki", "strasse", "page", ""),
+            "strasse-2"
+        );
+    }
+
+    #[test]
     fn links_change_outside_code_only() {
         let link = |inner: &str| (inner != "gone").then(|| format!("<{inner}>"));
         for (text, expected) in [
             ("see [[a|b]] and {Z-12}.", "see <a|b> and <Z-12>.\n"),
             ("`[[a]]` ``{Z-1} ` `` [[b]]", "`[[a]]` ``{Z-1} ` `` <b>\n"),
             ("\\[[a]] [[gone]] {Z-} {x}", "\\[[a]] [[gone]] {Z-} {x}\n"),
+            (
+                "[ext](https://example.com/{Z-2}) <https://example.com/{Z-2}>",
+                "[ext](https://example.com/{Z-2}) <https://example.com/{Z-2}>\n",
+            ),
+            (
+                "https://example.com/{Z-2} ![i]({Z-2}.png) [see [[a]]](x)",
+                "https://example.com/{Z-2} ![i]({Z-2}.png) [see [[a]]](x)\n",
+            ),
+            (
+                "<a href=\"{Z-2}\">{Z-3}</a>\n\n[r]: /u/{Z-2}",
+                "<a href=\"{Z-2}\"><Z-3></a>\n\n[r]: /u/{Z-2}\n",
+            ),
+            ("| [[a\\|b]] |\n|---|", "| <a\\|b> |\n|---|\n"),
             ("```\n[[a]]\n```\n[[b]]", "```\n[[a]]\n```\n<b>\n"),
-            ("> ~~~\n> [[a]]", "> ~~~\n> [[a]]\n~~~\n"),
+            // A quoted fence ends with its quote, an open one is closed.
+            ("> ~~~\n> [[a]]", "> ~~~\n> [[a]]\n"),
+            ("````md\n[[a]]", "````md\n[[a]]\n````\n"),
             ("lone ` [[a]] ü[[", "lone ` <a> ü[[\n"),
         ] {
             assert_eq!(rewrite(text, link), expected, "{text:?}");
