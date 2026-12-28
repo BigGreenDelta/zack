@@ -390,6 +390,6 @@ base64 -i certificate.p12 | tr -d '\n'         # APPLE_CERTIFICATE_P12
 - **A draft that broke off** while its files were uploaded is never continued. Delete the draft, keep the tag, and run the failed job again.
 - Without the Apple secrets the app is signed ad hoc. macOS then blocks the first start of a copy that a browser downloaded, and offers System Settings › Privacy & Security › Open Anyway.
 
-- `/download` offers exactly what the workflow builds: the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. It says that Windows comes with the next version. There is no Linux ARM64 build. A test compares the page with the workflow. `zack-cli` refuses to compile outside Unix, so Windows gets the app first.
+- `/download` offers exactly what the workflow builds: the app for Mac and Linux, and the command for Linux x86-64 and both kinds of Mac. It says that Windows comes with the next version. There is no Linux ARM64 build. A test compares the page with the workflow.
 - For `/install.sh`, create an Ed25519 key of its own. Store the private half as the GitHub secret `ZACK_V2_RELEASE_PRIVATE_KEY` and set `ZACK_RELEASE_PUBLIC_KEY` on the server. `ZACK_RELEASE_BASE_URL` is the download address of one release. The files have to be public: release files of a private repository need a login.
 - On Linux the app needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and, on X11, `libxkbcommon-x11`.
