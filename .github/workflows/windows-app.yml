@@ -58,7 +58,7 @@ jobs:
           is=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           pack old
           next bad
-          sed -i 's/^    let run = /    std::process::exit(3);\n&/' crates/zack-app/src/main.rs
+          sed -i 's/^    let run = /    std::process::exit(3); let run = /' crates/zack-app/src/main.rs
           pack bad
           next new
           git checkout crates/zack-app/src/main.rs
