@@ -287,6 +287,67 @@ fn disconnect_fails_as_long_as_something_stays() {
     assert_eq!(home.read(CURSOR), before);
 }
 
+/// A person who writes the same name twice has a file that no parser reads.
+#[test]
+fn a_file_that_became_invalid_is_left_alone_until_it_is_repaired() {
+    let home = Home::new();
+    let twice = [
+        (
+            "Hermes",
+            HERMES,
+            "mcp_servers:\n  mine:\n    url: u\n",
+            "  mine:\n    url: u\n",
+        ),
+        (
+            "Codex",
+            CODEX,
+            "[mcp_servers.mine]\nurl = \"u\"\n",
+            "[mcp_servers.mine]\nurl = \"u\"\n",
+        ),
+    ];
+    for (_, file, text, _) in twice {
+        home.write(file, text);
+    }
+    home.connect(false);
+    let good = twice.map(|(_, file, ..)| home.read(file));
+    let broken = twice.map(|(_, file, _, again)| {
+        home.write(file, home.read(file) + again);
+        home.read(file)
+    });
+    let (gone, said) = home.disconnect();
+    assert!(!gone, "{said}");
+    for (n, (client, file, ..)) in twice.into_iter().enumerate() {
+        let line = format!("{client} still has its Zack entry.");
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(home.read(file), broken[n]);
+        home.write(file, &good[n]);
+    }
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    for (_, file, text, _) in twice {
+        assert_eq!(home.read(file), text);
+    }
+}
+
+/// Somebody emptied every file by hand. Nothing of Zack is in them, so nothing stays.
+#[test]
+fn an_emptied_file_is_done_and_stays_empty() {
+    let home = Home::new();
+    let files = [CODEX, HERMES, CURSOR, OPENCODE];
+    for file in files {
+        home.write(file, "");
+    }
+    home.connect(false);
+    for (n, file) in files.into_iter().enumerate() {
+        home.write(file, ["", "\n"][n % 2]);
+    }
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    for file in files {
+        assert_eq!(home.read(file).trim(), "", "{file}");
+    }
+}
+
 /// The person's own group can write to the home, which is how some systems set it up.
 #[test]
 fn a_home_open_to_its_own_group_is_accepted_as_it_is() {
@@ -467,7 +528,14 @@ impl Kind {
                 text.push('\n');
             }
         };
+        // A second one of the same name would make the person's own file invalid.
+        let there = match what {
+            1 => text.contains("[later]") || text.contains("later:"),
+            2 => text.contains("mcp_servers.mine]") || text.contains(" mine:"),
+            _ => false,
+        };
         match (what, self) {
+            _ if there => {}
             (0, _) => text = text.replace("alpha", "beta"),
             (1, Kind::Json) => text = jsonc::set(&text, &["later"], &json!([1])).unwrap(),
             (1, _) => {
@@ -520,7 +588,9 @@ impl Kind {
                 text += "\n# last words";
             }
             (5, _) => text.truncate(text.trim_end().len()),
-            (6, Kind::Json) => text = jsonc::remove(&text, section, "other", false).unwrap(),
+            (6, Kind::Json) if text.contains('{') => {
+                text = jsonc::remove(&text, section, "other", false).unwrap()
+            }
             _ => {}
         }
         if windows != (what == 7) {
@@ -529,10 +599,10 @@ impl Kind {
         format!("{mark}{text}")
     }
 }
-/// Everything but blanks and commas, comments included.
+/// Everything but blanks, commas and the byte order mark, comments included.
 fn words(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
+        .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '\u{feff}'))
         .collect()
 }
 
@@ -569,6 +639,8 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
                 let what = dice.roll(9);
                 let section = kind.section(file);
                 plain[n] = kind.edit(what, &plain[n], section);
+                // What the person writes is valid without us.
+                kind.data(&plain[n]);
                 home.write(file, kind.edit(what, &home.read(file), section));
             }
         }
@@ -584,8 +656,14 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
                 "seed {seed}, {file}\nwith Zack:\n{}\nafter:\n{left}\nwithout:\n{}",
                 with[n], plain[n]
             );
-            assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
-            assert_eq!(words(&left), words(&plain[n]), "{story}");
+            let own = words(&plain[n]);
+            // A blank JSON file that was edited in between may be left as `{}`, which says the same.
+            if matches!(kind, Kind::Json) && own.is_empty() {
+                assert!(["", "{}"].contains(&&*words(&left)), "{story}");
+            } else {
+                assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
+                assert_eq!(words(&left), own, "{story}");
+            }
             if edits == 0 {
                 assert_eq!(left, before[n], "{story}");
             }
