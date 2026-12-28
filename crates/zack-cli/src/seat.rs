@@ -289,6 +289,9 @@ fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
             return Proof::Unknown;
         }
     }
+    // Quotes look different inside a record.
+    let written = Value::from(text).to_string();
+    let written = &written[1..written.len() - 1];
     let mut torn = false;
     loop {
         line.clear();
@@ -302,14 +305,12 @@ fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
             Err(_) => return Proof::Unknown,
         }
         let value = serde_json::from_slice::<Value>(&line).ok();
-        if contains(&line, text.as_bytes()) {
-            let said = value.as_ref().and_then(said);
-            if said.is_some_and(|said| said.contains(text)) {
-                return Proof::Told;
-            }
+        let said = value.as_ref().and_then(said);
+        if said.is_some_and(|said| said.contains(written)) {
+            return Proof::Told;
         }
         // An agent can repeat what it read, or this version does not know the form.
-        look.unclear |= value.is_none() || contains(&line, text.as_bytes());
+        look.unclear |= value.is_none() || contains(&line, written.as_bytes());
         look.lines = true;
     }
     look.at = Some(Mark { length, ..now });
@@ -371,7 +372,8 @@ fn last_mode(mut file: &fs::File, from: u64, host: Host) -> Option<Mode> {
 fn contains(line: &[u8], text: &[u8]) -> bool {
     line.windows(text.len()).any(|w| w == text)
 }
-/// What this line says to the agent. An agent can repeat what it read, and that does not count.
+/// What this line says to the agent, as it is written there. An agent can repeat what it read, and
+/// that does not count.
 fn said(value: &Value) -> Option<String> {
     // Claude: {"type":"user","message":{"role":"user",..}}, or a message queued while it worked.
     // Codex: {"type":"response_item","payload":{"role":"user",..}}
@@ -773,7 +775,7 @@ mod tests {
             Look::from(Mark::of(&fs::File::open(&self.0).unwrap()))
         }
         fn says(&self, look: &mut Look) -> Proof {
-            search(fs::File::open(&self.0).unwrap(), "Zack: one", look)
+            search(fs::File::open(&self.0).unwrap(), "Zack: \"one\"", look)
         }
         fn add(&self, text: &str) {
             use std::io::Write;
@@ -786,7 +788,7 @@ mod tests {
             let _ = fs::remove_file(&self.0);
         }
     }
-    const OURS: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Zack: one\"}}\n";
+    const OURS: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Zack: \\\"one\\\"\"}}\n";
     const OTHER: &str = "{\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n";
 
     #[test]
@@ -830,9 +832,9 @@ mod tests {
                     fs::rename(&new.0, &record.0).unwrap();
                 }
                 "unreadable" => record.add("{\"half\n"),
-                "repeated" => {
-                    record.add("{\"message\":{\"role\":\"assistant\",\"content\":\"Zack: one\"}}\n")
-                }
+                "repeated" => record.add(
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\"Zack: \\\"one\\\"\"}}\n",
+                ),
                 _ => record.add("more of it"),
             }
             assert_eq!(record.says(&mut look), Proof::Unknown, "{change}");
