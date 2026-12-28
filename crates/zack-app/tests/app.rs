@@ -1385,7 +1385,7 @@ fn a_project_shows_contacts_once_it_has_one() {
     });
     ui.0.frame(0.0);
     assert_eq!(tabs(&ui), 1, "from now on the tab is there");
-    assert!(!ui.has("project-menu"));
+    assert!(ui.has("project-menu"), "it can still be archived");
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! `zack export` against a real `zack-server` over TCP, as the runtime role under row security.
 //! Needs `DATABASE_URL`. Every test owns a workspace, a server and its home directories.
+// The Windows machines of the checks have no Postgres.
+#![cfg(unix)]
 #![allow(clippy::disallowed_methods)]
 use serde_json::{Value, json};
 use sqlx::PgPool;

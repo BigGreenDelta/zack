@@ -6,6 +6,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, PTab, Screen, State};
+use crate::table::Row as _;
 use chrono::{Datelike, NaiveDate, Weekday};
 use rune::{Cx, El, Phase, col, el, row};
 
@@ -18,9 +19,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if s.db.cycle.is_some() {
         tabs.push(("Cycles", PTab::Cycles));
     }
+    let mut ptab = s.ptab;
+    if !s.db.archived.is_empty() {
+        tabs.push(("Archive", PTab::Archive));
+    } else if ptab == PTab::Archive {
+        ptab = PTab::Overview;
+    }
     let mut tabs: Vec<_> = tabs
         .into_iter()
-        .map(|(l, v)| (l.to_string(), s.ptab == v, Act::ProjectTab(v)))
+        .map(|(l, v)| (l.to_string(), ptab == v, Act::ProjectTab(v)))
         .collect();
     let new = button(
         t,
@@ -45,7 +52,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(head.pr(10.0 + covered))
-        .child(match s.ptab {
+        .child(match ptab {
+            PTab::Archive => archive(s),
             PTab::Overview => overview(s),
             PTab::Roadmap => roadmap(s, room.width),
             PTab::Cycles => cycles(s, cx, room),
@@ -122,6 +130,31 @@ fn overview(s: &State) -> El {
     });
     let (outer, inner) = tables("projects");
     outer.child(inner.child(table_head(t, &heads)).children(rows))
+}
+
+fn archive(s: &State) -> El {
+    let t = &s.t;
+    let rows = s.db.archived.iter().map(|a| {
+        let sign = match (&a.project, a.issues.first()) {
+            (Some(p), _) => Some(bead(t, p.bead)),
+            (None, i) => i.map(|i| issue_ring(t, i)),
+        };
+        let back = Act::BringBack(a.id().into());
+        let back = button(t, Kind::Quiet, None, "Bring back", "", back);
+        // What was archived before its project waits for the project.
+        let waits = a.project.is_none()
+            && a.issues.iter().any(|i| {
+                let mut projects = s.db.archived.iter().filter_map(|b| b.project.as_ref());
+                projects.any(|p| p.id == i.project)
+            });
+        table_row(t)
+            .gap(8.0)
+            .child(row().w(16.0).justify_center().children(sign))
+            .child(cut(a.name(), MEDIUM, t.ink).grow(1.0))
+            .children((!waits).then(|| back.key(format!("back-{}", a.id()))))
+    });
+    let (outer, inner) = tables("archive");
+    outer.child(inner.children(rows))
 }
 
 // ── Roadmap ────────────────────────────────────────────────────────────────

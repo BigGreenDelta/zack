@@ -26,14 +26,15 @@ fn act(a: ContactAct) -> Act {
 pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
     let t = &s.t;
     let on = s.contacts.on;
+    let menu = icon_button(
+        t,
+        &icons::MORE,
+        "Project menu",
+        act(ContactAct::ProjectMenu),
+    );
+    let menu = menu.key("project-menu");
     if !on && !s.db.contacts.iter().any(|c| c.project == p.id) {
-        let menu = icon_button(
-            t,
-            &icons::MORE,
-            "Project menu",
-            act(ContactAct::ProjectMenu),
-        );
-        return head.child(gap()).child(menu.key("project-menu"));
+        return head.child(gap()).child(menu);
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
     let mut tabs = vec![tab("Issues", false), tab("Contacts", true)];
@@ -42,7 +43,7 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
     if !on {
-        return head;
+        return head.child(menu);
     }
     let part = |i, name: &str, board| {
         let now = s.contacts.board == board;

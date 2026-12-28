@@ -655,6 +655,7 @@ record! {
         pub due_on: Option<Option<Date>>,
         pub planned_on: Option<Option<Date>>,
         pub renew_backlog: Option<bool>,
+        pub archived: Option<bool>,
     }
 }
 #[derive(
@@ -727,6 +728,8 @@ issues! {
     pub creator: Id,
     pub expires_at: Option<Time>,
     pub updated_at: Time,
+    /// Only there, as `true`, on an archived one.
+    pub archived: Option<bool>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,

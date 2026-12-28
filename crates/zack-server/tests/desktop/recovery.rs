@@ -387,7 +387,7 @@ async fn refused_comments_return_to_their_issue_and_local_undo_preserves_sync() 
     };
     let mut ui = window(&login, &home.0.join("db"));
     until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
-    ui.state.apply(Act::Wiki(Do::New(None)));
+    ui.state.apply(Act::Wiki(Do::New(None, false)));
     stack
         .op(
             "issue.update",

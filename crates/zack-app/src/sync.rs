@@ -2830,10 +2830,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     };
 
     let mut projects: HashMap<String, String> = HashMap::new();
-    for (n, r) in all("project")
-        .filter(|r| r.data["archived"] != true)
-        .enumerate()
-    {
+    for (n, r) in all("project").enumerate() {
         let d = &r.data;
         // A new one has no short name before the server gave it one.
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
@@ -2924,7 +2921,12 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             goal: s(&t["goal"]),
         });
     };
+    let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
+    let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
     let cycle = all("cycle").find(|c| {
+        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
+            return false;
+        }
         let at = |k: &str| c.data[k].as_str().and_then(date);
         at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
     });
@@ -3519,6 +3521,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
+            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),
@@ -3553,6 +3556,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             filter,
             caption: String::new(),
         });
+    }
+    let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
+    db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
+    for id in shut.iter().filter_map(|id| projects.get(*id)) {
+        db.archive_project(id);
     }
     db.derive();
     db

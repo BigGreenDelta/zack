@@ -202,9 +202,14 @@ pub(crate) async fn archive(
         "page" => "pages",
         _ => return Err(InvalidTransition),
     };
+    let withdrawn = if kind == "issue" {
+        ",withdrawn=true"
+    } else {
+        ""
+    };
     let around = Around::read(tx, call.auth.workspace, vec![id], true).await?;
     let rev: i64 = sqlx::query_scalar(&format!(
-        "UPDATE {table} SET archived_at=now(),updated_at=now(),rev=rev+1 WHERE workspace_id=$1 AND id=$2 RETURNING rev"
+        "UPDATE {table} SET archived_at=now(),updated_at=now(),rev=rev+1{withdrawn} WHERE workspace_id=$1 AND id=$2 RETURNING rev"
     ))
     .bind(call.auth.workspace)
     .bind(id)

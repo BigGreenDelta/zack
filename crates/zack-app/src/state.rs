@@ -5,6 +5,7 @@ use crate::model::*;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
+use crate::table::Row as _;
 use crate::theme::{Accent, Bead, Theme};
 use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
@@ -40,6 +41,7 @@ pub enum PTab {
     Overview,
     Roadmap,
     Cycles,
+    Archive,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prop {
@@ -286,7 +288,10 @@ pub enum Act {
     /// Type the day into Cmd K.
     OtherDay(Vec<String>),
     Cancel(Vec<String>),
+    Archive(String),
     ArchiveProject(String),
+    /// By [`Archived::id`].
+    BringBack(String),
     Block(String, String),
     Ask(String),
     Approve(String),
@@ -1667,8 +1672,9 @@ impl State {
             Act::Due(i, v) => Act::Due(all(i), v),
             Act::OtherDay(i) => Act::OtherDay(all(i)),
             Act::Cancel(i) => Act::Cancel(all(i)),
-            Act::OpenProject(p) => Act::OpenProject(project(p)),
+            Act::Archive(i) => Act::Archive(id(i)),
             Act::ArchiveProject(p) => Act::ArchiveProject(project(p)),
+            Act::OpenProject(p) => Act::OpenProject(project(p)),
             Act::Block(a, b) => Act::Block(id(a), id(b)),
             Act::Ask(i) => Act::Ask(id(i)),
             Act::Approve(i) => Act::Approve(id(i)),
@@ -3171,17 +3177,42 @@ impl State {
                 self.pick_first();
             }
             Act::Cancel(ids) => self.store_status(ids, Stored::Canceled, "Canceled", St::Done),
+            Act::Archive(id) => {
+                self.commit_inspector();
+                let Some(i) = self.db.issue(&id).cloned() else {
+                    return;
+                };
+                self.change(format!("{} archived", i.called()), |db| {
+                    db.archive_issues(|i| i.id == id)
+                });
+                self.repair();
+                let input = json!({"patch": {"archived": true}});
+                self.send("issue.update", i.remote, input);
+            }
             Act::ArchiveProject(id) => {
+                self.commit_inspector();
                 let Some(p) = self.db.project(&id).cloned() else {
                     return;
                 };
-                if self.proj.as_ref() == Some(&id) {
-                    self.apply(Act::Go(Screen::Projects));
-                }
-                self.change(format!("{} archived", p.name), |db| {
-                    db.projects.retain(|x| x.id != id)
-                });
+                self.change(format!("{} archived", p.name), |db| db.archive_project(&id));
+                self.repair();
                 self.send("project.save", p.remote, json!({"archived": true}));
+            }
+            Act::BringBack(id) => {
+                let Some(a) = self.db.archived.iter().find(|a| a.id() == id).cloned() else {
+                    return;
+                };
+                self.change(format!("{} is back", a.name()), |db| db.bring_back(&id));
+                match (a.project, a.issues.into_iter().next()) {
+                    (Some(p), _) => {
+                        self.send("project.save", p.remote, json!({"archived": false}));
+                    }
+                    (None, Some(i)) => {
+                        let input = json!({"patch": {"archived": false}});
+                        self.send("issue.update", i.remote, input);
+                    }
+                    _ => {}
+                }
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {

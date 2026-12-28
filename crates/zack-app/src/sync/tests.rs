@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod archive;
 mod pages;
 
 mod kept;
@@ -999,6 +1000,11 @@ impl Fake {
                     data["applied"] = json!({"ref":format!("issue:{I1}"),"rev":"5"});
                 }
                 data
+            }
+            "page.get" => {
+                let mut held = self.more.iter().rev();
+                let page = held.find(|r| input["ref"] == format!("page:{}", r.id));
+                page.unwrap().data.clone()
             }
             _ => self.saved_object(op, input, actor),
         };
@@ -4323,7 +4329,7 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
         s.draft.title = TextEdit::new("Website");
         s.apply(Act::CreateProject);
     };
-    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
+    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None, false)));
     type Make<'a> = &'a dyn Fn(&mut State);
     let all: [(&str, Make); 4] = [
         ("Next step", &step),

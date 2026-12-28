@@ -17,8 +17,10 @@ pub fn view(s: &State) -> El {
     if let Some((n, st)) = i.pr {
         head = head.child(pr_chip(t, n, st, true));
     }
+    let archive = Act::Archive(i.id.clone());
     let head = head
         .child(gap())
+        .children((!i.draft).then(|| icon_button(t, &icons::ARCHIVE, "Archive", archive)))
         .child(icon_button(
             t,
             &icons::LINK,
@@ -94,8 +96,8 @@ pub fn view(s: &State) -> El {
             .on_edit(|s: &mut State| &mut s.desc_edit)
             .mt(18.0),
     );
-    if !i.subs.is_empty() {
-        let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
+    let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
+    if !subs.is_empty() {
         let done = subs.iter().filter(|x| x.st == St::Done).count();
         body = body.child(
             section(s, "Sub-issues", &format!("{done} of {}", subs.len())).children(
