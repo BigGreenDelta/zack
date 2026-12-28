@@ -64,7 +64,8 @@ async fn list(
         // One short form for each, so a hundred of them stay below the page limit.
         let _ = write!(
             rows,
-            "<li><form class=\"bar\" method=\"post\"><p><b>{}</b><small>{now}</small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"agent\" value=\"{}\">{ways}</form></li>",
+            "<li><form class=\"bar\" method=\"post\"><p><b>{}{}</b><small>{now}</small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"agent\" value=\"{}\">{ways}</form></li>",
+            super::mark::one(policy["client"].as_str().unwrap_or(agent.get("name"))),
             cut(agent.get("name"), 80),
             agent.get::<Id, _>("id")
         );

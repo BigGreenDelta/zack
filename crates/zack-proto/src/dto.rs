@@ -173,6 +173,8 @@ record! {
         pub owner: Option<Id>,
         pub capabilities: Vec<String>,
         pub enabled: bool,
+        /// The program the agent was last at work in.
+        pub client: Option<AgentClient>,
         pub targets: Vec<Destination>,
         pub sessions: Vec<AgentSession>,
         pub keys: Vec<PublicKey>,
@@ -1626,6 +1628,7 @@ record! {
         pub state: Presence,
         pub issue: Option<Id>,
         pub listener: bool,
+        pub client: Option<AgentClient>,
         /// What became of answers that this session waited for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 20))]

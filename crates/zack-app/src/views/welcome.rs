@@ -104,6 +104,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                         14.0,
                         t.ink2,
                     ))
+                    .child(crate::marks::one(&[&a.name], 16.0, t.ink))
                     .child(txt(a.name.clone(), MEDIUM, t.ink))
                     .child(cut(a.text.clone(), BODY, t.ink2))
             })),

@@ -1,5 +1,6 @@
 //! What is archived leaves the lists, waits in one place and comes back.
 use super::*;
+use crate::table::Row as _;
 
 fn state() -> State {
     let db = project(rows(), today(), Some(U1.parse().unwrap()));

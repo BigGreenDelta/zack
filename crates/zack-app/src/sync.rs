@@ -2693,6 +2693,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             human,
             boss: String::new(),
             short,
+            gone: r.data["enabled"] == false,
+            client: s(&r.data["client"]),
             remote: remote(r),
         });
     }
@@ -2711,18 +2713,9 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         .and_then(|d| d.checked_sub_months(chrono::Months::new(1)))
         .unwrap_or(today);
     let day = |d: NaiveDate| (d - start).num_days() as i32;
-    let month = |n| {
-        start
-            .checked_add_months(chrono::Months::new(n))
-            .unwrap_or(start)
-    };
     db.timeline = Timeline {
-        months: (0..5)
-            .map(|n| (month(n).format("%b").to_string(), day(month(n))))
-            .collect(),
-        span: day(month(5)),
+        start,
         today: day(today),
-        today_label: short(today),
     };
 
     let mut projects: HashMap<String, String> = HashMap::new();
@@ -2754,9 +2747,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             from: d["start_date"]
                 .as_str()
                 .and_then(date)
-                .map_or(day(today), day)
-                .max(0),
-            to: target.map_or(0, day).clamp(0, db.timeline.span),
+                .map_or(day(today), day),
+            to: target.map(day),
             ms: ms
                 .into_iter()
                 .map(|(at, name)| Milestone {
@@ -3245,7 +3237,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let target = targets.find(|t| t["connection"] == session["connection"]);
         let machine = target.map(|t| s(&t["device_label"])).unwrap_or_default();
         (person(&request["from"]), machine, number(&request["issue"]))
-    });
+    })
+    .into();
 
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]

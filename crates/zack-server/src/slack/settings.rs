@@ -13,7 +13,10 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     }
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let row=sqlx::query("SELECT slack_muted,slack_start::text,slack_end::text,slack_zone,slack_user_id IS NOT NULL AS matched
+    let row=sqlx::query("SELECT slack_muted,slack_start::text,slack_end::text,slack_zone,slack_user_id IS NOT NULL AS matched,
+        (SELECT coalesce(reason,'unknown') FROM notification_outbox
+         WHERE workspace_id=$1 AND recipient=$2 AND status='parked' AND available_at>=now()-interval '24 hours'
+         ORDER BY available_at DESC LIMIT 1) AS failure
         FROM actors WHERE workspace_id=$1 AND id=$2")
         .bind(p.workspace).bind(p.actor).fetch_one(&mut *tx).await.map_err(db)?;
     let csrf = html::csrf(&app, &p.connection.to_string(), "/slack");
@@ -27,19 +30,34 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         .as_i64()
         .map(|age| format!("{age} s"))
         .unwrap_or_else(|| "none".into());
-    let status = if !enabled_for(&app, p.actor) {
+    let failure = row.get::<Option<&str>, _>("failure");
+    let status = if health["invalid_audience"] == true {
+        "The Slack recipient list is invalid. Delivery is off."
+    } else if health["audience_mismatch"] == true {
+        "Servers have different Slack recipient lists. Messages may be missed."
+    } else if !enabled_for(&app, p.actor) {
         "Delivery is off for you."
     } else if row.get("slack_muted") {
         "Slack notifications are muted."
     } else if health["running"] != true {
         "Delivery is waiting for the Slack worker or installation."
-    } else if row.get("matched") {
-        "Direct messages are enabled."
-    } else {
+    } else if !row.get::<bool, _>("matched") {
         "No Slack account matches your verified email."
+    } else if failure.is_some() {
+        "Check with your admin about Slack delivery."
+    } else {
+        "Direct messages are enabled."
     };
+    let warning = failure
+        .map(|reason| {
+            format!(
+                "<p>A message for you could not be delivered in the last 24 hours ({}).</p>",
+                html::esc(reason)
+            )
+        })
+        .unwrap_or_default();
     let mut body = format!(
-        r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>
+        r#"<h1>{logo}Slack</h1><p>{status} Oldest due message: {age}.</p>{warning}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
         <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
@@ -49,7 +67,8 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         <button class="p" name="action" value="save">Save</button></form>"#,
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
-        html::esc(row.get("slack_zone"))
+        html::esc(row.get("slack_zone")),
+        logo = html::mark::one("Slack")
     );
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")

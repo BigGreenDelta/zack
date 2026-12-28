@@ -1,5 +1,7 @@
 //! The normalized workspace the views read. Both the demo data and the live replica become a [`Db`].
+use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
+use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 use zack_proto::card::{Base, Card, Offer};
 
@@ -102,6 +104,10 @@ pub struct Who {
     /// The person an agent works for. Empty for people.
     pub boss: String,
     pub short: String,
+    /// Removed. Old work keeps the name, new work cannot go there.
+    pub gone: bool,
+    /// The tool an agent was last at work in, as the server says. Empty where nobody said.
+    pub client: String,
     pub remote: Option<Remote>,
 }
 
@@ -309,8 +315,7 @@ pub struct Project {
     pub goal: String,
     pub product: bool,
     pub from: i32,
-    /// Zero means no target date.
-    pub to: i32,
+    pub to: Option<i32>,
     pub ms: Vec<Milestone>,
     pub remote: Option<Remote>,
 }
@@ -644,13 +649,15 @@ pub struct Archived {
     pub issues: Vec<Issue>,
     pub contacts: Vec<Contact>,
 }
-impl Archived {
-    pub fn id(&self) -> &str {
+impl Row for Archived {
+    fn id(&self) -> &str {
         match &self.project {
             Some(p) => lasting(p.remote.as_ref(), &p.id),
             None => self.issues.first().map_or("", Issue::lasting),
         }
     }
+}
+impl Archived {
     pub fn name(&self) -> &str {
         match &self.project {
             Some(p) => &p.name,
@@ -659,13 +666,40 @@ impl Archived {
     }
 }
 
-/// The visible window of the roadmap, in days from its first month.
+/// Every day is counted from `start`, the first of the month before this one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
-    pub months: Vec<(String, i32)>,
-    pub span: i32,
+    pub start: NaiveDate,
     pub today: i32,
-    pub today_label: String,
+}
+impl Timeline {
+    pub fn date(&self, day: i32) -> NaiveDate {
+        self.start + chrono::Duration::days(day.into())
+    }
+}
+
+/// The part of the roadmap that is in view, in days.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub from: f32,
+    pub days: f32,
+}
+impl Span {
+    /// Five months.
+    pub const OPENS: Self = Self {
+        from: 0.0,
+        days: 151.0,
+    };
+    /// From one week to eight quarters. What stands at `at`, a share of the width, stays there.
+    pub fn zoom(self, by: f32, at: f32) -> Self {
+        let days = (self.days / by.max(0.1)).clamp(7.0, 731.0);
+        let from = self.from + (self.days - days) * at;
+        Self { from, days }
+    }
+    pub fn pan(self, days: f32) -> Self {
+        let from = self.from + days;
+        Self { from, ..self }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -679,25 +713,61 @@ pub struct Cycle {
 pub struct Db {
     /// You.
     pub me: String,
-    pub who: Vec<Who>,
-    pub projects: Vec<Project>,
-    pub agents: Vec<Agent>,
-    pub issues: Vec<Issue>,
-    pub inbox: Vec<Ask>,
-    pub snoozed: Vec<Ask>,
-    pub quiet: Vec<Quiet>,
-    pub vault: Vec<Collection>,
-    pub leases: Vec<Lease>,
-    pub views: Vec<SavedView>,
+    pub who: Table<Who>,
+    pub projects: Table<Project>,
+    pub agents: Table<Agent>,
+    pub issues: Table<Issue>,
+    pub inbox: Table<Ask>,
+    pub snoozed: Table<Ask>,
+    pub quiet: Table<Quiet>,
+    pub vault: Table<Collection>,
+    pub leases: Table<Lease>,
+    pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
-    pub pages: Vec<Page>,
-    pub contacts: Vec<Contact>,
-    pub archived: Vec<Archived>,
+    pub pages: Table<Page>,
+    pub contacts: Table<Contact>,
+    pub archived: Table<Archived>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
+}
+
+macro_rules! named {
+    ($($row:ident by $id:ident),*) => {
+        $(impl Row for $row {
+            fn id(&self) -> &str {
+                &self.$id
+            }
+        })*
+    };
+}
+named!(
+    Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
+    Lease by id, SavedView by name, Page by id, Contact by id
+);
+/// The same step for every table of two workspaces.
+macro_rules! tables {
+    ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
+        tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
+            leases views pages contacts archived)
+    };
+    (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
+        $({
+            let ($t, $old) = (&mut $a.$table, &mut $b.$table);
+            $step;
+        })*
+    };
+}
+/// What undo needs of the workspace before a change.
+#[derive(Clone, Debug)]
+pub struct Before {
+    /// The rows the change touched, as they were. In a workspace of their own, so what must never
+    /// come back can be taken out of them like out of the real one.
+    pub rows: Db,
+    /// One for each table.
+    marks: Vec<Marks>,
 }
 
 const MONTHS: [&str; 12] = [
@@ -717,30 +787,51 @@ impl Db {
     pub fn empty() -> Self {
         Self {
             me: String::new(),
-            who: vec![],
-            projects: vec![],
-            agents: vec![],
-            issues: vec![],
-            inbox: vec![],
-            snoozed: vec![],
-            quiet: vec![],
-            vault: vec![],
-            leases: vec![],
-            views: vec![],
+            who: vec![].into(),
+            projects: vec![].into(),
+            agents: vec![].into(),
+            issues: vec![].into(),
+            inbox: vec![].into(),
+            snoozed: vec![].into(),
+            quiet: vec![].into(),
+            vault: vec![].into(),
+            leases: vec![].into(),
+            views: vec![].into(),
             label_ids: HashMap::new(),
-            pages: vec![],
-            contacts: vec![],
-            archived: vec![],
+            pages: vec![].into(),
+            contacts: vec![].into(),
+            archived: vec![].into(),
             timeline: Timeline {
-                months: vec![],
-                span: 151,
+                start: NaiveDate::default(),
                 today: 0,
-                today_label: String::new(),
             },
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
         }
+    }
+    /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
+    /// server alone, so no change touches them.
+    pub fn changed(&mut self, f: impl FnOnce(&mut Self)) -> Before {
+        let (mut rows, mut marks) = (Self::empty(), vec![]);
+        tables!(self, rows, |t, _old| t.watch());
+        f(self);
+        tables!(self, rows, |t, old| {
+            let past = t.past();
+            *old = past.rows.into();
+            marks.push(past.marks);
+        });
+        self.derive();
+        Before { rows, marks }
+    }
+    /// Take that change back, and nothing else.
+    pub fn rewind(&mut self, before: Before) {
+        let (mut rows, mut marks) = (before.rows, before.marks.into_iter());
+        tables!(self, rows, |t, old| t.rewind(Past {
+            marks: marks.next().unwrap_or_default(),
+            rows: std::mem::take(&mut **old),
+        }));
+        self.derive();
     }
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
@@ -748,7 +839,7 @@ impl Db {
         self.issues.iter().find(|i| i.is(id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.iter_mut().find(|i| i.is(id))
+        self.issues.row(|i| i.is(id))
     }
     /// How a sentence names an issue.
     pub fn called(&self, id: &str) -> String {
@@ -759,11 +850,8 @@ impl Db {
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
     }
     pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
-        let (gone, stay) = std::mem::take(&mut self.issues)
-            .into_iter()
-            .partition(which);
-        self.issues = stay;
-        let gone: Vec<Issue> = gone;
+        let gone: Vec<Issue> = self.issues.iter().filter(|i| which(i)).cloned().collect();
+        self.issues.retain(|i| !which(i));
         self.archived.extend(gone.into_iter().map(|i| Archived {
             project: None,
             issues: vec![i],
@@ -774,20 +862,15 @@ impl Db {
         let Some(n) = self.projects.iter().position(|p| p.id == id) else {
             return;
         };
-        let project = Some(self.projects.remove(n));
-        let (issues, stay) = std::mem::take(&mut self.issues)
-            .into_iter()
-            .partition(|i| i.project == id);
-        self.issues = stay;
-        let (contacts, stay) = std::mem::take(&mut self.contacts)
-            .into_iter()
-            .partition(|c| c.project == id);
-        self.contacts = stay;
+        let (issues, contacts) = (self.issues.iter(), self.contacts.iter());
         self.archived.push(Archived {
-            project,
-            issues,
-            contacts,
+            project: Some(self.projects[n].clone()),
+            issues: issues.filter(|i| i.project == id).cloned().collect(),
+            contacts: contacts.filter(|c| c.project == id).cloned().collect(),
         });
+        self.projects.remove(n);
+        self.issues.retain(|i| i.project != id);
+        self.contacts.retain(|c| c.project != id);
     }
     pub fn bring_back(&mut self, id: &str) {
         if let Some(n) = self.archived.iter().position(|a| a.id() == id) {
@@ -827,7 +910,7 @@ impl Db {
         self.agents.iter().find(|a| a.id == id)
     }
     pub fn agent_mut(&mut self, id: &str) -> Option<&mut Agent> {
-        self.agents.iter_mut().find(|a| a.id == id)
+        self.agents.row(|a| a.id == id)
     }
     pub fn person(&self, id: &str) -> Option<&Who> {
         let mut all = self.who.iter();
@@ -847,13 +930,13 @@ impl Db {
         self.pages.iter().find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.pages.iter_mut().find(|p| p.id == id)
+        self.pages.row(|p| p.id == id)
     }
     pub fn contact(&self, id: &str) -> Option<&Contact> {
         self.contacts.iter().find(|c| c.id == id)
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.iter_mut().find(|c| c.id == id)
+        self.contacts.row(|c| c.id == id)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
@@ -954,8 +1037,24 @@ mod tests {
     fn db(list: Vec<Issue>) -> Db {
         let mut d = Db::empty();
         d.me = "leo".into();
-        d.issues = list;
+        d.issues = list.into();
         d
+    }
+
+    #[test]
+    fn undo_keeps_only_what_a_change_touched() {
+        let list = (0..5000).map(|n| Issue::new(&format!("Z-{n}"), "One of many", Stored::Todo));
+        let mut d = db(list.collect());
+        d.derive();
+        let was = d.clone();
+        let before = d.changed(|d| {
+            d.issue_mut("Z-42").unwrap().prio = 1;
+            d.issues.insert(0, Issue::new("Z-new", "New", Stored::Todo));
+        });
+        assert_ne!(d, was);
+        assert_eq!(before.rows.issues.len(), 1);
+        d.rewind(before);
+        assert_eq!(d, was);
     }
 
     #[test]
