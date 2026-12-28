@@ -848,7 +848,7 @@ impl State {
                 "Assign to",
                 d.who
                     .iter()
-                    .filter(|w| w.human || d.agent(&w.id).is_some())
+                    .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -863,7 +863,7 @@ impl State {
                 "Lead",
                 d.who
                     .iter()
-                    .filter(|w| w.human)
+                    .filter(|w| !w.gone && w.human)
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1201,23 +1201,30 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
-        if let Act::CopyLink(id) = &act {
+        // A row of a list stands for its own action. Copying and opening need the window.
+        let row = match (&act, &self.ov) {
+            (Act::PaletteRun(n), _) => self.results().into_iter().flatten().nth(*n).map(|i| i.act),
+            (Act::MenuRun(n), Some(Overlay::Menu(m))) => m.items.get(*n).map(|i| i.act.clone()),
+            _ => None,
+        };
+        let outside = row.as_ref().unwrap_or(&act);
+        if let Act::CopyLink(id) = outside {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
                 "zack://{}/{id}",
                 if draft { "proposal" } else { "issue" }
             ));
         }
-        if let Act::CopyCommand = act {
+        if let Act::CopyCommand = outside {
             tx.copy(self.key_command());
         }
-        if let Act::CopyConnect = act {
+        if let Act::CopyConnect = outside {
             tx.copy(self.connect_command());
         }
-        if let Act::CopyPrompt = act {
+        if let Act::CopyPrompt = outside {
             tx.copy(self.connect_prompt());
         }
-        if let Act::OpenUrl(u) = &act
+        if let Act::OpenUrl(u) = outside
             && let Err(e) = tx.open_url(u)
         {
             tracing::warn!("link not opened: {e:?}");
@@ -1455,6 +1462,7 @@ impl State {
                     name: ID.into(),
                     human: false,
                     short: "cs".into(),
+                    gone: false,
                     remote: None,
                 });
             }
@@ -2771,6 +2779,10 @@ impl State {
                 "",
             )
         }));
+        if let Some(l) = &self.live {
+            let people = Act::OpenUrl(format!("{}/people", l.origin));
+            v.push(c("Invite a colleague", &icons::USER, people, ""));
+        }
         if self.demo {
             v.push(c("Connect a workspace", &icons::PLUG, Act::Connect, ""));
         }

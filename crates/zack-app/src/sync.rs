@@ -1738,6 +1738,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             name,
             human,
             short,
+            gone: r.data["enabled"] == false,
             remote: remote(r),
         });
     }

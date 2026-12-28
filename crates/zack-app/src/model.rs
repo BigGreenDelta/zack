@@ -99,6 +99,8 @@ pub struct Who {
     pub name: String,
     pub human: bool,
     pub short: String,
+    /// Removed or switched off. Old work keeps the name, new work cannot go there.
+    pub gone: bool,
     pub remote: Option<Remote>,
 }
 

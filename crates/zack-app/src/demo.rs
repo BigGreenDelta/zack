@@ -14,6 +14,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         name: s(name),
         human,
         short: s(short),
+        gone: false,
         remote: None,
     }
 }
