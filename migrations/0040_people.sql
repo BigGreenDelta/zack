@@ -4,7 +4,7 @@ SET LOCAL lock_timeout = '10s';
 -- The one workspace of this server, so nobody has to look up its id. One row. A login under row
 -- security cannot list workspaces, but it may read this. `several` says that there was no single one.
 CREATE TABLE installation (
-    only boolean PRIMARY KEY DEFAULT true CHECK (only),
+    single boolean PRIMARY KEY DEFAULT true CHECK (single),
     workspace_id uuid REFERENCES workspaces(id) ON DELETE SET NULL,
     several boolean NOT NULL DEFAULT false
 );
@@ -52,7 +52,7 @@ BEGIN
     CREATE POLICY tenant ON invites USING (workspace_id=zack_current_workspace())
         WITH CHECK (workspace_id=zack_current_workspace());
     IF provision THEN
-        GRANT SELECT, UPDATE ON installation TO zack_runtime;
+        GRANT SELECT, INSERT, UPDATE ON installation TO zack_runtime;
         GRANT SELECT, INSERT, UPDATE, DELETE ON invites TO zack_runtime;
         -- An owner may let a removed address back in, by a link for exactly that address.
         GRANT DELETE ON removed_logins TO zack_runtime;

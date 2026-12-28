@@ -654,10 +654,6 @@ async fn two_first_requests_make_one_workspace() {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO installation DEFAULT VALUES")
-            .execute(&pool)
-            .await
-            .unwrap();
     }
     pool.close().await;
     let root = PgPool::connect(&admin).await.unwrap();

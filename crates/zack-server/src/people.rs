@@ -75,6 +75,11 @@ pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    // Whoever empties a database by hand takes this row along.
+    sqlx::query("INSERT INTO installation DEFAULT VALUES ON CONFLICT DO NOTHING")
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     let (known, several, blind): (Option<Id>, bool, bool) = sqlx::query_as(
         "SELECT workspace_id,several,row_security_active('workspaces') FROM installation",
     )
@@ -108,7 +113,7 @@ pub async fn home(pool: &PgPool) -> Result<Option<Id>, ErrorCode> {
         None => {
             let id = Id::new_v4();
             set_scope(&mut tx, id, Id::nil()).await?;
-            sqlx::query("INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::text,8))")
+            sqlx::query("INSERT INTO workspaces(id,slug) VALUES($1,'team-'||left($1::uuid::text,8))")
                 .bind(id)
                 .execute(&mut *tx)
                 .await
@@ -130,7 +135,7 @@ pub async fn known(pool: &PgPool) -> Result<Option<Id>, sqlx::Error> {
     Ok(row.flatten())
 }
 async fn remember(tx: &mut Tx<'_>, id: Option<Id>) -> Result<(), ErrorCode> {
-    sqlx::query("UPDATE installation SET workspace_id=$1,several=$1 IS NULL")
+    sqlx::query("UPDATE installation SET workspace_id=$1::uuid,several=$1::uuid IS NULL")
         .bind(id)
         .execute(&mut **tx)
         .await
