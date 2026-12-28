@@ -126,3 +126,37 @@ fn retry_keeps_an_unrelated_local_edit_and_skips_a_satisfied_intent() {
         assert!(s.conflicts().unwrap().is_empty());
     }
 }
+
+#[test]
+fn retry_never_guesses_when_the_row_is_missing_or_an_optional_field_was_removed() {
+    let mut store = Store::open(None).unwrap();
+    let mut row = Row {
+        kind: "project".into(),
+        id: A.into(),
+        rev: "1".into(),
+        data: json!({"health":"unknown","goal":"Old"}),
+    };
+    store
+        .replace(MAIN, std::slice::from_ref(&row), "1", "1")
+        .unwrap();
+    let write = Pending {
+        op: "project.save".into(),
+        key: "mine".into(),
+        base_rev: "1".into(),
+        input: json!({"id":A,"expected":"1","health":"on_track","goal":"Old"}),
+    };
+    store.push(&write).unwrap();
+    store.conflict(&write, &json!({"current_rev":"2"})).unwrap();
+    store.replace(MAIN, &[], "2", "1").unwrap();
+    assert!(store.retry("mine", "new").is_err());
+    assert_eq!(store.conflicts().unwrap().len(), 1);
+    assert!(store.pending().unwrap().is_empty());
+    row.rev = "3".into();
+    row.data = json!({"health":"off_track"});
+    store.replace(MAIN, &[row], "3", "1").unwrap();
+    assert!(store.retry("mine", "new").unwrap());
+    assert_eq!(
+        store.pending().unwrap()[0].input,
+        json!({"id":A,"expected":"3","health":"on_track"})
+    );
+}

@@ -635,7 +635,61 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
-fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
+fn comparison(field: &str, now: &serde_json::Value, mine: &serde_json::Value) -> String {
+    let label = match field {
+        "health" => "Status",
+        "goal" => "Goal",
+        "name" => "Name",
+        "slug" => "Slug",
+        "tier" => "Tier",
+        "side" => "Side",
+        "lead_id" => "Lead",
+        "start_date" => "Start date",
+        "target_date" => "Target date",
+        "archived" => "Archived",
+        "stage" => "Stage",
+        "email" => "Email",
+        "phone" => "Phone",
+        "company" => "Company",
+        "text" => "Note",
+        "at" => "Date",
+        "attendees" => "Attendees",
+        "kind" => "Type",
+        "project" => "Project",
+        "contact" => "Contact",
+        "scope" => "Visibility",
+        "owner" => "Owner",
+        "next" => "Next step",
+        _ => field,
+    };
+    let show = |v: &serde_json::Value| -> String {
+        match v {
+            serde_json::Value::Null => "empty".into(),
+            serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
+            serde_json::Value::Array(a) => a
+                .iter()
+                .filter_map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            serde_json::Value::String(s) if field == "health" => Health::SET
+                .into_iter()
+                .find(|h| h.wire() == s)
+                .unwrap_or(Health::Unknown)
+                .name()
+                .into(),
+            serde_json::Value::String(s) if field == "stage" => Stage::ALL
+                .into_iter()
+                .find(|t| t.wire() == s)
+                .map_or(s.as_str(), |t| t.name())
+                .into(),
+            serde_json::Value::String(s) => s.clone(),
+            _ => v.to_string(),
+        }
+    };
+    format!("{label}: now {}, yours {}", show(now), show(mine))
+}
+
+fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let t = &s.t;
     let patch = &p.input["patch"];
     let current =
@@ -665,7 +719,7 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
         "",
         Act::CloseOverlay,
     ));
-    let draft = p.draft_text();
+    let draft = p.copy_text(s);
     if draft.is_some() {
         bar = bar.child(button(
             t,
@@ -677,7 +731,23 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
         ));
     }
     if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
-        if let Some(text) = draft {
+        let current = s.live.as_ref().and_then(|live| live.current(p));
+        if p.op != "page.save"
+            && let (Some(fields), Some(row)) = (p.remaining(s), current)
+        {
+            if fields.is_empty() {
+                body = body.child(para("Waiting for sync…", BODY, t.ink3));
+            }
+            for (key, mine) in fields {
+                body = body.child(para(comparison(&key, &row[&key], &mine), SECTION, t.ink));
+            }
+        } else if p.is_save() && draft.is_none() {
+            body = body.child(para(
+                "The original version is unavailable. Use mine reapplies the saved fields.",
+                BODY,
+                t.ink3,
+            ));
+        } else if let Some(text) = draft {
             body = body
                 .child(para("Your draft", BODY, t.ink3))
                 .child(para(text, SECTION, t.ink));
@@ -731,18 +801,26 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
                 t.ink,
             ));
         }
-        bar = bar.child(button(
-            t,
-            Kind::Primary,
-            None,
-            if p.op == "page.save" {
-                "Use mine"
-            } else {
-                "Retry"
-            },
-            "",
-            Act::Retry(p.key.clone()),
-        ));
+        if p.before.is_some() && current.is_none() {
+            body = body.child(para(
+                "Waiting for the current version before retrying.",
+                BODY,
+                t.ink3,
+            ));
+        } else {
+            bar = bar.child(button(
+                t,
+                Kind::Primary,
+                None,
+                if p.op == "page.save" || (p.is_save() && p.before.is_none()) {
+                    "Use mine"
+                } else {
+                    "Retry"
+                },
+                "",
+                Act::Retry(p.key.clone()),
+            ));
+        }
         return dialog(
             s,
             size,

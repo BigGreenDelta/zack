@@ -602,7 +602,20 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         );
         drop(ui);
         let mut ui = window(&login, &file);
-        for (field, local) in [("text", "Local note"), ("company", "Local company")] {
+        for (field, local, label, now) in [
+            (
+                "text",
+                "Local note",
+                "Note",
+                if restored { "First" } else { "Remote note" },
+            ),
+            (
+                "company",
+                "Local company",
+                "Company",
+                if restored { "Initial" } else { "Remote" },
+            ),
+        ] {
             until(
                 &mut ui,
                 local,
@@ -610,10 +623,11 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
             )
             .await;
             ui.frame(0.);
+            let comparison = format!("{label}: now {now}, yours {local}");
             assert!(
                 ui.elements()
                     .iter()
-                    .any(|e| e.text.as_deref() == Some(local))
+                    .any(|e| e.text.as_deref() == Some(comparison.as_str()))
             );
             ui.state.apply(Act::CloseOverlay);
         }
@@ -848,8 +862,8 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     rules.lock().unwrap().block = None;
     wake(&mut ui);
 
-    // Keep the colleague's version and reapply only the two local changes
-    // from each preserved draft. Never retry an old whole document blindly.
+    // The page needs a manual merge within the same field. The project
+    // can reapply both offline edits without changing the new goal.
     let mut drafts = Vec::new();
     for op in ["page.save", "project.save"] {
         until(
@@ -863,7 +877,11 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
         };
         assert_eq!(p.base_rev, "1");
         drafts.push(p.input.clone());
-        ui.state.apply(Act::CloseOverlay);
+        if op == "project.save" {
+            ui.state.apply(Act::Retry(p.key.clone()));
+        } else {
+            ui.state.apply(Act::CloseOverlay);
+        }
     }
     assert_eq!(
         ui.state.db.page("notes").unwrap().body[0].source(),
@@ -882,11 +900,6 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
     assert_eq!(drafts[1]["name"], "My shop");
     assert_eq!(drafts[1]["health"], "at_risk");
-    ui.state.live.as_mut().unwrap().send(
-        "project.save",
-        "2".into(),
-        json!({"id":project,"expected":"2","name":drafts[1]["name"],"health":drafts[1]["health"]}),
-    );
     until(&mut ui, "all three", |s| {
         let c = s.db.contact(&id).unwrap();
         let p = s.db.project("shop").unwrap();
@@ -1027,4 +1040,62 @@ async fn retry_project_status_keeps_the_new_goal_after_restart() {
     assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND health='off_track' AND goal='Their goal'").await,1);
     assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
     assert!(compared);
+}
+
+#[tokio::test]
+async fn a_satisfied_save_disappears_but_a_legacy_save_needs_use_mine() {
+    let stack = Stack::new().await;
+    let project = Id::new_v4();
+    let save = |expected: &str, health: &str, goal: &str| {
+        json!({"id":project,"expected":expected,"name":"Shop","slug":"shop",
+        "tier":"firma","health":health,"archived":false,"goal":goal})
+    };
+    stack
+        .op("project.save", save("0", "unknown", "Original"))
+        .await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.project("shop").is_some()).await;
+    drop(ui);
+
+    let mut cache = Store::open(Some(&file)).unwrap();
+    // Only the first draft has its original row in this replica.
+    for (key, rev) in [("known", "1"), ("legacy", "0")] {
+        let p = store::Pending {
+            key: key.into(),
+            op: "project.save".into(),
+            input: save(rev, "off_track", "Original"),
+            base_rev: rev.into(),
+        };
+        cache.push(&p).unwrap();
+        cache
+            .conflict(&p, &json!({"code":"stale_revision","current_rev":"2"}))
+            .unwrap();
+    }
+    stack
+        .op("project.save", save("1", "off_track", "Their goal"))
+        .await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "only the legacy edit remains", |s| {
+        matches!(&s.ov,Some(Overlay::Conflict(p)) if p.key=="legacy")
+            && cache.conflicts().unwrap().len() == 1
+    })
+    .await;
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Use mine"))
+    );
+    assert!(
+        !ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Retry"))
+    );
+    ui.state.apply(Act::CloseOverlay);
+    until(&mut ui, "kept", |_| cache.conflicts().unwrap().is_empty()).await;
+    assert!(cache.pending().unwrap().is_empty());
+    assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND rev=2 AND goal='Their goal'").await,1);
 }
