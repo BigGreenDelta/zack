@@ -13,7 +13,7 @@ const LIST: f32 = 341.0;
 /// Below this the list and a card a person can read do not fit side by side.
 const TWO: f32 = 785.0;
 /// Below this height the answers come before what an agent did and does next. V-03.
-const LOW: f32 = 760.0;
+const LOW: f32 = 790.0;
 /// The bar that leads back to the list where there is one pane.
 const BAR: f32 = 36.0;
 

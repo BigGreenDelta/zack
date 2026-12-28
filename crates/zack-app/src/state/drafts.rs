@@ -354,7 +354,7 @@ mod tests {
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
                 s.draft.title = e;
             }),
-            ("question", vec![Act::Ask("Z-58".into())], W, |s, e| {
+            ("question", vec![Act::Status(vec!["Z-58".into()], St::Needs)], W, |s, e| {
                 s.question = e;
             }),
         ]
@@ -366,7 +366,7 @@ mod tests {
             Act::Go(Screen::Inbox),
             Act::Go(Screen::Issues),
             Act::Go(Screen::Projects),
-            Act::Go(Screen::Vault),
+            Act::OpenVault,
             Act::OpenProject("checkout".into()),
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
@@ -379,7 +379,7 @@ mod tests {
             Act::Close,
             Act::View("All".into()),
             Act::Answer("Z-58".into()),
-            Act::ProjectTab(PTab::Docs),
+            Act::ProjectTab(PTab::Roadmap),
             Act::Board(true),
             Act::Team,
             Act::Palette,
@@ -387,7 +387,7 @@ mod tests {
             Act::Connect,
             Act::New(String::new()),
             Act::NewProject,
-            Act::Ask("Z-59".into()),
+            Act::Status(vec!["Z-59".into()], St::Needs),
             Act::Contact(C::Open("tom".into())),
             Act::Contact(C::Open("lena".into())),
             Act::Contact(C::Tab(false)),
@@ -406,33 +406,32 @@ mod tests {
         s.drafts().to_string().contains(word) || format!("{:?}", s.db).contains(word)
     }
 
-    /// Nothing a person typed is gone, wherever they go next and whatever goes before that.
+    /// Nothing a person typed is gone, wherever they go next: the window may close right after, and
+    /// the next one has it.
     #[test]
     fn no_way_out_of_a_field_loses_what_is_in_it() {
         let mut lost = vec![];
         for (name, there, word, write) in fields() {
             for way in ways() {
-                for quit in [false, true] {
-                    let mut s = State::mock();
-                    let mut tx = Tx::default();
-                    for act in there.clone() {
-                        s.run(act, &mut tx);
-                    }
-                    write(&mut s, TextEdit::new(word));
-                    s.run(way.clone(), &mut tx);
-                    if quit {
-                        for keep in KEEPERS {
-                            keep(&mut s);
-                        }
-                        // The next start knows what was saved and what was on the disk.
-                        let mut next = State::mock();
-                        next.db = s.db.clone();
-                        next.bring_back(Some(s.drafts()));
-                        s = next;
-                    }
-                    if !has(&s, word) {
-                        lost.push(format!("{name}, {way:?}, quit: {quit}"));
-                    }
+                let mut s = State::mock();
+                let mut tx = Tx::default();
+                for act in there.clone() {
+                    s.run(act, &mut tx);
+                }
+                write(&mut s, TextEdit::new(word));
+                assert!(s.unsent().is_some() || s.open.is_some() || s.contacts.open.is_some()
+                    || s.editing.is_some(), "{name}: nothing is open");
+                s.run(way.clone(), &mut tx);
+                for keep in KEEPERS {
+                    keep(&mut s);
+                }
+                let kept = has(&s, word);
+                // The next start knows what was saved and what was on the disk.
+                let mut next = State::mock();
+                next.db = s.db.clone();
+                next.bring_back(Some(s.drafts()));
+                if !kept || !has(&next, word) {
+                    lost.push(format!("{name}, {way:?}, before the quit: {kept}"));
                 }
             }
         }
