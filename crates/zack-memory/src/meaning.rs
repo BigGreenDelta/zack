@@ -193,6 +193,9 @@ pub(crate) type Found = (Row, Option<i64>, Option<i64>);
 /// after everything hidden is gone, so what is hidden can neither take a place nor push
 /// another object out of the list.
 ///
+/// `(SELECT $8::vector)` reads the vector once. A bare cast is read again for every passage
+/// when Postgres keeps the plan.
+///
 /// Row security keeps Postgres from using a text index here. `search_postings` finds the
 /// words, and only what matched is looked up. A page stands before a fact with the same text.
 pub(crate) async fn found(
@@ -240,7 +243,7 @@ pub(crate) async fn found(
                 SELECT d.id AS doc,ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain) AS words,NULL::float8 AS near
                     FROM q,search_documents d WHERE d.workspace_id=$1 AND {sharing} d.ts_multi @@ q.multi
                 UNION ALL
-                SELECT document_id,NULL,near FROM (SELECT document_id,-(embedding <#> $8::vector) AS near
+                SELECT document_id,NULL,near FROM (SELECT document_id,-(embedding <#> (SELECT $8::vector)) AS near
                     FROM search_passages WHERE workspace_id=$1 AND model=$7 AND embedding IS NOT NULL) p WHERE near>=$9
             ) x GROUP BY doc
          ), known AS MATERIALIZED (

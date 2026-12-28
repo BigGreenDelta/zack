@@ -60,3 +60,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.zack-embed]
 opt-level = 3
+[profile.dev.package.rten-parallel]
+opt-level = 3
+[profile.dev.package.rayon]
+opt-level = 3
+[profile.dev.package.rayon-core]
+opt-level = 3

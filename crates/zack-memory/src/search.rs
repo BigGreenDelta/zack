@@ -121,7 +121,7 @@ eligible AS MATERIALIZED (
 const NEAREST: &str = r#", comparable AS MATERIALIZED (
     SELECT o.ref,d.embedding FROM eligible o JOIN search_documents d ON d.workspace_id=$1 AND d.id=o.doc,q
     WHERE d.model=$9 AND d.embedding IS NOT NULL AND vector_dims(d.embedding)=$10 AND NOT d.ts_multi @@ q.excluded
-), nearest AS (SELECT ref,embedding <=> $11::vector AS score FROM comparable)"#;
+), nearest AS (SELECT ref,embedding <=> (SELECT $11::vector) AS score FROM comparable)"#;
 
 struct Ranked {
     kind: String,
@@ -374,7 +374,7 @@ async fn excerpts(
                     JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
                     JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$6 AND p.embedding IS NOT NULL
                     WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
-                    ORDER BY {first} p.embedding <=> $7::vector,p.ordinal LIMIT 1) b ON true"
+                    ORDER BY {first} p.embedding <=> (SELECT $7::vector),p.ordinal LIMIT 1) b ON true"
             ),
         ),
         None => ("NULL::text", String::new()),
