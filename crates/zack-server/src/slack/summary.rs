@@ -37,12 +37,13 @@ pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
     Ok(true)
 }
 
-// Hold all members across retry, including when a worker dies with a post
-// in flight. A member must never update or redact the shared summary.
+// Keep an ambiguous post together until history resolves it. Before the
+// post, release the rows on retry so quiet hours and undo still work.
 pub(super) async fn finish(tx: &mut Tx<'_>, j: &Job) -> Result<(), ErrorCode> {
     sqlx::query("UPDATE notification_outbox member SET lease=NULL,
-        status=CASE WHEN leader.status='pending' THEN 'claimed' ELSE leader.status END,
-        claim_until=CASE WHEN leader.status='pending' THEN leader.available_at END,
+        status=CASE WHEN leader.status='pending' AND leader.uncertain THEN 'claimed' ELSE leader.status END,
+        claim_until=CASE WHEN leader.status='pending' AND leader.uncertain THEN leader.available_at END,
+        slack_batch=CASE WHEN leader.status='pending' AND NOT leader.uncertain THEN NULL ELSE leader.id END,
         available_at=leader.available_at,
         reason=CASE WHEN leader.status='sent' THEN 'summarized' ELSE leader.reason END
         FROM notification_outbox leader WHERE leader.workspace_id=$1 AND leader.id=$2

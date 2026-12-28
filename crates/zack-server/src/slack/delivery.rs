@@ -289,14 +289,17 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
     if finished.rows_affected() == 1 && j.batch {
         summary::finish(&mut tx, &j).await?;
     }
-    if finished.rows_affected() == 1 && j.event == "edit" && ts.is_some() {
-        // A subsequent ordinary update can make the original card public again.
-        sqlx::query("UPDATE notification_outbox src SET slack_redacted=$3 FROM notification_outbox edit
+    if finished.rows_affected() == 1 && j.redaction && ts.is_some() {
+        sqlx::query(
+            "UPDATE notification_outbox src SET slack_redacted=true FROM notification_outbox edit
           WHERE edit.workspace_id=$1 AND edit.id=$2 AND src.workspace_id=edit.workspace_id
-            AND src.item=edit.item AND src.recipient=edit.recipient AND src.dm=edit.dm
-            AND src.template_args->>'event'<>'edit'
-            AND (src.id=(edit.template_args->>'redact')::uuid OR (NOT $3 AND src.connector_id=edit.connector_id AND src.provider_receipt=edit.provider_receipt))")
-          .bind(ws).bind(j.id).bind(j.redaction).execute(&mut *tx).await.map_err(db)?;
+            AND src.id=(edit.template_args->>'redact')::uuid",
+        )
+        .bind(ws)
+        .bind(j.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     }
     tx.commit().await.map_err(db)?;
     Ok(true)
@@ -404,7 +407,7 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
         .ok_or(Skip("no_message"))?,
     };
     let mut tx = app.scoped(j.ws, j.person).await?;
-    let message = if open_question(&mut tx, j).await? {
+    let mut message = if open_question(&mut tx, j).await? {
         let id = j.item.trim_start_matches("request:");
         card(
             app,
@@ -419,7 +422,6 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
     };
     reserve(&mut tx, j, rev, dm, false).await?;
     tx.commit().await?;
-    let mut message = message;
     message["channel"] = json!(dm);
     message["ts"] = json!(ts);
     app.slack.call(bot, "chat.update", message).await?;
@@ -661,6 +663,23 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
     } else {
         render(app, &mut tx, j, previous.is_some()).await?
     };
+    if let Some(ts) = &previous {
+        // An ordinary update can expose a previously redacted title. Record
+        // this before the network call so a crash cannot hide the receipt.
+        sqlx::query(
+            "UPDATE notification_outbox SET slack_redacted=false
+            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4
+              AND dm=$5 AND provider_receipt=$6 AND slack_redacted",
+        )
+        .bind(j.ws)
+        .bind(j.connector)
+        .bind(&j.item)
+        .bind(j.person)
+        .bind(channel)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await?;
+    }
     reserve(
         &mut tx,
         j,

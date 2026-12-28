@@ -7,7 +7,7 @@ impl Lab {
         self.op(
             self.a,
             "issue.update",
-            json!({"id":issue,"expected":"1","patch":{"scope":"private"}}),
+            json!({"id":issue,"expected":"1","patch":{"scope":"private","assignee":self.a.actor}}),
         )
         .await;
     }
@@ -349,4 +349,25 @@ async fn live_questions_remain_individually_actionable() {
             .iter()
             .all(|(_, m)| m.to_string().contains("zack.answer"))
     );
+}
+
+#[tokio::test]
+async fn quiet_hours_release_unsent_groups_and_new_questions_keep_their_buttons() {
+    let l = setup().await;
+    for _ in 0..3 {
+        l.ask().await;
+    }
+    l.sql("UPDATE notification_outbox SET created_at=now()-interval '10 minutes' WHERE workspace_id=$1").await;
+    l.quiet().await;
+    l.drain().await;
+    assert_eq!(
+        l.count("status='pending' AND reason='quiet_hours' AND slack_batch IS NULL")
+            .await,
+        3
+    );
+    l.sql("UPDATE actors SET slack_start=slack_end WHERE workspace_id=$1")
+        .await;
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 3);
 }
