@@ -1546,6 +1546,30 @@ async fn whoever_works_on_a_request_may_cite_it() {
     }
 }
 
+/// Replicas start again when something is taken away that a text rests on. The proof of a finished
+/// issue is such a text.
+#[tokio::test]
+async fn what_an_issue_was_finished_on_does_not_go_unnoticed() {
+    let w = World::new().await;
+    let (_, anna) = customer(&w, w.ada).await;
+    for (cites, starts_again) in [(false, false), (true, true)] {
+        let note = noted(&anna, "She signed", json!({}));
+        w.ok(w.ada, "note.save", note.clone()).await;
+        if cites {
+            let task = w.issue(w.ada, "Contract").await;
+            let source = format!("contact_note:{}", s(&note["id"]));
+            let done = json!({"id":task["id"],"expected":"1","status":"done",
+                "evidence":{"note":"Signed","source_ref":source}});
+            w.ok(w.ada, "issue.transition", done).await;
+        }
+        let before = snapshot(&w, w.bob, 100).await.epoch;
+        let gone = json!({"id":note["id"],"expected":"1","archived":true});
+        w.ok(w.ada, "note.save", gone).await;
+        let after = snapshot(&w, w.bob, 100).await.epoch;
+        assert_eq!(after != before, starts_again);
+    }
+}
+
 /// Who else may read something is up to the person it belongs to: not to their agent, whatever that
 /// reads, and not to a colleague or theirs.
 #[tokio::test]
