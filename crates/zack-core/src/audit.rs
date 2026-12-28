@@ -32,7 +32,8 @@ fn event(row: &PgRow) -> Result<Event, ErrorCode> {
 async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, ErrorCode> {
     let mut entry = event(row)?;
     let mut kept = Vec::with_capacity(entry.changes.len());
-    for change in entry.changes {
+    let all = std::mem::take(&mut entry.changes);
+    for change in all.clone() {
         let mut open = true;
         // The next step of a contact is an issue, and an issue has its own rights as well.
         if change.field == "next"
@@ -42,6 +43,11 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
                 let next = object("issue", unjson(next.clone())?);
                 open &= !concealed(tx, viewer, &next).await?;
             }
+        }
+        if let Ref::Object { kind, id } = &change.subject
+            && kind.starts_with("time_")
+        {
+            open &= crate::time::readable_change(tx, viewer, *id, &all, &change.field).await?;
         }
         if change.field == "evidence" {
             for proof in [&change.before, &change.after].into_iter().flatten() {
@@ -323,6 +329,8 @@ pub async fn event_undo(
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
         "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
+        "time_entry" => undo_time(tx, call, id, changes).await?,
+        "time_project" => undo_worth(tx, call, &viewer, id, changes).await?,
         _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
     }
     let row = sqlx::query(
@@ -621,4 +629,35 @@ async fn undo_save(
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),
     }
     Ok(())
+}
+
+/// A save of time names only what it changes, so its undo does the same.
+async fn undo_time(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    id: Id,
+    changes: &[Change],
+) -> Result<(), ErrorCode> {
+    let now = crate::time::stored(tx, call.auth.workspace, &[id]).await?;
+    let now = now.first().ok_or(StaleRevision)?;
+    reverted(json(now)?, changes)?;
+    let input = crate::time::undoes(id, now.rev, changes)?;
+    crate::time::time_save(tx, call, input).await.map(drop)
+}
+async fn undo_worth(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    id: Id,
+    changes: &[Change],
+) -> Result<(), ErrorCode> {
+    let now = crate::time::worths(tx, viewer.workspace, &[id]).await?;
+    let now = json(now.first().ok_or(StaleRevision)?)?;
+    reverted(now.clone(), changes)?;
+    let mut project = serde_json::json!({"id":id,"expected":now["rev"]});
+    for change in changes {
+        project[&change.field] = change.before.clone().unwrap_or_default();
+    }
+    let input = unjson(serde_json::json!({ "project": project }))?;
+    crate::time::time_save(tx, call, input).await.map(drop)
 }

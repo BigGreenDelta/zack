@@ -18,10 +18,10 @@ Who worked on what, for how long. One key starts and stops a timer, a phrase add
 2. **Hidden issues.** Whoever may not see the issue gets the entry without the issue and without the note. This holds for the list, sync, the history, receipts and every export.
 3. **Money.** Rate, budget and amounts leave the server for admins only. The rate is copied to the entry when it is written, so a new rate does not change old hours.
 4. **One timer.** A person has at most one running entry, and a unique index says so. Timers of one person never overlap: each ends at the latest when the next one began. The order in which the starts arrive does not matter, so two devices that were offline agree in the end and lose nothing. An entry that ended this way says `cut`.
-5. **Stop.** A save with nothing but `end` stops whatever revision it was made for. Of two stops the earlier one counts.
+5. **Stop.** A save with nothing but `end` stops a timer whatever revision it was made for. To move an end by hand, name the start too. Of two stops the earlier one counts.
 6. **Clocks.** The client says when it happened. A start or stop in the future is taken as now. By hand, nothing after today.
 7. **Agents.** While a session works on an issue the server notes it as `agent` time from the beats of that session. It is not billable and in no total of a person. Only the person can take it as theirs. What an agent writes for its person carries the agent as author and is never billable until the person says so.
-8. **Locks.** A finished entry in a locked period cannot be changed, moved, removed, undone or added. Only admins set and lift a lock.
+8. **Locks.** A finished entry in a locked period cannot be changed, moved, removed, undone or added. A timer that was started before the lock still arrives and can be stopped. Only admins set and lift a lock.
 9. **Overlaps** by hand are kept and shown. Nothing is thrown away.
 
 ## Operations

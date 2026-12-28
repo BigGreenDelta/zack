@@ -14,6 +14,7 @@ pub mod requests;
 pub mod rights;
 pub mod sweep;
 pub mod sync;
+pub mod time;
 use sqlx::{
     PgPool,
     migrate::{MigrateError, Migrator},
@@ -352,6 +353,8 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
+            Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {

@@ -136,6 +136,8 @@ registry! {
 "contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,true;
 "contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
+"time.list",TimeList,TimeListInput,TimeListOutput,Read,Public,true;
+"time.save",TimeSave,TimeSaveInput,TimeSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
 "issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,true;
 "issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,true;
@@ -215,6 +217,7 @@ impl Input {
             EventList(v) => v.limit,
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
+            TimeList(v) => v.limit,
             IssueList(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
@@ -279,6 +282,11 @@ impl Input {
                         .flatten()
                         .all(|all| all.len() <= 50 && all.iter().all(one))
             }
+            TimeList(v) => {
+                !matches!((v.from, v.to), (Some(a), Some(b)) if b < a)
+                    && v.company.as_ref().is_none_or(|c| c.chars().count() <= 160)
+            }
+            TimeSave(v) => v.valid(),
             RequestAsk(v) => {
                 v.options
                     .as_ref()
@@ -313,5 +321,51 @@ impl Input {
             _ => true,
         };
         valid.then_some(()).ok_or(ErrorCode::InvalidInput)
+    }
+}
+impl TimeSaveInput {
+    fn valid(&self) -> bool {
+        /// A name of the time zone database. Only the database knows whether there is such a zone.
+        fn zone(name: &str) -> bool {
+            (1..=64).contains(&name.len())
+                && name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_+-/".contains(&c))
+        }
+        const MOST: u32 = 100_000_000;
+        let given = [
+            self.entry.is_some(),
+            self.project.is_some(),
+            self.lock.is_some(),
+            self.import.is_some(),
+        ];
+        given.iter().filter(|g| **g).count() == 1
+            && self
+                .entry
+                .as_ref()
+                .is_none_or(|e| e.zone.as_deref().is_none_or(zone))
+            && self.project.as_ref().is_none_or(|p| {
+                let short = |n: Option<Option<u32>>| n.flatten().is_none_or(|n| n <= MOST);
+                short(p.rate_cents)
+                    && short(p.budget_minutes)
+                    && p.budget_minutes != Some(Some(0))
+                    && p.currency.as_ref().is_none_or(|c| {
+                        c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())
+                    })
+            })
+            && self
+                .lock
+                .as_ref()
+                .is_none_or(|l| l.from.is_none_or(|from| from <= l.until))
+            && self.import.as_ref().is_none_or(|i| {
+                zone(&i.zone)
+                    && (1..=250).contains(&i.rows.len())
+                    && i.rows.iter().all(|r| {
+                        (1..=200).contains(&r.external_ref.chars().count())
+                            && r.end >= r.start
+                            && r.rate_cents.is_none_or(|c| c <= MOST)
+                    })
+            })
     }
 }

@@ -119,6 +119,13 @@ macro_rules! made_level {
         )
     };
 }
+/// Whether the caller is a person who runs the workspace.
+macro_rules! runs_it {
+    () => {
+        "EXISTS(SELECT FROM actors _a WHERE _a.workspace_id=$1 AND _a.id={actor} AND _a.kind='human'
+            AND _a.role IN ('owner','admin') AND _a.enabled AND _a.archived_at IS NULL)"
+    };
+}
 /// The verdict on one record by itself, without what a fact was taken from. Every kind that can be
 /// named is here. An unknown one yields null, and so does a record without a row.
 const OWN: &str = concat!(
@@ -171,6 +178,20 @@ const OWN: &str = concat!(
     made_level!("_k"),
     ",(_c.archived_at IS NOT NULL)::int) FROM contact_notes _c JOIN contacts _k ON _k.workspace_id=$1 AND _k.id=_c.contact_id
         WHERE _c.workspace_id=$1 AND _c.id={id})
+    WHEN 'time_entry' THEN (SELECT ",
+    level!(
+        concat!(
+            "_t.person_id IS DISTINCT FROM {reader} AND NOT (_t.author_id={actor} AND _t.person_id=(SELECT owner_id FROM actors
+                WHERE workspace_id=$1 AND id={actor})) AND NOT ",
+            runs_it!()
+        ),
+        "_t.archived_at IS NOT NULL"
+    ),
+    " FROM time_entries _t WHERE _t.workspace_id=$1 AND _t.id={id})
+    WHEN 'time_project' THEN (SELECT 0 FROM time_projects WHERE workspace_id=$1 AND id={id})
+    WHEN 'time_lock' THEN (SELECT CASE WHEN ",
+    runs_it!(),
+    " THEN 0 ELSE 2 END FROM time_locks WHERE workspace_id=$1 AND id={id})
     WHEN 'saved_view' THEN (SELECT ",
     level!(
         "_v.visibility='private' AND _v.owner_id<>{actor} AND _v.owner_id IS DISTINCT FROM {reader}",

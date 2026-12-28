@@ -1650,6 +1650,7 @@ async fn behind_the_switch_nothing_happens_without_the_person() {
             json!({ "id": Id::new_v4(), "expected": "0", "project": area, "name": "One", "start": "2027-01-04", "end": "2027-01-18" }),
         ),
         ("contact.save", contact),
+        ("time.save", json!({ "entry": { "id": Id::new_v4(), "expected": "0" } })),
     ];
     for (op, input) in closed {
         let error = desk.refused(agent, 403, op, input).await;

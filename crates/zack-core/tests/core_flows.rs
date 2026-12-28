@@ -9,6 +9,8 @@ use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
 mod common;
+#[path = "core_flows/time.rs"]
+mod time;
 
 const ROOT: [u8; 32] = [7; 32];
 
