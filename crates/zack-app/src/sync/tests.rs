@@ -1727,8 +1727,18 @@ fn a_forbidden_write_waits_while_nobody_says_whose_login_it_is() {
     assert!(ui.state.locked.is_none());
     assert_eq!(kept(&device), (1, 0));
 
+    // The app tries again by itself. A refusal of the write that has not led to its question about
+    // the login yet would get the good answer, and then count for the write alone.
+    wait(&mut ui, "no refusal on its way", |_| {
+        let mut f = fake.lock().unwrap();
+        let last = |path| f.seen.iter().rposition(|s| s.line.contains(path));
+        let answered = last(WHOAMI) > last(UPDATE);
+        if answered {
+            f.denied.clear();
+        }
+        answered
+    });
     // Confirmed again and allowed, it goes out.
-    fake.lock().unwrap().denied.clear();
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     assert_eq!(fake.lock().unwrap().title, "Mine");
