@@ -217,7 +217,7 @@ impl State {
                 };
                 all.add(kind, &[&d.to_string()]);
             }
-            for p in list("proofs") {
+            for p in list("proofs").into_iter().chain(list("fields")) {
                 all.add("change", &[&p.to_string()]);
             }
             for p in list("refused") {

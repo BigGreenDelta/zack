@@ -266,10 +266,11 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
             return Ok(());
         }
         for _ in 0..wait {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Last thing before the next start, or one comes back after it was ended.
             if known(&store, id).is_err() {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }

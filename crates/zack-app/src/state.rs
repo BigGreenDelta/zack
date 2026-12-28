@@ -402,6 +402,8 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// This copy goes to Applications. It stays until something else is said.
+    Move,
 }
 /// What a dialog is about is not here. Nothing is sent without it.
 pub(crate) const GONE: &str = "This issue is not in your workspace now.";
@@ -416,6 +418,8 @@ pub struct Welcome {
     pub origin: Option<String>,
     /// This installation does not know its server, so the screen has a field for the address.
     pub ask: bool,
+    /// The address that a `zack://connect` link put into the field.
+    pub linked: Option<String>,
     /// The system could not open the page of this sign-in, so the person has to.
     pub lost: bool,
     running: Option<signin::Handle>,
@@ -863,6 +867,7 @@ impl State {
             ask: origin.is_none(),
             lost: false,
             origin,
+            linked: None,
             running: None,
         });
         s
@@ -1008,7 +1013,7 @@ impl State {
     pub fn say(&mut self, text: impl Into<String>, act: ToastAct) {
         self.kept = None;
         self.ids += 1;
-        let id = self.ids;
+        let (id, stays) = (self.ids, act == ToastAct::Move);
         self.toast = Some(Toast {
             id,
             text: text.into(),
@@ -1018,7 +1023,9 @@ impl State {
         });
         self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
-        self.after(7.0, Timer::Toast(id));
+        if !stays {
+            self.after(7.0, Timer::Toast(id));
+        }
     }
     /// Says that something did not happen, and why.
     pub fn warn(&mut self, text: impl Into<String>, act: ToastAct) {
@@ -2102,6 +2109,10 @@ impl State {
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        // Nobody signs in there, so the address is for the copy in Applications.
+        if self.shell.away.is_some() {
+            self.server = std::mem::take(&mut old.server);
+        }
     }
     fn look_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.prefs.as_ref()?.with_file_name("looks"))
@@ -2770,19 +2781,54 @@ impl State {
         self.conn = 2;
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
-    fn origin(&self) -> String {
+    pub(crate) fn origin(&self) -> String {
         let typed = self.server.text.trim();
         let field = matches!(self.ov, Some(Overlay::Connect))
             || self.welcome.as_ref().is_some_and(|w| w.ask);
         let typed = (field && !typed.is_empty()).then(|| typed.to_owned());
+        if typed.is_none() && self.welcome.as_ref().is_some_and(|w| w.linked.is_some()) {
+            // Somebody emptied the field, so what a link had put there counts no longer.
+            return String::new();
+        }
         typed
             .or_else(|| self.welcome.as_ref()?.origin.clone())
             .or_else(|| self.live.as_ref().map(|l| l.origin.clone()))
             .or_else(|| signin::server(&signin::root(|k| std::env::var_os(k))?))
             .unwrap_or_default()
     }
+    /// A link names a server. It fills the field of the sign-in screen and leaves the rest to the
+    /// person. Returns what there is to say if it changed nothing.
+    pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
+        if let Some(live) = &self.live {
+            return Some(format!("This Zack belongs to {}", live.origin));
+        }
+        let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
+        let why = match self.unsent() {
+            _ if !self.welcome.as_ref().is_none_or(choosing) => "Zack is already signing in".into(),
+            _ if !self.server.text.trim().is_empty() => "There is an address already".into(),
+            Some(text) => format!("Your {} not sent", text.words()),
+            None => String::new(),
+        };
+        if !why.is_empty() {
+            return Some(format!("{why}, so the link changed nothing"));
+        }
+        self.ov = None;
+        self.server = TextEdit::new(origin.clone());
+        let old = self.welcome.take();
+        let old = old.or_else(|| Self::welcome(None, None).welcome);
+        self.welcome = old.map(|w| Welcome {
+            step: Step::Ready,
+            origin: None,
+            ask: true,
+            linked: Some(origin),
+            running: None,
+            ..w
+        });
+        None
+    }
     fn sign_in(&mut self) {
         let origin = self.origin();
+        let linked = self.welcome.as_ref().and_then(|w| w.linked.clone());
         let ask = origin.is_empty() || self.welcome.as_ref().is_some_and(|w| w.ask);
         let returning = self.live.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
         if origin.is_empty() {
@@ -2798,6 +2844,7 @@ impl State {
                 returning,
                 origin: None,
                 ask,
+                linked,
                 lost: false,
                 running: None,
             });
@@ -2806,6 +2853,9 @@ impl State {
         let running = signin::root(|k| std::env::var_os(k))
             .ok_or_else(|| "This device has no home folder for Zack.".to_string())
             .and_then(|root| {
+                if self.shell.away.is_some() {
+                    return Err(crate::platform::moving::AWAY.into());
+                }
                 let options = signin::Options {
                     origin: origin.clone(),
                     root,
@@ -2826,6 +2876,7 @@ impl State {
             returning,
             origin: Some(origin),
             ask,
+            linked,
             lost: false,
             running,
         });

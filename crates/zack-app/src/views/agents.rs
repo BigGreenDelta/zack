@@ -132,7 +132,7 @@ fn agents(s: &State) -> El {
     });
     let (outer, inner) = tables("agents");
     let mut inner = inner
-        .child(connect)
+        .children(s.shell.away.is_none().then_some(connect))
         .child(table_head(t, &heads))
         .children(rows);
     if s.db.agents.is_empty() {
