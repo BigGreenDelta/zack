@@ -147,16 +147,18 @@ impl Shared {
     fn answer(&self, mut stream: TcpStream) {
         let code = request_line(&mut stream).and_then(|line| code(&line, &self.state));
         let Some(code) = code else {
-            let _ = stream.write_all(
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            return;
+            return nothing(&mut stream, "404 Not Found");
         };
         let found = self.found.lock().ok().and_then(|mut f| f.take());
-        if let (Some(found), false) = (found, self.over.swap(true, SeqCst)) {
-            found(Arrived { code, stream });
+        match (found, self.over.swap(true, SeqCst)) {
+            (Some(found), false) => found(Arrived { code, stream }),
+            // Pressed twice. The browser stays on the page where it is.
+            _ => nothing(&mut stream, "204 No Content"),
         }
     }
+}
+fn nothing(stream: &mut TcpStream, status: &str) {
+    let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
 }
 fn request_line(stream: &mut TcpStream) -> Option<String> {
     stream.set_nonblocking(false).ok()?;
@@ -278,6 +280,28 @@ mod tests {
         });
         drop(silent);
         closed(host.strip_suffix(PATH).unwrap());
+    }
+
+    /// The second of two presses finds the first one already heard.
+    #[test]
+    fn a_second_press_gets_an_answer() {
+        let shared = Shared {
+            state: STATE.into(),
+            over: Arc::new(AtomicBool::new(true)),
+            open: AtomicUsize::new(0),
+            found: std::sync::Mutex::new(None),
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        write!(
+            browser,
+            "GET /zack?code={CODE}&state={STATE} HTTP/1.1\r\nHost: x\r\n\r\n"
+        )
+        .unwrap();
+        shared.answer(listener.accept().unwrap().0);
+        let mut reply = String::new();
+        browser.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
     }
 
     fn closed(host: &str) {

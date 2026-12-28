@@ -53,7 +53,13 @@ pub async fn wait<T>(
             }
         };
         tokio::select! {
-            token = &mut polled => return Ok((Some(token?), shown)),
+            token = &mut polled => {
+                // Whoever came back in this moment still sees how it ended.
+                if let Some(arrived) = back.as_mut().and_then(|b| b.arrived.try_recv().ok()) {
+                    arrived.go(link);
+                }
+                return Ok((Some(token?), shown));
+            }
             () = &mut late, if hint.is_some() => {
                 commands::print_line(&hint.take().unwrap_or_default())?;
             }
@@ -86,16 +92,14 @@ mod tests {
         net::TcpStream,
     };
 
-    /// The browser brings a code that is no longer good. The typed code still connects.
-    #[tokio::test]
-    async fn a_failed_way_back_leaves_the_typed_code() {
+    /// A port, and a browser that comes to it. Ends with what the browser is told.
+    fn coming() -> (Back, tokio::task::JoinHandle<String>) {
         let state = "s".repeat(43);
         let (tell, arrived) = mpsc::unbounded_channel();
         let port = Loopback::open(state.clone(), move |a| {
             let _ = tell.send(a);
         })
         .unwrap();
-        let (typed, answer) = tokio::sync::oneshot::channel();
         let address = port.fields()[0].1.to_owned();
         let browser = tokio::task::spawn_blocking(move || {
             let host = address.strip_prefix("http://").unwrap();
@@ -108,22 +112,41 @@ mod tests {
             .unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
-            assert!(
-                reply.contains("Location: https://zack.example/connect/1"),
-                "{reply}"
-            );
-            typed.send("typed").unwrap();
+            reply
         });
-        let done = wait(
-            Some(Back { port, arrived }),
-            async { Ok(answer.await.unwrap()) },
-            async |_| Err(Error::invalid("too late")),
-            "https://zack.example/connect/1",
-            true,
-            None,
-            Duration::from_secs(1),
-        );
-        assert_eq!(done.await.unwrap(), (Some("typed"), None));
-        browser.await.unwrap();
+        (Back { port, arrived }, browser)
+    }
+    const PAGE: &str = "https://zack.example/connect/1";
+
+    /// The browser brings a code that is no longer good. The typed code still connects.
+    #[tokio::test]
+    async fn a_failed_way_back_leaves_the_typed_code() {
+        let (back, browser) = coming();
+        let typed = async {
+            let reply = browser.await.unwrap();
+            assert!(reply.contains(&format!("Location: {PAGE}")), "{reply}");
+            Ok("typed")
+        };
+        let late = async |_| Err(Error::invalid("too late"));
+        let second = Duration::from_secs(1);
+        let done = wait(Some(back), typed, late, PAGE, true, None, second).await;
+        assert_eq!(done.unwrap(), (Some("typed"), None));
+    }
+
+    /// The request runs out while the browser is already here.
+    #[tokio::test]
+    async fn a_browser_at_the_last_moment_still_gets_the_page() {
+        let (mut back, browser) = coming();
+        let arrived = back.arrived.recv().await.unwrap();
+        let (tell, again) = mpsc::unbounded_channel();
+        assert!(tell.send(arrived).is_ok());
+        back.arrived = again;
+        let over = async { Err::<&str, _>(Error::invalid("The code expired.")) };
+        let late = async |_| Err(Error::invalid("too late"));
+        let second = Duration::from_secs(1);
+        let done = wait(Some(back), over, late, PAGE, true, None, second).await;
+        assert!(done.is_err());
+        let reply = browser.await.unwrap();
+        assert!(reply.contains(&format!("Location: {PAGE}")), "{reply}");
     }
 }

@@ -297,6 +297,10 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
             () = tokio::time::sleep(interval) => None,
         };
         if tokio::time::Instant::now() >= deadline {
+            // Too late, and the page says so.
+            if let Some(came) = came {
+                came.go(&page);
+            }
             return Err(refused("expired_token"));
         }
         let mut pairs = pairs.to_vec();
