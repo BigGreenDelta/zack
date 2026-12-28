@@ -69,9 +69,6 @@ fn agents(s: &State) -> El {
         .key("connect")
         .min_h(44.0)
         .py(6.0)
-        .child(row().gap(10.0).children(
-            ["claude", "codex", "opencode"].map(|n| crate::marks::one(&[n], 16.0, t.ink)),
-        ))
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(if s.conn == 1 {
             copy(Kind::Secondary, "Copy again")
