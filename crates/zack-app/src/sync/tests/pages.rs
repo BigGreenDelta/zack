@@ -811,7 +811,7 @@ fn whole(key: &str, from: &str, to: &str, rev: &str, now: &str) -> (Pending, Row
 async fn what_was_put_away_before_a_restore_is_no_base_for_anything() {
     for heard in ["snapshot", "cursor", "refusal"] {
         let (_device, fake, mut worker, other) = recovery_worker().await;
-        worker.undo(vec![other.key.clone()]);
+        worker.undo(vec![other.key.clone()], "");
         let (mut p, row) = whole("away", "Old words", "Old words", "2", "Theirs");
         p.input["archived"] = json!(true);
         worker.store.push(&p).unwrap();
@@ -853,7 +853,7 @@ async fn what_was_put_away_before_a_restore_is_no_base_for_anything() {
 #[tokio::test]
 async fn a_page_is_asked_about_once_the_restored_rows_are_here() {
     let (_device, fake, mut worker, other) = recovery_worker().await;
-    worker.undo(vec![other.key]);
+    worker.undo(vec![other.key], "");
     let (out, news) = mpsc::channel();
     worker.out = out;
     // In order: which restore the rows are from, and every question about a page.

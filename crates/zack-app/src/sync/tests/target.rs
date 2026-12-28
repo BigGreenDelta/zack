@@ -909,7 +909,7 @@ fn whoever_closes_the_dialog_has_the_keys_again() {
         ] {
             let mut d = go_through(&steps);
             let here = d.ui.state.cur.clone();
-            d.keys("p3");
+            d.keys("p1");
             d.wrote("issue.update", &[&here]);
         }
     }

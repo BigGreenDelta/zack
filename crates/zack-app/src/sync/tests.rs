@@ -4240,15 +4240,15 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
 
 #[test]
 fn an_undo_at_the_server_says_what_it_took_back() {
-    let (_fake, _device, mut ui) = with_lena();
-    let change = |ui: &mut Window, act: Act| {
-        ui.update(|s, tx| s.run(act, tx));
-        wait(ui, "sent", |s| s.queued == 0);
+    let (fake, _device, mut ui) = with_lena();
+    let arrived = |ui: &mut Window, n: usize| {
+        wait(ui, "sent", |s| s.queued == 0 && posts(&fake).len() == n);
     };
     let undo = |ui: &mut Window| ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
     let id = ui.state.db.issues[0].id.clone();
     let prio = (ui.state.db.issues[0].prio + 1) % 5;
-    change(&mut ui, Act::Priority(vec![id.clone()], prio));
+    ui.update(|s, tx| s.run(Act::Priority(vec![id.clone()], prio), tx));
+    arrived(&mut ui, 1);
     let did = said(&ui.state).to_string();
     undo(&mut ui);
     wait(&mut ui, "the first one", |s| {
@@ -4260,7 +4260,8 @@ fn an_undo_at_the_server_says_what_it_took_back() {
         s.contacts.step = TextEdit::new("Call back");
         s.run(Act::Contact(ContactAct::SaveStep), tx);
     });
-    wait(&mut ui, "both sent", |s| s.queued == 0);
+    // Behind the first change and its undo.
+    arrived(&mut ui, 4);
     undo(&mut ui);
     wait(&mut ui, "both", |s| {
         s.queued == 0 && said(s) == "Undone: Next step created"
@@ -4287,12 +4288,18 @@ fn an_empty_workspace_says_how_to_begin() {
         "Look at the sample data",
     ];
     let shown = |ui: &mut Window| {
+        ui.frame(1.0);
         let all = words(ui);
         lines.map(|l| all.iter().any(|w| w == l))
     };
     assert_eq!(shown(&mut ui), [true; 3]);
     ui.update(|s, _| s.db.projects = full.projects.clone());
-    assert_eq!(shown(&mut ui), [false, true, true]);
+    assert_eq!(
+        shown(&mut ui),
+        [false, true, true],
+        "{}",
+        ui.state.db.projects.len()
+    );
     ui.update(|s, _| s.db.issues = full.issues.clone());
     assert_eq!(shown(&mut ui), [false; 3]);
 }
@@ -4727,6 +4734,7 @@ fn an_issue_asks_before_it_leaves_the_backlog() {
     let inbox = |hours: i64, who: &str| {
         let mut all = rows();
         all.retain(|r| r.kind != "request");
+        all.iter_mut().find(|r| r.id == A1).unwrap().data["owner"] = json!(U1);
         let i = all.iter_mut().find(|r| r.id == I2).unwrap();
         i.data["status"] = json!("backlog");
         i.data["assignee"] = json!(who);

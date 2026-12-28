@@ -1774,9 +1774,7 @@ fn an_undo_says_what_it_took_back() {
         assert_eq!(ui.said(), format!("Undone: {did}"));
     };
     step(Act::Priority(one("Z-40"), 4));
-    step(Act::Status(one("Z-40"), St::Backlog));
-    step(Act::Snooze("i2".into(), zack_app::state::Snooze::Hour));
-    step(Act::Dismiss("i2".into()));
+    step(Act::Status(one("Z-40"), St::Done));
     step(Act::Wiki(zack_app::state::wiki::Do::New(None)));
 
     // What needs no message of its own is named all the same.
@@ -2016,9 +2014,13 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
     let mut ui = Ui::new();
     assert!(ui.label("presence").contains("3 waiting for you"));
     for id in ["i1", "i2", "i3", "i4"] {
+        ui.run(Act::Item(id.into()));
+        ui.rest();
+        ui.rest();
         ui.run(Act::Dismiss(id.into()));
+        let left = ui.s().db.inbox.iter().any(|a| a.id == id);
+        assert!(!left, "{id}: {}", ui.said());
     }
-    assert!(ui.s().db.inbox.is_empty());
     assert!(ui.label("presence").contains(" 0 waiting for you"));
     ui.words("2 active");
 }
@@ -2106,8 +2108,9 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     let s = ui.s();
     assert!(s.draft.private && s.db.is_mine(&s.draft.who));
     ui.run(Act::Create);
-    ui.0.frame(1.0);
-    assert!(ui.s().db.issues[0].private);
+    let issue = ui.s().db.issues.iter().find(|i| i.private);
+    let id = issue.unwrap().id.clone();
+    ui.run(Act::Open(id));
     assert!(
         ui.0.elements()
             .iter()

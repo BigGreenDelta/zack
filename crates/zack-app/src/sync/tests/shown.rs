@@ -2049,7 +2049,7 @@ fn what_is_final_offers_no_undo() {
             let all = std::iter::from_fn(|| d.cmds.try_recv().ok());
             let all = all.filter_map(|c| match c {
                 Cmd::Write(p, ..) => Some(p.key),
-                Cmd::Undo(keys) => Some(format!("undo {}", keys.join(" "))),
+                Cmd::Undo(keys, _) => Some(format!("undo {}", keys.join(" "))),
                 _ => None,
             });
             all.collect::<Vec<_>>()

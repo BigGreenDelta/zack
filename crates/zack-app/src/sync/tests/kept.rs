@@ -4,7 +4,7 @@ use super::*;
 use crate::document::edit::Spot;
 use crate::state::Overlay;
 use crate::state::wiki::Do;
-use rune::{Key, KeyEvent, Mods, TextEdit};
+use rune::{Key, KeyEvent, TextEdit};
 
 const WORDS: &str = "Half a thought";
 
@@ -702,7 +702,7 @@ fn refused_evidence_for_an_issue_or_a_project_says_why_after_a_start() {
         } else {
             let project = ui.state.db.projects[0].id.clone();
             run(&mut ui, Act::OpenProject(project));
-            run(&mut ui, Act::Health(crate::model::Health::Risk));
+            run(&mut ui, Act::Health(crate::model::Health::Off));
         }
         give(&mut ui, WORDS);
         submit(&mut ui);
@@ -801,7 +801,7 @@ fn evidence_for_a_new_project_waits_with_its_form() {
     lands(&device, "sent", str::is_empty);
 }
 
-/// Evidence that a project is at risk is none for calling it on track.
+/// Evidence that a project is off track is none for calling it on track.
 #[test]
 fn evidence_for_one_health_is_none_for_another() {
     use crate::model::Health;
@@ -810,18 +810,18 @@ fn evidence_for_one_health_is_none_for_another() {
     let project = ui.state.db.projects[0].id.clone();
     run(&mut ui, Act::OpenProject(project));
     let to = Act::Health;
-    run(&mut ui, to(Health::Risk));
+    run(&mut ui, to(Health::Off));
     assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
     give(&mut ui, "It is late");
     run(&mut ui, Act::CloseOverlay);
     run(&mut ui, to(Health::On));
     assert_eq!(ui.state.evidence.text, "");
     run(&mut ui, Act::CloseOverlay);
-    run(&mut ui, to(Health::Risk));
+    run(&mut ui, to(Health::Off));
     assert_eq!(ui.state.evidence.text, "It is late");
     submit(&mut ui);
     let sent = arrived(&mut ui, &fake, "project.save", 1).remove(0);
-    assert_eq!(sent["health"], Health::Risk.wire());
+    assert_eq!(sent["health"], Health::Off.wire());
 }
 
 /// A new page of an agent asks for evidence at once, and that question stays open.
