@@ -1555,9 +1555,13 @@ impl State {
         let returning = self.live.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
         if origin.is_empty() {
             // Nobody named a server, so nobody is asked. The screen has the field for it.
+            let shown = self.ov.is_none() && self.welcome.as_ref().is_some_and(|w| w.ask);
             self.ov = None;
             self.welcome = Some(Welcome {
-                step: Step::Ready,
+                step: match shown {
+                    true => Step::Failed("Type the address of your team's server first.".into()),
+                    false => Step::Ready,
+                },
                 problem: self.welcome.take().and_then(|w| w.problem),
                 returning,
                 origin: None,

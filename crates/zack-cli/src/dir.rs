@@ -458,23 +458,33 @@ impl Dir {
         file.write_all(bytes).at(what.display())?;
         file.sync_all().at(what.display())
     }
-    /// Copies bytes to a private file of this name, or of the next free one. What already is
-    /// there stays, unless it is the same copy. Returns the name once the copy was read back.
-    pub fn keep(&self, name: &str, bytes: &[u8]) -> Result<String> {
+    /// Copies bytes to a new private file of this name, or of the next free one. Whatever has a
+    /// name already stays, also with the same bytes. `ready` hears the name before the file is
+    /// there. Returns it once the copy was read back.
+    pub fn keep(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        ready: impl Fn(&str) -> Result<()>,
+    ) -> Result<String> {
         let mut free = name.to_owned();
         for n in 2.. {
-            let made = self.create_new(&free, bytes, 0o600);
-            let same = self.read_private(&free).is_ok_and(|copy| *copy == bytes);
-            match made {
-                Err(e) if !e.is_taken() => {
-                    // Whatever has this name now is the unfinished copy.
-                    let _ = self.remove(&free);
-                    return Err(e);
+            if self.entry(&free).is_err() {
+                ready(&free)?;
+                match self.create_new(&free, bytes, 0o600) {
+                    Ok(()) => break,
+                    Err(e) if e.is_taken() => {}
+                    Err(e) => {
+                        // Whatever has this name now is the unfinished copy.
+                        let _ = self.remove(&free);
+                        return Err(e);
+                    }
                 }
-                _ if same => break,
-                Ok(()) => return Err(Error::invalid("The copy could not be read back.")),
-                Err(_) => free = format!("{name}.{n}"),
             }
+            free = format!("{name}.{n}");
+        }
+        if *self.read_private(&free)? != bytes {
+            return Err(Error::invalid("The copy could not be read back."));
         }
         self.handle.sync_all().at(self.path.display())?;
         Ok(free)

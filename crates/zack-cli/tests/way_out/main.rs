@@ -1,6 +1,8 @@
 //! What `zack disconnect` leaves behind: the person's files as if Zack had never been there. It
 //! takes away only what Zack put there, and says what it could not take away.
 #![cfg(unix)]
+mod home;
+mod install;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -13,6 +15,7 @@ use zack_cli::{
     dir::{Accounts, Dir},
     document, jsonc, legacy,
     profile::Store,
+    receipt::Receipt,
 };
 
 const PROFILE: &str = "test-0a1b2c3d";
@@ -53,11 +56,11 @@ impl Home {
     fn connect(&self, code: bool) {
         let (homes, store) = (self.homes(), self.store());
         let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, code).unwrap();
-        let copies = adapters::Copies::of(&store);
-        let reports = adapters::install_clients(&homes, &store, &copies, &launch);
+        let receipt = Receipt::of(&store).unwrap();
+        let reports = adapters::install_clients(&homes, &receipt, &launch);
         assert!(reports.iter().all(|r| r.ok()), "{reports:?}");
-        legacy::clean(&homes, &copies);
-        adapters::install_skills(&homes, &store);
+        legacy::clean(&homes, &receipt);
+        adapters::install_skills(&homes, &receipt);
     }
     /// The whole command. Without a sign-in it asks no server.
     fn disconnect(&self) -> (bool, String) {
@@ -158,10 +161,7 @@ fn an_unreadable_earlier_copy_is_never_replaced() {
     assert_eq!(copy(format!("{name}.2")), "new");
     assert!(!source.exists());
 
-    // The same bytes once more need no third copy. Whatever has the name is not followed.
-    home.write(&format!("zack/{name}"), "new");
-    retire();
-    assert_eq!(fs::read_dir(&kept).unwrap().count(), 2);
+    // Whatever has the name is not followed.
     let outside = home.write("outside", "mine");
     fs::remove_file(kept.join(name)).unwrap();
     symlink(&outside, kept.join(name)).unwrap();
@@ -199,6 +199,40 @@ fn own_settings_go_with_the_entry_and_are_named() {
         json!({"model":"o3"}),
         "nothing moved to another place"
     );
+}
+
+/// Release 0.1.0 wrote down its entries and skills, without the name of the client.
+#[test]
+fn the_lists_of_the_first_release_still_count() {
+    let home = Home::new();
+    home.write(CODEX, "");
+    let cursor = home.write(CURSOR, "{\"theme\":1}");
+    home.write(".claude/settings.json", "{}");
+    home.connect(false);
+    let launch = json!({"command":"/opt/zack/bin/zack","args":["mcp","--profile",PROFILE]});
+    let real = |name: &str| {
+        let path = fs::canonicalize(home.at(name)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let skill = real(".claude/skills/zack/SKILL.md");
+    let digest = zack_cli::receipt::digest(&fs::read(&skill).unwrap());
+    let old = |name: &str, list: Value| {
+        let path = home.write(&format!("zack/{name}"), list.to_string());
+        chmod(&path, 0o600);
+    };
+    old(
+        "installed-clients.json",
+        json!({ (real(CODEX)): launch, (real(CURSOR)): launch }),
+    );
+    old("installed-skills.json", json!({ (skill.clone()): digest }));
+    fs::remove_file(home.root().join("receipt.json")).unwrap();
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert!(said.contains("Codex disconnected\n"), "{said}");
+    assert_eq!(home.read(CODEX).trim(), "");
+    let cursor = document::strict_json(&fs::read_to_string(cursor).unwrap()).unwrap();
+    assert_eq!(cursor["mcpServers"]["zack"], Value::Null);
+    assert!(!Path::new(&skill).exists());
 }
 
 #[test]
@@ -280,11 +314,14 @@ fn disconnect_fails_as_long_as_something_stays() {
 
     // Without its list Zack can prove nothing, so it takes nothing and says so.
     home.connect(false);
-    home.write("zack/installed-clients.json", "{ cut");
+    let list = home.read("zack/receipt.json");
+    home.write("zack/receipt.json", "{ cut");
     let before = home.read(CURSOR);
     let (gone, said) = home.disconnect();
-    assert!(!gone && said.contains("installed-clients.json"), "{said}");
+    assert!(!gone && said.contains("receipt.json"), "{said}");
     assert_eq!(home.read(CURSOR), before);
+    home.write("zack/receipt.json", list);
+    assert!(home.disconnect().0);
 }
 
 /// A person who writes the same name twice has a file that no parser reads.
@@ -364,8 +401,8 @@ fn a_file_that_was_invalid_before_stays_byte_for_byte() {
     }
     let store = home.store();
     let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
-    let copies = adapters::Copies::of(&store);
-    let reports = adapters::install_clients(&home.homes(), &store, &copies, &launch);
+    let receipt = Receipt::of(&store).unwrap();
+    let reports = adapters::install_clients(&home.homes(), &receipt, &launch);
     for (file, text) in broken {
         let path = home.at(file);
         let report = reports.iter().find(|r| r.path == path).unwrap();
@@ -426,6 +463,9 @@ fn a_home_open_to_its_own_group_is_accepted_as_it_is() {
         said.contains("127.0.0.1:1") && !said.contains("chmod"),
         "{said}"
     );
+    // Offline it names the server and both ways on.
+    let ways = "Try again:\nzack connect --url http://127.0.0.1:1\nOr use another server:";
+    assert!(said.contains(ways), "{said}");
     let said = zack(&["prime"]);
     assert!(!said.contains("chmod"), "{said}");
     assert_eq!((mode(&person), mode(&config)), (0o775, 0o755));
@@ -468,17 +508,20 @@ impl Kind {
             _ => "mcp_servers",
         }
     }
-    fn data(self, text: &str) -> Value {
+    fn read(self, text: &str) -> Result<Value, String> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let data = match self {
+        match self {
             Kind::Json => document::json(text),
             Kind::Toml => document::toml(text),
             Kind::Yaml => document::yaml(text),
-        };
-        data.unwrap_or_else(|e| panic!("{e}\n{text}"))
+        }
+    }
+    fn data(self, text: &str) -> Value {
+        self.read(text).unwrap_or_else(|e| panic!("{e}\n{text}"))
     }
     /// A file that a person may have. `word` is something that an edit changes later.
     fn file(self, dice: &mut Dice, section: &str) -> String {
+        let strict = !reads_comments(section);
         let mut text = match self {
             Kind::Json => {
                 let servers = match dice.roll(5) {
@@ -500,8 +543,13 @@ impl Kind {
                     "  \"t\": \"a // b, \\\" }\",\n",
                 ]);
                 let mut text = format!("{{\n{first}{servers}{last}}}\n");
+                if strict {
+                    for comment in ["  // top\n", "    // mine\n", " // too", "  /* block */\n"] {
+                        text = text.replace(comment, "");
+                    }
+                }
                 // JSON itself has no comma after the last member, and no comments.
-                if dice.yes()
+                if (dice.yes() || strict)
                     && let Some(at) = text.rfind(",\n")
                 {
                     text.remove(at);
@@ -631,6 +679,7 @@ impl Kind {
                     }
                 }
             }
+            (3, Kind::Json) if !reads_comments(section) => {}
             (3, Kind::Json) => text = text.replacen('{', "{\n// new\n", 1),
             (3, _) => text = format!("# new\n{text}"),
             (4, Kind::Json) => text += "\n\n",
@@ -647,6 +696,10 @@ impl Kind {
         }
         format!("{mark}{text}")
     }
+}
+/// Only OpenCode. The other JSON clients could not read their own file any more.
+fn reads_comments(section: &str) -> bool {
+    section == "mcp"
 }
 /// Everything but blanks, commas and the byte order mark, comments included.
 fn words(text: &str) -> String {
@@ -714,6 +767,9 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
                 with[n], plain[n]
             );
             let own = words(&plain[n]);
+            if file == CURSOR && !own.is_empty() {
+                document::strict_json(left.trim_start_matches('\u{feff}')).expect(&story);
+            }
             // A blank JSON file that was edited in between may be left as `{}`, which says the same.
             if matches!(kind, Kind::Json) && own.is_empty() {
                 assert!(["", "{}"].contains(&&*words(&left)), "{story}");
