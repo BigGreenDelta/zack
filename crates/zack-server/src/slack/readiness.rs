@@ -298,9 +298,21 @@ async fn outage_is_one_summary_even_after_a_crash_and_a_second_worker() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert_eq!(f.posts.len(), 1);
-    assert!(f.edits.is_empty());
     let summary = &f.posts[0].1;
-    assert_eq!(summary["text"], "29 open decisions");
+    let last = f.edits.last().unwrap();
+    assert_eq!(last["ts"], summary["ts"]);
+    assert!(
+        last["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("28 open decisions")
+    );
+    assert!(
+        summary["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("29 open decisions · Next deadline")
+    );
     assert!(!summary.to_string().contains("Proceed"));
     assert_eq!(
         summary["blocks"][1]["elements"][0]["action_id"],
@@ -323,11 +335,8 @@ async fn retry_summary_stays_with_one_recipient_and_rechecks_state() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert_eq!(f.posts.len(), 2);
-    assert!(
-        f.posts
-            .iter()
-            .any(|(_, m)| m["channel"] == "DA" && m["text"] == "2 open decisions")
-    );
+    assert!(f.posts.iter().any(|(_, m)| m["channel"] == "DA"
+        && m["text"].as_str().unwrap().starts_with("2 open decisions")));
     assert!(
         f.posts
             .iter()

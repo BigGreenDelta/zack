@@ -232,3 +232,28 @@ async fn previews_use_the_sender_and_local_time_without_private_text() {
     assert_eq!(m["text"], "worker needs your answer");
     assert!(!m.to_string().contains("Hidden"));
 }
+
+#[tokio::test]
+async fn summary_tracks_earliest_deadline_until_every_question_closes() {
+    let l = setup().await;
+    let mut ids = Vec::new();
+    for minutes in [45, 10, 20] {
+        let id = Id::new_v4();
+        let deadline = Utc::now() + chrono::Duration::minutes(minutes);
+        l.op(l.agent,"request.ask",json!({"id":id,"to":l.a.actor,"question":"Decide?","options":["Yes"],"deadline":deadline})).await;
+        ids.push((id, deadline.format("%Y-%m-%d %H:%M UTC").to_string()));
+    }
+    l.sql("UPDATE notification_outbox SET attempts=4 WHERE workspace_id=$1")
+        .await;
+    let m = l.last().await;
+    assert!(m["text"].as_str().unwrap().contains(&ids[1].1));
+    for n in [1, 2, 0] {
+        l.answer(ids[n].0).await;
+        l.drain().await;
+    }
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    assert!(f.edits[0]["text"].as_str().unwrap().contains(&ids[2].1));
+    assert_eq!(f.edits[2]["text"], "Nothing left to review.");
+    assert!(f.edits.iter().all(|e| e["ts"] == m["ts"]));
+}

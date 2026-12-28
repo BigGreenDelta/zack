@@ -52,17 +52,27 @@ pub(super) async fn finish(tx: &mut Tx<'_>, j: &Job) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-pub(super) async fn render(app: &App, tx: &mut Tx<'_>, j: &Job) -> Result<Value, Failure> {
+pub(super) async fn render(
+    app: &App,
+    tx: &mut Tx<'_>,
+    j: &Job,
+    refresh: Option<Id>,
+) -> Result<Value, Failure> {
     // Check state at send time. No titles, question text or answer buttons
     // belong in a summary that survives changes to the individual items.
-    let (decisions,updates):(i64,i64)=sqlx::query_as(
+    let (decisions,updates,deadline):(i64,i64,Option<String>)=sqlx::query_as(
         "WITH members AS (
            SELECT item,template_args->>'event' AS event,created_at FROM notification_outbox
-           WHERE workspace_id=$1 AND slack_batch=$2 AND lease=$3 AND status='claimed'
+           WHERE workspace_id=$1 AND slack_batch=$2 AND recipient=$4
+             AND ((lease=$3 AND status='claimed') OR ($5 AND status='sent'))
          ), live AS (
-           SELECT m.event FROM members m JOIN requests r ON r.workspace_id=$1 AND m.item='request:'||r.id::text
+           SELECT m.event,r.deadline FROM members m JOIN requests r ON r.workspace_id=$1
+             AND m.item LIKE 'request:%' AND r.id=split_part(m.item,':',2)::uuid
+           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
+           LEFT JOIN actors creator ON creator.workspace_id=i.workspace_id AND creator.id=i.creator_id
            LEFT JOIN actors c ON c.workspace_id=$1 AND c.id=r.claimed_by
-           WHERE r.archived_at IS NULL AND (
+           WHERE r.archived_at IS NULL AND (r.issue_id IS NULL OR (i.archived_at IS NULL AND
+                (i.scope='workspace' OR coalesce(creator.owner_id,creator.id)=$4))) AND (
              (m.event='request.opened' AND (
                 (r.kind='ask' AND r.state='fallback' AND r.target_id=$4)
                 OR ((r.deadline IS NULL OR r.deadline>now()) AND (
@@ -71,17 +81,24 @@ pub(super) async fn render(app: &App, tx: &mut Tx<'_>, j: &Job) -> Result<Value,
              OR (m.event='request.answered' AND r.requester_id=$4 AND r.state IN ('answered','delivered')
                    AND m.created_at>now()-interval '24 hours'))
            UNION ALL
-           SELECT m.event FROM members m JOIN issues i ON i.workspace_id=$1 AND m.item='issue:'||i.id::text
+           SELECT m.event,NULL FROM members m JOIN issues i ON i.workspace_id=$1
+             AND m.item LIKE 'issue:%' AND i.id=split_part(m.item,':',2)::uuid
            WHERE i.archived_at IS NULL AND i.scope='workspace' AND m.created_at>now()-interval '24 hours'
              AND ((m.event='issue.assigned' AND i.assignee_id=$4 AND i.status NOT IN ('done','canceled'))
                OR (m.event='issue.done' AND i.status='done'))
          )
-         SELECT count(*) FILTER(WHERE event='request.opened'),count(*) FILTER(WHERE event<>'request.opened') FROM live")
-         .bind(j.ws).bind(j.id).bind(j.lease).bind(j.person).fetch_one(&mut **tx).await?;
-    if decisions + updates == 0 {
-        return Err(Skip("superseded"));
-    }
+         SELECT count(*) FILTER(WHERE event='request.opened'),count(*) FILTER(WHERE event<>'request.opened'),
+            to_char((min(deadline) FILTER(WHERE event='request.opened' AND deadline>now())) AT TIME ZONE a.slack_zone,
+                    'YYYY-MM-DD HH24:MI')||' '||a.slack_zone
+         FROM actors a LEFT JOIN live ON true WHERE a.workspace_id=$1 AND a.id=$4 GROUP BY a.slack_zone")
+         .bind(j.ws).bind(refresh.unwrap_or(j.id)).bind(j.lease).bind(j.person).bind(refresh.is_some()).fetch_one(&mut **tx).await?;
     let mut parts = vec![];
+    if decisions + updates == 0 {
+        if refresh.is_none() {
+            return Err(Skip("superseded"));
+        }
+        parts.push("Nothing left to review.".to_owned());
+    }
     if decisions > 0 {
         parts.push(format!(
             "{decisions} open decision{}",
@@ -93,6 +110,9 @@ pub(super) async fn render(app: &App, tx: &mut Tx<'_>, j: &Job) -> Result<Value,
             "{updates} work update{}",
             if updates == 1 { "" } else { "s" }
         ));
+    }
+    if let Some(when) = deadline {
+        parts.push(format!("Next deadline · {when}"));
     }
     let text = parts.join(" · ");
     Ok(card(app, j, &text, "", &text, vec![]))

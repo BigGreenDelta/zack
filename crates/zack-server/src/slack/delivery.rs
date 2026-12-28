@@ -105,6 +105,9 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
               OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
                 AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
           AND (NOT e.undoable OR o.template_args->>'event'='edit')
+          AND NOT (o.id=o.slack_batch AND EXISTS(SELECT FROM notification_outbox m JOIN requests r
+             ON r.workspace_id=m.workspace_id AND r.id=split_part(m.item,':',2)::uuid
+             WHERE m.workspace_id=$1 AND m.slack_batch=o.id AND r.state IN ('pending','pending_release','fallback')))
           AND NOT EXISTS(SELECT FROM notification_outbox p WHERE p.workspace_id=$1 AND p.item=o.item AND p.status IN ('pending','claimed'))
           AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item='request:'||r.id::text
              AND r.state IN ('pending','fallback','pending_release','released','open'))
@@ -204,6 +207,10 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
              AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
              AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
              AND NOT (o.template_args ? 'redact' AND p.status='pending' AND NOT p.uncertain))
+           AND (o.template_args->>'event'<>'edit' OR o.template_args ? 'redact' OR NOT EXISTS(
+             SELECT FROM notification_outbox editing WHERE editing.workspace_id=$1
+               AND editing.recipient=o.recipient AND editing.status='claimed' AND editing.claim_until>now()
+               AND editing.template_args->>'event'='edit'))
            ORDER BY (o.template_args ? 'redact') DESC,o.uncertain DESC,o.available_at,o.id
            LIMIT 1 FOR UPDATE OF w,o SKIP LOCKED)
          UPDATE notification_outbox o SET status='claimed',lease=gen_random_uuid(),
@@ -665,14 +672,31 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
     // Serialize the visibility read and the receipt update with a competing
     // privacy transition. Release the workspace before contacting Slack.
     super::lock(&mut tx, j.ws).await?;
+    let mut refresh = None;
     let previous: Option<String> = if j.batch {
         None
     } else if j.event == "edit" {
-        Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
-            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent' AND slack_batch IS NULL
-            ORDER BY commit_seq DESC LIMIT 1")
-            .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
-            .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
+        // A grouped item has no individual card. Refresh the original
+        // summary in its DM and never replace it with a single item.
+        let (ts, batch): (String, Option<Id>) = sqlx::query_as(
+            "SELECT original.provider_receipt,src.slack_batch FROM notification_outbox src
+             JOIN notification_outbox original ON original.workspace_id=src.workspace_id
+               AND original.id=coalesce(src.slack_batch,src.id)
+             WHERE src.workspace_id=$1 AND src.connector_id=$2 AND src.item=$3 AND src.recipient=$4
+               AND src.status='sent' AND src.template_args->>'event'<>'edit' AND original.dm=$5
+               AND original.provider_receipt IS NOT NULL
+             ORDER BY src.commit_seq DESC LIMIT 1",
+        )
+        .bind(j.ws)
+        .bind(j.connector)
+        .bind(&j.item)
+        .bind(j.person)
+        .bind(channel)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Skip("no_message"))?;
+        refresh = batch;
+        Some(ts)
     } else {
         let newer:bool=sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
@@ -686,8 +710,8 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         }
         None
     };
-    let mut message = if j.batch {
-        summary::render(app, &mut tx, j).await?
+    let mut message = if j.batch || refresh.is_some() {
+        summary::render(app, &mut tx, j, refresh).await?
     } else {
         render(app, &mut tx, j, previous.is_some()).await?
     };
