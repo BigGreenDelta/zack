@@ -1,0 +1,6 @@
+name = "Blossom"
+mode = "light"
+ground = "#fff7f8"
+tint = "#c98499"
+accent = "#a3476a"
+glass = 30

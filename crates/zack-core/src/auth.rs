@@ -150,6 +150,10 @@ pub(crate) async fn actors(
                 owner: row.get("owner_id"),
                 capabilities: row.get("capabilities"),
                 enabled,
+                client: serde_json::from_value(
+                    row.get::<serde_json::Value, _>("policy")["client"].clone(),
+                )
+                .ok(),
                 targets: targets
                     .iter()
                     .filter(|t| t.get::<Id, _>("actor_id") == id)
@@ -400,6 +404,8 @@ pub async fn session_beat(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
+    // The agent's record says which program it was last at work in, for its logo.
+    let mut renamed = None;
     let id = match same {
         Some(id) => id,
         None => {
@@ -421,6 +427,23 @@ pub async fn session_beat(
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
+            if let Some(client) = input.client
+                && input.state == Presence::Working
+            {
+                renamed = sqlx::query(
+                    "UPDATE actors SET policy=jsonb_set(policy,'{client}',$3),rev=rev+1,updated_at=now()
+                     WHERE workspace_id=$1 AND id=$2 AND kind='agent' AND policy->'client' IS DISTINCT FROM $3
+                     RETURNING rev",
+                )
+                .bind(auth.workspace)
+                .bind(auth.actor)
+                .bind(sqlx::types::Json(client))
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db)?
+                .map(|row| row.rev_of("rev"))
+                .transpose()?;
+            }
             id
         }
     };
@@ -451,6 +474,9 @@ pub async fn session_beat(
             Audience::actors([auth.actor]),
         );
         frame.upsert("agent_session", session.id, session.rev);
+        if let Some(rev) = renamed {
+            frame.upsert("actor", auth.actor, rev);
+        }
         frame.stage(tx, auth).await?;
     }
     Ok(session)

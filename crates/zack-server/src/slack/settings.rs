@@ -57,7 +57,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         })
         .unwrap_or_default();
     let mut body = format!(
-        r#"<h1>Slack</h1><p>{status} Oldest due message: {age}.</p>{warning}
+        r#"<h1>{logo}Slack</h1><p>{status} Oldest due message: {age}.</p>{warning}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
         <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
@@ -67,7 +67,8 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         <button class="p" name="action" value="save">Save</button></form>"#,
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
-        html::esc(row.get("slack_zone"))
+        html::esc(row.get("slack_zone")),
+        logo = html::mark::one("Slack")
     );
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")

@@ -1,10 +1,11 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::look::{Look, file};
 use crate::model::*;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
-use crate::theme::{Accent, Bead, Theme, Tokens};
+use crate::theme::{Accent, Bead, Theme};
 use crate::{demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
@@ -326,6 +327,14 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    /// 0 solid to 100 clear.
+    Glass(u8),
+    /// Choose a look by its id.
+    Look(String),
+    CopyLook,
+    PasteLook,
+    /// The folder with a person's looks.
+    LookFolder,
     Sounds,
     Team,
     Mini,
@@ -476,7 +485,7 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
-    pub t: Tokens,
+    pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
     pub item: Option<String>,
@@ -686,7 +695,7 @@ impl State {
                 .collect(),
             access: HashMap::new(),
             db,
-            t: Tokens::new(theme, accent),
+            t: Look::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
             from: String::new(),
@@ -827,15 +836,10 @@ impl State {
     }
     /// Remember theme, accent and the sound switch on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
+        self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut w = text.split_whitespace();
-            let theme = w.next().and_then(Theme::parse).unwrap_or(self.t.theme);
-            let accent = w
-                .next()
-                .and_then(Accent::parse)
-                .unwrap_or(self.t.accent_name);
-            self.t = Tokens::new(theme, accent);
-            self.sounds = w.next() != Some("silent");
+            self.t = self.t.parse(&text);
+            self.sounds = !text.split_whitespace().any(|w| w == "silent");
         }
         self.prefs = Some(path);
         self.play = crate::sound::play;
@@ -1912,7 +1916,7 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini) = (self.t, self.mini);
+        (s.t, s.mini) = (self.t.clone(), self.mini);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
@@ -1925,21 +1929,40 @@ impl State {
         *self = s;
     }
 
-    fn set_theme(&mut self, theme: Theme, accent: Accent) {
-        self.t = Tokens::new(theme, accent);
+    fn look_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.prefs.as_ref()?.with_file_name("looks"))
+    }
+    fn paste_look(&mut self, text: &str) {
+        let Some(dir) = self.look_dir() else { return };
+        match file::Sheet::read(text).and_then(|sheet| sheet.add(&dir)) {
+            Ok(id) => {
+                self.t = self.t.read(&dir);
+                self.apply(Act::Look(id));
+            }
+            Err(why) => self.say(format!("Not a look: {why}"), ToastAct::None),
+        }
+    }
+    fn open_looks(&mut self, tx: &mut Tx) {
+        let Some(dir) = self.look_dir() else { return };
+        let made = std::fs::create_dir_all(&dir);
+        if made.is_err() || tx.open_path(&dir).is_err() {
+            self.say(
+                format!("Your looks are in {}", dir.display()),
+                ToastAct::None,
+            );
+        }
+    }
+    fn set_look(&mut self, look: Look) {
+        self.t = look;
         self.save_prefs();
     }
     fn save_prefs(&self) {
-        let (theme, accent) = (self.t.theme, self.t.accent_name);
         let silent = if self.sounds { "" } else { " silent" };
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(
-                p,
-                format!("{} {}{silent}\n", theme.id(), accent.name().to_lowercase()),
-            ) {
+            if let Err(e) = std::fs::write(p, format!("{}{silent}\n", self.t.text())) {
                 tracing::warn!("theme not saved: {e}");
             }
         }
@@ -1997,6 +2020,17 @@ impl State {
         }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
+        }
+        match &act {
+            Act::CopyLook => {
+                if let Some(text) = self.t.sheet() {
+                    tx.copy(text);
+                    self.say("Look copied", ToastAct::None);
+                }
+            }
+            Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
+            Act::LookFolder => self.open_looks(tx),
+            _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
         let page = match &act {
@@ -2509,6 +2543,7 @@ impl State {
                     boss: db.me.clone(),
                     short: "cs".into(),
                     gone: false,
+                    client: String::new(),
                     remote: None,
                 });
             }
@@ -2617,7 +2652,7 @@ impl State {
         };
         let before = self.before_news();
         let mut s = Self::live(handle);
-        (s.t, s.mini, s.ids) = (self.t, self.mini, self.ids);
+        (s.t, s.mini, s.ids) = (self.t.clone(), self.mini, self.ids);
         (s.sounds, s.play) = (self.sounds, self.play);
         s.prefs = self.prefs.take();
         s.shell = std::mem::take(&mut self.shell);
@@ -3446,15 +3481,26 @@ impl State {
                 self.team = false;
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
+                if let Some(dir) = self.look_dir() {
+                    self.set_look(self.t.read(&dir));
+                }
             }
-            Act::Theme(t) => self.set_theme(t, self.t.accent_name),
+            Act::Theme(t) => self.set_look(self.t.theme(t)),
             Act::Sounds => {
                 self.sounds = !self.sounds;
                 self.save_prefs();
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
             }
-            Act::Accent(a) => self.set_theme(self.t.theme, a),
+            Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Glass(to) => self.set_look(self.t.with_glass(to)),
+            Act::Look(id) => {
+                if let Some(e) = self.t.shelf.find(&id) {
+                    self.set_look(self.t.from_file(e));
+                }
+            }
+            // These need the system, see `run`.
+            Act::CopyLook | Act::PasteLook | Act::LookFolder => {}
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
@@ -3571,7 +3617,7 @@ impl State {
                 }
             }
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
                 let shell = std::mem::take(&mut self.shell);
                 let heard = (self.sounds, self.play);
                 *self = Self::mock();
@@ -3593,7 +3639,7 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t, self.prefs.take());
+                let (t, prefs) = (self.t.clone(), self.prefs.take());
                 let shell = std::mem::take(&mut self.shell);
                 let heard = (self.sounds, self.play);
                 *self = Self::demo();

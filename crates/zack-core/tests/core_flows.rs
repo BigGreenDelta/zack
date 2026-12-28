@@ -2909,6 +2909,24 @@ async fn a_reserved_batch_key_accepts_only_its_own_payload() {
 }
 
 #[tokio::test]
+async fn a_wait_from_before_the_kept_frames_starts_over() {
+    let w = World::new().await;
+    w.issue(w.ada, "One").await;
+    w.sql("UPDATE workspaces SET retained_from=sync_seq WHERE id=$1")
+        .await;
+    w.sql("DELETE FROM sync_log WHERE workspace_id=$1").await;
+    let floor = w.head().await;
+    let look = |since: Seq| json!({"since":since,"seconds":0});
+    assert_eq!(
+        w.err(w.ada_agent, "request.wait", look(Seq::ZERO)).await,
+        CursorExpired
+    );
+    let page = w.ok(w.ada_agent, "request.wait", look(floor)).await;
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["cursor"], json!(floor));
+}
+
+#[tokio::test]
 async fn every_operation_describes_itself_in_one_message() {
     let w = World::new().await;
     assert_eq!(OPERATIONS.len(), 56);

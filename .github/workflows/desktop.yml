@@ -53,6 +53,10 @@ jobs:
           ditto -x -k dist/Zack-macos.zip /Applications
           scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
         timeout-minutes: 12
+      - name: Its glass
+        if: always()
+        run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         if: always()
         with:

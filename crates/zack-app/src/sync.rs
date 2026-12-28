@@ -2775,6 +2775,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             boss: String::new(),
             short,
             gone: r.data["enabled"] == false,
+            client: s(&r.data["client"]),
             remote: remote(r),
         });
     }

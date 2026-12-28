@@ -142,6 +142,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 href: path,
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
+                from_agent: None,
                 chip: match hit.found_by {
                     FoundBy::Words => chip.into(),
                     FoundBy::Similarity => format!("Related {}", chip.to_lowercase()),
