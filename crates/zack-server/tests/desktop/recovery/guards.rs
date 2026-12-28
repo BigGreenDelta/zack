@@ -1163,3 +1163,79 @@ async fn a_satisfied_save_disappears_but_a_legacy_save_needs_use_mine() {
     assert!(cache.pending().unwrap().is_empty());
     assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND rev=2 AND goal='Their goal'").await,1);
 }
+
+#[tokio::test]
+async fn a_matching_priority_is_not_a_backlog_renewal() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Review").await;
+    let id = &issue["id"];
+    stack
+        .op(
+            "issue.transition",
+            json!({"id":id,"expected":"1","status":"backlog"}),
+        )
+        .await;
+    sqlx::query(
+        "UPDATE issues SET expires_at=now()+interval '2 hours' WHERE workspace_id=$1 AND number=1",
+    )
+    .bind(stack.ws)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let mut ui = window(&login, &home.0.join("db"));
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":id,"expected":"2","patch":{"priority":"high"}}),
+        )
+        .await;
+    ui.state.live.as_mut().unwrap().send(
+        "issue.update",
+        "2".into(),
+        json!({"id":id,"expected":"2","patch":{"priority":"high","renew_backlog":true}}),
+    );
+    until(&mut ui, "renewed", |s| {
+        s.queued == 0 && s.db.issue("Z-1").unwrap().remote.as_ref().unwrap().rev == "4"
+    })
+    .await;
+    assert_eq!(stack.count("SELECT count(*) FROM issues WHERE workspace_id=$1 AND number=1 AND expires_at>now()+interval '6 days'").await,1);
+}
+
+#[tokio::test]
+async fn editing_the_body_while_the_title_is_in_flight_preserves_both() {
+    let stack = Stack::new().await;
+    let page = Id::new_v4();
+    stack.op("page.save",json!({"id":page,"expected":"0","slug":"notes","title":"Notes","markdown":"First","purpose":"knowledge","scope":"workspace"})).await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+    let gate = Arc::new(Notify::new());
+    rules.lock().unwrap().pause = Some(("/page.save", gate.clone()));
+    paragraph(&mut ui, usize::MAX, "New title");
+    until(&mut ui, "first write", |_| {
+        rules.lock().unwrap().waiting > 0
+    })
+    .await;
+    paragraph(&mut ui, 0, "New body");
+    let cache = Store::open(Some(&file)).unwrap();
+    until(&mut ui, "both queued", |_| {
+        cache.pending().unwrap().len() == 2
+    })
+    .await;
+    rules.lock().unwrap().pause = None;
+    gate.notify_one();
+    until(&mut ui, "both saved", |s| {
+        s.queued == 0 && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "3"
+    })
+    .await;
+    let saved = stack
+        .op("page.get", json!({"ref":format!("page:{page}")}))
+        .await;
+    assert_eq!(saved["markdown"], "New body");
+    assert_eq!(saved["title"], "New title");
+}

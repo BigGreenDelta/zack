@@ -219,9 +219,19 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
 }
 
 impl Pending {
+    /// These are requests to the server. Matching row fields cannot
+    /// establish that the server executed a command.
+    pub(crate) fn has_command(&self) -> bool {
+        self.op == "issue.update" && self.input["patch"]["renew_backlog"] == true
+    }
+
     pub(crate) fn is_save(&self) -> bool {
         matches!(self.op.as_str(), "contact.save" | "note.save")
             || !full_fields(&self.op).is_empty()
+    }
+
+    pub(crate) fn reviewable(&self) -> bool {
+        self.is_save() || self.has_command() || self.draft_text().is_some()
     }
 
     /// The same comparison drives the dialog and its answer. Compare normalized
@@ -801,7 +811,7 @@ impl Store {
         if undo != Some(false) {
             return Ok(Resolution::Done(None));
         }
-        let Some(fields) = p.patch().filter(|m| !m.is_empty()) else {
+        let Some(fields) = p.patch().filter(|m| !m.is_empty() || p.has_command()) else {
             return Ok(Resolution::Compare);
         };
         if let Some(rev) = rev {
@@ -817,7 +827,7 @@ impl Store {
             let Some((before, current)) = values else {
                 return Ok(Resolution::Compare);
             };
-            if fields.iter().all(|(k, v)| current[k] == *v)
+            if (!p.has_command() && fields.iter().all(|(k, v)| current[k] == *v))
                 || (p.is_save()
                     && before
                         .as_ref()
@@ -838,6 +848,9 @@ impl Store {
             {
                 return Ok(Resolution::Rebase);
             }
+        }
+        if p.has_command() {
+            return Ok(Resolution::Compare);
         }
         let mut later = self.db.prepare_cached(
             "SELECT key,op,input,base_rev FROM pending WHERE order_no >

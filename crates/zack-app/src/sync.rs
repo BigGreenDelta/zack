@@ -766,7 +766,7 @@ impl Worker {
                 base_rev: input["expected"].as_str().unwrap_or("0").into(),
             };
             let restored = error["code"] == "cursor_expired";
-            if restored || write.is_save() || write.draft_text().is_some() {
+            if restored || write.reviewable() {
                 self.tell(News::Rejected {
                     write,
                     before: local.get("before").filter(|b| b.is_object()).cloned(),

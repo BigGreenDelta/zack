@@ -1526,7 +1526,7 @@ impl State {
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none() || self.ov.is_some())
-                        && (restored || write.is_save() || write.draft_text().is_some())
+                        && (restored || write.reviewable())
                     {
                         if !stale {
                             self.say(text, ToastAct::None);

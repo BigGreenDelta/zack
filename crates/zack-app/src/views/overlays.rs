@@ -719,6 +719,9 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
         "",
         Act::CloseOverlay,
     ));
+    if p.has_command() {
+        body = body.child(para("Renew the backlog deadline", SECTION, t.ink));
+    }
     let draft = p.copy_text(s);
     if draft.is_some() {
         bar = bar.child(button(
@@ -767,6 +770,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                     patch["priority"].as_str().unwrap_or_default()
                 ),
                 "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
+                "issue.update" if p.has_command() => String::new(),
                 "issue.update" => "Change project".into(),
                 "issue.relate" => "Link issues".into(),
                 "event.undo" => "Undo a change".into(),
@@ -778,9 +782,12 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "key.revoke" => "Revoke access".into(),
                 _ => "Retry unsaved change".into(),
             };
-            body = body
-                .child(para("Workspace restored", BODY, t.ink3))
-                .child(para(action, SECTION, t.ink));
+            if !p.has_command() {
+                body = body.child(para("Workspace restored", BODY, t.ink3));
+            }
+            if !action.is_empty() {
+                body = body.child(para(action, SECTION, t.ink));
+            }
             if let Some(i) =
                 s.db.issues
                     .iter()
