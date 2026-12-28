@@ -1,8 +1,11 @@
 //! End-to-end flows against a local HTTP server that checks every installation proof.
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
+#[path = "common/script.rs"]
+mod script;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
+use script::program;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -3253,11 +3256,16 @@ async fn daemon_delivers_each_signal_once_before_acknowledging() {
     let log = bench.home.0.join("log");
     let gate = bench.home.0.join("gate");
     // Fails until the gate exists, and records exactly what it was given.
-    let hook = bench.home.write("hook", &format!(
-        "#!/bin/sh\n[ -e '{}' ] || exit 1\ncat >> '{}'\nenv | grep -c '^ZACK_' >> '{}'\nexit 0\n",
-        gate.display(), log.display(), log.with_extension("env").display()
-    ));
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let hook = bench.home.0.join("hook");
+    program(
+        &hook,
+        &format!(
+            "#!/bin/sh\n[ -e '{}' ] || exit 1\ncat >> '{}'\nenv | grep -c '^ZACK_' >> '{}'\nexit 0\n",
+            gate.display(),
+            log.display(),
+            log.with_extension("env").display()
+        ),
+    );
     let state = Arc::new(Mutex::new((0u32, false)));
     let shared = state.clone();
     let mock = bench
@@ -3424,10 +3432,8 @@ async fn a_replaced_connection_ends_the_listener_and_skips_no_signal() {
     let bench = Bench::new();
     let session = Id::from_u128(50);
     let log = bench.home.0.join("log");
-    let hook = bench
-        .home
-        .write("hook", &format!("#!/bin/sh\ncat >> '{}'\n", log.display()));
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let hook = bench.home.0.join("hook");
+    program(&hook, &format!("#!/bin/sh\ncat >> '{}'\n", log.display()));
     let acked = Arc::new(Mutex::new(0));
     let mock = bench.mock(signals(session, acked.clone())).await;
     bench.sign_in(&mock.origin, 900);
@@ -3793,15 +3799,14 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
     }
     let log = home.0.join("calls");
     let refuse = home.0.join("refuse");
-    let systemctl = home.write(
-        "bin/systemctl",
+    program(
+        &home.0.join("bin/systemctl"),
         &format!(
             "#!/bin/sh\necho \"$@\" >>'{}'\n[ ! -e '{}' ] || {{ echo no bus >&2; exit 1; }}\n",
             log.display(),
             refuse.display()
         ),
     );
-    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
     let mock = Mock::start(None, |call| match &*call.target {
         "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
         "/oauth/token" => tokens(1),
@@ -4083,12 +4088,14 @@ impl Desk {
         bench.sign_in(&mock.origin, 900);
         // The text is the last argument. A client needs a moment before it writes anything down, and
         // it is on the list of open sessions as long as it runs.
-        bench.home.write("bin/claude", &format!(
-            "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
-            bench.home.0.display(), record
-        ));
-        let claude = bench.home.0.join("bin/claude");
-        fs::set_permissions(claude, fs::Permissions::from_mode(0o700)).unwrap();
+        program(
+            &bench.home.0.join("bin/claude"),
+            &format!(
+                "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
+                bench.home.0.display(),
+                record
+            ),
+        );
         // The registry of running sessions. None is running.
         fs::create_dir_all(bench.home.0.join("claude/sessions")).unwrap();
         Self {

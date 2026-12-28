@@ -186,6 +186,7 @@ impl Agents {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
+            .inspect_err(|e| tracing::warn!("{} did not start: {e}", cli.display()))
             .ok()?;
         let out = child.stdout.take()?;
         let (tx, lines) = chan::unbounded_channel();

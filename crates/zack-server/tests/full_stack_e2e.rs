@@ -1,6 +1,8 @@
 //! The real `zack-server` process over TCP, as the runtime role under row security,
 //! driven by the real `zack` binary and the sync client of `zack-app`.
 //! Needs `DATABASE_URL`. Every test owns a workspace, a server and a home directory.
+#[path = "../../zack-cli/tests/common/script.rs"]
+mod script;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{TimeDelta, Utc};
 use ed25519_dalek::{Signer, SigningKey};
@@ -920,6 +922,11 @@ type SignedIn = (
 /// `first` is what a shell does before it becomes the command. Without it there is no command.
 async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> SignedIn {
     use zack_app::signin;
+    // Says in the output of a failed test why the command did not start.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_test_writer()
+        .try_init();
     fs::create_dir_all(home.0.join(".claude")).unwrap();
     fs::create_dir_all(home.0.join(".codex")).unwrap();
     let root = home.0.join("zack");
@@ -933,13 +940,7 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
         zack_binary().await.display(),
         first.unwrap_or_default()
     );
-    // A program that another test starts right now could inherit the open file, and then Linux runs
-    // the script for nobody. So this process never opens it.
-    let draft = home.0.join("sealed-zack.txt");
-    fs::write(&draft, script).unwrap();
-    fs::set_permissions(&draft, fs::Permissions::from_mode(0o700)).unwrap();
-    let copy = Command::new("cp").arg("-p").args([&draft, &cli]).status();
-    assert!(copy.await.unwrap().success());
+    script::program(&cli, &script);
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
