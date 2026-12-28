@@ -421,3 +421,22 @@ fn the_time_on_the_map_goes_on_by_itself() {
     ui.0.frame(61.0);
     assert!(ui.says("41 min"));
 }
+
+#[test]
+fn a_key_that_is_open_twice_is_one_key() {
+    let mut db = company(12);
+    let title = |db: &Db| {
+        let w = World::of(db);
+        let road = w.roads.iter().find(|r| r.id.starts_with("keys:"));
+        road.unwrap().title.clone()
+    };
+    let mut again = db.leases[0].clone();
+    let one = again.key.clone();
+    assert_eq!(title(&db), one);
+    again.id = "again".into();
+    db.leases.push(again.clone());
+    assert_eq!(title(&db), one);
+    (again.id, again.key) = ("other".into(), format!("{one}, OTHER_KEY"));
+    db.leases.push(again);
+    assert_eq!(title(&db), "2 keys");
+}

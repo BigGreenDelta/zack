@@ -3,7 +3,7 @@
 use crate::model::*;
 use crate::theme::Bead;
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Narrower than this the ways are a list and nothing is drawn.
 pub const NARROW: f32 = 730.0;
@@ -300,11 +300,13 @@ impl Way for Keys<'_> {
                 of: longest.given.unwrap_or(60).max(1),
             },
             issue,
-            title: match &*self.0 {
-                [one] if !one.key.contains(", ") => one.key.clone(),
-                all => {
-                    let keys = all.iter().map(|l| l.key.split(", ").count());
-                    format!("{} keys", keys.sum::<usize>())
+            title: {
+                // Two grants for the same key are one key.
+                let names = self.0.iter().flat_map(|l| l.key.split(", "));
+                let names: BTreeSet<&str> = names.collect();
+                match names.first() {
+                    Some(one) if names.len() == 1 => one.to_string(),
+                    _ => format!("{} keys", names.len()),
                 }
             },
             bead,
