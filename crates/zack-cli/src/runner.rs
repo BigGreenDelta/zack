@@ -8,6 +8,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Context, Error, Result},
+    os,
     profile::Store,
     seat::{self, Seat},
     terms::{self, Allowed},
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::{Notify, watch};
 use zack_proto::{
@@ -72,7 +73,6 @@ pub struct Runner {
     client: Arc<Client>,
     waker: Arc<Waker>,
     dir: Dir,
-    /// The folder that all profiles of this computer share.
     place: Dir,
     /// The client ended.
     ended: Arc<Notify>,
@@ -82,7 +82,7 @@ impl Runner {
         let profile = client.store().profile_dir(client.id())?;
         Ok(Self {
             dir: profile.private_child("runner")?,
-            place: client.store().home().private_child("runner")?,
+            place: place(client.store())?,
             client,
             waker,
             ended: Default::default(),
@@ -142,7 +142,7 @@ impl Runner {
         let run = self.at_work()?;
         if self.stopped() {
             if let Some(run) = run.iter().find(|run| self.mine(run)) {
-                self.end(run).await?;
+                end(self.client.store(), run).await?;
             }
             return self.off().await.map(|()| Duration::ZERO);
         }
@@ -152,7 +152,7 @@ impl Runner {
                 return Ok(IDLE);
             }
             // Nobody comes back for it.
-            self.end(run).await?;
+            end(self.client.store(), run).await?;
             return self.over();
         }
         let state = run.as_ref().map(|run| self.state(run)).transpose()?;
@@ -212,7 +212,7 @@ impl Runner {
         let known = work.known.as_ref().filter(|k| k.mine);
         let Some(known) = known.filter(|k| k.status == "in_progress") else {
             // It was handed in, never begun, or a person or another computer has it now.
-            self.end(&run).await?;
+            end(self.client.store(), &run).await?;
             // Refuses if something is not committed. The branch stays in any case.
             let dir = run.seat.dir.to_string_lossy();
             let _ = git(&run.repo, &["worktree", "remove", &dir]).await;
@@ -227,7 +227,7 @@ impl Runner {
             Presence::Idle if !known.asked => "It ended without handing in.",
             _ => return Ok(IDLE),
         };
-        self.end(&run).await?;
+        end(self.client.store(), &run).await?;
         self.tell(&run, why).await?;
         self.over()
     }
@@ -247,7 +247,7 @@ impl Runner {
                 self.save(&run)?;
                 Ok(!self.stopped())
             };
-            let client = wake::launch(&session, &allowed, &args, ended, note);
+            let client = wake::launch(Some(&session), &allowed, &args, ended, note);
             client.await.map(drop)
         } else {
             run.prepared = true;
@@ -263,30 +263,12 @@ impl Runner {
             Duration::ZERO
         })
     }
-    /// Ends the client and all it started, politely first. It is over when this returns.
-    async fn end(&self, run: &Run) -> Result<()> {
-        let begun = Instant::now();
-        for n in 0..40 {
-            // By the clock: with many turns the search itself takes time.
-            let late = begun.elapsed() >= 2 * LOOK;
-            let signal = ["TERM", "0", "KILL"][usize::from(n > 0) + usize::from(late)];
-            let mut runs = self.waker.halt(&run.seat, signal).await?;
-            if let Some(client) = &run.client {
-                runs |= wake::sweep(client, &run.seat.session, signal).await;
-            }
-            if !runs {
-                return Ok(());
-            }
-            tokio::time::sleep(LOOK / 10).await;
-        }
-        Err(Error::invalid(format!("Z-{} does not end", run.number)))
-    }
     /// Nobody has this computer any more.
     pub async fn close(&self) {
         if let Ok(Some(run)) = self.at_work()
             && self.mine(&run)
         {
-            let _ = self.end(&run).await;
+            let _ = end(self.client.store(), &run).await;
         }
     }
     /// One card for the person. What was started stays started: only they can move the issue again.
@@ -303,6 +285,51 @@ impl Runner {
         Ok(())
     }
 }
+/// The folder that all profiles of this computer share.
+fn place(store: &Store) -> Result<Dir> {
+    store.home().private_child("runner")
+}
+/// Ends the session and all it started. It is over when this returns. What an answer started is
+/// noted with its own profile, and that may not be the one that ends it.
+async fn end(store: &Store, run: &Run) -> Result<()> {
+    let known = store.profile_dir(&run.profile).is_ok();
+    let mut clients = match known {
+        true => wake::halt(store, &run.profile, &run.seat)?,
+        false => vec![],
+    };
+    clients.extend(run.client.clone());
+    match os::end_all(&clients, &run.seat.session).await {
+        true => Ok(()),
+        false => Err(Error::invalid(format!("Z-{} does not end", run.number))),
+    }
+}
+/// Ends what is at work here for this profile, or for any, before its sign-in goes. Its person hears
+/// of it if the server can be reached. A listener that cannot be ended starts nothing after this.
+pub async fn leave(store: &Store, profile: Option<&str>) -> Result<()> {
+    let mut ids = store.list()?;
+    ids.retain(|id| profile.is_none_or(|profile| id == profile));
+    for id in ids {
+        // Without its folder no listener of it runs.
+        if let Ok(dir) = store
+            .profile_dir(&id)
+            .and_then(|dir| dir.private_child("runner"))
+        {
+            own::write(&dir, STOP, b"")?;
+        }
+    }
+    let _lock = store.lock_runner().await?;
+    let place = place(store)?;
+    let run: Option<Run> = load(&place, RUN)?;
+    let Some(run) = run.filter(|run| profile.is_none_or(|id| id == run.profile)) else {
+        return Ok(());
+    };
+    end(store, &run).await?;
+    let theirs = Client::open(store.clone(), &run.profile).and_then(Runner::open);
+    if let Ok(theirs) = theirs {
+        let _ = theirs.tell(&run, "It was stopped.").await;
+    }
+    own::remove(&place, RUN).at(RUN)
+}
 async fn ask(client: &Client, run: Option<&Run>) -> Result<Work> {
     let target = run.map_or(ROUTE.into(), |run| format!("{ROUTE}?issue={}", run.issue));
     let work = client.route(Method::GET, &target).await?;
@@ -310,7 +337,7 @@ async fn ask(client: &Client, run: Option<&Run>) -> Result<Work> {
 }
 /// The work of this session, if it was started here.
 pub(crate) fn started(client: &Client, seat: &Seat) -> Result<Option<Run>> {
-    let run: Option<Run> = load(&client.store().home().private_child("runner")?, RUN)?;
+    let run: Option<Run> = load(&place(client.store())?, RUN)?;
     Ok(run.filter(|run| run.seat.same(seat)))
 }
 /// Whether an answer may wake this session. What was started here goes on only while its issue is
@@ -409,22 +436,10 @@ async fn worktree(run: &Run) -> Result<()> {
 impl Runner {
     /// Notes the folder here and asks the person in the browser. Only their click there counts.
     pub async fn on(&self, project: &str) -> Result<String> {
-        if cfg!(windows) {
-            return Err(Error::invalid("The runner works on Mac and Linux for now."));
-        }
         let top = git(Path::new("."), &["rev-parse", "--show-toplevel"]).await?;
         let folder = std::fs::canonicalize(&top).at(top)?;
-        let list = self
-            .client
-            .call_op("project.list", &json!({"limit":100}), None)
-            .await?;
-        let all = list.data()["items"].as_array().cloned().unwrap_or_default();
-        let found = all
-            .iter()
-            .find(|p| ["slug", "name", "id"].iter().any(|k| p[k] == project));
-        let id: Id = found
-            .and_then(|p| p["id"].as_str()?.parse().ok())
-            .ok_or_else(|| Error::invalid("No such project. Run zack project list."))?;
+        self.only_here(&folder)?;
+        let id = self.project(project).await?;
         if self.stopped() {
             self.off().await?;
         }
@@ -448,6 +463,41 @@ impl Runner {
         }
         Ok(format!("Allow it in the browser:\n{link}"))
     }
+    /// The branches and worktrees have the number of the issue, and each workspace counts from 1.
+    fn only_here(&self, folder: &Path) -> Result<()> {
+        let store = self.client.store();
+        for id in store.list()?.iter().filter(|id| *id != self.client.id()) {
+            let theirs = || {
+                let signed_in = store.load(id).ok()?.signed_in();
+                let dir = store.profile_dir(id).ok()?.child("runner").ok()?;
+                let consent: Consent = load(&dir, CONSENT).ok()??;
+                Some(signed_in && consent.folders.values().any(|own| own == folder))
+            };
+            if theirs() == Some(true) {
+                return Err(Error::invalid(format!(
+                    "{} already works for {id} on this computer. Use another clone of it here.",
+                    folder.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    async fn project(&self, name: &str) -> Result<Id> {
+        let mut input = json!({"limit":100});
+        loop {
+            let page = self.client.call_op("project.list", &input, None).await?;
+            let page = page.data();
+            let mut items = page["items"].as_array().into_iter().flatten();
+            let found = items.find(|p| ["slug", "name", "id"].iter().any(|k| p[k] == name));
+            if let Some(id) = found.and_then(|p| p["id"].as_str()?.parse().ok()) {
+                return Ok(id);
+            }
+            if page["cursor"].is_null() {
+                return Err(Error::invalid("No such project. Run zack project list."));
+            }
+            input["cursor"] = page["cursor"].clone();
+        }
+    }
     /// Stops the whole computer, whichever profile it is called from, also without a network. Only
     /// the page can switch it on again.
     pub async fn stop(store: &Store) -> Result<String> {
@@ -466,10 +516,10 @@ impl Runner {
         }
         // From here on nothing starts. A listener may do any of this too.
         let lock = store.lock_runner().await?;
-        let run = all.first().map(Self::at_work).transpose()?.flatten();
+        let run: Option<Run> = load(&place(store)?, RUN)?;
         all.sort_by_key(|r| !run.iter().any(|run| r.mine(run)));
-        if let (Some(run), Some(first)) = (&run, all.first()) {
-            first.end(run).await?;
+        if let Some(run) = &run {
+            end(store, run).await?;
         }
         drop(lock);
         for runner in &all {
@@ -485,7 +535,7 @@ impl Runner {
             }
         }
         // Without a network it is still there, and all profiles share this place.
-        let _ = all.first().map(Self::over);
+        let _ = own::remove(&place(store)?, RUN);
         let here = if left.is_empty() { "" } else { " here" };
         Ok(format!("Stopped{here}.{left}"))
     }
@@ -573,6 +623,34 @@ mod tests {
         store.save(&gone).unwrap();
         assert_eq!(two.round(true).await.unwrap(), Duration::ZERO);
         assert!(two.at_work().unwrap().is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_folder_belongs_to_one_workspace() {
+        let (home, store, [one, two]) = computer();
+        assert!(one.only_here(Path::new("/other")).is_ok());
+        let said = two.only_here(Path::new("/work")).unwrap_err().to_string();
+        assert!(said.contains(PROFILES[0]), "{said}");
+        // Its own folder once more, and one of a profile that is signed out.
+        let mut gone = store.load(PROFILES[1]).unwrap();
+        gone.clear_credentials();
+        store.save(&gone).unwrap();
+        assert!(one.only_here(Path::new("/work")).is_ok());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn whoever_leaves_starts_nothing_more() {
+        let (home, store, [one, two]) = computer();
+        one.save(&at_work(PROFILES[0])).unwrap();
+        // Somebody else's work goes on.
+        leave(&store, Some(PROFILES[1])).await.unwrap();
+        assert!(two.stopped() && !one.stopped() && one.at_work().unwrap().is_some());
+        // Its listener can still be there, and the server does not answer.
+        leave(&store, None).await.unwrap();
+        assert!(one.stopped() && one.at_work().unwrap().is_none());
+        assert!(one.round(true).await.is_err() && one.stopped());
         std::fs::remove_dir_all(home).unwrap();
     }
 

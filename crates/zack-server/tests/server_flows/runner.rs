@@ -237,6 +237,38 @@ async fn no_token_and_no_other_person_switches_it_on() {
 }
 
 #[tokio::test]
+async fn everybody_can_stop_a_project_and_an_archived_one_is_gone() {
+    let shop = Shop::new().await;
+    let page = shop.lab.get(&shop.asked("/work/till"), &shop.cookie).await;
+    assert!(page.body.contains("turns the project on for everybody"));
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    let (_, email) = shop.lab.human("noor", "admin").await;
+    let noor = shop.lab.sign_in(&email).await;
+    let hers = async || shop.lab.get("/runner", &noor).await.is(200);
+    let page = hers().await;
+    check_page("runner", &page);
+    assert!(page.body.contains("Till") && page.body.contains("On a computer of somebody else"));
+    assert!(!page.body.contains("/work/till") && !page.body.contains("Codex"));
+    shop.press(&noor, "off project", "").await.is(303);
+    assert_eq!(shop.on().await, (true, false, 1));
+    // Only a person with a computer for it switches it on again.
+    assert!(!hers().await.body.contains("Till"));
+    shop.press(&shop.cookie, "on project", "").await.is(303);
+
+    let list = json!({ "id": shop.project });
+    let project = op(&shop.lab, &shop.app, "project.list", list).await["items"][0].clone();
+    let save = json!({ "id": shop.project, "expected": project["rev"], "name": "Till", "slug": "till",
+        "tier": "firma", "health": "unknown", "archived": true });
+    op(&shop.lab, &shop.app, "project.save", save).await;
+    let mine = shop.lab.get("/runner", &shop.cookie).await.is(200);
+    for page in [mine, hers().await] {
+        assert!(!page.body.contains("Till"));
+    }
+}
+
+#[tokio::test]
 async fn a_computer_switches_only_itself_off() {
     let shop = Shop::new().await;
     shop.press(&shop.cookie, "allow", "/work/till")
