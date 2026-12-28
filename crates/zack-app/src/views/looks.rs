@@ -108,13 +108,14 @@ pub(super) fn popover(s: &State, size: (f32, f32)) -> El {
     });
     let rows: Vec<El> = rows.collect();
     // The rest of the popover stays in view on a small window, the looks scroll.
-    let rest = if s.looks.desk.picker { 500.0 } else { 360.0 };
+    let rest = if s.looks.desk.picker { 536.0 } else { 382.0 };
     let line = TILE.1 + NEXT;
     let fits = ((size.1 - rest) / line).floor().clamp(1.0, 6.0);
     let tall = (rows.len() as f32).min(fits) * line - NEXT;
     let looks = col().gap(NEXT).children(rows);
-    let looks = scroll("looks")
+    let looks = pane("looks")
         .h(tall + 4.0)
+        .shrink(0.0)
         .child(looks.px(NEXT / 3.0).py(2.0))
         .role("radiogroup")
         .label("Theme");

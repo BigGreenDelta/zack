@@ -168,6 +168,20 @@ fn every_turn_of_a_look_goes_back_with_one_press() {
     let looks = |ui: &Ui| ui.s().t.text();
     ui.keys("V");
     let mut was = vec![looks(&ui)];
+    // Every look is in view, on a small window the list of them scrolls.
+    let seen = |ui: &Ui| {
+        ui.0.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("looks") && e.rect[3] > 30.0)
+    };
+    assert!(
+        seen(&ui)
+            && seen(&{
+                let mut small = Ui::sized(1000.0, 600.0);
+                small.keys("V");
+                small
+            })
+    );
     ui.click("theme-evening");
     was.push(looks(&ui));
     ui.click("accent-ember");
