@@ -81,6 +81,8 @@ async fn words_are_written_once_and_never_lost() {
     let (_, other) = lab.human("noor", "member").await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
     let issue = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    lab.exec("UPDATE workspaces SET next_issue_number=2 WHERE id=$1")
+        .await;
     let ask = json!({ "id": Id::new_v4(), "to": mara, "question": "When?", "options": ["Now"],
         "deadline": Utc::now() + TimeDelta::minutes(60) });
     let asked = agent.op(&lab, "request.ask", ask.clone(), "ask-on-the-phone-1");
