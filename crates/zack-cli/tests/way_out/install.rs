@@ -212,7 +212,7 @@ fn a_list_that_is_not_understood_changes_nothing() {
         assert!(life.said.contains(why), "{}", life.said);
         assert_eq!(super::home::tree(&life.home), before);
     }
-    fs::write(&path, whole.to_string()).unwrap();
+    fs::write(&path, serde_json::to_string_pretty(&whole).unwrap()).unwrap();
     life.ok(&["--uninstall"]);
     assert!(life.left().is_empty(), "{:?}", life.left());
 }

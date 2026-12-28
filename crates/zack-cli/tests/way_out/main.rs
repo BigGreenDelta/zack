@@ -334,7 +334,8 @@ fn an_empty_file_goes_only_where_zack_made_it() {
                     fs::rename(home.at(&format!("dot/{n}")), home.at(file)).unwrap();
                 }
             }
-            if again {
+            // Without another connect the list still names the other place, so the entry stays.
+            if again || case == "back" {
                 home.connect(true);
             }
             let (gone, said) = home.disconnect();

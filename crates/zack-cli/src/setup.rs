@@ -455,6 +455,15 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
             }
         }
     }
+    let unfinished = "Zack stays for now, because not everything can be removed yet. See above, then run this again";
+    if stays {
+        // The command is in the app, and the next try needs it.
+        return Err(Error::invalid(unfinished));
+    }
+    let mut say = |stay: bool, text: String| {
+        stays |= stay;
+        let _ = commands::print_line(&text);
+    };
     clear_staging(&receipt)?;
     let files = receipt.list().files.clone();
     for (app, _) in files.iter().filter(|(_, placed)| placed.what == What::App) {
@@ -474,7 +483,6 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
             format!("The app's own files stay in {at}. Delete that folder when you want"),
         );
     }
-    let unfinished = "Zack stays for now, because not everything can be removed yet. See above, then run this again";
     if stays {
         return Err(Error::invalid(unfinished));
     }
