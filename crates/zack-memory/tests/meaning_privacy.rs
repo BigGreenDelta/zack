@@ -248,6 +248,26 @@ async fn private_content_changes_nothing_for_others() {
     ))
     .await;
     hidden.extend([(EntityKind::Issue, issue), (EntityKind::Comment, comment)]);
+    // A private contact speaks with its notes as well.
+    let (project, contact) = (Uuid::new_v4(), Uuid::new_v4());
+    w.sql(&format!(
+        "INSERT INTO projects(workspace_id,id,slug,name,tier,archived_at)
+             VALUES ($1,'{project}','leute','Leute','firma',now())"
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,scope,name)
+         VALUES ($1,'{contact}','{project}','{}','private','Kantine Standort')",
+        w.ada
+    ))
+    .await;
+    w.sql(&format!(
+        "INSERT INTO contact_notes(workspace_id,contact_id,author_id,kind,at,text)
+         VALUES ($1,'{contact}','{}','meeting',now(),'Abfindung Teamleitung, Regeln am Standort')",
+        w.ada
+    ))
+    .await;
+    hidden.push((EntityKind::Contact, contact));
     let private_page = hidden[0].1;
     for (scope, source) in [("private", open[0].1), ("workspace", private_page)] {
         let id = Uuid::new_v4();
@@ -261,6 +281,16 @@ async fn private_content_changes_nothing_for_others() {
         hidden.push((EntityKind::Fact, id));
     }
     w.settle(&hidden).await;
+    let read: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT e.kind FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
+         JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id
+         WHERE e.workspace_id=$1 AND p.embedding IS NOT NULL ORDER BY 1",
+    )
+    .bind(w.workspace)
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(read, ["comment", "contact", "fact", "issue", "page"]);
     // A private issue without a search document yet.
     w.sql(&format!(
         "INSERT INTO issues(workspace_id,id,number,title,body,scope,creator_id)
@@ -277,6 +307,11 @@ async fn private_content_changes_nothing_for_others() {
             .iter()
             .all(|h| h.excerpt.contains("Abfindung") && h.title.starts_with("Abfindung"))
     );
+    let mut contacts = question(QUESTIONS[1], 5);
+    contacts.kinds = Some(vec![EntityKind::Contact]);
+    let own = w.ask(w.ada, contacts).await;
+    assert_eq!(own.total_count, 1);
+    assert!(own.items[0].excerpt.contains("Abfindung"));
     for (who, actor, before) in [
         ("somebody else", w.bob, bob),
         ("an agent without a grant", w.agent, agent),

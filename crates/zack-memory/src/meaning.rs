@@ -4,7 +4,7 @@
 use crate::{
     Tx,
     index::FOLDED,
-    scope::{HIDDEN, OBJECTS, Viewer},
+    scope::{OBJECTS, Viewer, open},
     search::{split_query, vector_literal},
     wire::db,
 };
@@ -77,7 +77,7 @@ pub async fn pending(
 ) -> Result<Vec<Source>, ErrorCode> {
     let waiting: Vec<Id> = sqlx::query_scalar(
         "SELECT d.id FROM search_documents d JOIN memory_entities e ON e.workspace_id=$1 AND e.id=d.entity_id
-         WHERE d.workspace_id=$1 AND e.kind IN ('page','fact','issue','comment','project')
+         WHERE d.workspace_id=$1 AND e.kind IN ('page','fact','issue','comment','project','contact')
          AND NOT EXISTS (SELECT FROM search_passages p
             WHERE p.workspace_id=$1 AND p.document_id=d.id AND p.model=$2)
          ORDER BY e.kind NOT IN ('page','fact'),d.created_at DESC,d.id LIMIT $3",
@@ -260,7 +260,7 @@ async fn found_among(
         Option<String>,
     );
     let rows: Vec<Columns> = sqlx::query_as(&format!(
-        "WITH RECURSIVE {HIDDEN}, {OBJECTS}, q AS MATERIALIZED (
+        "WITH {OBJECTS}, q AS MATERIALIZED (
             SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
                 websearch_to_tsquery('simple',$6) AS plain,
                 websearch_to_tsquery('german',$10)||websearch_to_tsquery('english',$10)||websearch_to_tsquery('simple',$10) AS excluded
@@ -295,7 +295,7 @@ async fn found_among(
             WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR unread.words IS NOT NULL)
             AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
-            AND (o.kind,o.id) NOT IN (SELECT kind,id FROM hidden)
+            AND {}
          ), ranked AS (
             SELECT kind,id,rev,title,at,source_ref,
                 CASE WHEN words IS NOT NULL THEN row_number() OVER (ORDER BY words DESC NULLS LAST,kind='fact',kind,id) END AS words,
@@ -305,7 +305,8 @@ async fn found_among(
                 OR (SELECT count(*) FROM visible WHERE near>(SELECT min(near) FROM nearest))>=100 AS complete,
                 CASE WHEN words<=100 THEN words END AS words,CASE WHEN near<=100 THEN near END AS near,
                 kind,id,rev,title,at,source_ref
-            FROM (SELECT) one LEFT JOIN ranked ON words<=100 OR near<=100"
+            FROM (SELECT) one LEFT JOIN ranked ON words<=100 OR near<=100",
+        open("o.kind", "o.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.reader)
