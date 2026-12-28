@@ -45,10 +45,10 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_PUBLIC_ORIGIN` | yes | `https://` origin people use. Replaces `BETTER_AUTH_URL` |
 | `ZACK_PREVIOUS_REQUEST_SECRET_KEY` | only during a rotation in v2 | The key before the current one. **Leave it unset for the import**, see [Vault keys](#vault-keys) |
 | `ZACK_KEY_EPOCH` | from the first rotation in v2 on | Number of the current key. Default 1, or 2 while a previous key is set. Keep it after the previous key is gone |
-| `ZACK_WORKSPACE_ID` | only with several workspaces in use | The server finds the one workspace that has people, or makes one while there is none. With several in use it picks none and says so at the start, until this names one. A value that is not a UUID stops the start |
+| `ZACK_WORKSPACE_ID` | only with several workspaces | When it starts, the server takes the workspace that has people, or makes one. With several in use it does not start until this names one. `--rewrap-root` with the runtime login needs it too. A value that is not a UUID stops the start |
 | `ZACK_TRUST_PROXY` | yes on Railway | `1` confirms that a TLS proxy is in front. Without it every request from another machine gets 403, except the health check. Never set it on a server that is reachable without that proxy |
 | `ZACK_BIND_ADDR` | in a container with a `localhost` origin | IP address to listen on, with or without a port. Default: all interfaces, but only `127.0.0.1` when `ZACK_PUBLIC_ORIGIN` is a loopback address or missing. `docker-compose.yml` sets `0.0.0.0` |
-| `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [The first owner and invited people](#people) get in without mail. A second device, or the same one after 30 days, needs a code |
+| `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
 | `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
@@ -60,13 +60,11 @@ The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on 
 
 ### People
 
-- **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it, and types a name and an address, is the owner. It works once, for one hour, and a new start replaces it. Keep the log private until then.
-- **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days. Work can be assigned to the person right away. A new link, or removing the person, ends the one before.
-- **With mail set up**, whoever opens an invitation also has to enter a code sent to their address. If the invitation names an address, only that one works, so forwarding the link does not help. Without mail, whoever holds the link gets in.
-- **Removing** somebody ends their sessions, their agents and their keys at once. What they wrote stays under their name. What waited for them goes back to whoever asked. The last owner cannot be removed.
-- **Their key collections** go to somebody who is in them already, approvers first, then writers. A collection nobody else is in stays closed, and nobody gets into it. The page says which is which before the button.
-- **Inviting them again** gives back their name, their work and everything shared. What only they could see stays closed until they enter a code mailed to the address they had before: a link shows that somebody was invited, not who they are. Without mail, `zack-server --sign-in-link <address>` opens it. Whoever controls the mailbox is the person.
-- **Locked out**, because no mail is set up or an address no longer works? On the machine of the server, `zack-server --sign-in-link` prints a link that signs the owner in. With Docker: `docker compose exec zack zack-server --sign-in-link`. Add an address for somebody else, or when there are several owners. The link works once, for one hour, lets them enter a new address, and shows up in the history. It needs the login of the database, so it never works over the network. Only the link goes to standard output.
+- **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it and types a name and an address is the owner. It works once, for one hour. Keep the log private until then.
+- **Colleagues.** An owner opens `/people`, types a name, picks a role and sends the link. It works once, for 7 days, and whoever holds it gets in. With an address and mail set up, Zack mails it too. Work can be assigned to the person right away.
+- **Removing** somebody ends their sessions, their agents and what waited for them at once, for good. What they shared stays under their name. What only they could see stays closed for everybody, and so does a key collection that only they could open. The last owner cannot be removed.
+- **Inviting them again** makes a new person, also with the same address. That person sees nothing the old one kept private.
+- **Locked out**, because no code by mail arrives? On the machine of the server, `zack-server --sign-in-link ADDRESS` prints a link that signs in whoever has this address. With Docker: `docker compose exec zack zack-server --sign-in-link ADDRESS`. It works once, for one hour, and shows up in the history.
 - Only an owner in a browser can invite, promote or remove. There is no operation for it, so no agent and no token can.
 
 ### Vault keys
@@ -74,7 +72,7 @@ The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on 
 Every stored value carries the epoch of the key that sealed it.
 
 - The import opens v1 values with the v1 key, or the one before it, and seals all of them with `ZACK_REQUEST_SECRET_KEY` as epoch 1. The v2 server therefore has to start with that key alone. With `ZACK_PREVIOUS_REQUEST_SECRET_KEY` set, it would look for epoch 1 under the wrong key and could not read any imported value.
-- **The server checks its keys before it listens.** After the migrations it compares every stored key version and every one-use value that can still be received with the configured keys. If one needs an epoch that is not configured, or the key configured for an epoch does not open what is stored under it, the start fails with an error that names only the epoch. The check covers the workspace of this server, or every workspace the migration login can see when several are in use. If values are stored but no workspace can be found, the start fails too.
+- **The server checks its keys before it listens.** After the migrations it compares every stored key version and every one-use value that can still be received with the configured keys. If one needs an epoch that is not configured, or the key configured for an epoch does not open what is stored under it, the start fails with an error that names only the epoch. The check covers `ZACK_WORKSPACE_ID`, or every workspace the migration login can see when that is unset. If values are stored but no workspace can be found, the start fails too.
 
 To rotate, and to retire the old key:
 
@@ -140,7 +138,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
    `DATABASE_URL` uses `zack_app`, `MIGRATION_DATABASE_URL` uses the owner. Railway's `postgres` login is a superuser and ignores row security. Serving requests with it would switch off tenant isolation in the database.
 
-3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use that link when you import: the people come with the import. From the import on, the server belongs to the imported workspace, and the link no longer works.
+3. **Create the v2 service.** Add `zack-v2` from the v2 repository, builder Dockerfile, health check `/api/health`, one replica, same region. Set the variables above, with its generated `*.up.railway.app` address as `ZACK_PUBLIC_ORIGIN`. The first start creates the schema and prints a link for a first owner. Do not use it when you import. Restart the server after the import, so it finds the imported workspace.
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
@@ -303,7 +301,7 @@ Three comparisons stand before the first write, and each stops the run:
 | Contact and what was said | A contact of the project with its notes. A next step that is still a draft is not linked |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
-`legacy_records` is an archive with row security. It says no by default. A row is for all owners of the workspace only if everything it names is proven to be shared in v1 and not private in v2 today, and for one person if everything private in it belongs to them: the owner of a private page, draft or meeting, the person asked, the people a list of readers names. What concerns a page itself always goes to the owner of the page. A row that names private things of two people, that does not say whose it is, that tells of a kind of thing the importer does not know, or whose person left v1 or v2, is left out and counted under `not_possible`. Nobody stands in. A private page without a known owner stops the preview with a blocker. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
+`legacy_records` is an archive with row security. It says no by default. A row is for all owners of the workspace only if everything it names is proven to be shared in v1 and not private in v2 today, and for one person if everything private in it belongs to them: the owner of a private page, draft or meeting, the person asked, the people a list of readers names. What concerns a page itself always goes to the owner of the page. A row that names private things of two people, that does not say whose it is, that tells of a kind of thing the importer does not know, or whose person left v1 or v2, is left out and counted under `not_possible`. A request belongs to those who take part in it, also on a shared issue, so a v1 request between two people is counted there too. Nobody stands in. A private page without a known owner stops the preview with a blocker. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
 
 | Field | Meaning |
 |---|---|

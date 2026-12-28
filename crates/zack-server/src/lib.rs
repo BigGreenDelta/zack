@@ -5,6 +5,7 @@ pub mod auth;
 pub mod health;
 pub mod html;
 pub mod keys;
+mod mail;
 pub mod mcp;
 pub mod oauth;
 pub mod people;
@@ -49,16 +50,14 @@ pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 /// Deployment settings outside the locked `Core`. Secrets never reach a log or DTO.
 #[derive(Clone, Default)]
 pub struct ServerConfig {
-    /// Home for requests that arrive before anybody is signed in. `main` finds it where a
-    /// database holds one workspace.
+    /// Home for requests that arrive before anybody is signed in. A runtime
+    /// role under RLS needs it, since it cannot list workspaces.
     pub workspace: Option<Id>,
     /// Every connection comes through a TLS ingress that sets
     /// `X-Forwarded-Proto` and appends to `X-Forwarded-For`.
     pub trust_proxy: bool,
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
-    /// Where mail goes instead of Resend. Only tests set it, no variable does.
-    pub mail_api: Option<String>,
     pub github_webhook_secret: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
@@ -84,7 +83,6 @@ impl ServerConfig {
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
-            mail_api: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
@@ -128,15 +126,15 @@ impl App {
         if let Some(id) = self.config.workspace.or_else(|| self.home.get().copied()) {
             return Ok(Some(id));
         }
-        Ok(match people::found(pool).await? {
-            people::Found::One(id) => {
-                let _ = self.home.set(id);
-                Some(id)
-            }
-            // An import can still bring people, into another one.
-            people::Found::Nobody(id) => id,
-            people::Found::Several => None,
-        })
+        let id: Option<Id> =
+            sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
+        if let Some(id) = id {
+            let _ = self.home.set(id);
+        }
+        Ok(id)
     }
     /// Lookups by a unique digest before the tenant is known.
     pub(crate) async fn at_home(&self) -> Result<Tx<'static>, ErrorCode> {
@@ -204,37 +202,7 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     let line = headers.get_all(name).iter().next_back()?.to_str().ok()?;
     line.rsplit(',').next().map(str::trim)
 }
-/// Whether nobody sees this character, or it ends a line or turns the text around. With one of them
-/// a name can look like another. A joiner is fine inside an emoji and in scripts that need it.
-pub(crate) fn hidden(before: char, c: char) -> bool {
-    match c {
-        '\u{200C}' | '\u{200D}' => before.is_ascii(),
-        '\u{00AD}'
-        | '\u{034F}'
-        | '\u{061C}'
-        | '\u{115F}'
-        | '\u{1160}'
-        | '\u{180E}'
-        | '\u{200B}'
-        | '\u{200E}'
-        | '\u{200F}'
-        | '\u{2028}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}'
-        | '\u{2800}'
-        | '\u{3164}'
-        | '\u{FEFF}'
-        | '\u{FFA0}'
-        | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0000}'..='\u{E0FFF}' => true,
-        c => c.is_control(),
-    }
-}
-/// A new name with such a character is refused. Text that is there is shown without them.
-pub(crate) fn deceives(name: &str) -> bool {
-    let mut last = ' ';
-    name.chars()
-        .any(|c| hidden(std::mem::replace(&mut last, c), c))
-}
+pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
@@ -469,7 +437,7 @@ async fn access_log(request: Request, next: Next) -> Response {
     let started = std::time::Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
-    let mut reply = next.run(request).await;
+    let mut reply = zack_core::access::explained(next.run(request)).await;
     let headers = reply.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

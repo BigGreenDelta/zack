@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **52 application tables** including 45 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`). This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **50 application tables** including 43 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`). This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -63,7 +63,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 35 | one_use_secrets | request_id unique, recipient_connection_id, same envelope fields as secret_versions, expires_at, consumed_at |
 | 36 | connectors | provider, external account ID, typed config, private credential handle, enabled |
 | 37 | connector_deliveries | unique(connector_id,delivery_id), body_digest, received_at, attempts, state, safe payload |
-| 38 | pr_links | unique(connector_id,repo_id,pr_number,issue_id), state, head_sha, provider_updated_at |
+| 38 | pr_links | unique(connector_id,repo_id,pr_number,issue_id), state, head_sha, provider_updated_at, merged_at |
 | 39 | notification_outbox | unique(event_id,connector_id,destination), safe template args, available_at, claim_until, attempts, status, provider_receipt |
 | 40 | migration_map | unique(source_instance,source_table,source_id), target_ref, digest, imported_at |
 | 41 | api_tokens | v1 `zk_` tokens: actor_id, name, prefix unique, token_hash, app_session, last_used_at, revoked_at |
@@ -75,9 +75,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 47 | contacts | project_id, name, company, email, phone, stage, owner_id, next_id, scope, creator_id. The next step is the issue in next_id. Index (project_id,lower(name),id) |
 | 48 | contact_notes | contact_id, kind, at, text, attendees, author_id. Audience of the contact. Index (contact_id,at,id) |
 | 49 | legacy_records | v1 rows without a place in v2: unique(source_table,source_id,private_to), at, actor_id, subject, data. Read by workspace owners or the one person it belongs to, written only by the import. `private_to` is from that day, so whoever builds a reader also asks `standing` when it reads, because something can turn private later |
-| 50 | invites | actor_id (none for the first owner), created_by, email, lookup_digest unique, expires_at, accepted_at, browser_digest, revoked_at |
-| 51 | installation | One row for the server: workspace_id, or several. No workspace of its own |
-| 52 | kept | id of the actor that holds what a removed person kept to themselves, actor_id, email that opens it, opened_at |
+| 50 | invites | actor_id, created_by (none from the machine of the server), email, lookup_digest unique, expires_at, accepted_at, browser_digest, revoked_at |
 
 The three derived tables store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -105,7 +103,7 @@ Let O = {triage, backlog, todo, in_progress, in_review}, C = {done, canceled}.
 | absent | create committed or accept draft | triage, allocate one number |
 | O | move to a distinct member of O | requested status, set expiry only for backlog |
 | O | finish, evidence present for agent, review satisfied if required | done, record proof |
-| O | cancel by authorized editor | canceled |
+| O | cancel by authorized editor. An agent gives evidence, and alone only for work that it holds and that no person made | canceled, notify creator and assignee |
 | C | reopen by authorized editor | todo |
 | backlog | renew_backlog by owner | backlog, reset deadline |
 | backlog | sweep when due | canceled, notify owner with undo |
@@ -116,13 +114,13 @@ Review-required work passes through in_review and a human finish. Reject start w
 
 | From | Event and guard | To and effect |
 |---|---|---|
-| absent | draft, agent commitment without explicit same-owner grant, or assignment requiring another person's consent | pending draft with recipient and frozen fields |
-| absent | agent edit of protected title, body or published page, or new agent page | pending suggestion with base revision, zero for new |
+| absent | draft, agent commitment that its owner restricted, or assignment requiring another person's consent | pending draft with recipient and frozen fields |
+| absent | agent edit of title or body somebody else wrote, of a published page, or of a project or label that belongs to another person, agent cancel of work that is not its own, or new agent page | pending suggestion with base revision, zero for new |
 | pending | human reviewer approves unchanged base and evidence before expiry | accepted, issue creation or exact patch/page save once |
 | pending | reviewer rejects | rejected |
 | pending | sweep when due | expired |
 
-Unreviewed proposals have no active issue number, compiled page, search document or downstream automation. Agent proposals require sourced evidence. Never split a protected patch to apply some fields early. An agent closing its own explicitly authorized work needs a one-line proof. Cross-owner reassignment is reviewed as a suggestion. The sweep selects pending proposals and backlog entries due seven days (168 h) after entry or explicit renewal. Run every hour and on startup, recheck under lock and use a stable (object, revision, deadline) key. No permanent deletion or incidental renewal on read.
+Unreviewed proposals have no active issue number, compiled page, search document or downstream automation. Agent proposals require sourced evidence. Never split a protected patch to apply some fields early. An agent closing work that is assigned to it needs a one-line proof other than the issue itself. Its owner can take that right away on `/agents`, see [Rights of an agent](API_CONTRACT.md#rights-of-an-agent). Cross-owner reassignment is reviewed as a suggestion. The sweep selects pending proposals and backlog entries due seven days (168 h) after entry or explicit renewal. Run every hour and on startup, recheck under lock and use a stable (object, revision, deadline) key. No permanent deletion or incidental renewal on read.
 
 ### Requests and handoffs
 
@@ -171,7 +169,7 @@ Whoever may approve in every collection of the batch may open the card and decid
 A person in a browser decides about keys. Nothing that lies on a computer does.
 
 - **A collection belongs to a person.** One that an agent makes belongs to the agent's person, who approves its releases. An agent without a person cannot make one, and an agent names nobody but its person and itself in it. An agent may add a new key where it is a writer. It never replaces, renames or revokes a stored key and never changes who sees, writes or approves. Those answers are 403 and name `/keys`, where a person makes and changes collections and sees who else can replace the keys of each one or ask for them. When an agent owns one, as older ones may, only its person may take it over. When the person is gone, somebody who approves its keys may, and somebody who only writes may once nobody is left who approves. Nobody gets more than they had, so owning the workspace is no reason, and one without such a person stays closed. `/keys` and the vault ask one rule, `MAY_CHANGE` in `zack-vault/src/store.rs`.
-- **The card shows everything, or nobody can approve it.** `/approve/{id}` lists every key by collection and says who receives the values: the name, the handle, whose agent it is and on which computer. When a text or the names of the keys do not fit, the card is cut and says so, and nobody can agree there: no approval, no answer, no release, with or without keys. Only Reject is left. The app shows all of the text. The POST checks the same rule (`Decision::blocked`), so a hand-made form gets no further. The card and the list on the home page ask one rule who may decide, `DECIDES` in `html.rs`. While a handoff waits, it decides about its keys and nobody else does.
+- **The card shows everything, or nobody can approve it.** `/approve/{id}` lists every key by collection and says who receives the values: the name, the handle, whose agent it is and on which computer. When a text or the names of the keys do not fit, the card is cut and says so, and nobody can agree there: no approval, no answer, no release, with or without keys. Only Reject is left, and "Show all" (`?all=1`), where the whole text stands and everything can be decided. Characters that nobody can see follow one list, `signs` in `zack-proto/src/card.rs`, for every text on every card: the page, the app, Slack and the CLI. Inside an emoji or between letters of a script that needs them they stay. Where they may be right they are spelled out (`\u{200c}`), so they were seen and can be agreed to. Where they have no work to do, they are spelled out and nobody agrees, in no view. The POST checks the same rule (`Decision::offer`) for the view that the form came from, and its token holds for that view only, so a hand-made form gets no further. The card and the list on the home page ask one rule who may decide, `DECIDES` in `html.rs`. While a handoff waits, it decides about its keys and nobody else does.
 - **A cookie alone proves nothing.** A change with a session cookie needs our own `Origin` or `Sec-Fetch-Site: same-origin`, otherwise it is 403. Requests with a token are not concerned.
 
 The app keeps a person's sign-in and its proof key in a file. Every agent of the same user can read that file, so this sign-in proves no person where a key is at stake. A test puts every operation on one side of this table.

@@ -8,7 +8,8 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, not_json, peer_ip, people,
+    mail::{self, Mail},
+    nearest, not_json, peer_ip,
     private::Owner,
     read, text,
 };
@@ -60,22 +61,11 @@ async fn whoami(State(app): AppRef, request: Request) -> Result<Response, Proble
         connection,
         ..
     } = caller.principal;
-    let mut tx = app.scoped(workspace, actor).await?;
-    // Who may invite, so a client offers it to nobody else. The page itself asks again.
-    let owner: bool = sqlx::query_scalar(
-        "SELECT kind='human' AND role='owner' FROM actors WHERE workspace_id=$1 AND id=$2",
-    )
-    .bind(workspace)
-    .bind(actor)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
     let body = serde_json::json!({
         "workspace": workspace,
         "actor": actor,
         "connection": connection,
         "via": caller.via,
-        "owner": owner,
     });
     Ok(json(200, body.to_string()))
 }
@@ -735,12 +725,7 @@ pub(crate) async fn start_login(
         }
     }
     let console = app.core.dev_mode && is_loopback(&app.core.public_origin);
-    let mailer = app
-        .config
-        .resend_api_key
-        .clone()
-        .zip(app.config.mail_from.clone());
-    if !console && mailer.is_none() {
+    if !console && !mail::ready(app) {
         tracing::error!("sign-in mail needs RESEND_API_KEY and RESEND_FROM");
         return Err(ErrorCode::Unavailable);
     }
@@ -749,7 +734,13 @@ pub(crate) async fn start_login(
         tracing::info!(target: "security", "sign-in requested for an unknown or removed login");
         return Ok(id);
     };
-    let code = six_digits();
+    let code = loop {
+        // Rejection sampling keeps every code equally likely.
+        let n = u32::from_be_bytes(random());
+        if n < 4_294_000_000 {
+            break format!("{:06}", n % 1_000_000);
+        }
+    };
     let magic = b64(&random::<32>());
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     purge(&mut tx, workspace).await?;
@@ -802,54 +793,15 @@ pub(crate) async fn start_login(
         }
         return Ok(id);
     }
-    // Sent in the background. Waiting here would reveal who is a member.
-    if let Some((key, from)) = mailer {
-        let api = app.config.mail_api.clone();
-        tokio::spawn(send_code(api, key, from, email, code, link, id));
-    }
-    Ok(id)
-}
-pub(crate) fn six_digits() -> String {
-    loop {
-        // Rejection sampling keeps every code equally likely.
-        let n = u32::from_be_bytes(random());
-        if n < 4_294_000_000 {
-            return format!("{:06}", n % 1_000_000);
-        }
-    }
-}
-pub(crate) async fn send_code(
-    api: Option<String>,
-    key: String,
-    from: String,
-    to: String,
-    code: String,
-    link: Option<String>,
-    id: Id,
-) {
-    let link = link.map_or(String::new(), |l| {
-        format!("\n\nOr open this link once:\n{l}")
-    });
-    let body = serde_json::json!({
-        "from": from, "to": [to], "subject": format!("{code} is your Zack code"),
-        "text": format!("Your Zack sign-in code is {code}. It works once, for 10 minutes.{link}\n\nIf you did not ask for it, ignore this mail."),
-    });
-    let sent = async {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()?
-            .post(api.unwrap_or_else(|| "https://api.resend.com/emails".into()))
-            .bearer_auth(key)
-            .header("Idempotency-Key", id.to_string())
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()
+    let code_mail = Mail {
+        subject: &format!("{code} is your Zack code"),
+        title: &code,
+        line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
+        button: "Sign in",
+        link: link.as_deref().unwrap_or(&app.core.public_origin),
     };
-    if let Err(error) = sent.await {
-        let error = error.without_url();
-        tracing::error!(%error, challenge = %id, "sign-in mail failed");
-    }
+    mail::send(app, id, &email, &code_mail);
+    Ok(id)
 }
 
 /// The person behind an address, or the first person of an empty development
@@ -859,24 +811,26 @@ async fn login_target(
     email: &str,
     pinned: Option<Id>,
 ) -> Result<Option<(Id, Option<Id>)>, ErrorCode> {
-    // A server of one workspace never signs anybody into another.
-    let home = app.home().await?;
-    if pinned.is_some() && home.is_some() && pinned != home {
+    // A server set up for one workspace never signs anybody into another.
+    if app.config.workspace.is_some() && pinned.is_some_and(|id| Some(id) != app.config.workspace) {
         return Ok(None);
     }
-    let home = pinned.or(home);
+    let pinned = pinned.or(app.config.workspace);
+    let home = match pinned {
+        Some(id) => Some(id),
+        None => app.home().await?,
+    };
     let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
     let found: Option<(Id, Id)> = sqlx::query_as(
         "SELECT a.workspace_id,a.id FROM actors a
-         WHERE a.verified_email IS NOT NULL AND (lower(a.verified_email)=$1 OR EXISTS (SELECT FROM kept k
-             WHERE k.workspace_id=a.workspace_id AND k.actor_id=a.id AND k.email=$1 AND k.opened_at IS NULL))
-           AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         WHERE lower(a.verified_email)=$1 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
            AND ($2::uuid IS NULL OR a.workspace_id=$2)
            AND NOT EXISTS (SELECT FROM removed_logins r
              WHERE r.workspace_id=a.workspace_id AND lower(r.email)=$1)
-         ORDER BY a.created_at LIMIT 1",
+         ORDER BY a.workspace_id=$3 DESC NULLS LAST,a.created_at LIMIT 1",
     )
     .bind(email)
+    .bind(pinned)
     .bind(home)
     .fetch_optional(&mut *tx)
     .await
@@ -887,17 +841,15 @@ async fn login_target(
     if !app.core.dev_mode {
         return Ok(None);
     }
-    let home = match home {
-        Some(home) => home,
-        // Without one, the first request makes it. Two at once make the same one.
-        None => {
-            drop(tx);
-            let Some(home) = people::home(&app.core.pool).await? else {
-                return Ok(None);
-            };
-            tx = app.scoped(home, Id::nil()).await?;
-            home
-        }
+    let Some(home) = home else {
+        let id: Id = sqlx::query_scalar(
+            "INSERT INTO workspaces(slug) VALUES('dev-'||gen_random_uuid()) RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        return Ok(Some((id, None)));
     };
     let empty: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM workspaces WHERE id=$1)
@@ -1014,8 +966,6 @@ pub(crate) async fn finish_login(
         }
     }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    // Whoever is being removed right now gets no session that a later invitation would revive.
-    crate::oauth::lock_workspace(&mut tx, workspace).await?;
     // The deadline holds here too, however long this waited for a connection.
     let consumed = sqlx::query(
         "UPDATE auth_challenges SET state='consumed',consumed_at=now()
@@ -1041,9 +991,7 @@ pub(crate) async fn finish_login(
     };
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2 AND a.enabled
-           AND a.archived_at IS NULL AND a.verified_email IS NOT NULL
-           AND (lower(a.verified_email)=$3 OR EXISTS (SELECT FROM kept k WHERE k.workspace_id=$1
-             AND k.actor_id=$2 AND k.email=$3 AND k.opened_at IS NULL))
+           AND a.archived_at IS NULL AND lower(a.verified_email)=$3
            AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=$1 AND lower(r.email)=$3))",
     )
     .bind(workspace)
@@ -1055,15 +1003,8 @@ pub(crate) async fn finish_login(
     if !allowed {
         return Err(ErrorCode::Unauthenticated);
     }
-    let opened = people::proven(&mut tx, workspace, actor, &email).await?;
     let cookie = open_browser_session(app, parts, &mut tx, workspace, actor).await?;
     tx.commit().await.map_err(db)?;
-    if let Some((ended, hint)) = opened {
-        for connection in ended {
-            app.forget(connection);
-        }
-        app.core.publish_hint(hint);
-    }
     tracing::info!(target: "security", %workspace, %actor, "signed in");
     Ok((actor, cookie))
 }

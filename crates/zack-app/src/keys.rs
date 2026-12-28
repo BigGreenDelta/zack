@@ -114,13 +114,14 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // News took the field away in which somebody was writing. What they go on typing is no command.
+    // Somebody was writing, and the field is gone. What they go on typing is no command.
     let chord = e.mods.cmd || e.mods.ctrl || e.mods.alt;
     let letter = matches!(k, K::Char(_));
+    let moves = step(&k) != 0 || matches!(k, K::Left | K::Right);
     if !matches!(k, K::Other)
         && !chord
         && !passes(e, tx)
-        && s.astray(letter, matches!(k, K::Esc), tx)
+        && s.astray(letter, matches!(k, K::Esc), moves, tx)
     {
         return true;
     }
@@ -173,6 +174,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
             tx.blur();
             s.commit_inspector();
+            s.refresh_drafts();
             return true;
         }
         return false;
@@ -397,8 +399,9 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     let Some(ask) = s.ask(&id).cloned() else {
         return false;
     };
+    let (opts, cut) = (s.offered(&ask).len(), s.cut(&ask));
     match k {
-        K::Char("r" | "R") if ask.kind != AskKind::Notice => {
+        K::Char("r" | "R") if !matches!(ask.kind, AskKind::Proposal | AskKind::Notice) => {
             tx.instant();
             tx.focus("reply", false);
             true
@@ -409,9 +412,14 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
             tx.instant();
             true
         }
-        K::Enter if !ask.opts.is_empty() => go(s, Act::Choose(id, 0)),
-        _ => match digit(k).filter(|n| *n <= ask.opts.len()) {
-            Some(n) if ask.kind == AskKind::Multi => go(s, Act::Tick(id, n - 1)),
+        K::Enter if s.unread() => {
+            s.pointer = false;
+            s.read_on(tx);
+            true
+        }
+        K::Enter if opts > 0 => go(s, Act::Choose(id, 0)),
+        _ => match digit(k).filter(|n| *n <= opts) {
+            Some(n) if ask.kind == AskKind::Multi && !cut => go(s, Act::Tick(id, n - 1)),
             Some(n) => go(s, Act::Choose(id, n - 1)),
             None => false,
         },

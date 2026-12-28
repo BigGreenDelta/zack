@@ -5,7 +5,7 @@ use crate::{
     auth::{self, Caller, SCOPES, Via},
     db, fields, html, json,
     keys::{b64, random, same, sha256, unb64},
-    people, read,
+    read,
     sync::advance,
 };
 use axum::{
@@ -239,18 +239,10 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
         back,
         pressed: None,
     };
-    // Nobody could approve it. A person has to come first.
-    if people::waiting(app).await? {
-        let body = serde_json::json!({
-            "error": "sign_in_first",
-            "error_description": format!("Open {} and sign in first.", app.core.public_origin),
-        });
-        return Ok(json(400, body.to_string()));
-    }
     let workspace = match input.workspace {
         // The approval page and the poll look in the home workspace only, so a code
         // for another one could never be used.
-        Some(id) if app.home().await?.is_some_and(|home| home != id) => {
+        Some(id) if app.config.workspace.is_some_and(|home| home != id) => {
             return Err(Refusal(
                 400,
                 "invalid_request",
@@ -961,7 +953,7 @@ pub(crate) async fn end_connection(
 }
 
 /// One audited, sequenced change that did not come through an operation.
-async fn record(
+pub(crate) async fn record(
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,

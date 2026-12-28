@@ -1,9 +1,6 @@
 //! What has to happen without a request: overdue records end, and stored webhook
 //! transitions get another try.
-use crate::{
-    people::{self, Found},
-    webhooks,
-};
+use crate::webhooks;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, time::MissedTickBehavior};
 use zack_core::{Core, sweep};
@@ -58,13 +55,6 @@ async fn once(core: &Core, workspace: Option<Id>) {
 /// Row security hides the list of workspaces from the runtime login, which is why a
 /// server for one workspace names it.
 async fn due(core: &Core, workspace: Option<Id>) -> Result<sweep::SweepReport, ErrorCode> {
-    let workspace = match workspace {
-        Some(id) => Some(id),
-        None => match people::found(&core.pool).await? {
-            Found::One(id) | Found::Nobody(Some(id)) => Some(id),
-            Found::Nobody(None) | Found::Several => None,
-        },
-    };
     let Some(id) = workspace else {
         let mut report = sweep::run_sweep_once(core).await?;
         let every: Vec<Id> = sqlx::query_scalar(

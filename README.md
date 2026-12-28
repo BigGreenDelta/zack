@@ -12,16 +12,14 @@ You need Docker, and Rust 1.100.1 for the command line and the app.
 
 ```sh
 docker compose up --build -d --wait    # http://localhost:3000
-docker compose logs zack               # open the link in here: you are the owner
+docker compose logs zack               # sign-in codes are printed here
 cargo install --locked --path crates/zack-cli
 zack connect --url http://localhost:3000
 ```
 
 A build from source knows no server, so it asks for the address once. `cargo run` and `cargo test` reach nothing outside this machine: [.cargo/config.toml](.cargo/config.toml) says why and how to change it.
 
-The link works once, for one hour. A restart prints a new one until somebody used it. As the owner you invite colleagues on `/people`: one link each, no mail account needed. They get the same command to connect their agents. Sign-in codes for other devices are in the log too. Locked out? `docker compose exec zack zack-server --sign-in-link` prints a new link for the owner.
-
-This setup uses a public vault key, so do not store real secrets in it. For a real server see [Deploy](docs/DEPLOY.md).
+The first person to sign in becomes the owner. This setup uses a public vault key, so do not store real secrets in it. For a real server see [Deploy](docs/DEPLOY.md).
 
 The desktop app, with sample data:
 

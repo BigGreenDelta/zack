@@ -3,7 +3,10 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_proto::{Fact, FactListInput, List, Page};
+use zack_core::rights;
+use zack_proto::{
+    Fact, FactListInput, IssueTransitionInput, List, Page, Status, Vouched, VouchedBy,
+};
 
 /// Rows per list on the front page.
 const ROWS: i64 = 20;
@@ -75,7 +78,7 @@ fn markdown(text: &str, out: &mut Bounded) {
                 fence = None;
                 w.close();
             } else {
-                w.out.push(&format!("{}\n", esc(line)));
+                w.out.push(&format!("{}\n", prose(line)));
             }
             continue;
         }
@@ -99,7 +102,7 @@ fn markdown(text: &str, out: &mut Bounded) {
         } else if bare.starts_with('|') {
             // A table keeps its columns in a fixed-width block.
             w.within(Block::Pre);
-            w.out.push(&format!("{}\n", esc(bare)));
+            w.out.push(&format!("{}\n", prose(bare)));
         } else if let Some(item) = ["- ", "* ", "+ "].iter().find_map(|m| bare.strip_prefix(m)) {
             w.within(Block::Bullets);
             w.out.push(&format!("<li>{}", inline(item)));
@@ -120,6 +123,10 @@ fn markdown(text: &str, out: &mut Bounded) {
     }
     w.close();
 }
+/// Escaped, for a text that somebody only reads. Nothing is marked in it.
+fn prose(text: &str) -> String {
+    tagless(&zack_proto::card::cleaned(text))
+}
 fn heading(line: &str) -> Option<(usize, &str)> {
     let title = line.trim_start_matches('#');
     let level = line.len() - title.len();
@@ -133,13 +140,13 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 fn inline(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '*', '[']) {
-        out.push_str(&esc(&rest[..at]));
+        out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
         out.push_str(&html);
         rest = &rest[used..];
     }
-    out + &esc(rest)
+    out + &prose(rest)
 }
 /// The span that starts here, and how many bytes of the text it takes.
 fn span(text: &str) -> Option<(String, usize)> {
@@ -148,22 +155,22 @@ fn span(text: &str) -> Option<(String, usize)> {
         (!inner.is_empty()).then_some((inner, open.len() + inner.len() + close.len()))
     };
     if let Some((code, used)) = between("`", "`") {
-        return Some((format!("<code>{}</code>", esc(code)), used));
+        return Some((format!("<code>{}</code>", prose(code)), used));
     }
     if let Some((bold, used)) = between("**", "**") {
-        return Some((format!("<b>{}</b>", esc(bold)), used));
+        return Some((format!("<b>{}</b>", prose(bold)), used));
     }
     if let Some((link, used)) = between("[[", "]]") {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
         let path = wiki_path(slug)?;
-        return Some((format!("<a href=\"{path}\">{}</a>", esc(label)), used));
+        return Some((format!("<a href=\"{path}\">{}</a>", prose(label)), used));
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
     let web = url.starts_with("https://") || url.starts_with("http://");
     (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
         (
-            format!("<a href=\"{}\">{}</a>", esc(url), esc(label)),
+            format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
             label.len() + url.len() + 4,
         )
     })
@@ -256,9 +263,8 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let pages = recent_pages(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
-    let closed = people::closed_note(app, caller).await?;
     let main = format!(
-        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/people\">People</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{closed}
+        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\"><h1>Needs you</h1>{needs}</section>
 <section class=\"card\"><h2>Open issues</h2>{issues}</section>
 <section class=\"card\"><h2>Wiki</h2>{pages}</section>
@@ -441,10 +447,13 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
            UNION ALL
            SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
-                    WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
+                    WHEN 'page.save' THEN p.frozen_input->>'title'
+                    WHEN 'project.save' THEN p.frozen_input->>'name'
+                    WHEN 'label.save' THEN p.frozen_input->>'name'
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
-           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op='issue.update' AND {known}
+           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
          ) waiting ORDER BY at DESC,id LIMIT $5",
@@ -471,7 +480,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             "ask" => ("Question", title),
             "takeover" => ("Takeover", title),
             "approval" => ("Approval", APPROVAL_QUESTION.into()),
-            op => ("Proposal", proposal_question(op, &title)),
+            op => ("Proposal", proposal_question(op, &title, Some(&title))),
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
@@ -568,9 +577,63 @@ pub(super) async fn issue_post(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    match issue_path(&id) {
-        Some(path) => enter(&app, &path, request).await,
-        None => missing(),
+    let run = async {
+        let path = issue_path(&id).ok_or(ErrorCode::NotFound)?;
+        let (parts, form) = submitted(&app, request).await?;
+        match person(&app, &parts).await? {
+            Some(caller) if form.action == "reopen" => {
+                let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+                reopen(&app, &caller, id, &path, &form).await
+            }
+            Some(_) => Ok(redirect(&path)),
+            None => Ok(front(&path).post(&app, &parts, &form).await),
+        }
+    };
+    run.await.unwrap_or_else(unread)
+}
+/// The person takes a closed issue back to todo, if it is still the one they were looking at.
+async fn reopen(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    path: &str,
+    form: &Form,
+) -> Result<Response, ErrorCode> {
+    if !csrf_valid(app, &holder(caller), path, &form.csrf) {
+        let message = "This page was open too long. Try again.";
+        return issue_page(app, caller, id, 403, Some(message)).await;
+    }
+    let input = Input::IssueTransition(Box::new(IssueTransitionInput {
+        id,
+        expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
+        status: Status::Todo,
+        evidence: None,
+    }));
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+    // A double tap is the same write.
+    let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
+    let deadline = Deadline::now() + DEADLINE;
+    match api::run(
+        app,
+        caller,
+        op,
+        input,
+        Some(key),
+        deadline,
+        api::Source::Rest(None),
+    )
+    .await
+    {
+        Ok(_) => Ok(redirect(path)),
+        Err(
+            code @ (ErrorCode::StaleRevision
+            | ErrorCode::InvalidTransition
+            | ErrorCode::IdempotencyConflict),
+        ) => {
+            let message = "This issue changed while the page was open. Here is the current version, nothing was reopened.";
+            issue_page(app, caller, id, code.http_status(), Some(message)).await
+        }
+        Err(code) => Err(code),
     }
 }
 pub(super) async fn wiki_post(
@@ -595,7 +658,7 @@ pub(super) async fn issue(
         match person(&app, &parts).await? {
             Some(caller) => {
                 let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-                issue_page(&app, &caller, id).await
+                issue_page(&app, &caller, id, 200, None).await
             }
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
@@ -623,14 +686,30 @@ fn unread(code: ErrorCode) -> Response {
         code => failed(code),
     }
 }
+/// Whose word a proof is, and what they cite. An agent stays an agent, whoever it cites.
+fn whose(proof: &Vouched, name: Option<&str>) -> String {
+    let cites = proof.cites.as_deref().map(|c| format!(", citing {c}"));
+    match (proof.by, name) {
+        (VouchedBy::PullRequest, _) => "The pull request was merged".into(),
+        (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
+        (VouchedBy::Person, None) => "A person".into(),
+        (VouchedBy::Agent, None) => "An agent".into(),
+    }
+}
 const CUT: &str = "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>";
 
-async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, ErrorCode> {
+async fn issue_page(
+    app: &App,
+    caller: &Caller,
+    id: Id,
+    status: u16,
+    message: Option<&str>,
+) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(&format!(
-        "SELECT i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,p.name AS project,a.name AS assignee
+        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -659,6 +738,15 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    // It is none if this person may not read what it rests on.
+    let proof = rights::vouched(&mut tx, &viewer, id).await?;
+    let (mut cited, mut who) = (None, None);
+    if let Some(proof) = &proof {
+        cited = rights::cited(&mut tx, &viewer, Some(id), &proof.source_ref).await?;
+        if let Some(actor) = proof.who {
+            who = Some(actor_name(&mut tx, viewer.workspace, actor).await?);
+        }
+    }
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -687,6 +775,22 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
         let text = stand.as_ref().and_then(|s| s[name].as_str());
         fact(label, text.unwrap_or_default());
     }
+    if let Some(proof) = proof {
+        let canceled = issue.get::<&str, _>("status") == "canceled";
+        fact(if canceled { "Reason" } else { "Proof" }, &proof.note);
+        fact("Whose word", &whose(&proof, who.as_deref()));
+        fact("Quote", proof.quote.as_deref().unwrap_or_default());
+    }
+    if let Some(source) = cited {
+        let text = cut(&source.text, 200);
+        facts.push(&match source.path {
+            Some(link) => format!(
+                "<dt>Source</dt><dd><a href=\"{}\">{text}</a></dd>",
+                esc(&link)
+            ),
+            None => format!("<dt>Source</dt><dd>{text}</dd>"),
+        });
+    }
     let mut body = Bounded::new(10_000);
     markdown(&or("body", ""), &mut body);
     let private = if issue.get::<&str, _>("scope") == "private" {
@@ -694,9 +798,20 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
     } else {
         ""
     };
+    let again = if matches!(issue.get("status"), "done" | "canceled") {
+        let path = format!("/issues/{id}");
+        format!(
+            "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button name=\"action\" value=\"reopen\">Reopen</button></form>",
+            csrf(app, &holder(caller), &path),
+            issue.get::<i64, _>("rev")
+        )
+    } else {
+        String::new()
+    };
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">← Back to inbox</a></p></div>
-<article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}</article>",
+<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{again}</article>",
+        note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
         facts.html,
@@ -738,7 +853,7 @@ async fn issue_page(app: &App, caller: &Caller, id: Id) -> Result<Response, Erro
         );
     }
     let title = format!("Z-{number}");
-    Ok(layout(200, &title, " class=\"wide\"", &main))
+    Ok(layout(status, &title, " class=\"wide\"", &main))
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.

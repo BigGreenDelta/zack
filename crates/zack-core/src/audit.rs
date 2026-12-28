@@ -62,8 +62,7 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
 }
 
 /// The audience at commit time and today's rights both have to allow an entry. Alias `e`, binds
-/// $2 actor, $3 owning human, $4 delegated. Somebody who came back without a proof of who they are
-/// reads nothing of before that was not for everybody. What an entry is about may have been taken away since,
+/// $2 actor, $3 owning human, $4 delegated. What an entry is about may have been taken away since,
 /// that is what a history is for, but it has to be a record that is not hidden.
 ///
 /// The subjects are materialized before any tenant table is probed. Otherwise row security can force
@@ -75,8 +74,6 @@ fn readable_sql() -> String {
          CROSS JOIN LATERAL (SELECT l.audiences->(e.id::text) AS a) s
          WHERE e.workspace_id=$1 AND (CASE WHEN s.a IS NULL THEN e.actor_id=$2
            ELSE (s.a->>'workspace')::boolean OR s.a->'actors' ? $2::text OR $4 AND s.a->'owners' ? $3::text END)
-         AND (coalesce((s.a->>'workspace')::boolean,false) OR e.created_at>coalesce((SELECT max(k.created_at) FROM kept k
-           WHERE k.workspace_id=$1 AND k.actor_id=$3 AND k.opened_at IS NULL),'-infinity'))
          AND NOT EXISTS (
            WITH refs AS MATERIALIZED (
              SELECT split_part(x,':',1) AS kind,split_part(x,':',2)::uuid AS id FROM unnest(e.subjects) x
@@ -338,14 +335,34 @@ pub async fn event_undo(
     shown(tx, &viewer, &row).await
 }
 
+/// A message that left, or may be leaving right now. An edit of one that is already there is none.
+const OUT: &str = "(status IN ('claimed','sent','parked') OR provider_receipt IS NOT NULL OR COALESCE(claim_until>clock_timestamp(),false))
+     AND template_args->>'event' IS DISTINCT FROM 'edit'";
+/// What the message was about that keeps this event from being undone, and the operation that
+/// caused it. For whoever just got the refusal, so they were allowed to read the event.
+pub async fn told(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    event: Id,
+) -> Result<Option<(Option<String>, String)>, ErrorCode> {
+    sqlx::query_as(&format!(
+        "SELECT o.template_args->>'event',e.op FROM notification_outbox o
+         JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
+         WHERE o.workspace_id=$1 AND o.event_id=$2 AND o.id IN (SELECT id FROM notification_outbox
+           WHERE workspace_id=$1 AND event_id=$2 AND {OUT}) ORDER BY o.id LIMIT 1"
+    ))
+    .bind(workspace)
+    .bind(event)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
 /// Take back what the event would still tell the outside. A message that left, or may be leaving
 /// right now, cannot be undone, and then neither can its cause.
 async fn recall(tx: &mut Tx<'_>, workspace: Id, event: Id) -> Result<(), ErrorCode> {
-    let gone: Vec<bool> = sqlx::query_scalar(
-        "SELECT status IN ('claimed','sent','parked') OR provider_receipt IS NOT NULL OR COALESCE(claim_until>clock_timestamp(),false)
-         FROM notification_outbox WHERE workspace_id=$1 AND event_id=$2
-         AND template_args->>'event' IS DISTINCT FROM 'edit' ORDER BY id FOR UPDATE",
-    )
+    let gone: Vec<bool> = sqlx::query_scalar(&format!(
+        "SELECT {OUT} FROM notification_outbox WHERE workspace_id=$1 AND event_id=$2 ORDER BY id FOR UPDATE"
+    ))
     .bind(workspace)
     .bind(event)
     .fetch_all(&mut **tx)
@@ -586,10 +603,18 @@ async fn undo_save(
     }
     fields.insert("expected".into(), rev);
     match kind {
-        "project" => drop(projects::project_save(tx, call, unjson(value)?).await?),
+        "project" => drop(
+            projects::project_save(tx, call, unjson(value)?)
+                .await?
+                .done()?,
+        ),
         "milestone" => drop(projects::milestone_save(tx, call, unjson(value)?).await?),
         "cycle" => drop(projects::cycle_save(tx, call, unjson(value)?).await?),
-        "label" => drop(projects::label_save(tx, call, unjson(value)?).await?),
+        "label" => drop(
+            projects::label_save(tx, call, unjson(value)?)
+                .await?
+                .done()?,
+        ),
         "contact" => drop(contacts::contact_save(tx, call, unjson(value)?).await?),
         "contact_note" => drop(contacts::note_save(tx, call, unjson(value)?).await?),
         _ => drop(projects::view_save(tx, call, unjson(value)?).await?),

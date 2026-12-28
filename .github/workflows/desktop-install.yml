@@ -10,6 +10,7 @@ on:
     # Everything that knows where Zack is on a computer.
     paths:
       - "crates/zack-server/src/install.sh"
+      - "crates/zack-proto/src/fork.rs"
       - "crates/zack-proto/src/place.rs"
       - "crates/zack-cli/src/adapters.rs"
       - "crates/zack-cli/src/connect.rs"

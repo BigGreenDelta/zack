@@ -2,8 +2,9 @@
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{Act, Prop, State};
-use rune::{El, Icon, Transition, col, el, row, text_input};
+use crate::state::{Act, Looked, Prop, State};
+use crate::theme::Tokens;
+use rune::{Color, El, Icon, Transition, col, el, row, text_input};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -35,7 +36,7 @@ pub fn view(s: &State) -> El {
         .wrap()
         .on_edit(|s: &mut State| &mut s.title_edit)
         .on_submit(commit);
-    let mut body = scroll(&format!("inspector-{}", i.id))
+    let mut body = scroll(&format!("inspector-{}", i.lasting()))
         .px(24.0)
         .pt(20.0)
         .pb(24.0)
@@ -74,6 +75,9 @@ pub fn view(s: &State) -> El {
     body = body.child(props(s, i));
     if let Some(x) = &i.stand {
         body = body.child(stand(s, x, true).mt(16.0));
+    }
+    if let Some(e) = proof(s, i) {
+        body = body.child(e.mt(16.0));
     }
     body = body.child(
         text_input(&s.desc_edit, CONTEXT)
@@ -149,13 +153,15 @@ pub fn view(s: &State) -> El {
     let label = format!("{} {}", i.number(), i.title);
     drawer(s, "inspector", label, [head, body, foot])
 }
+/// Width of the panel.
+pub(super) const DRAWER: f32 = 480.0;
 /// The panel over the right side of a list, with its header, its scrolling body and its foot.
 pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]) -> El {
     let t = &s.t;
     let mut e = col()
         .key(key)
         .pin(None, Some(0.0), Some(0.0), Some(0.0))
-        .w(480.0)
+        .w(DRAWER)
         .max_w_full()
         .fill(t.drawer)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.line2)
@@ -176,7 +182,7 @@ pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]
     } else {
         e = e.transition(Transition::none());
     }
-    sheen(t, e)
+    sheen(t, solid(e))
 }
 
 pub(super) fn section(s: &State, title: &str, note: &str) -> El {
@@ -288,6 +294,32 @@ pub fn stand(s: &State, x: &Stand, full: bool) -> El {
         rows.push(("Needs", x.needs.clone(), t.needs.ink));
     }
     rows.push(("From", by, t.ink2));
+    facts(t, "Handoff stand", rows)
+}
+/// What an ended issue rests on: the words, whose they are, and where they stand.
+fn proof(s: &State, i: &Issue) -> Option<El> {
+    let t = &s.t;
+    let (_, looked) = s
+        .proof
+        .as_ref()
+        .filter(|(r, _)| i.remote.as_ref() == Some(r))?;
+    let name = if i.canceled() { "Reason" } else { "Proof" };
+    let mut rows = vec![];
+    match looked {
+        Looked::Asked | Looked::At(None) => return None,
+        Looked::Failed => rows.push((name, "Cannot be loaded right now.".into(), t.ink2)),
+        Looked::At(Some(p)) => {
+            rows.push((name, p.note.clone(), t.ink));
+            if !p.quote.is_empty() {
+                rows.push(("Quote", p.quote.clone(), t.ink));
+            }
+            rows.push(("Word of", p.by.clone(), t.ink));
+            rows.push(("Source", p.source.clone(), t.ink2));
+        }
+    }
+    Some(facts(t, name, rows))
+}
+fn facts(t: &Tokens, label: &str, rows: Vec<(&'static str, String, Color)>) -> El {
     col()
         .px(13.0)
         .py(11.0)
@@ -295,7 +327,7 @@ pub fn stand(s: &State, x: &Stand, full: bool) -> El {
         .radius(8.0)
         .border(1.0, t.line)
         .role("group")
-        .label("Handoff stand")
+        .label(label)
         .children(rows.into_iter().map(|(k, v, c)| {
             row()
                 .gap(8.0)

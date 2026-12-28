@@ -31,6 +31,8 @@ pub const SCHEMA: &str = r#"
 pub const MAIN: &str = "main";
 /// The row of `conflicts` with text that was still being typed.
 const DRAFTS: &str = "drafts";
+/// The details of a contact, in the order of their fields.
+pub(crate) const CONTACT_FIELDS: [&str; 4] = ["name", "company", "email", "phone"];
 
 /// Whose replica this is. Cached rows and queued writes belong to exactly one of these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +129,7 @@ pub fn decode(json: &str) -> serde_json::Result<ReplicaRow> {
 }
 
 /// One replicated object. `data` stays JSON, so a newer server can add fields.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub kind: String,
     pub id: String,
@@ -416,7 +418,7 @@ impl Pending {
                 }
             }
             "contact.save" => {
-                for key in ["name", "company", "email", "phone"] {
+                for key in CONTACT_FIELDS {
                     if let Some(value) = fields.get_mut(key)
                         && let Some(text) = value.as_str().map(str::trim)
                     {
@@ -846,7 +848,24 @@ impl Store {
         if let Some(key) = replaces {
             tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
         }
+        Self::leave_field(&tx, p)?;
         tx.commit()
+    }
+    /// The words of a field go from the drafts into the queue in one step. The end of the app between
+    /// two steps would leave an older half of them behind, and the next start would send it last.
+    fn leave_field(tx: &Connection, p: &Pending) -> Result<()> {
+        if !matches!(p.op.as_str(), "issue.update" | "contact.save") {
+            return Ok(());
+        }
+        let mut q = tx.prepare_cached("SELECT local FROM conflicts WHERE key=?1")?;
+        let kept = q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()?;
+        if let Some(mut local) = kept
+            && left_field(&mut local["input"], p)
+        {
+            let any = holds_text(&local["input"]).then_some(&local["input"]);
+            Self::write_drafts(tx, any, local["joins"].clone())?;
+        }
+        Ok(())
     }
     fn insert(
         db: &Connection,
@@ -1434,6 +1453,44 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
+}
+
+/// Takes out of the drafts what was typed in a field until this write saved the field. What is on the
+/// disk by then is older than the write. True if something was there.
+pub(crate) fn left_field(drafts: &mut Value, p: &Pending) -> bool {
+    let id = p.input["id"].as_str().unwrap_or_default();
+    let saved = |fields: &Value, name: &str| !fields[name].is_null();
+    let of = |f: &Value| match p.op.as_str() {
+        "issue.update" => {
+            (f["issue"] == id || f["on"][0] == id)
+                && ["title", "body"]
+                    .iter()
+                    .any(|k| saved(&f["patch"], k) && saved(&p.input["patch"], k))
+        }
+        "contact.save" => {
+            f["contact"] == id
+                && CONTACT_FIELDS
+                    .iter()
+                    .enumerate()
+                    .any(|(n, k)| !f["fields"][n].is_null() && p.input.get(k).is_some())
+        }
+        _ => false,
+    };
+    let Some(fields) = drafts.get_mut("fields").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let all = fields.len();
+    fields.retain(|f| !of(f));
+    fields.len() < all
+}
+/// Whether there is anything in the drafts.
+pub(crate) fn holds_text(drafts: &Value) -> bool {
+    let empty = |v: &Value| match v {
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => true,
+    };
+    drafts.as_object().is_some_and(|o| !o.values().all(empty))
 }
 
 fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
