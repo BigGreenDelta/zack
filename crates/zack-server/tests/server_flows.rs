@@ -925,7 +925,7 @@ async fn a_person_stores_a_key_in_the_browser() {
     check_page("keys, sign in", &lab.get("/keys", "").await.is(200));
     let page = lab.get("/keys", &p.cookie).await.is(200);
     check_page("keys", &page);
-    assert!(page.body.contains("<option>payments</option>"));
+    assert!(page.body.contains("value=\"payments\" required"));
 
     // The same form twice stores one version, and the name is written the way agents ask for it.
     let csrf = page.hidden("csrf");

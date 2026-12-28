@@ -128,6 +128,8 @@ pub struct Caller {
     pub human: bool,
     pub admin: bool,
     pub name: String,
+    /// The person an agent works for.
+    pub(crate) of: Option<String>,
     pub epoch: i64,
     pub(crate) head: i64,
     pub family: Option<Id>,
@@ -212,7 +214,7 @@ async fn session(
 ) -> Result<Session, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let row = sqlx::query(concat!(
-        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
+        "SELECT a.id,a.kind,a.role,a.name,o.name AS of,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
                 f.expires_at,f.current_digest,
                 coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
          FROM connections c
@@ -266,6 +268,7 @@ async fn session(
             human: row.get::<&str, _>("kind") == "human",
             admin: matches!(row.get("role"), "owner" | "admin"),
             name: row.get("name"),
+            of: row.get("of"),
             epoch: row.get("access_epoch"),
             head: row.get("sync_seq"),
             family,
