@@ -170,6 +170,7 @@ jobs:
 
   # Real clients at pinned versions, a real server and a scripted model.
   day:
+    name: day (${{ matrix.client }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:

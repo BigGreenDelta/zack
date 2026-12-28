@@ -30,7 +30,9 @@ def turns(body):
     for m in body.get("messages") or []:
         content = m.get("content")
         result = isinstance(content, list) and any(p.get("type") == "tool_result" for p in content if isinstance(p, dict))
-        out.append((m.get("role"), "\n".join(texts(content)), result))
+        # What a tool said is one level further down.
+        inner = [t for p in content if p.get("type") == "tool_result" for t in texts(p.get("content"))] if result else []
+        out.append((m.get("role"), "\n".join(texts(content) + inner), result))
     for m in body.get("input") or [] if isinstance(body.get("input"), list) else []:
         kind = m.get("type", "message")
         if kind.endswith("_call_output"):
