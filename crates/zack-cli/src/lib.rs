@@ -622,6 +622,10 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 }
                 time::run(&open()?, verb, &args).await?;
             }
+            None => {
+                let all = commands::namespace_help("time");
+                commands::print_line(&format!("{}{all}", time::HELP))?;
+            }
             _ => commands::words(open, &word_args("time", op)).await?,
         },
         Command::Other(words) => {

@@ -9,7 +9,7 @@ use chrono::{DateTime, Datelike, Local, Utc};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Write, path::PathBuf, time::Duration};
 use zack_proto::{
-    Date, Id, KeyCallInput, KeyName, Project, Time, TimeEntry, TimeListOutput, csv,
+    Date, Id, IssueDetail, KeyCallInput, KeyName, ProjectDetail, Time, TimeEntry, TimeListOutput, csv,
     phrase::{self, Said, hours},
 };
 
@@ -100,13 +100,9 @@ async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
 async fn place(client: &Client, said: &Said, entry: &mut Value) -> Result<String> {
     if let Some(n) = said.issue {
         let input = json!({"ref": format!("Z-{n}"), "limit": 1});
-        let reply = client.call_op("issue.get", &input, None).await?;
-        let issue = &reply.data()["issue"];
-        entry["issue"] = issue["id"].clone();
-        return Ok(format!(
-            ", Z-{n} {}",
-            issue["title"].as_str().unwrap_or_default()
-        ));
+        let issue: IssueDetail = client.call_op("issue.get", &input, None).await?.parse()?;
+        entry["issue"] = json!(issue.id);
+        return Ok(format!(", Z-{n} {}", issue.title));
     }
     let Some(name) = &said.project else {
         return Ok(String::new());
@@ -120,7 +116,7 @@ async fn place(client: &Client, said: &Said, entry: &mut Value) -> Result<String
     entry["project"] = json!(found.id);
     Ok(format!(", {}", found.name))
 }
-async fn projects(client: &Client) -> Result<Vec<Project>> {
+async fn projects(client: &Client) -> Result<Vec<ProjectDetail>> {
     let mut all = vec![];
     let mut cursor: Option<String> = None;
     loop {
@@ -129,7 +125,7 @@ async fn projects(client: &Client) -> Result<Vec<Project>> {
             input["cursor"] = json!(cursor);
         }
         let reply = client.call_op("project.list", &input, None).await?;
-        let page: zack_proto::List<Project> = reply.parse()?;
+        let page: zack_proto::List<ProjectDetail> = reply.parse()?;
         all.extend(page.items);
         cursor = page.cursor;
         if cursor.is_none() {
