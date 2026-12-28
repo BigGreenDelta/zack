@@ -446,8 +446,8 @@ pub struct State {
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
-    /// News took the field away in which somebody was writing: when, or the last key since.
-    cut_off: Option<f64>,
+    /// Somebody was writing when news took the field away or a dialog came over it.
+    cut_off: Option<caret::CutOff>,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
@@ -1636,6 +1636,7 @@ impl State {
         s.live = self.live.take();
         s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
+        s.cut_off = self.cut_off.take();
         *self = s;
     }
 
@@ -1727,7 +1728,7 @@ impl State {
             tracing::warn!("link not opened: {e:?}");
         }
         self.menu_lost = false;
-        self.cut_off = None;
+        let (cut_off, dialog) = (self.cut_off.take(), self.dialog_name());
         let rows = self.layout();
         let before = (
             self.screen,
@@ -1764,6 +1765,7 @@ impl State {
             self.wiki.want = None;
         }
         self.wiki_done(tx);
+        self.person_did(cut_off, dialog, tx);
         if let Some(Overlay::Menu(m)) = &self.ov {
             tx.scroll_into_view(m.anchor.clone());
         } else if !self.pointer
@@ -1813,14 +1815,15 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
-        let writing = self.writing();
+        let caret = self.before_caret();
         let heard = self.hear();
         changed |= heard;
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
-        self.after_caret(writing, tx);
+        self.after_caret(caret, tx);
+        changed |= self.keep_hint();
         self.arm(tx);
         changed
     }
@@ -2026,7 +2029,9 @@ impl State {
     fn fire(&mut self, t: Timer) -> bool {
         match t {
             Timer::Toast(id) => {
-                let mine = self.toast.as_ref().is_some_and(|x| x.id == id);
+                let hint = self.hint();
+                let over = |x: &Toast| x.id == id && Some(&*x.text) != hint;
+                let mine = self.toast.as_ref().is_some_and(over);
                 if mine {
                     self.kept = None;
                     self.toast = None;

@@ -451,22 +451,54 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.wrote("issue.update", &["Z-201"]);
 }
 
+/// The contact c3 as the server has it now, and something else that changed.
+fn stage_news(d: &mut Desk, stage: &str, more: impl FnOnce(&mut Db)) {
+    let row = Row {
+        kind: "contact".into(),
+        id: "c3".into(),
+        rev: "2".into(),
+        data: json!({"stage": stage}),
+    };
+    let frame = Frame {
+        confirmed: true,
+        rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
+        restores: None,
+    };
+    let mut db = d.ui.state.db.clone();
+    more(&mut db);
+    d.tell_at(News::Db(Box::new(db)), frame);
+    d.ui.update(|s, tx| {
+        s.poll(tx.clock(), tx);
+    });
+    d.rest();
+}
+/// A dialog comes in, about a change of c3 that the server refused.
+fn dialog_comes(d: &mut Desk) {
+    let write = Pending {
+        key: "one".into(),
+        op: "contact.save".into(),
+        input: json!({"id": "c3", "stage": "offer"}),
+        base_rev: "1".into(),
+    };
+    let refused = News::Rejected {
+        write,
+        before: Some(json!({"stage": "lead"})),
+        stale: true,
+        restored: false,
+        text: "Somebody was faster".into(),
+    };
+    d.tell_at(refused, Frame::default());
+    stage_news(d, "won", |_| {});
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+}
+/// Somebody sets the same stage while the dialog is open.
+fn dialog_goes(d: &mut Desk) {
+    stage_news(d, "offer", |_| {});
+    assert!(d.ui.state.ov.is_none());
+}
 /// A contact is open, or an issue on the board, and a dialog about the contact closes by itself. With
 /// `note`, somebody was writing a note there, or had selected the title of the issue.
 fn dialog_closed(board: bool, note: bool) -> Desk {
-    let frame = |s: &str| {
-        let row = Row {
-            kind: "contact".into(),
-            id: "c3".into(),
-            rev: "2".into(),
-            data: json!({"stage": s}),
-        };
-        Frame {
-            confirmed: true,
-            rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
-            restores: None,
-        }
-    };
     let mut d = Desk::issues(board);
     if board {
         d.act(Act::Open("Z-203".into()));
@@ -484,33 +516,8 @@ fn dialog_closed(board: bool, note: bool) -> Desk {
         d.click("contact-note");
         d.keys("be");
     }
-    let write = Pending {
-        key: "one".into(),
-        op: "contact.save".into(),
-        input: json!({"id": "c3", "stage": "offer"}),
-        base_rev: "1".into(),
-    };
-    let refused = News::Rejected {
-        write,
-        before: Some(json!({"stage": "lead"})),
-        stale: true,
-        restored: false,
-        text: "Somebody was faster".into(),
-    };
-    let news = |d: &mut Desk, stage: &str| {
-        let db = News::Db(Box::new(d.ui.state.db.clone()));
-        d.tell_at(db, frame(stage));
-        d.ui.update(|s, tx| {
-            s.poll(tx.clock(), tx);
-        });
-        d.rest();
-    };
-    d.tell_at(refused, Frame::default());
-    news(&mut d, "won");
-    assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
-    // Somebody sets the same stage while the dialog is open.
-    news(&mut d, "offer");
-    assert!(d.ui.state.ov.is_none());
+    dialog_comes(&mut d);
+    dialog_goes(&mut d);
     assert!(d.toast().contains("Dialog closed"), "“{}”", d.toast());
     d.sent();
     d
@@ -777,6 +784,186 @@ fn what_is_typed_into_a_field_that_went_away_is_no_command() {
     d.keys("s3");
     assert_eq!(d.writes(), []);
     assert!(d.ui.state.ov.is_none());
+}
+
+/// What happens while the title of Z-203 is selected.
+#[derive(Clone, Debug)]
+enum Step {
+    /// Somebody else takes the issue back.
+    Gone,
+    Comes,
+    Key(Key),
+    /// Two seconds without a key.
+    Pause,
+    /// Somebody else settles what the dialog asks.
+    Settled,
+    Esc,
+    Button,
+}
+use Step::{Button, Comes, Esc, Gone, Pause, Settled};
+fn go_through(steps: &[Step]) -> Desk {
+    let mut d = Desk::issues(false);
+    d.act(Act::Open("Z-203".into()));
+    d.rest();
+    d.click("issue-title");
+    d.key(Key::Command('a'));
+    for step in steps {
+        match step {
+            Gone => {
+                // The dialog about c3 stays as it is.
+                let stage = if d.ui.state.ov.is_some() {
+                    "won"
+                } else {
+                    "lead"
+                };
+                stage_news(&mut d, stage, |db| db.issues.retain(|i| i.id != "Z-203"));
+                assert!(d.ui.state.open.is_none(), "{steps:?}");
+            }
+            Comes => dialog_comes(&mut d),
+            Step::Key(k) => {
+                d.key(k.clone());
+                assert!(d.ui.state.ov.is_some(), "{k:?} closed it, {steps:?}");
+            }
+            Pause => d.wait(2.0),
+            Settled => dialog_goes(&mut d),
+            Esc => d.key(Key::Escape),
+            Button => d.click("keep-one"),
+        }
+    }
+    assert!(d.ui.state.ov.is_none(), "{steps:?}");
+    d.rest();
+    d.sent();
+    d
+}
+/// The issue goes before the dialog comes, under it, after the key in it, or after it went.
+fn orders(dialog: &[Step]) -> Vec<Vec<Step>> {
+    let all = (0..=dialog.len()).map(|n| {
+        let mut all = dialog.to_vec();
+        all.insert(n, Gone);
+        all
+    });
+    all.collect()
+}
+/// No way through a dialog that closes by itself turns the letters after it into commands.
+fn stays_held(dialog: &[Step]) {
+    for steps in orders(dialog) {
+        for pause in [false, true] {
+            let mut d = go_through(&steps);
+            if pause {
+                d.wait(2.0);
+            }
+            let what = format!("{steps:?}, pause {pause}");
+            d.keys("p3xc");
+            d.enter();
+            assert_eq!(d.writes(), [], "{what}");
+            assert_eq!(d.selected(), [""; 0], "{what}");
+            let s = &d.ui.state;
+            assert!(s.ov.is_none() && s.open.is_none(), "{what}");
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            d.key(Key::Escape);
+            d.keys("p");
+            assert!(d.title().starts_with("Priority"), "{what}");
+        }
+    }
+}
+fn letter(c: &str) -> Step {
+    Step::Key(Key::Text(c.into()))
+}
+#[test]
+fn no_key_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Settled]);
+    stays_held(&[Comes, Step::Key(Key::Enter), Settled]);
+}
+#[test]
+fn no_letter_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Pause, letter("e"), Settled]);
+    stays_held(&[Comes, letter("3"), Settled]);
+}
+#[test]
+fn no_step_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Pause, Step::Key(Key::Down), Settled]);
+    stays_held(&[Comes, Pause, Step::Key(Key::Tab), Settled]);
+}
+#[test]
+fn whoever_closes_the_dialog_has_the_keys_again() {
+    for close in [Esc, Button] {
+        // Under the dialog, or before it came. Later there is no dialog left to close.
+        for steps in [
+            vec![Gone, Comes, close.clone()],
+            vec![Comes, Gone, close.clone()],
+            vec![Comes, letter("e"), Gone, close],
+        ] {
+            let mut d = go_through(&steps);
+            let here = d.ui.state.cur.clone();
+            d.keys("p3");
+            d.wrote("issue.update", &[&here]);
+        }
+    }
+}
+#[test]
+fn a_step_in_the_list_ends_the_hold_once_the_typing_has_paused() {
+    let text = |c: &str| Key::Text(c.into());
+    for key in [Key::Down, text("j"), Key::Up, text("k")] {
+        let mut d = go_through(&[Gone]);
+        d.keys("w");
+        let before = d.ui.state.cur.clone();
+        // Still typing.
+        d.key(key.clone());
+        d.keys("p");
+        assert_eq!(d.ui.state.cur, before, "{key:?}");
+        assert!(d.ui.state.ov.is_none(), "{key:?}");
+        d.wait(2.0);
+        d.key(key.clone());
+        assert_ne!(d.ui.state.cur, before, "{key:?}");
+        d.keys("p");
+        assert!(d.title().starts_with("Priority"), "{key:?}");
+    }
+    // The first arrow after a dialog closed by itself was meant for the dialog.
+    let mut d = go_through(&[Comes, Gone, Settled]);
+    d.wait(2.0);
+    let before = d.ui.state.cur.clone();
+    d.key(Key::Down);
+    d.keys("p");
+    assert_eq!(d.ui.state.cur, before);
+    assert!(d.ui.state.ov.is_none());
+}
+
+#[test]
+fn the_reason_stays_on_screen_for_as_long_as_no_key_counts() {
+    fn idle(d: &mut Desk) {
+        for _ in 0..3 {
+            d.wait(10.0);
+            d.ui.update(|s, tx| {
+                s.poll(tx.clock(), tx);
+            });
+            d.rest();
+        }
+    }
+    for steps in [vec![Gone], vec![Comes, Gone, Settled]] {
+        for typed in ["", "p3"] {
+            let what = format!("{steps:?}, “{typed}”");
+            let mut d = go_through(&steps);
+            d.keys(typed);
+            idle(&mut d);
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            let shown = words(&mut d.ui).iter().any(|w| w.contains("Press Esc"));
+            assert!(shown, "{what}");
+            d.keys("c");
+            idle(&mut d);
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            assert!(d.ui.state.ov.is_none(), "{what}");
+            d.key(Key::Escape);
+            assert_eq!(d.toast(), "", "{what}");
+            idle(&mut d);
+            assert_eq!(d.toast(), "", "{what}");
+        }
+    }
+    // Where the field is still there, the caret comes back and nothing is said.
+    let mut d = go_through(&[Comes, Settled]);
+    idle(&mut d);
+    assert_eq!(d.toast(), "");
+    d.keys("p3");
+    assert_eq!(d.ui.state.title_edit.text, "p3");
 }
 
 /// A point on the left part of a row, which nothing covers. The panel of an open issue leaves only

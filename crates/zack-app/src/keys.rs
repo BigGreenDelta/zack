@@ -114,13 +114,14 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // News took the field away in which somebody was writing. What they go on typing is no command.
+    // Somebody was writing, and the field is gone. What they go on typing is no command.
     let chord = e.mods.cmd || e.mods.ctrl || e.mods.alt;
     let letter = matches!(k, K::Char(_));
+    let moves = step(&k) != 0 || matches!(k, K::Left | K::Right);
     if !matches!(k, K::Other)
         && !chord
         && !passes(e, tx)
-        && s.astray(letter, matches!(k, K::Esc), tx)
+        && s.astray(letter, matches!(k, K::Esc), moves, tx)
     {
         return true;
     }

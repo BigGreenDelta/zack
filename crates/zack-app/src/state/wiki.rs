@@ -1,5 +1,6 @@
 //! The open wiki page: what keys and clicks do to it, when it is saved, and what happens when
 //! somebody else saved it first. The rules for blocks are in [`crate::document`].
+use super::caret::Place;
 use super::*;
 use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
@@ -1423,11 +1424,22 @@ impl State {
         }
         self.arm(tx);
     }
-    /// The caret is in the page, or its next letter takes the place of what is picked there.
-    pub(super) fn writing_page(&self) -> bool {
+    /// The block the caret is in, or that the next letter takes the place of what is picked.
+    pub(super) fn place_in_page(&self) -> Option<Place> {
         let ed = &self.wiki.ed;
-        let shown = |s: Spot| ed.block(s.block).is_some_and(|b| !self.still(b));
-        self.wiki.title.focused || ed.picked.is_some() || ed.focus.is_some_and(shown)
+        let block = ed.focus.map(Place::Block);
+        let block = block.filter(|p| self.stands_in_page(p));
+        block.or(ed.picked.map(|_| Place::Picked))
+    }
+    pub(super) fn stands_in_page(&self, place: &Place) -> bool {
+        let ed = &self.wiki.ed;
+        match place {
+            Place::Block(s) => {
+                let shown = ed.block(s.block).is_some_and(|b| !self.still(b));
+                shown && ed.text(*s).is_some()
+            }
+            _ => ed.picked.is_some(),
+        }
     }
     /// The block shows something else than its text.
     fn still(&self, b: &document::Block) -> bool {
