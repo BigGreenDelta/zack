@@ -297,8 +297,15 @@ fn all_of(md: &str, clashes: &[Clash]) -> String {
 #[derive(Clone)]
 struct Named(Vec<(usize, String)>);
 impl Named {
-    /// False when the block is no longer there.
-    fn act(&mut self, (what, at, to): (usize, usize, usize), n: usize, who: &str) -> bool {
+    /// False when the block is no longer there, or when `first` and nothing came of it. Whoever does
+    /// what the other one did already changes nothing.
+    fn act(
+        &mut self,
+        (what, at, to): (usize, usize, usize),
+        n: usize,
+        who: &str,
+        first: bool,
+    ) -> bool {
         let find = |s: &Self, id: usize| s.0.iter().position(|b| b.0 == id);
         let new = 100 * (n + 1) + usize::from(who == "mein") * 1000;
         if what == 0 {
@@ -319,14 +326,20 @@ impl Named {
                 let place = find(self, to).map_or(self.0.len(), |n| n + 1);
                 self.0.insert(place, b);
                 // Nobody can see that one of two equal lines went past the other.
-                return self.md() != before;
+                return !first || self.md() != before;
             }
-            3 => {
+            // Make it a line of a list, or a paragraph.
+            3 | 5 => {
                 let text = &mut self.0[place].1;
-                *text = match text.strip_prefix("- ") {
-                    Some(words) => words.into(),
-                    None => format!("- {text}"),
+                let words = text.strip_prefix("- ").unwrap_or(text);
+                let new = if what == 3 {
+                    format!("- {words}")
+                } else {
+                    words.into()
                 };
+                let news = new != *text;
+                *text = new;
+                return !first || news;
             }
             _ => self.0[place].1 += who,
         }
@@ -337,63 +350,98 @@ impl Named {
         all.join("\n\n")
     }
 }
+type Act = (usize, usize, usize);
 /// The one thing a merge without a question has to be: what comes out when one of them does everything
-/// first and the other one after that, whoever is first.
+/// first and the other one after that, whoever is first. True when it asks.
+fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool {
+    let words = page.iter().map(|n| WORDS[*n].to_string());
+    let base = Named(words.enumerate().collect());
+    let run = |from: &Named, acts: &[Act], who: &str, first: bool| {
+        let mut page = from.clone();
+        let mut whole = true;
+        for (n, act) in acts.iter().enumerate() {
+            whole &= page.act(*act, n, who, first);
+        }
+        (page, whole)
+    };
+    let ((mine, x), (theirs, y)) = (run(&base, a, " mein", true), run(&base, b, " dein", true));
+    assume!(x && y);
+    // Nor that something went away and came back.
+    for acts in [a, b] {
+        let built: Vec<_> = acts
+            .iter()
+            .copied()
+            .filter(|act| act.0 < 4 || act.0 == 5)
+            .collect();
+        assume!(built.is_empty() || run(&base, &built, "", true).0.md() != base.md());
+    }
+    let (md, clashes) = merge(&base.md(), &mine.md(), &theirs.md());
+    if !clashes.is_empty() {
+        return true;
+    }
+    let ((one, x), (two, y)) = (
+        run(&mine, b, " dein", false),
+        run(&theirs, a, " mein", false),
+    );
+    let read = |s: &str| shape(s.trim_end());
+    assert!(
+        x && y,
+        "{:?} {:?} {:?}: {md:?}",
+        base.md(),
+        mine.md(),
+        theirs.md()
+    );
+    for want in [one, two] {
+        let (base, mine, theirs) = (base.md(), mine.md(), theirs.md());
+        assert_eq!(read(&md), read(&want.md()), "{base:?} {mine:?} {theirs:?}");
+    }
+    false
+}
+const WORDS: &[&str] = &[
+    "A",
+    "B",
+    "- A",
+    "- one",
+    "C\n\n    D",
+    "# E",
+    "    code",
+    "[r]: /x",
+];
 #[tear_pbt::test]
 fn a_merge_is_one_after_the_other_or_a_question() {
-    const WORDS: &[&str] = &[
-        "A",
-        "B",
-        "- A",
-        "- one",
-        "C\n\n    D",
-        "# E",
-        "    code",
-        "[r]: /x",
-    ];
     let n = |max| gens::usize_range(0..=max);
     let act = move || gens::tuple((n(9), n(8), n(8)));
     let side = move || gens::vec(act(), 1..=3);
     let page = gens::vec(n(WORDS.len() - 1), 1..=7);
     property(gens::tuple((page, side(), side())), |_, (page, a, b)| {
-        let words = page.iter().map(|n| WORDS[*n].to_string());
-        let base = Named(words.enumerate().collect());
-        let run = |from: &Named, acts: &[(usize, usize, usize)], who: &str| {
-            let mut page = from.clone();
-            let mut whole = true;
-            for (n, act) in acts.iter().enumerate() {
-                whole &= page.act(*act, n, who);
-            }
-            (page, whole)
-        };
-        let ((mine, x), (theirs, y)) = (run(&base, &a, " mein"), run(&base, &b, " dein"));
-        // Two pages that are the same are one, whoever wrote it.
-        assume!(x && y && mine.md() != theirs.md());
-        // Nor that something went away and came back.
-        for acts in [&a, &b] {
-            let built: Vec<_> = acts.iter().copied().filter(|act| act.0 < 3).collect();
-            assume!(built.is_empty() || run(&base, &built, "").0.md() != base.md());
-        }
-        let (md, clashes) = merge(&base.md(), &mine.md(), &theirs.md());
-        if !clashes.is_empty() {
-            return;
-        }
-        let ((one, x), (two, y)) = (run(&mine, &b, " dein"), run(&theirs, &a, " mein"));
-        let read = |s: &str| shape(s.trim_end());
-        assert!(
-            x && y,
-            "{:?} {:?} {:?}: {md:?}",
-            base.md(),
-            mine.md(),
-            theirs.md()
-        );
-        for want in [one, two] {
-            let (base, mine, theirs) = (base.md(), mine.md(), theirs.md());
-            assert_eq!(read(&md), read(&want.md()), "{base:?} {mine:?} {theirs:?}");
-        }
+        asks_or_is_one_after_the_other(&page, &a, &b);
     })
-    .runs(runs(4000))
+    .runs(runs(40_000))
     .check();
+}
+/// What the random pages found once.
+#[test]
+fn what_went_wrong_before_is_asked() {
+    let found: [(&[usize], &[Act], &[Act]); 5] = [
+        // Both add the same line at the end, and one of them writes somewhere else.
+        (&[0, 1], &[(0, 1, 0)], &[(4, 0, 0), (0, 1, 0)]),
+        (&[1, 5, 0, 1, 3], &[(0, 4, 0)], &[(4, 1, 0), (0, 4, 0)]),
+        // Both add the same line and nothing else.
+        (&[0, 1], &[(0, 1, 0)], &[(0, 1, 0)]),
+        // One of two equal blocks moved, and the other person wrote in one of them.
+        (&[4, 0, 4, 0], &[(2, 0, 0)], &[(4, 0, 0)]),
+        (&[4, 1, 4, 1], &[(4, 0, 0)], &[(2, 0, 0)]),
+    ];
+    for (page, a, b) in found {
+        assert!(
+            asks_or_is_one_after_the_other(page, a, b),
+            "{page:?} {a:?} {b:?}"
+        );
+        assert!(
+            asks_or_is_one_after_the_other(page, b, a),
+            "{page:?} {b:?} {a:?}"
+        );
+    }
 }
 
 /// Two people who write in different paragraphs, and only write, are never asked.

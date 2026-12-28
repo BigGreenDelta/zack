@@ -417,9 +417,13 @@ impl State {
     }
     /// Somebody else's version arrived.
     fn wiki_merge(&mut self, now: &Text) {
+        // The page as I have it is my own save that came back. Not when it waits for a choice.
+        let open = self.disputed() || self.kept().is_some();
+        let own = !open && self.wiki.ed.doc.markdown() == now.md;
         let w = &mut self.wiki;
         let title = w.title.text.trim().to_string();
-        w.ed.merge(&w.base.md, &now.md);
+        let base = if own { &now.md } else { &w.base.md };
+        w.ed.merge(base, &now.md);
         w.their_title = None;
         match document::field(&w.base.title, &title, &now.title) {
             Some(t) if t == title => {}

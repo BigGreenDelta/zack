@@ -144,6 +144,12 @@ fn both(old: &Value, new: &Value) -> Value {
     out
 }
 
+impl Held {
+    pub(crate) fn has_words(&self) -> bool {
+        let input = &self.input;
+        input.get("archived").is_none() && Text::of(input) != Text::of(&input["base"])
+    }
+}
 impl Work {
     /// A page has one kept edit. A second one never takes the place of the first: the base stays the
     /// oldest, and the words are the newest.
@@ -347,6 +353,7 @@ impl Worker {
         let free = |q: &Queued| unsent.contains(&q.write.key);
         let new = self.store.work(p.subject(), |w| {
             let mut p = p.clone();
+            w.other.retain(|k| replaces != Some(&*k.key));
             if replaces.is_some_and(|key| w.kept.iter().any(|k| k.key == key)) {
                 // They had everything before them that is still here.
                 w.kept.clear();

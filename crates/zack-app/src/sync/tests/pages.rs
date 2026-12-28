@@ -352,6 +352,68 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
         assert_eq!(on_disk(&device), [all]);
     }
 }
+/// The server refused to put a page away that has a kept edit. Those are two things: the edit stays the
+/// one the window knows, and whoever tries the archive again does not take the words along.
+#[test]
+fn a_refused_archive_is_no_part_of_a_kept_edit() {
+    for again in ["edit", "archive"] {
+        let mut s = store::Store::open(None).unwrap();
+        let words = edit("words", "A", "A1");
+        s.work(words.subject(), |w| {
+            w.kept.push(store::Held {
+                key: "words".into(),
+                input: words.input.clone(),
+                remote: json!({"message": "An agent has to say what supports it"}),
+            });
+        })
+        .unwrap();
+        let mut away = edit("away", "A", "A");
+        away.input["archived"] = json!(true);
+        s.push(&away).unwrap();
+        s.conflict(&away, &json!({"code": "invalid_input"}))
+            .unwrap();
+        let keys = |s: &mut store::Store| {
+            s.work(words.subject(), |w| {
+                let keys = |l: &[store::Held]| l.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
+                (keys(&w.kept), keys(&w.other))
+            })
+            .unwrap()
+        };
+        let both = (vec!["words".to_string()], vec!["away".to_string()]);
+        assert_eq!(keys(&mut s), both);
+        let mut new = if again == "edit" {
+            words.clone()
+        } else {
+            away.clone()
+        };
+        let old = std::mem::replace(&mut new.key, "new".into());
+        new.input["evidence"] = json!({"note": "n", "source_ref": "Z-1"});
+        let (_cmds, cmds) = chan::unbounded_channel();
+        let (login, hurry) = (
+            Device::new("http://127.0.0.1:9").login(),
+            Arc::new(Notify::new()),
+        );
+        let wake = Box::new(|| {});
+        let mut w = Worker::new(
+            login,
+            reqwest::Client::new(),
+            s,
+            mpsc::channel().0,
+            wake,
+            cmds,
+            hurry,
+        );
+        w.queue_page(&new, Some(&old), &crate::sync::Seen::default())
+            .unwrap();
+        let left = match again {
+            "edit" => (vec![], both.1),
+            _ => (both.0, vec![]),
+        };
+        assert_eq!(keys(&mut w.store), left, "{again}");
+        assert!(w.store.pending().unwrap().iter().any(|p| p.key == "new"));
+    }
+}
+
 /// Any number of edits, kept or waiting, in one window or two: together they have every word.
 #[test]
 fn work_on_a_page_becomes_one_edit_with_every_word() {
@@ -471,8 +533,8 @@ fn rescued_words_are_neither_lost_nor_there_twice() {
                 s.wiki.kept.is_empty() && on_disk(&device).is_empty()
             });
             let f = fake.lock().unwrap();
-            let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-            let last = sent.last().unwrap();
+            let mut sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+            let last = sent.next_back().unwrap();
             assert_eq!(last.body["markdown"], all);
             assert!(last.body.get("from").is_none() && last.body.get("base").is_none());
         }

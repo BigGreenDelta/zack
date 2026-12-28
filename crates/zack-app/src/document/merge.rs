@@ -244,7 +244,8 @@ fn agree(old: &[Block], mine: &[Block], theirs: &[Block]) -> bool {
                     .all(|gone| mine.iter().all(|b| face(b) != face(gone))))
 }
 
-/// The page with what both sides changed since `base`.
+/// The page with what both sides changed since `base`. Two equal pages can still be a question: both
+/// may have added the same line. Whoever knows that `theirs` is `mine`, only saved, does not ask here.
 pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     let mut out = once(base, mine, theirs);
     // Between equal lines a question can grow once everything around it is settled. It has to look the
@@ -255,7 +256,8 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
         }
         let from = resolved(theirs, out.1.iter().map(|c| (&c.there, &*c.base)));
         let again = once(&from, &out.0, theirs);
-        if again == out {
+        // Whatever the rest looks like now, nobody has answered yet.
+        if again == out || again.1.is_empty() {
             break;
         }
         out = again;
@@ -263,15 +265,20 @@ pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     out
 }
 fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
-    if let Some(same) = field(&base, &mine, &theirs) {
-        return (same.into(), vec![]);
+    if mine == base || theirs == base {
+        let new = if mine == base { theirs } else { mine };
+        return (new.into(), vec![]);
     }
     let [b, m, t] = [base, mine, theirs].map(|s| Doc::parse(s).blocks);
     let mut all = changes(0, &b, &m);
     all.extend(changes(1, &b, &t));
     all.sort_by_key(|c| (c.old.start, c.old.end, c.side));
     let done = join([&b, &m, &t], &all, &questions(&all));
-    if done.as_ref().is_some_and(|d| d.0 == theirs) {
+    let blank = |c: &Clash| c.theirs.trim().is_empty() && c.base.trim().is_empty();
+    if done
+        .as_ref()
+        .is_some_and(|d| d.0 == theirs && d.1.iter().all(blank))
+    {
         // Only blank lines were different, and the page is theirs already.
         return (theirs.into(), vec![]);
     }

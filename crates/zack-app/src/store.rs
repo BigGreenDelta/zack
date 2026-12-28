@@ -197,6 +197,9 @@ pub(crate) struct Delivery {
 pub(crate) struct Work {
     /// The edit a person has to decide about. There is never more than one, see [`Work::unite`].
     pub kept: Vec<Held>,
+    /// What the server refused and has no words of its own: to move the page, or to put it away. It
+    /// never becomes part of an edit.
+    pub other: Vec<Held>,
     /// What waits to be sent, in its order.
     pub queue: Vec<Queued>,
 }
@@ -1120,7 +1123,7 @@ impl Store {
 }
 
 fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
-    let kept = tx
+    let held = tx
         .prepare_cached(
             "SELECT key,json_extract(local,'$.input'),remote FROM conflicts
              WHERE json_extract(local,'$.op')='page.save' AND json_extract(local,'$.input.id')=?1
@@ -1149,14 +1152,17 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
             })
         })?
         .collect::<Result<Vec<_>>>()?;
-    let was = Work { kept, queue };
+    let (kept, other) = held.into_iter().partition(Held::has_words);
+    let was = Work { kept, other, queue };
     let mut now = was.clone();
     now.unite();
     let out = f(&mut now);
-    for k in was.kept.iter().filter(|k| !now.kept.contains(k)) {
+    let held = |w: &Work| [&w.kept[..], &w.other].concat();
+    let (old, new) = (held(&was), held(&now));
+    for k in old.iter().filter(|k| !new.contains(k)) {
         tx.execute("DELETE FROM conflicts WHERE key=?1", [&k.key])?;
     }
-    for k in now.kept.iter().filter(|k| !was.kept.contains(k)) {
+    for k in new.iter().filter(|k| !old.contains(k)) {
         let local = serde_json::json!({"op": "page.save", "input": k.input});
         tx.execute(
             "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",

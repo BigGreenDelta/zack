@@ -216,7 +216,7 @@ async fn schedule(stack: &Stack, seed: u64) -> Result<(), String> {
         let asked = there && w.d.ui.state.changed_page().is_some();
         let did = match what {
             0..=15 if asked => {
-                let anyway = what % 2 == 0;
+                let anyway = what.is_multiple_of(2);
                 let act = if anyway {
                     Do::ArchiveAnyway
                 } else {
