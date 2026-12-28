@@ -309,7 +309,7 @@ struct Item {
     href: String,
     title: String,
     detail: String,
-    /// The agent the detail names first: its logo leads the line.
+    /// For an agent the detail names first: the word its logo, which leads the line, goes by.
     from_agent: Option<String>,
     chip: String,
 }
@@ -334,7 +334,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     let rows = sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
-                  who.kind='agent' AS agent,
+                  who.kind='agent' AS agent,{client} AS client,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
@@ -358,7 +358,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
              AND NOT (r.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1
                AND h.key_batch_id=r.id AND h.id<>r.id AND h.kind='handoff' AND h.state IN ('open','pending_release')))
            UNION ALL
-           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,who.kind='agent',0,
+           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,who.kind='agent',{client},0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
            FROM proposals p
@@ -368,7 +368,8 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
              AND p.state='pending' AND p.expires_at>now()
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
-        known = format!("{}<2", standing_sql("'issue'", "i.id"))
+        known = format!("{}<2", standing_sql("'issue'", "i.id")),
+        client = zack_core::newest_client!("who")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -401,10 +402,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
-            from_agent: row
-                .get::<bool, _>("agent")
-                .then(|| text("requester"))
-                .flatten(),
+            from_agent: tool_of(row, &text("requester").unwrap_or_default()),
             chip: chip.into(),
         }
     }))

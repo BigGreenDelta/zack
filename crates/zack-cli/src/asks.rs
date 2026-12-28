@@ -244,7 +244,8 @@ impl Asks {
             })
             .collect();
         (!receipts.is_empty()).then(|| {
-            json!({"session_id":seat.id(),"state":"working","listener":true,"receipts":receipts})
+            json!({"session_id":seat.id(),"state":"working","listener":true,"receipts":receipts,
+                "client":seat.host.command()})
         })
     }
 }

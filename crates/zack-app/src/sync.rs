@@ -1814,6 +1814,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             human,
             boss: String::new(),
             short,
+            client: s(&r.data["client"]),
             remote: remote(r),
         });
     }

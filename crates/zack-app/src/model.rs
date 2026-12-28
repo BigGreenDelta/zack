@@ -101,6 +101,8 @@ pub struct Who {
     /// The person an agent works for. Empty for people.
     pub boss: String,
     pub short: String,
+    /// The tool an agent was last at work in, as the server says. Empty where nobody said.
+    pub client: String,
     pub remote: Option<Remote>,
 }
 

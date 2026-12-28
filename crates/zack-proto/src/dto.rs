@@ -125,6 +125,14 @@ pub struct ActorDetail {
     pub owner: Option<Id>,
     pub capabilities: Vec<String>,
     pub enabled: bool,
+    /// The tool the agent was last at work in. None for people and where no session said.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub client: Option<String>,
     pub targets: Vec<Destination>,
     pub sessions: Vec<AgentSession>,
     pub keys: Vec<PublicKey>,
@@ -2339,6 +2347,15 @@ pub struct SessionBeatInput {
     #[schemars(with = "Id")]
     pub issue: Option<Id>,
     pub listener: bool,
+    /// The tool this session runs in, as one short word: `claude`, `codex`. Kept only if it is at
+    /// most 40 lower case letters, digits, `.`, `_` or `-`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub client: Option<String>,
     /// What became of answers that this session waited for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 20))]

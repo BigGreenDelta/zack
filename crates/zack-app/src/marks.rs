@@ -58,5 +58,9 @@ mod tests {
         );
         assert_eq!(drawn(&["Codex", "claude-studio"]).one.name, "codex");
         assert_eq!(drawn(&["Build agent", "build-01"]).one.name, "agent");
+        // What the session runs in comes first, where it says anything and names a tool we know.
+        assert_eq!(drawn(&["codex", "claude-studio"]).one.name, "codex");
+        assert_eq!(drawn(&["newtool", "claude-studio"]).one.name, "claudecode");
+        assert_eq!(drawn(&["", "build-01"]).one.name, "agent");
     }
 }

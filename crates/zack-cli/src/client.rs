@@ -644,6 +644,24 @@ impl Client {
         let body = Zeroizing::new(input.to_string());
         self.call_op_body(name, body.as_bytes(), key).await
     }
+    /// One `session.beat`. A server from before it took the session's tool refuses the field, so
+    /// such a server is told again without it.
+    pub async fn beat(&self, input: &Value) -> Result<Reply> {
+        let reply = self.call_op("session.beat", input, None).await;
+        match reply {
+            Err(e)
+                if e.api_code() == Some(ErrorCode::InvalidInput)
+                    && input.get("client").is_some() =>
+            {
+                let mut older = input.clone();
+                if let Some(fields) = older.as_object_mut() {
+                    fields.remove("client");
+                }
+                self.call_op("session.beat", &older, None).await
+            }
+            reply => reply,
+        }
+    }
     /// Sends the caller's exact JSON, retrying transient failures with the same key.
     pub async fn call_op_body(&self, name: &str, body: &[u8], key: Option<&str>) -> Result<Reply> {
         let (status, bytes) = self.exchange(name, body, key).await?;

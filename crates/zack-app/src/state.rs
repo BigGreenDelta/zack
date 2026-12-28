@@ -1522,6 +1522,7 @@ impl State {
                     human: false,
                     boss: db.me.clone(),
                     short: "cs".into(),
+                    client: String::new(),
                     remote: None,
                 });
             }

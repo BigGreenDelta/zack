@@ -836,8 +836,8 @@ impl Waker {
         let open = matches!(self.place(&desk.seat), Place::Here(_));
         let state = if open { "working" } else { "idle" };
         let input = json!({"session_id":desk.seat.id(),"state":state,
-            "listener":open,"receipts":desk.receipts});
-        match self.client.call_op("session.beat", &input, None).await {
+            "listener":open,"receipts":desk.receipts,"client":desk.seat.host.command()});
+        match self.client.beat(&input).await {
             // An older server has no place for receipts.
             Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
             Err(e) if e.is_final() => return Err(e),
@@ -930,7 +930,7 @@ impl Waker {
             tokio::time::sleep(CHECK).await;
         }
     }
-    fn sessions(&self) -> Result<BTreeMap<Id, (Presence, bool)>> {
+    fn sessions(&self) -> Result<BTreeMap<Id, (Presence, bool, Host)>> {
         let mut waits: HashMap<Id, (bool, &'static str)> = HashMap::new();
         let mut now = BTreeMap::new();
         let recent = chrono::Duration::days(RECENT_DAYS);
@@ -939,13 +939,16 @@ impl Waker {
             if asked && crate::now() - ask.at < recent {
                 let entry = waits.entry(ask.seat.id()).or_insert((false, ""));
                 entry.0 |= ask.person;
-                now.insert(ask.seat.id(), (Presence::Idle, !ask.seat.hosted));
+                now.insert(
+                    ask.seat.id(),
+                    (Presence::Idle, !ask.seat.hosted, ask.seat.host),
+                );
             }
         }
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
-            now.insert(open.seat.id(), (open.state, true));
+            now.insert(open.seat.id(), (open.state, true, open.seat.host));
         }
-        for (id, (state, _)) in &mut now {
+        for (id, (state, ..)) in &mut now {
             if *state == Presence::Idle
                 && let Some((person, _)) = waits.get(id)
             {
@@ -965,31 +968,38 @@ impl Waker {
             .copied()
             .collect();
         for id in gone {
-            self.beat(id, Presence::Idle, false).await?;
+            self.beat(id, Presence::Idle, false, None).await?;
             told.remove(&id);
         }
-        for (id, (state, listener)) in now {
+        for (id, (state, listener, host)) in now {
             let known = told
                 .get(&id)
                 .is_some_and(|(s, l, at)| (*s, *l) == (state, listener) && at.elapsed() < BEAT);
             if !known {
-                self.beat(id, state, listener).await?;
+                self.beat(id, state, listener, Some(host)).await?;
                 told.insert(id, (state, listener, Instant::now()));
             }
         }
         Ok(())
     }
-    async fn beat(&self, id: Id, state: Presence, listener: bool) -> Result<()> {
-        let input = json!({"session_id":id,"state":state,"listener":listener});
-        self.client
-            .call_op("session.beat", &input, None)
-            .await
-            .map(drop)
+    /// Without a host the server keeps the tool it knows.
+    async fn beat(
+        &self,
+        id: Id,
+        state: Presence,
+        listener: bool,
+        host: Option<Host>,
+    ) -> Result<()> {
+        let mut input = json!({"session_id":id,"state":state,"listener":listener});
+        if let Some(host) = host {
+            input["client"] = json!(host.command());
+        }
+        self.client.beat(&input).await.map(drop)
     }
     /// The last word before this listener ends.
     pub async fn goodbye(&self) {
         for (id, _) in self.sessions().unwrap_or_default() {
-            let _ = self.beat(id, Presence::Idle, false).await;
+            let _ = self.beat(id, Presence::Idle, false, None).await;
         }
     }
     /// A client that asks in its own window stops there, and nobody in the app would know.

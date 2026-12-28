@@ -68,6 +68,12 @@ pub fn of(client: &str) -> Option<&'static Mark> {
         .find(|m| m.words.iter().any(|w| words.contains(w)))
 }
 
+/// The word to look an agent up by: the tool its sessions say they run in, if that is one we
+/// know, else its name.
+pub fn known<'a>(client: Option<&'a str>, name: &'a str) -> &'a str {
+    client.filter(|c| of(c).is_some()).unwrap_or(name)
+}
+
 /// The mark of an agent, the neutral one if its name says nothing.
 pub fn agent(client: &str) -> &'static Mark {
     of(client).unwrap_or(&NEUTRAL)
@@ -123,6 +129,13 @@ mod tests {
             assert!(of(name).is_none(), "{name}");
             assert_eq!(agent(name).id, "agent", "{name}");
         }
+    }
+
+    #[test]
+    fn the_tool_of_a_session_beats_the_name_only_if_it_is_known() {
+        assert_eq!(known(Some("codex"), "claude-studio"), "codex");
+        assert_eq!(known(Some("newtool"), "claude-studio"), "claude-studio");
+        assert_eq!(known(None, "build-01"), "build-01");
     }
 
     /// The server serves these files and Rune draws them: they stay small and self-contained.

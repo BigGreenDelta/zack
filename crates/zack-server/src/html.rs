@@ -804,9 +804,9 @@ struct Decision {
     context: Vec<String>,
     requester: String,
     receiver: Option<String>,
-    /// Which of the two is an agent and carries the logo of its tool.
-    requester_agent: bool,
-    receiver_agent: bool,
+    /// For the one of the two that is an agent: the word its tool's logo is looked up by.
+    requester_tool: Option<String>,
+    receiver_tool: Option<String>,
     machine: Option<String>,
     issue: Option<Issue>,
     keys: Vec<String>,
@@ -925,14 +925,31 @@ fn proposal_question(op: &str, title: &str) -> String {
         _ => format!("Publish the page “{title}”?"),
     }
 }
-/// The name, and whether it is an agent's.
-async fn actor(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<(String, bool), ErrorCode> {
-    sqlx::query_as("SELECT name,kind='agent' FROM actors WHERE workspace_id=$1 AND id=$2")
-        .bind(workspace)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)
+/// The name, and for an agent the word its tool's logo is looked up by.
+async fn actor(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+) -> Result<(String, Option<String>), ErrorCode> {
+    let row = sqlx::query(concat!(
+        "SELECT a.name,a.kind='agent' AS agent,",
+        zack_core::newest_client!("a"),
+        " AS client FROM actors a WHERE a.workspace_id=$1 AND a.id=$2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let name: String = row.get("name");
+    let tool = tool_of(&row, &name);
+    Ok((name, tool))
+}
+/// Of a row with `agent`, `client` and the name: see `zack_proto::mark::known`.
+pub(crate) fn tool_of(row: &sqlx::postgres::PgRow, name: &str) -> Option<String> {
+    let client: Option<String> = row.get("client");
+    row.get::<bool, _>("agent")
+        .then(|| zack_proto::mark::known(client.as_deref(), name).to_owned())
 }
 
 /// The handoff that decides about a key request, while one is waiting.
@@ -1001,7 +1018,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         "key" => Kind::Key,
         _ => return Ok(None),
     };
-    let (requester, requester_agent) = actor(&mut tx, workspace, row.get("requester_id")).await?;
+    let (requester, requester_tool) = actor(&mut tx, workspace, row.get("requester_id")).await?;
     let worker: Option<Id> = row
         .get::<Option<Id>, _>("claimed_by")
         .or(row.get("target_id"));
@@ -1015,9 +1032,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         question: String::new(),
         context: vec![],
         requester,
-        requester_agent,
+        requester_tool,
         receiver: None,
-        receiver_agent: false,
+        receiver_tool: None,
         machine: None,
         issue: None,
         keys: vec![],
@@ -1039,14 +1056,15 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         found.state = "fallback".into();
     }
     if let (Kind::Handoff, Some(worker)) = (kind, worker) {
-        let (name, agent) = actor(&mut tx, workspace, worker).await?;
-        (found.receiver, found.receiver_agent) = (Some(name), agent);
+        let (name, tool) = actor(&mut tx, workspace, worker).await?;
+        (found.receiver, found.receiver_tool) = (Some(name), tool);
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
+        let client = zack_core::newest_client!("a");
         let batch = sqlx::query(&format!(
             "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
-                    a.name,a.kind='agent' AS agent,c.device_label
+                    a.name,a.kind='agent' AS agent,{client} AS client,c.device_label
              FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
              JOIN connections c ON c.workspace_id=b.workspace_id AND c.id=b.target_connection_id
              WHERE b.workspace_id=$1 AND b.id=$5",
@@ -1078,8 +1096,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             if kind == Kind::Key {
                 // key.grant compares against the batch, not its request row.
                 found.rev = batch.get("rev");
-                found.receiver = Some(batch.get("name"));
-                found.receiver_agent = batch.get("agent");
+                let name: String = batch.get("name");
+                found.receiver_tool = tool_of(&batch, &name);
+                found.receiver = Some(name);
                 found.context.push(batch.get("reason"));
             }
         }
@@ -1239,12 +1258,13 @@ async fn proposal(
     viewer: &Viewer,
     id: Id,
 ) -> Result<Option<(Decision, Draft)>, ErrorCode> {
-    let row = sqlx::query(
-        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author,a.kind='agent' AS agent
-         FROM proposals p
+    let row = sqlx::query(concat!(
+        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author,a.kind='agent' AS agent,",
+        zack_core::newest_client!("a"),
+        " AS client FROM proposals p
          JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.author_id
-         WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL",
-    )
+         WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL"
+    ))
     .bind(viewer.workspace)
     .bind(id)
     .bind(viewer.actor)
@@ -1309,9 +1329,9 @@ async fn proposal(
         question: proposal_question(op, &title),
         context,
         requester: row.get("author"),
-        requester_agent: row.get("agent"),
+        requester_tool: tool_of(&row, row.get("author")),
         receiver: None,
-        receiver_agent: false,
+        receiver_tool: None,
         machine: None,
         issue,
         keys: vec![],
@@ -1345,12 +1365,8 @@ fn withheld(status: u16) -> Response {
     )
 }
 /// An agent's name starts with the logo of its tool, a person's with nothing.
-fn logo(agent: bool, name: &str) -> String {
-    if agent {
-        mark::one(name)
-    } else {
-        String::new()
-    }
+fn logo(tool: Option<&str>) -> String {
+    tool.map(mark::one).unwrap_or_default()
 }
 fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
     if d.withheld {
@@ -1366,7 +1382,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     let _ = write!(
         out,
         "<div class=\"top\"><b>{}{}</b><span>{why}</span>",
-        logo(d.requester_agent, &d.requester),
+        logo(d.requester_tool.as_deref()),
         cut(&d.requester, 80)
     );
     if let Some(issue) = &d.issue {
@@ -1386,9 +1402,9 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         let _ = write!(
             out,
             "<div class=\"route\"><b>{}{}</b><span>to</span><b>{}{}</b>",
-            logo(d.requester_agent, &d.requester),
+            logo(d.requester_tool.as_deref()),
             cut(&d.requester, 80),
-            logo(d.receiver_agent, receiver),
+            logo(d.receiver_tool.as_deref()),
             cut(receiver, 80)
         );
         // Many agents are named after their machine. Once is enough then.
@@ -1975,9 +1991,9 @@ mod tests {
             question: String::new(),
             context: vec![],
             requester: String::new(),
-            requester_agent: false,
+            requester_tool: None,
             receiver: None,
-            receiver_agent: false,
+            receiver_tool: None,
             machine: None,
             issue: None,
             keys: vec!["pay/KEY".into()],

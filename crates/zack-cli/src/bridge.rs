@@ -158,7 +158,7 @@ impl Bridge {
         };
         let client = self.client.clone();
         let beat = tokio::spawn(async move {
-            if let Err(e) = client.call_op("session.beat", &news, None).await {
+            if let Err(e) = client.beat(&news).await {
                 eprintln!("Zack cannot report that the work goes on: {e}");
             }
         });

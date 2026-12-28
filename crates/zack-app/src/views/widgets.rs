@@ -250,9 +250,14 @@ pub fn badge(s: &State, who: &str) -> El {
 }
 pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     let t = &s.t;
-    let (human, short, name) = match s.db.person(who) {
-        Some(w) => (w.human, w.short.as_str(), w.name.as_str()),
-        None => (true, "–", "Nobody"),
+    let (human, short, name, client) = match s.db.person(who) {
+        Some(w) => (
+            w.human,
+            w.short.as_str(),
+            w.name.as_str(),
+            w.client.as_str(),
+        ),
+        None => (true, "–", "Nobody", ""),
     };
     let large = size > 20.0;
     let font =
@@ -268,7 +273,11 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     face.child(if human {
         txt(short, font, t.ink2)
     } else {
-        crate::marks::one(&[name, who], if large { 18.0 } else { 16.0 }, t.ink2)
+        crate::marks::one(
+            &[client, name, who],
+            if large { 18.0 } else { 16.0 },
+            t.ink2,
+        )
     })
     .role("image")
     .label(if human {

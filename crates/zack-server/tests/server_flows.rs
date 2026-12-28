@@ -2911,6 +2911,123 @@ async fn rest_operations_answer_with_exact_codes() {
     device.read(&lab, "/nowhere").await.is(404);
 }
 
+/// The agent's record in a sync reply, whether it is a snapshot or a delta. The last one wins.
+fn record(reply: &Value, id: &str) -> Option<Value> {
+    let found = match reply {
+        Value::Object(fields) if reply["kind"] == "actor" && reply["id"] == id => {
+            return fields.get("data").cloned();
+        }
+        Value::Object(fields) => fields.values().filter_map(|v| record(v, id)).last(),
+        Value::Array(items) => items.iter().filter_map(|v| record(v, id)).last(),
+        _ => None,
+    };
+    found
+}
+
+/// One machine, one agent, two programs: the record names the one last at work, so that every
+/// screen can show its logo.
+#[tokio::test]
+async fn the_agent_carries_the_tool_it_was_last_at_work_in() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "build-01", "zack-cli").await;
+    let agent = device.text("actor_id").to_owned();
+    let beat = async |who: &Device, session: Id, state: &str, client: Option<&str>| {
+        let mut input = json!({"session_id":session,"state":state,"listener":true});
+        if let Some(client) = client {
+            input["client"] = json!(client);
+        }
+        let key = format!("beat-{}", Id::new_v4());
+        who.op(&lab, "session.beat", input, &key).await.is(200);
+    };
+    let now = async |id: &str| {
+        let reply = device
+            .read(&lab, "/api/v1/sync?since=0&limit=500")
+            .await
+            .is(200)
+            .json();
+        record(&reply, id).unwrap()
+    };
+    let (codex, claude) = (Id::new_v4(), Id::new_v4());
+
+    let before = now(&agent).await;
+    assert!(before.get("client").is_none(), "{before}");
+    // A program from before this sends no tool.
+    beat(&device, Id::new_v4(), "working", None).await;
+    assert!(now(&agent).await.get("client").is_none());
+
+    let first = device
+        .read(&lab, "/api/v1/sync?since=0&limit=500")
+        .await
+        .is(200)
+        .json();
+    let (epoch, through) = (
+        first["epoch"].as_str().unwrap(),
+        first["high_water"].as_str().unwrap(),
+    );
+    beat(&device, codex, "working", Some("codex")).await;
+    // A replica that is already there learns it too.
+    let path = format!("/api/v1/sync?since={through}&epoch={epoch}");
+    let delta = device.read(&lab, &path).await.is(200).json();
+    assert_eq!(
+        record(&delta, &agent).unwrap()["client"],
+        "codex",
+        "{delta}"
+    );
+
+    beat(&device, claude, "working", Some("claude")).await;
+    let after = now(&agent).await;
+    assert_eq!(after["client"], "claude");
+    // Neither a heartbeat of the other session nor its end is a use of it, and nothing is new.
+    beat(&device, codex, "working", Some("codex")).await;
+    beat(&device, codex, "idle", Some("codex")).await;
+    beat(&device, claude, "working", Some("claude")).await;
+    assert_eq!(now(&agent).await, after);
+    beat(&device, codex, "working", Some("codex")).await;
+    assert_eq!(now(&agent).await["client"], "codex");
+
+    // A word nobody knows yet is kept as it is: apps that know it show its logo.
+    beat(&device, Id::new_v4(), "working", Some("newtool")).await;
+    assert_eq!(now(&agent).await["client"], "newtool");
+    // Anything that is not a short word is dropped, and the heartbeat still counts.
+    let long = "x".repeat(400);
+    for bad in [long.as_str(), "<script>", "../codex", "Codex", ""] {
+        beat(&device, Id::new_v4(), "working", Some(bad)).await;
+        assert_eq!(now(&agent).await["client"], "newtool", "{bad:?}");
+    }
+    // A session that replaces another one brings its own.
+    beat(&device, Id::new_v4(), "working", Some("claude")).await;
+    assert_eq!(now(&agent).await["client"], "claude");
+    // It stays when a later report of the session does not say.
+    beat(&device, codex, "idle", Some("codex")).await;
+    beat(&device, codex, "working", Some("codex")).await;
+    beat(&device, codex, "idle", None).await;
+    assert_eq!(now(&agent).await["client"], "codex");
+
+    // A person never gets one, whatever their program says.
+    let app = lab.connect(&cookie, "laptop", "zack-app").await;
+    beat(&app, Id::new_v4(), "working", Some("codex")).await;
+    let person = now(&mara.to_string()).await;
+    assert!(person.get("client").is_none(), "{person}");
+
+    // The server pages show the logo of that tool, though the agent's name says nothing.
+    let id = Id::new_v4();
+    let ask = json!({"id":id,"to":mara,"question":"Ship it?",
+        "deadline":Utc::now() + TimeDelta::minutes(60)});
+    device
+        .op(&lab, "request.ask", ask, "tool-ask-000001")
+        .await
+        .is(200);
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    let named = "<b><i class=\"mk one mk-codex\" aria-hidden=\"true\"></i>build-01</b>";
+    assert!(card.body.contains(named), "{}", card.body);
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(
+        home.body
+            .contains("<i class=\"mk one mk-codex\" aria-hidden=\"true\"></i>From build-01")
+    );
+}
+
 #[tokio::test]
 async fn sync_serves_a_snapshot_then_deltas() {
     let lab = Lab::new().await;

@@ -128,7 +128,7 @@ async fn call_noted(client: &Client, op: &str, input: &Value, key: Option<&str>)
             asks.sent(&seat, &begun, reply.staged, &[(op, input, reply.data())]);
             let answers = asks.answers(op, reply.data());
             if let Some(news) = asks.read(&seat, answers) {
-                let _ = client.call_op("session.beat", &news, None).await;
+                let _ = client.beat(&news).await;
             }
         }
         // Without an answer it may have arrived.
