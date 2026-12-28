@@ -206,8 +206,11 @@ pub(crate) async fn found(
     kinds: &Option<Vec<String>>,
     at: Time,
 ) -> Result<Vec<Found>, ErrorCode> {
-    // The nearest few hundred are enough, unless the reader may not see most of them.
-    match found_among(tx, viewer, question, input, kinds, at, 300).await? {
+    // The nearest few hundred are enough, unless the reader may not see most of them. A filter
+    // drops some as well.
+    let filtered = kinds.is_some() || input.project.is_some();
+    let most = if filtered { 1000 } else { 300 };
+    match found_among(tx, viewer, question, input, kinds, at, most).await? {
         Some(found) => Ok(found),
         None => {
             let all = found_among(tx, viewer, question, input, kinds, at, i64::MAX).await?;
