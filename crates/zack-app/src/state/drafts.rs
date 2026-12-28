@@ -381,6 +381,29 @@ impl State {
         })
         .collect()
     }
+    /// The form that was filled in for what waits for evidence.
+    fn form(&self) -> Option<Overlay> {
+        self.awaiting_proof
+            .iter()
+            .find_map(|(op, base, ..)| match (op.as_str(), base.as_str()) {
+                ("issue.create", _) => Some(Overlay::NewIssue),
+                ("project.save", "0") => Some(Overlay::NewProject),
+                _ => None,
+            })
+    }
+    /// The form of a new project that was not taken.
+    pub(super) fn project_draft(&self, input: &Value) -> Draft {
+        let mut d = draft();
+        (d.title, d.desc) = (text(input, "name"), text(input, "goal"));
+        // Somebody who is gone keeps their place, so the dialog can say so.
+        let lead = input["lead_id"].as_str().unwrap_or_default();
+        d.lead = self.db.person(lead).map_or(lead, |w| &w.id).into();
+        let day = input["target_date"].as_str().unwrap_or_default();
+        if let Ok(day) = day.parse::<chrono::NaiveDate>() {
+            d.target = day.format("%b %d %Y").to_string();
+        }
+        d
+    }
     /// A dialog the way the disk has it. `None` if nobody typed in it.
     fn written(&self, open: &Overlay) -> Option<Value> {
         let issue = |kind, d: &Draft| {
@@ -416,13 +439,13 @@ impl State {
     pub(super) fn lay_by(&mut self, open: Overlay) -> bool {
         self.ov = None;
         if matches!(open, Overlay::Evidence)
-            && self.awaiting_proof.iter().any(|c| c.0 == "issue.create")
+            && let Some(form) = self.form()
         {
             self.awaiting_proof.clear();
             self.draft.proof = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
             self.draft.replaces = self.refused_proof.take();
             self.brought = true;
-            self.ov = Some(Overlay::NewIssue);
+            self.ov = Some(form);
             return true;
         }
         if let Some(d) = self.written(&open) {
@@ -499,6 +522,18 @@ impl State {
                 // The page itself keeps what is written in it. Another place or its end is another change.
                 return (besides(&old["input"]) == besides(input)).then(|| (n, input.clone()));
             }
+            // Done is not canceled.
+            let rest = |v: &Value| {
+                let fields = v.as_object().into_iter().flatten();
+                let fields =
+                    fields.filter(|(k, _)| !["expected", "evidence", "patch"].contains(&&***k));
+                fields
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Value>()
+            };
+            if rest(&old["input"]) != rest(input) {
+                return None;
+            }
             // Fields are sent one by one, so another field is a change of its own.
             let mut fields = old["input"]["patch"].as_object().into_iter().flatten();
             fields
@@ -522,7 +557,7 @@ impl State {
         (same && *refused).then(|| proof.clone())
     }
     /// The page whose unsaved text this evidence is for. The page knows its newest words.
-    fn page_of(&self, d: &Value) -> Option<String> {
+    fn text_of_page(&self, d: &Value) -> Option<String> {
         let [one] = &d["changes"].as_array()?[..] else {
             return None;
         };
@@ -536,7 +571,7 @@ impl State {
     /// Opens the one with this place in the list.
     pub(super) fn take_up(&mut self, n: usize) {
         let d = self.laid.remove(n);
-        let Some(page) = self.page_of(&d) else {
+        let Some(page) = self.text_of_page(&d) else {
             return self.reopen(d);
         };
         // If somebody else changed the same words, the page asks about them first.
@@ -589,10 +624,8 @@ impl State {
     /// The one way to throw typed text away. Undo brings it back.
     pub(super) fn discard(&mut self) {
         self.ov = match self.ov.take() {
-            // Evidence for a new issue goes with the issue.
-            Some(Overlay::Evidence)
-                if self.awaiting_proof.iter().any(|c| c.0 == "issue.create") =>
-            {
+            // Evidence for a new issue or project goes with it.
+            Some(Overlay::Evidence) if self.form().is_some() => {
                 self.lay_by(Overlay::Evidence);
                 self.ov.take()
             }

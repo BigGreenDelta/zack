@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zack_proto::fork::Held;
 
 /// How long a start waits for an update to finish.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -18,10 +19,10 @@ pub(crate) struct Leave {
     said: Option<u64>,
     /// Held shared by every window process of this device. An update needs it alone, because the
     /// updater ends the others. Without it Zack runs, but does not update itself.
-    here: Option<Arc<File>>,
+    here: Option<Arc<Held>>,
     /// Held for the moment in which this window gives its share back to ask for all of it. Two that
     /// did so at once would both be left with nothing.
-    turn: Option<Arc<File>>,
+    turn: Option<Arc<Held>>,
 }
 /// What asking again would throw away: this text, on this way out, while this message is on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,9 +33,9 @@ struct Warning {
 }
 
 const TURN: &str = "open.turn";
-fn open(dir: &Path, name: &str) -> io::Result<Arc<File>> {
+fn open(dir: &Path, name: &str) -> io::Result<Arc<Held>> {
     std::fs::create_dir_all(dir)?;
-    super::owned::lock_file(&dir.join(name)).map(Arc::new)
+    super::owned::lock_file(&dir.join(name)).map(|f| Arc::new(Held::new(f)))
 }
 impl Leave {
     /// Waits until no update runs. `handed` is the new version, which the updater itself started and
@@ -423,8 +424,11 @@ mod tests {
         for w in [&one, &two] {
             assert!(w.alone().unwrap_err().contains("Another Zack window"));
         }
+        // Another thread starts a program just now, and the child still has a copy of our files.
+        let copy = two.here.as_ref().unwrap().try_clone().unwrap();
         drop(two);
         assert!(one.alone().is_ok());
+        drop(copy);
     }
     /// Two windows, two buttons, one moment. Nobody updates, and nobody ends up without a lock.
     #[test]

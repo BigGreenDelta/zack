@@ -3902,6 +3902,31 @@ async fn disconnect_also_ends_a_sign_in_that_has_only_an_access_token() {
     assert_eq!(sent[0].form()["token"], profile.access_token);
 }
 
+/// Somebody took the right to write from the lock. Nobody can tell then, and that is no success.
+#[tokio::test]
+async fn a_lock_that_cannot_be_opened_is_no_ended_listener() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| refused(404, "not_found")).await;
+    bench.sign_in(&mock.origin, 900);
+    let lock = bench.store.try_lock_daemon(PROFILE).unwrap().unwrap();
+    let path = bench
+        .store
+        .root()
+        .join(format!("profiles/{PROFILE}/daemon.lock"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let why = daemon::stop(&bench.store, PROFILE).await.unwrap_err();
+    assert!(
+        why.contains("may still run") && why.contains("daemon.lock"),
+        "{why}"
+    );
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let why = daemon::stop(&bench.store, PROFILE).await.unwrap_err();
+    assert!(why.ends_with("still runs"), "{why}");
+    drop(lock);
+    daemon::stop(&bench.store, PROFILE).await.unwrap();
+}
+
 /// Uses the launchd of this Mac, with a label of its own, and cleans up.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3959,13 +3984,9 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
     }
     assert!(again.is_some(), "launchd did not start it again");
 
-    let gone = || {
-        fs::remove_file(&plist).unwrap();
-        Ok(())
-    };
-    daemon::end_service(&id, &homes, gone).unwrap();
-    daemon::stop(&bench.store, &id).await;
-    assert!(!plist.exists());
+    daemon::end_service(&id, &homes).unwrap();
+    fs::remove_file(&plist).unwrap();
+    daemon::stop(&bench.store, &id).await.unwrap();
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(pid().await, None);
 }

@@ -779,12 +779,20 @@ fn what_is_typed_into_a_field_that_went_away_is_no_command() {
     assert!(d.ui.state.ov.is_none());
 }
 
-/// The pointer passes over the left part of a row, which nothing covers.
-fn passes_over(d: &mut Desk, key: &str) {
+/// A point on the left part of a row, which nothing covers. The panel of an open issue leaves only
+/// the edge of some cards on a board.
+fn free_part(d: &Desk, key: &str) -> (f32, f32) {
     let all = d.ui.elements();
-    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
-    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
-    for (x, y) in [(1.0, 1.0), (x + 70.0, y + h / 2.0)] {
+    let place = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, _, h] = place(key).unwrap_or_else(|| panic!("no {key}")).rect;
+    let edge = place("inspector").map_or(f32::MAX, |e| e.rect[0]);
+    assert!(edge > x, "the panel covers {key}");
+    (x + ((edge - x) / 2.0).min(70.0), y + h / 2.0)
+}
+/// The pointer passes over a row.
+fn passes_over(d: &mut Desk, key: &str) {
+    let there = free_part(d, key);
+    for (x, y) in [(1.0, 1.0), there] {
         d.ui.pointer_move(x, y);
         d.next(1.0 / 60.0);
     }
@@ -855,9 +863,7 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
 
 /// Shift is held while the pointer presses a row.
 fn shift_click(d: &mut Desk, key: &str) {
-    let all = d.ui.elements();
-    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
-    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
+    let (x, y) = free_part(d, key);
     let shift = |shift| {
         PhysicalInput::Modifiers(Mods {
             shift,
@@ -865,7 +871,7 @@ fn shift_click(d: &mut Desk, key: &str) {
         })
     };
     d.ui.physical_input(shift(true));
-    d.click_at(x + 70.0, y + h / 2.0);
+    d.click_at(x, y);
     d.ui.physical_input(shift(false));
 }
 /// What is marked is what a change is written to.

@@ -550,6 +550,76 @@ fn refused_evidence_for_a_page_is_still_typed() {
     assert_eq!(ui.state.evidence.text, "");
 }
 
+/// The evidence for a new project waits with its form, also when the server refused both.
+#[test]
+fn evidence_for_a_new_project_waits_with_its_form() {
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    let filled = |s: &State| {
+        matches!(s.ov, Some(Overlay::NewProject))
+            && s.draft.title.text == "Harbor"
+            && s.draft.desc.text == "Ships"
+    };
+    run(&mut ui, Act::NewProject);
+    ui.update(|s, _| {
+        s.draft.title = TextEdit::new("Harbor");
+        s.draft.desc = TextEdit::new("Ships");
+    });
+    run(&mut ui, Act::CreateProject);
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    give(&mut ui, WORDS);
+    run(&mut ui, Act::CloseOverlay);
+    assert!(filled(&ui.state));
+    run(&mut ui, Act::CloseOverlay);
+    assert!(ui.state.ov.is_none());
+    lands(&device, "both", |d| {
+        d.contains("Harbor") && d.contains(WORDS)
+    });
+    let mut ui = died(&device, ui);
+    run(&mut ui, Act::NewProject);
+    assert!(filled(&ui.state));
+    run(&mut ui, Act::CreateProject);
+    assert_eq!(ui.state.evidence.text, WORDS);
+    let denied = ("bot".into(), "project.save", 400, "invalid_input");
+    fake.lock().unwrap().denied.push(denied);
+    submit(&mut ui);
+    wait(&mut ui, "the refusal", |s| {
+        matches!(s.ov, Some(Overlay::Evidence)) && s.evidence.text == WORDS
+    });
+    fake.lock().unwrap().denied.clear();
+    run(&mut ui, Act::CloseOverlay);
+    assert!(filled(&ui.state));
+    run(&mut ui, Act::CreateProject);
+    assert_eq!(ui.state.evidence.text, WORDS);
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "project.save", 2).remove(1);
+    assert_eq!([&sent["name"], &sent["goal"]], ["Harbor", "Ships"]);
+    lands(&device, "sent", str::is_empty);
+}
+
+/// Evidence that a project is at risk is none for calling it on track.
+#[test]
+fn evidence_for_one_health_is_none_for_another() {
+    use crate::model::Health;
+    let (fake, device) = with_an_agent();
+    let mut ui = desk(&device);
+    let project = ui.state.db.projects[0].id.clone();
+    run(&mut ui, Act::OpenProject(project));
+    let to = Act::Health;
+    run(&mut ui, to(Health::Risk));
+    assert!(matches!(ui.state.ov, Some(Overlay::Evidence)));
+    give(&mut ui, "It is late");
+    run(&mut ui, Act::CloseOverlay);
+    run(&mut ui, to(Health::On));
+    assert_eq!(ui.state.evidence.text, "");
+    run(&mut ui, Act::CloseOverlay);
+    run(&mut ui, to(Health::Risk));
+    assert_eq!(ui.state.evidence.text, "It is late");
+    submit(&mut ui);
+    let sent = arrived(&mut ui, &fake, "project.save", 1).remove(0);
+    assert_eq!(sent["health"], Health::Risk.wire());
+}
+
 /// A new page of an agent asks for evidence at once, and that question stays open.
 #[test]
 fn a_new_page_asks_for_its_evidence() {

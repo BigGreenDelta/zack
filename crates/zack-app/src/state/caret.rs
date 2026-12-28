@@ -119,6 +119,7 @@ impl State {
         } else {
             (self.title_edit, self.desc_edit) = (TextEdit::new(title), TextEdit::new(desc));
         }
+        self.look();
     }
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
@@ -153,6 +154,7 @@ impl State {
         } else if let (Some(old), Some(latest)) = (&mut self.inspector_seen, &latest) {
             old.follow(latest, ["title", "body"], typing);
         }
+        self.look();
     }
 }
 

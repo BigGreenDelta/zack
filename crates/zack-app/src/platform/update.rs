@@ -25,6 +25,7 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use zack_proto::fork::Held;
 
 /// The Ed25519 key that signs releases, base64. The release workflow takes it from
 /// `scripts/desktop/update-key.pub`, and only if it holds the other half too.
@@ -205,7 +206,7 @@ impl Seen {
             std::fs::create_dir_all(self.lock.parent().unwrap_or(Path::new("")))?;
             let file = super::owned::lock_file(&self.lock)?;
             file.lock()?;
-            Ok(file)
+            Ok(Held::new(file))
         };
         let _held = held().map_err(|e: std::io::Error| UpdateError::io(e.to_string()))?;
         act()

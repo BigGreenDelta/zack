@@ -47,7 +47,7 @@ mod door {
     #[cfg(target_os = "macos")]
     use super::super::links;
     use super::*;
-    use std::fs::{File, TryLockError};
+    use std::fs::TryLockError;
     use std::io::{Read as _, Write as _};
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -55,10 +55,11 @@ mod door {
     #[cfg(target_os = "macos")]
     use std::sync::Mutex;
     use std::time::Duration;
+    use zack_proto::fork::Held;
 
     pub(super) enum Start {
         /// The lock lives as long as the process, the socket until somebody listens on it.
-        First(File, Option<Door>),
+        First(Held, Option<Door>),
         /// The first process has the links and brings its window forward.
         Handed,
     }
@@ -68,13 +69,13 @@ mod door {
         pub at: PathBuf,
     }
     #[cfg(target_os = "macos")]
-    struct Held {
-        lock: File,
+    struct First {
+        lock: Held,
         door: Option<UnixListener>,
         at: Option<PathBuf>,
     }
     #[cfg(target_os = "macos")]
-    static HELD: Mutex<Option<Held>> = Mutex::new(None);
+    static HELD: Mutex<Option<First>> = Mutex::new(None);
 
     #[cfg(target_os = "macos")]
     pub(super) fn open(
@@ -86,7 +87,7 @@ mod door {
         Ok(match knock(dir, name, &links.join("\n"))? {
             Start::First(lock, door) => {
                 let (door, at) = door.map(|d| (d.door, d.at)).unzip();
-                let held = Held { lock, door, at };
+                let held = First { lock, door, at };
                 *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
                 true
             }
@@ -126,7 +127,7 @@ mod door {
         // The first one may still be on its way in, or on its way out.
         for _ in 0..50 {
             match file.try_lock() {
-                Ok(()) => return Ok(Start::First(file, listener(dir, name))),
+                Ok(()) => return Ok(Start::First(Held::new(file), listener(dir, name))),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(bad(e)),
             }
