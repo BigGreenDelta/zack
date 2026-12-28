@@ -4,7 +4,12 @@ use super::{
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, symlink},
+    path::Path,
+    process::Command,
+};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
@@ -467,6 +472,31 @@ fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_is_not() {
     assert!(life.home.join(info).exists());
 }
 
+/// A new folder in the old place is an app that the system does not know yet, and a running one loses
+/// its files. So only another version is swapped, or one that lost a mode.
+#[test]
+fn the_same_app_stays_where_it_is() {
+    let mut life = Life::new("Darwin", &[]);
+    let said = life.ok(&[]);
+    // This system has no such tool. That is said and stops nothing.
+    assert!(
+        said.contains("until you open the app once. lsregister: "),
+        "{said}"
+    );
+    let app = life.home.join(APP);
+    let place = || fs::metadata(&app).unwrap().ino();
+    let (first, whole) = (place(), super::home::tree(&app));
+    life.ok(&[]);
+    assert_eq!(place(), first);
+
+    chmod(&app.join("Contents/MacOS/zack-app"), 0o644);
+    life.ok(&[]);
+    assert_ne!(place(), first);
+    assert_eq!(super::home::tree(&app), whole);
+    life.ok(&["--uninstall"]);
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
 /// A whole app takes a while to delete. Whoever is stopped halfway has no half app in its place,
 /// and the next run finishes without asking who changed it.
 #[test]
@@ -476,6 +506,8 @@ fn half_of_a_deleted_app_is_finished_by_the_next_run() {
         life.ok(&[]);
         let app = life.home.join(APP);
         let locked = |at: &Path| at.join("Contents/Resources");
+        // The same app would stay where it is.
+        chmod(&app.join("Contents/MacOS/zack-app"), 0o644);
         // This folder cannot be emptied, so the deletion stops there.
         chmod(&locked(&app), 0o555);
         let args = if update { &[][..] } else { &["--uninstall"] };

@@ -976,7 +976,7 @@ async fn launch_agent(
         false => Ok(()),
     };
     // One without launchd would keep the new one from starting.
-    stop(store, id).await;
+    let _ = stop(store, id).await;
     let mut why = String::new();
     for _ in 0..20 {
         match launchctl(&["bootstrap", &domain, &file]) {
@@ -1032,17 +1032,23 @@ pub async fn ensure_running(
         (Err(e), Err(why)) => Err(format!("The listener does not run. {LATER} {e} {why}")),
     }
 }
-/// Ends a listener that no service manager looks after. None may be running. `false`: one still is.
-pub async fn stop(store: &Store, id: &str) -> bool {
+/// Ends a listener that no service manager looks after. None may be running. An error says that one
+/// still is, or why nobody can tell.
+pub async fn stop(store: &Store, id: &str) -> std::result::Result<(), String> {
     // Its answer may be lost, because it ends. The lock tells for sure.
     let _ = ask(&store.socket(id), &json!({"type":"stop"})).await;
     for _ in 0..50 {
-        if !matches!(store.try_lock_daemon(id), Ok(None)) {
-            return true;
+        match store.try_lock_daemon(id) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(why) => {
+                return Err(format!(
+                    "The listener of {id} may still run, because nobody can tell. {why}"
+                ));
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    false
+    Err(format!("The listener of {id} still runs"))
 }
 /// Stops what the service manager runs, so that the file can go. An error says why it would still
 /// start the listener. Without a session there is no service manager, and then it does not.

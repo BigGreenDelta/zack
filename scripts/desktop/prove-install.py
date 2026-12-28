@@ -93,6 +93,16 @@ def soon(what, test, seconds=30):
 
 # ---- The website, with a release and a person ----
 
+def sign(work):
+    release, key = work / "release", work / "release.pem"
+    names = sorted(p.name for p in release.iterdir() if not p.name.startswith("SHA256SUMS"))
+    sums = [f"{hashlib.sha256((release / n).read_bytes()).hexdigest()}  {n}\n" for n in names]
+    (release / "SHA256SUMS").write_text("".join(sums))
+    sh("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", release / "SHA256SUMS",
+       "-out", release / "SHA256SUMS.sig")
+    sh("sh", REPO / "scripts/sshsig.sh", key, release / "SHA256SUMS")
+
+
 def publish(work, packages, cli):
     """The files of a release under their names, signed with a key of this run, on https://localhost."""
     machine = {"arm64": "aarch64", "aarch64": "aarch64"}.get(platform.machine(), "x86_64")
@@ -101,14 +111,9 @@ def publish(work, packages, cli):
     package = "Zack-macos.zip" if MAC else "Zack-linux-x64.tar.gz"
     shutil.copy(packages / package, release)
     shutil.copy(cli, release / f"zack-{machine}-{'apple-darwin' if MAC else 'unknown-linux-gnu'}")
-    names = sorted(p.name for p in release.iterdir())
-    sums = [f"{hashlib.sha256((release / n).read_bytes()).hexdigest()}  {n}\n" for n in names]
-    (release / "SHA256SUMS").write_text("".join(sums))
     key = work / "release.pem"
     sh("openssl", "genpkey", "-algorithm", "ed25519", "-out", key)
-    sh("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", release / "SHA256SUMS",
-       "-out", release / "SHA256SUMS.sig")
-    sh("sh", REPO / "scripts/sshsig.sh", key, release / "SHA256SUMS")
+    sign(work)
     sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
        "-addext", "subjectAltName=DNS:localhost", "-keyout", work / "tls.key", "-out", work / "tls.pem")
 
@@ -359,6 +364,42 @@ def over_ssh(site, work, cli):
           f"with the typed code the command ends signed in (status {status})")
 
 
+def handler():
+    """The app that this Mac starts for a zack:// link right now."""
+    return sh("osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); const app = $.NSWorkspace.sharedWorkspace'
+              '.URLForApplicationToOpenURL($.NSURL.URLWithString("zack://inbox")); app.isNil() ? "none" : app.path.js').strip()
+
+
+def links_lead_here(when):
+    now = handler()
+    check(now == str(BUNDLE), f"zack:// links lead to the installed app {when} ({now})")
+
+
+def other_app(work, packages, name):
+    """The app as another version of it would be. Returns where it is."""
+    new = work / name
+    new.mkdir()
+    sh("ditto", "-x", "-k", packages / "Zack-macos.zip", new)
+    info = new / "Zack.app/Contents/Info.plist"
+    info.write_bytes(info.read_bytes() + b"\n" * len(name))
+    sh("codesign", "--force", "--sign", "-", new / "Zack.app")
+    return new / "Zack.app"
+
+
+def another_version(site, work, packages):
+    """The next release, by the line from the website, while the app is open. Nobody opens the new one."""
+    package = work / "release/Zack-macos.zip"
+    package.unlink()
+    sh("ditto", "-c", "-k", "--keepParent", other_app(work, packages, "next"), package)
+    sign(work)
+    place = BUNDLE.stat().st_ino
+    said, _ = line(site, work)
+    links_lead_here("right after another version came")
+    check("Links to Zack" not in said, "the installer registered the app")
+    check(BUNDLE.stat().st_ino != place, "that version is in its place")
+    by_link()
+
+
 def by_link():
     """A zack:// link starts the installed app."""
     quit_app()
@@ -378,16 +419,15 @@ def update(work, packages):
     """The app replaces itself, and nothing tells the installer. prove-update.py proves the update, this one
     makes only what is left afterwards: another program in the same place."""
     quit_app()
-    new = work / "new"
-    new.mkdir()
     if MAC:
-        sh("ditto", "-x", "-k", packages / "Zack-macos.zip", new)
-        info = new / "Zack.app/Contents/Info.plist"
-        info.write_bytes(info.read_bytes() + b"\n")
-        sh("codesign", "--force", "--sign", "-", new / "Zack.app")
+        new = other_app(work, packages, "updated")
         shutil.rmtree(BUNDLE)
-        sh("ditto", new / "Zack.app", BUNDLE)
+        sh("ditto", new, BUNDLE)
+        # The updater does this after its swap, too.
+        sh("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", BUNDLE)
     else:
+        new = work / "new"
+        new.mkdir()
         sh("tar", "-C", new, "-xzf", packages / "Zack-linux-x64.tar.gz")
         with open(new / "Zack/bin/zack-app", "ab") as program:
             program.write(b"\n")
@@ -422,13 +462,21 @@ def prove(work, packages, server, cli):
         check(inside(), "the command is a link into the app")
         check(str(command) in (HOME / ".cursor/mcp.json").read_text(), "agents start that link")
 
+        if MAC:
+            links_lead_here("before the second run")
+            place = BUNDLE.stat().st_ino
         once = installed(tree())
         _, asked = line(site, work)
+        if MAC:
+            links_lead_here("right after the second run")
+            check(BUNDLE.stat().st_ino == place, "the same app stays where it is")
         changed = differ(once, installed(tree()))
         check(not asked and not changed, f"the second run changes nothing and asks nothing{changed}")
         listener()
         app_runs("still, after the second run")
         by_link()
+        if MAC:
+            another_version(site, work, packages)
 
         update(work, packages)
         doctor()

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -166,9 +167,14 @@ fn place(receipt: &Receipt, store: &Store, home: &Path, new: &Install) -> Result
             room(&apps)?;
         }
         place_bundle(receipt, &new.from, &apps)?;
-        let target = apps.join("Zack.app/Contents/Resources/bin/zack");
-        receipt.link(&command, &target)?;
+        let app = apps.join("Zack.app");
+        receipt.link(&command, &app.join("Contents/Resources/bin/zack"))?;
         commands::print_line(&format!("Zack is in {}", apps.display()))?;
+        if let Err(why) = register(&app) {
+            commands::print_line(&format!(
+                "Links to Zack may open nothing until you open the app once. {why}"
+            ))?;
+        }
     } else if let Some(viewer) = viewer {
         place_viewer(receipt, home, &viewer, &new.from.join("bin/zack-app"))?;
         // The app brings the command and updates both together.
@@ -205,7 +211,43 @@ fn place_viewer(receipt: &Receipt, home: &Path, viewer: &Viewer, from: &Path) ->
     )))
 }
 
-/// Swaps the app in one rename, from a folder on the same disk.
+/// Tells the system which app opens `zack://` links. It finds a new app at an old place by itself,
+/// but nobody knows when, and until then such a link opens nothing.
+fn register(app: &Path) -> Result<()> {
+    const TOOL: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    let done = Command::new(TOOL).arg("-f").arg(app).output();
+    let done = done.at("lsregister")?;
+    match done.status.success() {
+        true => Ok(()),
+        false => Err(Error::invalid(format!(
+            "lsregister: {}",
+            said(&[done.stdout, done.stderr].concat())
+        ))),
+    }
+}
+
+/// Also the modes, which the digest leaves out. A program that lost its own does not start.
+fn is_same(one: &Path, other: &Path) -> std::io::Result<bool> {
+    fn modes(root: &Path) -> std::io::Result<BTreeMap<PathBuf, u32>> {
+        let (mut found, mut open) = (BTreeMap::new(), vec![root.to_path_buf()]);
+        while let Some(path) = open.pop() {
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                for entry in fs::read_dir(&path)? {
+                    open.push(entry?.path());
+                }
+            }
+            if !meta.is_symlink() {
+                let name = path.strip_prefix(root).unwrap_or(&path);
+                found.insert(name.into(), meta.permissions().mode() & 0o7777);
+            }
+        }
+        Ok(found)
+    }
+    Ok(tree_digest(one)? == tree_digest(other)? && modes(one)? == modes(other)?)
+}
+
+/// Swaps the app in one rename, from a folder on the same disk. The same app stays where it is.
 fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
     clear_staging(receipt)?;
     let app = apps.join("Zack.app");
@@ -225,6 +267,9 @@ fn place_bundle(receipt: &Receipt, from: &Path, apps: &Path) -> Result<()> {
         // Somebody dragged it out of the disk image. It is as Zack made it.
         let now = tree_digest(&app).at(app.display())?;
         receipt.expect(What::App, &app, &now)?;
+    }
+    if state != State::Gone && is_same(from, &app).at(app.display())? {
+        return receipt.settled(&app);
     }
     let staging = apps.join(unique());
     receipt.note(|list| list.unfinished.insert(staging.clone()))?;

@@ -711,9 +711,7 @@ async fn end_listener(
             }
         }
     }
-    if !daemon::stop(store, id).await {
-        stays.push(format!("The listener of {id} still runs"));
-    }
+    stays.extend(daemon::stop(store, id).await.err());
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
