@@ -203,6 +203,9 @@ impl Lab {
         let request = Request::get(path).header(header::COOKIE, cookie);
         self.send(request.body(Body::empty()).unwrap()).await
     }
+    async fn style(&self, page: &str) -> String {
+        self.get(style_of(page), "").await.is(200).body
+    }
     async fn post_json(&self, path: &str, body: Value) -> Res {
         let request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
         self.send(request.body(Body::from(body.to_string())).unwrap())
@@ -478,6 +481,11 @@ fn form(fields: &[(&str, &str)]) -> String {
 fn hmac_hex(secret: &str, parts: &[&[u8]]) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     hex::encode(hmac::sign(&key, &parts.concat()))
+}
+/// The address of the stylesheet of a page.
+fn style_of(body: &str) -> &str {
+    let style = body.split("rel=\"stylesheet\" href=\"").nth(1);
+    style.unwrap().split('"').next().unwrap()
 }
 /// Size, no script, no foreign resource, and the headers every page carries.
 #[track_caller]
@@ -3512,22 +3520,21 @@ async fn pages_fit_a_phone_and_travel_compressed() {
     ] {
         assert!(page.body.contains(text), "{text}");
     }
-    let style = page.body.split("rel=\"stylesheet\" href=\"").nth(1);
-    let style = style.unwrap().split('"').next().unwrap();
-    let style = lab.get(style, "").await.is(200);
-    assert!(style.body.contains("env(safe-area-inset-bottom)"));
-    let request = Request::get("/").header(header::ACCEPT_ENCODING, "gzip, br");
-    let reply = lab.router.clone();
-    let reply = reply.oneshot(request.body(Body::empty()).unwrap());
-    let reply = reply.await.unwrap();
-    assert_eq!(reply.headers()[header::CONTENT_ENCODING], "gzip");
-    let sent = axum::body::to_bytes(reply.into_body(), PAGE_LIMIT).await;
-    let sent = sent.unwrap().len();
-    println!(
-        "BYTES front page, compressed: {sent} of {}",
-        page.body.len()
-    );
-    assert!(sent * 2 < page.body.len());
+    let style = lab.style(&page.body).await;
+    assert!(style.contains("env(safe-area-inset-bottom)"));
+    // The first visit fetches the page and its stylesheet. Both travel compressed.
+    let (mut sent, whole) = (0, page.body.len() + style.len());
+    for path in ["/", style_of(&page.body)] {
+        let request = Request::get(path).header(header::ACCEPT_ENCODING, "gzip, br");
+        let reply = lab.router.clone();
+        let reply = reply.oneshot(request.body(Body::empty()).unwrap());
+        let reply = reply.await.unwrap();
+        assert_eq!(reply.headers()[header::CONTENT_ENCODING], "gzip", "{path}");
+        let body = axum::body::to_bytes(reply.into_body(), PAGE_LIMIT).await;
+        sent += body.unwrap().len();
+    }
+    println!("BYTES first visit, compressed: {sent} of {whole}");
+    assert!(sent * 2 < whole);
 }
 
 struct Pending {
@@ -4241,7 +4248,8 @@ async fn the_download_page_offers_one_way_per_computer() {
     // One press selects all of it, without a script.
     let body = page(&released, "(X11; Linux x86_64)").await;
     assert!(body.contains(&format!("<pre class=\"line\">{line}")));
-    assert!(body.contains(".line{-webkit-user-select:all;user-select:all;"));
+    let style = released.style(&body).await;
+    assert!(style.contains(".line{-webkit-user-select:all;user-select:all;"));
     let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
     let phone = "(iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile";
     for (agent, title, command, button) in [
