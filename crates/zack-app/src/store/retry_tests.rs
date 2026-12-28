@@ -76,7 +76,11 @@ fn retry_after_restart(op: &str, field: &str, old: &str, mine: &str, theirs: &st
         let s = open();
         let sent = s.pending().unwrap().pop().unwrap();
         assert_eq!(sent.input[field], mine, "{op}");
-        assert_eq!(sent.input[other], "meeting", "{op}");
+        if full_fields(op).is_empty() {
+            assert!(sent.input.get(other).is_none(), "{op}");
+        } else {
+            assert_eq!(sent.input[other], "meeting", "{op}");
+        }
         assert_eq!(sent.input["expected"], "3", "{op}");
         assert_eq!(sent.base_rev, "3", "{op}");
         assert!(s.conflicts().unwrap().is_empty());
@@ -198,4 +202,31 @@ fn matching_or_superseded_priority_does_not_confirm_a_backlog_renewal() {
         store.resolve(&p, None).unwrap(),
         Resolution::Compare
     ));
+}
+
+#[test]
+fn legacy_retry_only_replaces_the_fields_shown_at_the_click() {
+    let mut s = Store::open(None).unwrap();
+    let write = Pending {
+        op: "project.save".into(),
+        key: "mine".into(),
+        base_rev: "1".into(),
+        input: json!({"id":A,"expected":"1","name":"Shop","health":"on_track","goal":"Old"}),
+    };
+    s.push(&write).unwrap();
+    s.conflict(&write, &json!({"current_rev":"2"})).unwrap();
+    let reviewed = json!({"health":"off_track"});
+    let row = Row {
+        kind: "project".into(),
+        id: A.into(),
+        rev: "3".into(),
+        data: json!({"name":"New","health":"off_track","goal":"New goal","lead_id":A}),
+    };
+    s.replace(MAIN, &[row], "3", "1").unwrap();
+    assert!(s.retry("mine", "blind").is_err());
+    assert!(s.retry_reviewed("mine", "again", Some(&reviewed)).unwrap());
+    assert_eq!(
+        s.pending().unwrap()[0].input,
+        json!({"id":A,"expected":"3","name":"New","health":"on_track","goal":"New goal","lead_id":A})
+    );
 }
