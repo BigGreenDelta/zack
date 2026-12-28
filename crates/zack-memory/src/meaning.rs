@@ -232,8 +232,9 @@ pub(crate) async fn found(
     }
 }
 
-/// Looks up only the texts of the `most` nearest passages. `None` when the list could differ
-/// from the one among all: fewer than 100 visible texts are nearer than the cut.
+/// Looks up only the nearest texts, a third of `most`, among the `most` nearest passages. `None`
+/// when the list could differ from the one among all: fewer than 100 visible texts are nearer
+/// than the cut.
 async fn found_among(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -291,7 +292,8 @@ async fn found_among(
                 FROM search_passages WHERE workspace_id=$1 AND model=$9 AND embedding IS NOT NULL {only}) p
             ORDER BY near DESC,document_id,ordinal LIMIT $12
          ), nearest AS MATERIALIZED (
-            SELECT DISTINCT ON (document_id) * FROM taken ORDER BY document_id,near DESC
+            SELECT * FROM (SELECT DISTINCT ON (document_id) * FROM taken ORDER BY document_id,near DESC,ordinal) n
+            ORDER BY near DESC,document_id LIMIT $12/3
          ), unread AS MATERIALIZED (
             SELECT document_id AS doc FROM search_unread WHERE workspace_id=$1
             UNION SELECT document_id FROM search_passages WHERE workspace_id=$1 AND embedding IS NULL
@@ -345,8 +347,8 @@ async fn found_among(
                 CASE WHEN alike IS NOT NULL THEN row_number() OVER (ORDER BY alike DESC NULLS LAST,kind='fact',kind,id) END AS letters,
                 CASE WHEN near IS NOT NULL THEN row_number() OVER (ORDER BY near DESC NULLS LAST,kind='fact',kind,id) END AS near
             FROM spelled
-         ) SELECT (SELECT count(*) FROM taken)<$12
-                OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM taken))>=100 AS complete,
+         ) SELECT (SELECT count(*) FROM taken)<$12 AND (SELECT count(*) FROM nearest)<$12/3
+                OR (SELECT count(*) FROM visible WHERE close>(SELECT min(near) FROM nearest))>=100 AS complete,
                 kind,id,rev,title,at,source_ref,named,said,CASE WHEN words<=100 THEN words END,
                 CASE WHEN letters<=100 THEN letters END,alike::float8,CASE WHEN near<=100 THEN near END
             FROM (SELECT) one LEFT JOIN ranked ON named OR words<=100 OR letters<=100 OR near<=100",
