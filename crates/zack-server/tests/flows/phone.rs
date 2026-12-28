@@ -233,3 +233,57 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     }
     press("status:nonsense", "").await.is(400);
 }
+
+/// The middle of the map as a list: what the agents work on and which keys are open, and nothing that
+/// this person may not see.
+#[tokio::test]
+async fn the_start_page_lists_what_is_on_its_way() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (noor, email) = lab.human("noor", "member").await;
+    let theirs = lab.sign_in(&email).await;
+    let agent = lab.connect(&theirs, "build-01", "zack-cli").await;
+    let road = async |cookie: &str| {
+        let page = lab.get("/", cookie).await.is(200).body;
+        let (_, road) = page.split_once("id=\"road\"").expect("a section");
+        road.split_once("</section>").unwrap().0.to_owned()
+    };
+    assert!(road(&cookie).await.contains("Nothing is on its way."));
+
+    let shared = lab
+        .put_issue(noor, 7, "Ship the invoice", "workspace")
+        .await;
+    let private = lab.put_issue(noor, 8, "Quiet talks", "private").await;
+    for (issue, state) in [(shared, "working"), (private, "waiting_for_human")] {
+        let input =
+            json!({"session_id": Id::new_v4(), "state": state, "listener": true, "issue": issue});
+        let key = format!("beat-{}", Id::new_v4());
+        agent.op(&lab, "session.beat", input, &key).await.is(200);
+    }
+    let own = road(&theirs).await;
+    for words in [
+        "Ship the invoice",
+        "Z-7",
+        "Working",
+        "Quiet talks",
+        "Waiting",
+    ] {
+        assert!(own.contains(words), "{words}: {own}");
+    }
+    let other = road(&cookie).await;
+    assert!(other.contains("Ship the invoice") && other.contains("Working"));
+    assert!(
+        !other.contains("Quiet talks") && !other.contains("Z-8"),
+        "{other}"
+    );
+
+    // Whoever stopped long ago is on no road.
+    let sql =
+        "UPDATE agent_sessions SET last_seen=now()-interval '10 minutes' WHERE workspace_id=$1";
+    sqlx::query(sql)
+        .bind(lab.ws)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(road(&theirs).await.contains("Nothing is on its way."));
+}

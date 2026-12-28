@@ -5209,3 +5209,78 @@ fn quiet_goes_on_while_somebody_looks() {
         }
     }
 }
+
+/// What the map needs of a key, its collection and a handover, as the server sends them.
+#[test]
+fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
+    const A2: &str = "00000000-0000-4000-8000-0000000000a2";
+    const S2: &str = "00000000-0000-4000-8000-0000000000b2";
+    const K1: &str = "00000000-0000-4000-8000-0000000000c1";
+    const L1: &str = "00000000-0000-4000-8000-0000000000d1";
+    let now = Utc::now();
+    let at = |min: i64| (now + Duration::minutes(min)).to_rfc3339();
+    let all = |state: &str, taken: bool| {
+        let mut all = rows();
+        all.retain(|r| r.kind != "request");
+        all.push(row(
+            "actor",
+            A2,
+            "1",
+            json!({"id":A2,"rev":"1","enabled":true,"kind":"agent","name":"claude-macbook","handle":"claude-macbook",
+                "capabilities":[],"targets":[{"connection":S2,"actor":A2,"enabled":true,"device_label":"MacBook Pro"}]}),
+        ));
+        all.push(row(
+            "request",
+            Q1,
+            "2",
+            json!({"id":Q1,"rev":"2","kind":"handoff","state":state,"issue":I1,"from":A2,"to":A1,"url":"/request",
+                "body":{"type":"handoff"},"outcome":{"id":Q1,"state":state,"batch":{"minutes":60}},"key_batch_id":K1}),
+        ));
+        all.push(row(
+            "key_collection",
+            G1,
+            "1",
+            json!({"id":G1,"rev":"1","slug":"payments","owner":U1,"visible_to":[A1],"writers":[],"approvers":[U1],"keys":[],
+                "leases":[{"id":L1,"rev":"1","batch_id":K1,"root_id":L1,"target":{"actor":A1,"connection":S1},
+                    "refs":[{"ref":"payments/STRIPE","version":"1"}],"state":"active","expires_at":at(42),
+                    "used_at":at(-9),"calls":{"count":2,"last_at":at(-3),"last_status":200}}]}),
+        ));
+        let session = all.iter_mut().find(|r| r.kind == "agent_session").unwrap();
+        session.data["state"] = json!("working");
+        session.data["last_seen"] = json!(at(0));
+        if taken {
+            session.data["receipts"] =
+                json!([{"request":Q1,"state":"delivered","at":at(-5),"working_at":at(-4)}]);
+        } else {
+            session.data["state"] = json!("idle");
+        }
+        project(all, today(), Some(U1.parse().unwrap()))
+    };
+    let db = all("released", true);
+    let same = |t: Option<DateTime<Utc>>, min: i64| {
+        (t.unwrap() - (now + Duration::minutes(min)))
+            .num_seconds()
+            .abs()
+            < 2
+    };
+    let l = &db.leases[0];
+    assert_eq!((l.from.as_str(), l.given), ("Payments", Some(60)));
+    assert!(same(l.until, 42) && same(l.used, -3), "{l:?}");
+    assert_eq!(db.vault[0].open_to, ["codex-hetzner", "leo"]);
+    let h = &db.handed[0];
+    assert_eq!(
+        (h.issue.as_str(), h.from.as_str(), h.to.as_str()),
+        ("Z-42", "claude-macbook", "codex-hetzner")
+    );
+    assert!(same(h.at, -4));
+
+    let w = crate::map::World::of(&db);
+    let ids: Vec<&str> = w.roads.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [format!("handed:{Q1}"), "keys:codex-hetzner:Payments".into()]
+    );
+    // It is no longer on its way once the receiver rests, and not yet while nobody released it.
+    assert!(all("released", false).handed.is_empty());
+    assert!(all("pending_release", true).handed.is_empty());
+}

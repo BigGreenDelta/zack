@@ -1868,3 +1868,44 @@ async fn a_form_token_counts_in_one_spelling_only() {
     press("/", &page.cookie(), &page, &fields, 200).await;
     assert_eq!(lab.count(codes).await, before + 1);
 }
+
+/// On the start page an open key is there for the one who gave it, with the time it has left, and
+/// for nobody else.
+#[tokio::test]
+async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
+    let lab = Lab::new().await;
+    let mara = Person::new(&lab, "mara", "owner").await;
+    let noor = Person::new(&lab, "noor", "member").await;
+    let agent = lab.on(&mara, "Codex", "studio").await;
+    let me = agent.id("actor_id");
+    lab.shared(&mara, "deploy", &[mara.id, me], &[mara.id])
+        .await;
+    lab.stored(&mara, "deploy/TOKEN").await;
+    let road = async |who: &Person| {
+        let page = lab.get("/", &who.cookie).await.is(200).body;
+        let (_, road) = page.split_once("id=\"road\"").expect("a section");
+        road.split_once("</section>").unwrap().0.to_owned()
+    };
+    let card = wants(&lab, &agent, &["deploy/TOKEN".into()]).await;
+    assert!(
+        !road(&mara).await.contains("deploy/TOKEN"),
+        "only asked for"
+    );
+    let page = lab.get(&card, &mara.cookie).await.is(200);
+    press(&lab, &card, &mara.cookie, &page, "approve")
+        .await
+        .is(303);
+    let open = road(&mara).await;
+    assert!(
+        open.contains("deploy/TOKEN") && open.contains("min left"),
+        "{open}"
+    );
+    assert!(!road(&noor).await.contains("deploy/TOKEN"));
+    let sql = "UPDATE key_leases SET expires_at=now()-interval '1 minute' WHERE workspace_id=$1";
+    sqlx::query(sql)
+        .bind(lab.ws)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(!road(&mara).await.contains("deploy/TOKEN"), "ended");
+}

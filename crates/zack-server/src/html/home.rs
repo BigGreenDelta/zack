@@ -258,10 +258,12 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let needs = needs_you(&mut tx, &viewer).await?;
+    let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
+<section class=\"card\" id=\"road\"><h2>On the road</h2>{road}</section>
 <div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
@@ -546,6 +548,80 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             chip: chip(kind).into(),
         }
     }))
+}
+/// The middle of the app's map as a list: who works on what, and which keys are open. Work on an issue
+/// this person may not see is left out, and so is a key they neither asked for nor gave.
+async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let rows = sqlx::query(&format!(
+        "SELECT *,count(*) OVER () AS total FROM (
+           SELECT DISTINCT ON (c.id,i.id) i.id,a.name AS who,coalesce(a.policy->>'client',a.name) AS tool,i.number,i.title,
+                  coalesce(c.host,c.device_label) AS place,s.state,NULL::timestamptz AS ends,s.last_seen AS at
+           FROM agent_sessions s
+           JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id AND c.revoked_at IS NULL
+           JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id AND a.kind='agent' AND a.enabled
+           JOIN issues i ON i.workspace_id=s.workspace_id AND i.id=s.issue_id AND i.archived_at IS NULL AND {open}
+           WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND s.state<>'idle'
+             AND s.last_seen>now()-interval '90 seconds'
+           UNION ALL
+           SELECT l.id,a.name,coalesce(a.policy->>'client',a.name),NULL,l.refs->0->>'ref',NULL,'key',l.expires_at,l.created_at
+           FROM key_leases l
+           JOIN requests r ON r.workspace_id=l.workspace_id AND r.id=l.batch_id
+           JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+           WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()
+             AND l.root_id=l.id AND $2 IN (l.target_actor_id,r.requester_id,r.target_id)
+         ) road ORDER BY ends IS NULL DESC,at DESC,id LIMIT $5",
+        open = open_sql("'issue'", "i.id"),
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ROWS)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let total = rows.first().map_or(0, |row| row.get("total"));
+    let empty = "Nothing is on its way.";
+    Ok(list(
+        &rows,
+        total,
+        6_000,
+        empty,
+        "And # more in the Zack app.",
+        |row| {
+            let who: String = row.get("who");
+            let title: String = row.get::<Option<String>, _>("title").unwrap_or_default();
+            let ends = row.get::<Option<Time>, _>("ends");
+            Item {
+                href: match ends {
+                    Some(_) => "/keys".into(),
+                    None => format!("/issues/{}", row.get::<Id, _>("id")),
+                },
+                detail: joined(&[
+                    Some(match row.get::<Option<String>, _>("place") {
+                        Some(place) => format!("{who} on {place}"),
+                        None => who,
+                    }),
+                    row.get::<Option<i64>, _>("number")
+                        .map(|n| format!("Z-{n}")),
+                ]),
+                title,
+                from_agent: row.get("tool"),
+                chip: match (ends, row.get("state")) {
+                    (Some(at), _) => time_left(at),
+                    (_, "waiting_for_human") => "Waiting".into(),
+                    (_, "handing_off") => "Handing off".into(),
+                    _ => "Working".into(),
+                },
+            }
+        },
+    ))
+}
+fn time_left(end: Time) -> String {
+    match (end - Utc::now()).num_minutes().max(0) {
+        min @ ..60 => format!("{min} min left"),
+        min => format!("{} h left", min / 60),
+    }
 }
 pub(super) async fn issues(
     tx: &mut Tx<'_>,

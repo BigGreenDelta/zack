@@ -86,7 +86,7 @@ pub fn company(points: usize) -> Db {
         .map(|n| one(&person(n), &name(&PEOPLE, n), true, ""))
         .collect();
     let id = |n: usize| {
-        let place = name(&PLACES, (n / TOOLS.len() + n) % machines.max(1)).to_lowercase();
+        let place = name(&PLACES, n % machines.max(1)).to_lowercase();
         format!("{}-{}", TOOLS[n % TOOLS.len()], place.replace(' ', "-"))
     };
     let mut ids: Vec<String> = vec![];
@@ -117,7 +117,7 @@ pub fn company(points: usize) -> Db {
         id: ids[n].clone(),
         state,
         on,
-        machine: name(&PLACES, (n / TOOLS.len() + n) % machines),
+        machine: name(&PLACES, n % machines),
         wake: "Instantly".into(),
         access: String::new(),
         target: None,

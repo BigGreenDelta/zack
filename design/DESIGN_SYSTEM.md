@@ -127,7 +127,7 @@ Reference values Steel `#6B84A8`, Ember `#E05A2B`, Cobalt `#3B6FF5`, Emerald `#2
 | `bead.slate` | `#7C8798` | `#7C8798` | `#7C8798` | `#8B96A7` | Project identity |
 | `bead.pine` | `#4C957C` | `#4C957C` | `#4C957C` | `#5EA28A` | Project identity |
 
-8 × 8, radius 2.5. A square bead is identity, a round dot is state. The server gives a new project the first unused bead. A bead never tints text, bars or backgrounds.
+8 × 8, radius 2.5. A square bead is identity, a round dot is state. The server gives a new project the first unused bead. A bead never tints text, bars or backgrounds. One exception, granted for the Map tab only: there a project colour draws the line of what is on its way for that project. It never stands alone. The number, the title and the ring or dash at the gate say the same without colour.
 
 ## 2 Type
 
@@ -200,6 +200,10 @@ An action lands whole in its own frame: every handler calls `tx.instant()`. Noth
 | Toast | text 8 pt up and fade, 200 ms, stays 7 s, a new toast replaces the old |
 | An agent connects while you watch | its row comes last and fades in once, 200 ms. No other row moves |
 | Card in the hand | solid, and the place it left at 40 %. It lands without a glide |
+| Map tab only: something happened on a road, told by the server | one light runs along it, 90 pt long, 500 ms and 0.9 ms more per point, at most 1.4 s, from the project colour to ink at its head. It keeps one speed |
+| Map tab only: a key was released | its ring closes, 600 ms. After 260 ms its road grows, 420 ms |
+
+The Map tab is the one exception to "only when the pointer asked for it", granted for news from the server. One light is one real event. There is at most one on a road at a time and no second within a second, nothing repeats, and what happened before you looked or while the connection was gone gets none. With nothing new the map draws no frame. With reduced motion there is no light, and everything else is the same.
 
 A layer that opens has its surface at once, and only what it holds comes in. A surface that fades lets the page show through, and two texts stand in each other.
 
@@ -338,6 +342,14 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 **Wiki & Memory.** Header: "Wiki / Payments", who edited last, History and "3 backlinks"; both jump down the page. The page itself is the compiled truth and is edited in place. Below a line: Timeline and facts, newest first, date, fact, source. Superseded facts stay, struck through, with the date. Then "Linked from". `[[` opens the page menu at the caret. Diagram and source toggle in the block's corner.
 
 **Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left, Extend to machine, Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place.
+
+**Map**, the tab between them. People and agents on the left, machines and keys on the right, the gate between them. Table head 34 high, columns at 16, 404, the gate, and 230 from the right edge at full width, closer together down to 730. Rows 52 to 22 high, faces 16, or 14 below 30. Names of points with something on its way are `ink` and 500, quiet ones `ink3`.
+- *Quiet road:* 1 pt, 13 % ink. Who may go there, or belongs there.
+- *On its way:* 2 pt in the project colour, 1.5 after a minute. Number, title and age stand on it. Ages count minutes, not seconds, so the map draws once a minute at most.
+- *Gate:* a ring that empties for an open key, with the time left behind it, `needs.ink` below 10 minutes. An ember ring and "Leo decides" for a question, and dashes for the way that is not open yet. A handover turns back at the gate.
+- *Pressing:* a person, agent, machine or collection keeps its roads lit and the rest at 28 %. A road opens its issue, a key ring the Vault, a question exactly that card, and after the answer the map is back. Arrow keys walk, Enter presses, Esc lets go.
+- *Many points:* below 22 per row the quiet ones of a kind fold into "14 quiet". What is on its way never folds. Then the map scrolls.
+- *Narrow:* below 730 the roads are a list and nothing is drawn. Nobody connected: one sentence and "Connect an agent".
 *Add key* opens a sheet: name, value, collection. The value goes from this device straight to the vault, signed with the device's Ed25519 installation proof, and is cleared when the sheet closes. It is never shown again. The same sheet shows `zack keys set payments/STRIPE_KEY` with Copy. If the app is not bound to a device, the sheet has only the command.
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
@@ -355,7 +367,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | | `[` | Collapse sidebar |
 | | `?` | Shortcuts |
 | | `Esc` | Close the top layer, then clear selection, then go up |
-| | `G` then `I` `M` `A` `P` `V` `W` `K` | Inbox, My Issues, All Issues, Projects, Views, Wiki, Agents & Vault |
+| | `G` then `I` `M` `A` `P` `V` `W` `K` `E` | Inbox, My Issues, All Issues, Projects, Views, Wiki, Agents & Vault, Map |
 | Inbox | `J` `K` or `↓` `↑` | Next, previous |
 | | `1` `2` `3` (`4`) | Take that answer; toggles in multi-choice |
 | | `Enter` | Take the recommended answer; confirms multi-choice |

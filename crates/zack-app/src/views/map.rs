@@ -191,7 +191,7 @@ fn words(s: &State, r: &Road) -> El {
         .child(cut(&r.title, META_M, t.ink).grow(1.0).w(0.0))
         .children((!meta.is_empty()).then(|| {
             let ink = if needs { t.needs.ink } else { t.ink3 };
-            cut(meta, num(META), ink).ml(6.0).max_w_frac(0.6)
+            cut(meta, num(META), ink).ml(6.0).max_w_frac(0.5)
         }))
 }
 
@@ -316,8 +316,8 @@ impl Draw<'_> {
             let mine = lit.is_some_and(|l| f.from == l || f.to == l);
             let ink = match (&self.near, mine) {
                 (_, true) => t.ink2,
-                (None, _) => t.ink.alpha(0.13),
-                (Some(_), _) => t.ink.alpha(0.13 * 0.55),
+                (None, _) => faint(t, 0.13),
+                (Some(_), _) => faint(t, 0.13 * 0.55),
             };
             shape = shape.stroke_svg(&f.d, 1.0, LineCap::Butt, ink);
         }
@@ -465,7 +465,15 @@ impl Draw<'_> {
             map::Kind::Machines if p.agents == 1 => "1 agent".into(),
             map::Kind::Machines => format!("{} agents", p.agents),
             _ if dense => String::new(),
-            _ => p.at.clone(),
+            // Its road leads to the machine too, so the name goes first.
+            _ => {
+                let wide = |l: &str, style| rune::text::measure(l, &[], style, None).0;
+                let words = wide(&p.name, style) + wide(&p.at, META);
+                let room = self.plan.x.lp - self.plan.x.l0 - size_of_face(dense) - 32.0;
+                Some(p.at.clone())
+                    .filter(|_| words <= room)
+                    .unwrap_or_default()
+            }
         };
         let mut e = e
             .key(p.id.clone())
@@ -513,7 +521,7 @@ impl Draw<'_> {
     }
     fn face(&self, p: &Spot, busy: bool) -> El {
         let t = self.t;
-        let size = if self.plan.dense() { 14.0 } else { 16.0 };
+        let size = size_of_face(self.plan.dense()) - 2.0;
         let ink = if busy { t.ink2 } else { t.ink3 };
         let icon = |i| ic(i, size, ink);
         let drawn = match p.kind {
@@ -522,7 +530,6 @@ impl Draw<'_> {
                 let client = self.s.db.person(&p.what).map_or("", |w| &w.client);
                 crate::marks::one(&[client, &p.name, &p.what], size, ink)
             }
-            map::Kind::Machines if p.agents > 1 => icon(&icons::SERVER),
             map::Kind::Machines => icon(&icons::MONITOR),
             map::Kind::Keys => match zack_proto::mark::of(&p.name) {
                 Some(_) => crate::marks::one(&[&p.name], size, ink),
@@ -663,10 +670,7 @@ impl Draw<'_> {
                 line(1.0, 19.0, 2.0, c).line([10.0, 8.0], [19.0, 8.0], 2.75, LineCap::Round, t.ink),
                 "Something moves, colour of its project",
             ),
-            (
-                line(1.0, 19.0, 1.0, t.ink.alpha(0.13)),
-                "May go there, quiet",
-            ),
+            (line(1.0, 19.0, 1.0, faint(t, 0.13)), "May go there, quiet"),
             (
                 open.stroke(circle(mid, 6.0, 0.7), 2.0, c),
                 "Open until the ring is empty",
@@ -694,6 +698,9 @@ impl Draw<'_> {
         })
     }
 }
+fn size_of_face(dense: bool) -> f32 {
+    if dense { 16.0 } else { 18.0 }
+}
 /// Lights the ways of this while the pointer is on it. The arrow keys reach it on every system, and
 /// Enter presses it.
 fn over(e: El, id: &str) -> El {
@@ -707,6 +714,12 @@ fn over(e: El, id: &str) -> El {
             s.map.over.take_if(|o| *o == id);
         }
     })
+}
+/// A quiet road: so much ink on the panel, as the eye counts it. It is solid, or many roads that begin
+/// at one point would add up to a bright one there.
+fn faint(t: &Tokens, part: f32) -> Color {
+    let (a, b) = (t.panel_solid.to_oklab(), t.ink.to_oklab());
+    Color::from_oklab(std::array::from_fn(|n| a[n] + (b[n] - a[n]) * part))
 }
 /// `part` of a circle, from the top.
 fn circle([x, y]: [f32; 2], r: f32, part: f32) -> Vec<[f32; 2]> {
