@@ -9,7 +9,7 @@
 //! through a disk, and where macOS would ask the person for access first, it does not look.
 use crate::{
     commands, connect,
-    door::{is_there, trash, writable},
+    door::{Ours, is_there, take, trash, writable},
     error::{Context, Error, Result},
     profile::Store,
     receipt::{Receipt, State, digest},
@@ -280,6 +280,9 @@ impl<'a> Tidy<'a> {
             let at = at.display();
             let line = format!("An older Zack stays in {at} until Zack starts again: {why}");
             self.stays.borrow_mut().push(line);
+            let mac = self.home.join("Library/Application Support");
+            let data = if self.mac { mac } else { data(&self.home) };
+            forget(&data.join("zack-app"));
         }
         done.is_ok()
     }
@@ -424,6 +427,10 @@ impl<'a> Tidy<'a> {
             .collect()
     }
 }
+/// The next start of the app looks again. It keeps the version that tidied up last in `data`.
+pub fn forget(data: &Path) {
+    let _ = take(&data.join("tidied"), Ours::File(&|_| true));
+}
 /// The menu entry of version 1 for Linux. The new app writes its own there.
 pub fn old_entry(home: &Path) -> Option<PathBuf> {
     let entry = data(home).join("applications").join(ENTRY);
@@ -468,6 +475,10 @@ async fn look(home: &Path, store: &Store) -> Result<(Vec<String>, bool, Vec<&'st
         tidy.stays.borrow_mut().push(line);
         None
     });
+    // The app could not write its own over it, and does that next.
+    if let Some(entry) = old_entry(home) {
+        tidy.away(&entry);
+    }
     let closed = tidy.rest(&stays, command.as_deref());
     let (said, again) = (tidy.said(), !tidy.stays.borrow().is_empty());
     let none = receipt.list().links.is_empty() && receipt.list().unfinished.is_empty();

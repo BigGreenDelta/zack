@@ -594,24 +594,34 @@ def one_zack(site, work, packages):
     if not look:
         check("macOS would ask you first" in said, "zack doctor names the place where it did not look")
 
-    print("\n---- The same from the app, as after a disk image ----", flush=True)
+    print("\n---- Uninstalled, and the same version comes back without the install line ----", flush=True)
     quit_app()
-    (DATA / "tidied").unlink(missing_ok=True)
+    soon("the app remembers that it looked", (DATA / "tidied").exists)
+    line(site, work, "--uninstall")
+    check(not app_home().exists() and run(*SHELL, "command -v zack", env=person()).returncode != 0, "the app and the command are gone")
     place = HOME / "Applications/Zack.app" if MAC else DOWNLOADS / "Zack"
     fetch(V1, work / "again")
     shutil.move(work / "again" / place.name, place)
     n = len(trash())
     if MAC:
-        # Nobody made a command yet, and a new terminal does not look there.
-        (HOME / ".local/bin/zack").unlink()
-        profile = HOME / ".zprofile"
-        profile.write_text("".join(l for l in profile.read_text().splitlines(True) if "added by the Zack installer" not in l))
+        sh("ditto", "-x", "-k", packages / "Zack-macos.zip", BUNDLE.parent)
         sh("open", BUNDLE)
     else:
+        # The app for Linux makes a command only in the place of an older one.
+        fetch(V010, work / "v010/again")
+        [folder] = (work / "v010/again").iterdir()
+        for old, at in ((folder / "zack", HOME / ".local/bin/zack"), (place / MENU.name, MENU)):
+            at.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(old, at)
+        new = work / "by-hand"
+        new.mkdir()
+        sh("tar", "-C", new, "-xzf", packages / "Zack-linux-x64.tar.gz")
+        print(sh(new / "Zack/bin/zack-app", "--install-linux", env=person()).strip())
+        check("Exec=zack-desktop" in MENU.read_text(), "the menu entry of version 1 is still there")
         subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=person(),
                          start_new_session=True)
     soon("the app moved the older copy", lambda: not place.exists(), 60)
-    check(len(trash()) == n + 1, "the app moved the older copy to the Trash by itself")
+    check(len(trash()) == n + (1 if MAC else 3), "the app moved everything older to the Trash by itself")
     soon("the app remembers that", (DATA / "tidied").exists)
     one_zack_is_left(gone, stay, what)
     quit_app()

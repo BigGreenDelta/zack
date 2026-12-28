@@ -8,7 +8,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Holds the version that tidied up last.
+/// Holds the version that tidied up last. `forget` in `zack-cli` takes it away with an uninstall and
+/// when an older copy stays.
 const DONE: &str = "tidied";
 
 fn is_done(dir: &Path) -> bool {

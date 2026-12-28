@@ -506,6 +506,8 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
         // Whoever closed the terminal reads nothing, and Zack still goes.
         let _ = commands::print_line(&text);
     };
+    // The same version can come back, and then it needs its command again.
+    tidy::forget(data);
     let lines = receipt.list().lines.clone();
     for (shell, line) in &lines {
         take_line(&receipt, shell, line, &mut say)?;

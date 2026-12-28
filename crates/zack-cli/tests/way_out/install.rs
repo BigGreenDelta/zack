@@ -74,7 +74,7 @@ fn the_files_of_the_app_stay_and_are_named() {
         life.ok(&[]);
         let data = life.home.join(data);
         fs::create_dir_all(&data).unwrap();
-        for name in ["aa.sqlite3", "theme"] {
+        for name in ["aa.sqlite3", "theme", "tidied"] {
             fs::write(data.join(name), "x").unwrap();
         }
         // The second time nothing else is there, and that is no fault.
@@ -82,6 +82,8 @@ fn the_files_of_the_app_stay_and_are_named() {
             let said = life.ok(&["--uninstall"]);
             let line = format!("stay in {}. Delete", data.display());
             assert!(said.contains(&line), "{said}");
+            // When the same version comes back, it has to make its command again.
+            assert!(!data.join("tidied").exists());
         }
         assert_eq!(fs::read_dir(&data).unwrap().count(), 2);
     }
@@ -602,6 +604,24 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
     }
 }
 
+/// The app put itself there and found the menu entry of version 1, which it does not write over.
+#[test]
+fn the_first_start_takes_the_old_menu_entry_away() {
+    let old = [unpacked("Downloads/Zack"), vec![(MENU, ENTRY.into())]].concat();
+    let mut life = Life::new("Linux", &old);
+    let bin = life.home.join(".local/lib/zack-app/app/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_zack"), bin.join("zack")).unwrap();
+    let mut tidy = Command::new(bin.join("zack"));
+    assert!(life.run(tidy.args(["setup", "tidy", "--json"])));
+    assert!(life.said.contains(r#""again":false"#), "{}", life.said);
+    for gone in ["Downloads/Zack", MENU] {
+        assert!(!life.home.join(gone).exists(), "{gone}");
+    }
+    let trash = fs::read_dir(life.home.join(".local/share/Trash/files"));
+    assert_eq!(trash.unwrap().count(), 2);
+}
+
 /// Nobody asks it to quit, because only the person knows what is not saved.
 #[test]
 fn an_open_zack_stops_the_install_or_stays_where_it_is() {
@@ -719,7 +739,11 @@ fn what_macos_does_not_let_go_stays_and_is_named() {
     assert_eq!(fs::read_dir(life.home.join("apps")).unwrap().count(), 1);
 
     fs::remove_dir_all(life.home.join(APP)).unwrap();
+    let data = life.home.join("Library/Application Support/zack-app");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("tidied"), "x").unwrap();
     let said = life.ok(&[]);
+    assert!(!data.join("tidied").exists(), "the app does not try again");
     let at = life.home.join("Applications/Zack.app");
     let line = format!(
         "stays in {} until Zack starts again: You have",
