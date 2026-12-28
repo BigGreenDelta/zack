@@ -528,7 +528,8 @@ fn typing_that_loses_its_question_decides_nothing() {
 
 #[test]
 fn every_way_to_a_decision_waits_for_the_question_it_hits() {
-    let decide: [(&str, fn(&mut Desk)); 6] = [
+    type Way = (&'static str, fn(&mut Desk));
+    let decide: [Way; 6] = [
         ("dismiss", |d| d.keys("e")),
         ("snooze", |d| d.keys("h")),
         ("answer", |d| d.keys("1")),
@@ -539,7 +540,7 @@ fn every_way_to_a_decision_waits_for_the_question_it_hits() {
         }),
     ];
     // What brings the question into sight: an answer, a snooze, another screen.
-    let arrive: [(&str, fn(&mut Desk)); 4] = [
+    let arrive: [Way; 4] = [
         ("answer", |d| d.enter()),
         ("snooze", |d| d.keys("h1")),
         ("screen", |d| {
