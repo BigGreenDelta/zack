@@ -105,6 +105,66 @@ fn compared(before: &str, after: &str) -> Vec<Row> {
     }
     out
 }
+/// What a person calls a field of a change.
+pub(super) fn label(name: &str) -> String {
+    match name {
+        "markdown" | "body" => "Text".into(),
+        "slug" => "Page name".into(),
+        "due_on" => "Due".into(),
+        "planned_on" => "Planned".into(),
+        "renew_backlog" => "Keep in the backlog".into(),
+        _ => {
+            let mut letters = name.chars();
+            let first = letters.next().map(|c| c.to_uppercase().to_string());
+            first.unwrap_or_default() + &letters.as_str().replace('_', " ")
+        }
+    }
+}
+/// The first sentence of a long question, and the rest.
+pub(super) fn sentence(text: &str) -> (&str, &str) {
+    if text.chars().count() <= 160 {
+        return (text, "");
+    }
+    let mut last = ' ';
+    for (n, (at, c)) in text.char_indices().enumerate() {
+        if n > 200 {
+            break;
+        }
+        if c == '\n' && n > 0 || n > 20 && c == ' ' && matches!(last, '.' | '?' | '!') {
+            return (&text[..at], text[at..].trim_start());
+        }
+        last = c;
+    }
+    (text, "")
+}
+/// The lines of all changes, each field under its name.
+fn changed(d: &Decision) -> Vec<Row> {
+    let mut out = vec![];
+    for (name, before, after) in &d.changes {
+        push(&mut out, Kin::Head, name);
+        if before.is_empty() {
+            push(&mut out, Kin::New, after);
+        } else {
+            out.extend(compared(before, after));
+        }
+    }
+    out
+}
+/// The beginning of a change that is too long for its card.
+pub(super) fn excerpt(d: &Decision) -> String {
+    let mut out = String::from("<div class=\"whole\">");
+    let mut left = 1_800;
+    for row in changed(d) {
+        let piece = markup(&row);
+        if piece.len() > left {
+            out.push_str("<p>…</p>");
+            break;
+        }
+        left -= piece.len();
+        out.push_str(&piece);
+    }
+    out + "</div>"
+}
 /// Everything the card may have cut.
 fn everything(d: &Decision) -> Vec<Row> {
     let mut out = vec![];
@@ -122,14 +182,7 @@ fn everything(d: &Decision) -> Vec<Row> {
     for (n, option) in d.options.iter().enumerate() {
         say(&format!("Answer {}", n + 1), option);
     }
-    for (name, before, after) in &d.changes {
-        push(&mut out, Kin::Head, name);
-        if before.is_empty() {
-            push(&mut out, Kin::New, after);
-        } else {
-            out.extend(compared(before, after));
-        }
-    }
+    out.extend(changed(d));
     out
 }
 fn markup((kin, text): &Row) -> String {
@@ -228,6 +281,32 @@ mod tests {
         assert_eq!(text(&compared("", "a")), "-|+a");
         // Nothing hides in characters without a shape.
         assert_eq!(text(&compared("a", "a\u{202E}")), "-a|+a⟨U+202E⟩");
+    }
+    #[test]
+    fn a_long_question_starts_with_one_sentence() {
+        assert_eq!(sentence("Go? Now."), ("Go? Now.", ""));
+        let more = "Because of many things. ".repeat(12);
+        let long = format!("Which of these plans fits best? {more}");
+        assert_eq!(
+            sentence(&long),
+            ("Which of these plans fits best?", more.as_str())
+        );
+        let lines = format!("Pick one\n\n{more}");
+        assert_eq!(sentence(&lines), ("Pick one", more.as_str()));
+        // Nothing to cut at, so nothing is cut.
+        let one = "é".repeat(500);
+        assert_eq!(sentence(&one), (one.as_str(), ""));
+    }
+    #[test]
+    fn fields_have_names_for_people() {
+        for (name, said) in [
+            ("markdown", "Text"),
+            ("title", "Title"),
+            ("some_thing", "Some thing"),
+            ("", ""),
+        ] {
+            assert_eq!(label(name), said);
+        }
     }
     #[test]
     fn large_texts_split_into_pages() {

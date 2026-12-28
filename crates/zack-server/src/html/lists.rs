@@ -388,6 +388,15 @@ async fn pages_post(State(app): AppRef, request: Request) -> Response {
 fn passage(text: &str) -> String {
     let mut out = String::new();
     let mut left = 240;
+    // A word that is bold in its own text carries the marks twice. Other signs of Markdown only
+    // disturb here.
+    let text = text.replace("****", "**");
+    let text = text.replace("[[", "").replace("]]", "").replace('`', "");
+    let words = text.split_whitespace();
+    let words: Vec<_> = words
+        .filter(|w| !matches!(w.trim_matches('#'), "" | "---"))
+        .collect();
+    let text = words.join(" ");
     for (n, piece) in text.split("**").enumerate() {
         if left < 12 {
             break;
@@ -524,6 +533,10 @@ mod tests {
     fn a_passage_marks_words_and_stays_short() {
         assert_eq!(passage("a **<b>** c"), "a <mark>&lt;b&gt;</mark> c");
         assert_eq!(passage("open **end"), "open <mark>end</mark>");
+        assert_eq!(
+            passage("--- ## Step 1 then ****refund**** `it`, see [[pay]]"),
+            "Step 1 then <mark>refund</mark> it, see pay"
+        );
         let long = passage(&"**\"\"** ".repeat(500));
         assert!(long.len() < 1_500, "{}", long.len());
         assert_eq!(

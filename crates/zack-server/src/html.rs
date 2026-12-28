@@ -1185,7 +1185,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             found.question = APPROVAL_QUESTION.into();
             for change in body["changes"].as_array().into_iter().flatten() {
                 found.changes.push((
-                    line(&change["field"]),
+                    decide::label(&line(&change["field"])),
                     line(&change["before"]),
                     line(&change["after"]),
                 ));
@@ -1280,9 +1280,11 @@ async fn compare(
         let (before, after) = (line(&current[name]), line(after));
         // `renew_backlog` is an instruction and has no current value.
         if !update || name == "renew_backlog" {
-            found.changes.push((name.clone(), String::new(), after));
+            found
+                .changes
+                .push((decide::label(name), String::new(), after));
         } else if before != after {
-            found.changes.push((name.clone(), before, after));
+            found.changes.push((decide::label(name), before, after));
         }
     }
     Ok(())
@@ -1427,7 +1429,14 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             fit(&issue.title, 120)
         );
     }
-    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, QUESTION));
+    // A heading of many lines is hard to read. The first sentence asks, the rest explains.
+    let (asked, more) = decide::sentence(&d.question);
+    let asked = fit(asked, QUESTION);
+    let _ = write!(out, "</div><h1>{asked}</h1>");
+    if !more.is_empty() {
+        let more = fit(more, QUESTION.saturating_sub(asked.len()));
+        let _ = write!(out, "<p class=\"wrap\">{more}</p>");
+    }
     let mut whole = fits(&d.question, QUESTION);
     for text in &d.context {
         whole &= fits(text, REASON);
@@ -1483,14 +1492,16 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     }
     let (shown, all) = d.shown();
     whole &= all || d.unseen;
-    for [name, before, after] in &shown {
+    // Both versions of a long text help nobody. The lines that change do.
+    let large = d.blocked() == Some(TOO_LARGE);
+    for [name, before, after] in shown.iter().filter(|_| !large) {
         let _ = write!(rows, "<dt>{name}</dt><dd>");
         if !before.is_empty() {
             let _ = write!(rows, "<span class=\"fine\">{before} becomes</span> ");
         }
         let _ = write!(rows, "{after}</dd>");
     }
-    if d.changes.len() > shown.len() {
+    if !large && d.changes.len() > shown.len() {
         let _ = write!(
             rows,
             "<dt>More</dt><dd>{} further fields</dd>",
@@ -1507,11 +1518,14 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
     }
+    if large {
+        out.push_str(&decide::excerpt(d));
+    }
     let path = format!("/approve/{}", d.id);
     let answers = answers(d);
     whole &= answers.whole;
     let blocked = d.open() && !matches!(d.kind, Kind::Ask | Kind::Handoff);
-    let long = blocked && d.blocked() == Some(TOO_LARGE);
+    let long = blocked && large;
     if !whole && !long {
         let _ = write!(
             out,
