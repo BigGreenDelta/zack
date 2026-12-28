@@ -3732,7 +3732,10 @@ async fn download_links_name_released_files() {
     let list = list.split_once("\n          )").unwrap().0;
     let mut built = HashSet::from(["SHA256SUMS".to_owned(), "SHA256SUMS.sig".to_owned()]);
     for word in list.split_whitespace() {
-        match word.split_once('{').map(|(a, b)| (a, b.split_once('}').unwrap())) {
+        match word
+            .split_once('{')
+            .map(|(a, b)| (a, b.split_once('}').unwrap()))
+        {
             Some((before, (all, after))) => {
                 built.extend(all.split(',').map(|one| format!("{before}{one}{after}")));
             }

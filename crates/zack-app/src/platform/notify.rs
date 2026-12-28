@@ -229,7 +229,11 @@ fn take_back(ids: &[String]) {
 fn take_back_all() {
     rune_notify::remove_group(&outside(scope(), SUMMARY));
     rune_notify::delivered(|all| {
-        take_back(&stale(all.into_iter().map(|n| n.id), scope(), &BTreeSet::new()));
+        take_back(&stale(
+            all.into_iter().map(|n| n.id),
+            scope(),
+            &BTreeSet::new(),
+        ));
     });
 }
 

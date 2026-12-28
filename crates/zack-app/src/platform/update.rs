@@ -230,10 +230,8 @@ impl Seen {
             None => compare_semver(version, version).map(|_| Ordering::Greater),
         };
         match order {
-            Some(Ordering::Greater) => {
-                super::owned::put(&self.newest(), version.as_bytes())
-                    .map_err(|e| UpdateError::io(e.to_string()))
-            }
+            Some(Ordering::Greater) => super::owned::put(&self.newest(), version.as_bytes())
+                .map_err(|e| UpdateError::io(e.to_string())),
             Some(Ordering::Equal) => Ok(()),
             _ => Err(UpdateError::verification(format!(
                 "{version} is older than a version this device was offered"
@@ -303,7 +301,10 @@ impl UpdateStore for Seen {
                     && back.is_ok()
                     && data.sequences_by_channel != before
                     && let Some((n, version)) = named
-                    && data.sequences_by_channel.values().any(|s| s.last_sequence == n)
+                    && data
+                        .sequences_by_channel
+                        .values()
+                        .any(|s| s.last_sequence == n)
                 {
                     back = self.raise(&version);
                 }

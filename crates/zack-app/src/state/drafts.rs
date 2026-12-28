@@ -61,8 +61,21 @@ fn typed_in(of: &HashMap<String, TextEdit>) -> Value {
     open.map(|(id, e)| (id.clone(), json!(e.text))).collect()
 }
 fn dialog(kind: &str, d: &Draft) -> Value {
-    json!({"kind": kind, "title": d.title.text, "body": d.desc.text, "project": d.project,
+    json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text, "project": d.project,
         "prio": d.prio, "who": d.who, "lead": d.lead, "target": d.target})
+}
+fn draft_of(d: &Value) -> Draft {
+    let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+    Draft {
+        title: text(d, "title"),
+        desc: text(d, "body"),
+        project: s("project"),
+        prio: d["prio"].as_u64().unwrap_or(2) as u8,
+        who: s("who"),
+        lead: s("lead"),
+        target: s("target"),
+        replaces: d["key"].as_str().map(String::from),
+    }
 }
 
 impl State {
@@ -99,10 +112,13 @@ impl State {
         let mut proofs: Vec<_> = self
             .awaiting_proof
             .iter()
-            .map(|(op, base, input)| {
+            .enumerate()
+            .map(|(n, (op, base, input, _))| {
                 let mut input = input.clone();
                 input["evidence"] = proof.clone();
-                json!({"key": "", "op": op, "input": input, "base": base})
+                // What it takes the place of, as in `Act::SubmitEvidence`.
+                let key = self.refused_proof.as_deref().filter(|_| n == 0);
+                json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base})
             })
             .collect();
         proofs.extend(self.refused_proofs.iter().map(waiting));
@@ -220,9 +236,26 @@ impl State {
                 None => self.refused_comments.push_back(p),
             }
         }
-        self.refused_proofs
-            .extend(list("proofs").iter().map(write_of));
-        self.returning.extend(list("dialogs"));
+        // The same for the other two: under its key each comes back once, with the newest words.
+        for p in list("proofs").iter().map(write_of) {
+            let same = |key: &str| !key.is_empty() && key == p.key;
+            if self.refused_proof.as_deref().is_some_and(same) {
+                self.evidence = text(&p.input["evidence"], "note");
+                self.source_ref = text(&p.input["evidence"], "source_ref");
+            } else if let Some(x) = self.refused_proofs.iter_mut().find(|x| same(&x.key)) {
+                x.input = p.input;
+            } else {
+                self.refused_proofs.push_back(p);
+            }
+        }
+        for d in list("dialogs") {
+            let open = std::iter::once(&mut self.draft).chain(&mut self.refused_drafts);
+            let mut open = open.filter(|x| x.replaces.is_some());
+            match open.find(|x| d["key"].as_str() == x.replaces.as_deref()) {
+                Some(x) => *x = draft_of(&d),
+                None => self.returning.push_back(d),
+            }
+        }
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
         if let Some(line) = d["contact_lines"][0].as_str()
@@ -246,15 +279,7 @@ impl State {
             self.ov = Some(Overlay::Question { issue: s("issue") });
             return;
         }
-        self.draft = Draft {
-            title: text(&d, "title"),
-            desc: text(&d, "body"),
-            project: s("project"),
-            prio: d["prio"].as_u64().unwrap_or(2) as u8,
-            who: s("who"),
-            lead: s("lead"),
-            target: s("target"),
-        };
+        self.draft = draft_of(&d);
         self.ov = Some(if d["kind"] == "project" {
             Overlay::NewProject
         } else {
@@ -298,7 +323,12 @@ mod tests {
     /// Every place to type in that is about the workspace: its name, how to get there, the word, and
     /// typing it. Left out: the search and the address of a server, which are nobody's work, and the
     /// value of a key, which never leaves its field.
-    type Field = (&'static str, Vec<Act>, &'static str, fn(&mut State, TextEdit));
+    type Field = (
+        &'static str,
+        Vec<Act>,
+        &'static str,
+        fn(&mut State, TextEdit),
+    );
     fn fields() -> Vec<Field> {
         let contact = |more: Option<ContactAct>| {
             let open = Act::Contact(ContactAct::Open("lena".into()));
@@ -316,7 +346,9 @@ mod tests {
                 let ask = s.db.inbox[0].id.clone();
                 s.reply.insert(ask, e);
             }),
-            ("name of a contact", contact(None), W, |s, e| s.contacts.name = e),
+            ("name of a contact", contact(None), W, |s, e| {
+                s.contacts.name = e
+            }),
             ("company", contact(None), W, |s, e| s.contacts.company = e),
             ("email", contact(None), "typed@example.com", |s, e| {
                 s.contacts.email = e;
@@ -326,9 +358,14 @@ mod tests {
             }),
             ("step", contact(None), W, |s, e| s.contacts.step = e),
             ("note", contact(None), W, |s, e| s.contacts.note = e),
-            ("who was there", contact(Some(ContactAct::Meeting(true))), W, |s, e| {
-                s.contacts.with = e;
-            }),
+            (
+                "who was there",
+                contact(Some(ContactAct::Meeting(true))),
+                W,
+                |s, e| {
+                    s.contacts.with = e;
+                },
+            ),
             (
                 "correction of a note",
                 contact(Some(ContactAct::FixNote("mara Dec 9".into()))),
@@ -347,16 +384,23 @@ mod tests {
                 W,
                 |s, e| s.contacts.add = e,
             ),
-            ("title of a page", page(usize::MAX), W, |s, e| s.block_edit = e),
+            ("title of a page", page(usize::MAX), W, |s, e| {
+                s.block_edit = e
+            }),
             ("part of a page", page(0), W, |s, e| s.block_edit = e),
             ("title of a new issue", new(), W, |s, e| s.draft.title = e),
             ("text of a new issue", new(), W, |s, e| s.draft.desc = e),
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
                 s.draft.title = e;
             }),
-            ("question", vec![Act::Status(vec!["Z-58".into()], St::Needs)], W, |s, e| {
-                s.question = e;
-            }),
+            (
+                "question",
+                vec![Act::Status(vec!["Z-58".into()], St::Needs)],
+                W,
+                |s, e| {
+                    s.question = e;
+                },
+            ),
         ]
     }
     /// Everything a click, a key or a link can do to a place somebody types in.
@@ -419,8 +463,13 @@ mod tests {
                     s.run(act, &mut tx);
                 }
                 write(&mut s, TextEdit::new(word));
-                assert!(s.unsent().is_some() || s.open.is_some() || s.contacts.open.is_some()
-                    || s.editing.is_some(), "{name}: nothing is open");
+                assert!(
+                    s.unsent().is_some()
+                        || s.open.is_some()
+                        || s.contacts.open.is_some()
+                        || s.editing.is_some(),
+                    "{name}: nothing is open"
+                );
                 s.run(way.clone(), &mut tx);
                 for keep in KEEPERS {
                     keep(&mut s);
@@ -476,10 +525,7 @@ mod tests {
     fn what_goes_away_under_a_text_does_not_take_it_along() {
         let mut tx = Tx::default();
         let mut s = State::mock();
-        s.run(
-            Act::Contact(ContactAct::Open("lena".into())),
-            &mut tx,
-        );
+        s.run(Act::Contact(ContactAct::Open("lena".into())), &mut tx);
         s.contacts.fix = Some("mara Dec 9".into());
         s.contacts.words = TextEdit::new("Corrected");
         let mut db = s.db.clone();

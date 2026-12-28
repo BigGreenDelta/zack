@@ -198,7 +198,9 @@ pub fn exact(root: &Path) -> Result<Record, String> {
         }
     }
     match r.files.keys().find(|name| !known.contains_key(*name)) {
-        Some(name) => Err(format!("{name} is missing, so Zack does not replace itself")),
+        Some(name) => Err(format!(
+            "{name} is missing, so Zack does not replace itself"
+        )),
         None => Ok(r),
     }
 }
@@ -305,7 +307,13 @@ fn take_apart(root: &Path, files: &Files) -> io::Result<()> {
             patiently(|| fs::remove_file(&path))?;
         }
     }
-    let up = |name: &String| Path::new(name).ancestors().skip(1).map(Path::to_path_buf).collect();
+    let up = |name: &String| {
+        Path::new(name)
+            .ancestors()
+            .skip(1)
+            .map(Path::to_path_buf)
+            .collect()
+    };
     let mut dirs: Vec<PathBuf> = files.keys().flat_map(|n| -> Vec<_> { up(n) }).collect();
     dirs.sort();
     dirs.dedup();
@@ -373,7 +381,9 @@ pub fn install(root: &Path, package: &[File], version: &str, made: bool) -> Resu
         fs::create_dir_all(path.parent().unwrap_or(root)).map_err(io)?;
         put_as(&part, &path, bytes, *program).map_err(io)?;
     }
-    let gone = had.into_iter().filter(|(name, _)| !files.contains_key(name));
+    let gone = had
+        .into_iter()
+        .filter(|(name, _)| !files.contains_key(name));
     take_apart(root, &gone.collect()).map_err(io)?;
     (r.files, r.step, r.version) = (files, None, version.into());
     r.write(root).map_err(io)
@@ -390,7 +400,8 @@ pub fn hand_over(root: &Path, staged: &Path, version: &str) -> Result<(), String
         let name = name(&rel).filter(|_| fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()));
         let name = name.ok_or("the new version holds something that is no file")?;
         if name != RECORD {
-            r.files.insert(name, digest(&path).map_err(|e| e.to_string())?);
+            r.files
+                .insert(name, digest(&path).map_err(|e| e.to_string())?);
         }
     }
     r.version = version.into();
@@ -522,7 +533,9 @@ mod tests {
             let all = leaves(&self.0).into_iter();
             all.map(|rel| {
                 let at = self.0.join(&rel);
-                let link = fs::read_link(&at).map(|to| to.to_str().unwrap().into()).ok();
+                let link = fs::read_link(&at)
+                    .map(|to| to.to_str().unwrap().into())
+                    .ok();
                 (rel, link.or_else(|| fs::read(at).ok()))
             })
             .collect()
@@ -539,7 +552,10 @@ mod tests {
             (("bin/zack-app").into(), version.into(), true),
             file("share/icon.png", "icon"),
             file("share/deep/er/one.txt", version),
-            file(&format!("share/only-{version}/file"), "goes with its version"),
+            file(
+                &format!("share/only-{version}/file"),
+                "goes with its version",
+            ),
             file(NOTE, "{}"),
         ]
     }
@@ -558,8 +574,16 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = |name| fs::metadata(lab.root().join(name)).unwrap().permissions().mode();
-            assert_eq!((mode("bin/zack-app") & 0o111, mode("share/icon.png") & 0o111), (0o111, 0));
+            let mode = |name| {
+                fs::metadata(lab.root().join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+            };
+            assert_eq!(
+                (mode("bin/zack-app") & 0o111, mode("share/icon.png") & 0o111),
+                (0o111, 0)
+            );
         }
         lab.put("zack/app/notes.txt", "mine");
         assert_eq!(remove(&lab.root()).unwrap(), [Path::new("notes.txt")]);
@@ -591,16 +615,25 @@ mod tests {
         lab.install("1").unwrap();
         lab.put("zack/app/notes.txt", "mine");
         let mut r = Record::of(&lab.root()).unwrap();
-        let files = package("2").iter().map(|f| (f.0.clone(), hex(&f.1))).collect();
+        let files = package("2")
+            .iter()
+            .map(|f| (f.0.clone(), hex(&f.1)))
+            .collect();
         let part = unique();
-        r.step = Some(Step { part: part.clone(), files });
+        r.step = Some(Step {
+            part: part.clone(),
+            files,
+        });
         r.write(&lab.root()).unwrap();
         lab.put("zack/app/share/deep/er/one.txt", "2");
         lab.put("zack/app/share/only-2/file", "goes with its version");
         lab.put(&format!("zack/app/{part}"), "half a fi");
         assert!(exact(&lab.root()).unwrap_err().contains("to the end"));
         lab.install("3").unwrap();
-        let left: Vec<_> = leaves(&lab.root()).into_iter().filter_map(|p| name(&p)).collect();
+        let left: Vec<_> = leaves(&lab.root())
+            .into_iter()
+            .filter_map(|p| name(&p))
+            .collect();
         let mut want: Vec<_> = package("3").into_iter().map(|f| f.0).collect();
         want.extend([RECORD.into(), "notes.txt".into()]);
         want.sort();
@@ -610,7 +643,10 @@ mod tests {
     fn a_folder_of_somebody_else_is_not_touched() {
         let lab = Lab::new();
         lab.put("theirs/notes.txt", "theirs");
-        lab.put("theirs/install.json", "{\"schema\":1,\"channel\":\"stable\"}");
+        lab.put(
+            "theirs/install.json",
+            "{\"schema\":1,\"channel\":\"stable\"}",
+        );
         lab.put("theirs/zack-files.json", "{\"product\":\"another\"}");
         let root = lab.0.join("theirs");
         lab.install("1").unwrap();
@@ -625,7 +661,10 @@ mod tests {
     }
     #[test]
     fn a_copy_with_something_else_in_it_says_what() {
-        for (change, what) in [("notes.txt", "notes.txt"), ("share/icon.png", "share/icon.png")] {
+        for (change, what) in [
+            ("notes.txt", "notes.txt"),
+            ("share/icon.png", "share/icon.png"),
+        ] {
             let lab = Lab::new();
             lab.install("1").unwrap();
             lab.put(&format!("zack/app/{change}"), "mine");
@@ -700,7 +739,9 @@ mod tests {
                         1 => std::os::unix::fs::symlink(&text, &path).unwrap(),
                         _ => fs::write(&path, &text).unwrap(),
                     }
-                    let link = fs::read_link(&path).map(|to| to.to_str().unwrap().into()).ok();
+                    let link = fs::read_link(&path)
+                        .map(|to| to.to_str().unwrap().into())
+                        .ok();
                     theirs.insert(rel, link.or_else(|| fs::read(&path).ok()));
                 }
                 let before = (lab.all(), lab.version());
@@ -710,7 +751,11 @@ mod tests {
                     0 | 1 => lab.install(&next),
                     2 | 3 => {
                         let done = lab.update(&next);
-                        *(if done.is_ok() { &mut updated } else { &mut refused }) += 1;
+                        *(if done.is_ok() {
+                            &mut updated
+                        } else {
+                            &mut refused
+                        }) += 1;
                         // Nothing of ours is asked to go on a copy with something else in it.
                         let inside = theirs.keys().any(|p| p.starts_with("zack/app"));
                         assert_eq!(done.is_err(), inside || !there(&lab.root()), "{seed}");
@@ -720,7 +765,12 @@ mod tests {
                 };
                 let after = lab.all();
                 for (path, bytes) in &theirs {
-                    assert_eq!(after.get(path), Some(bytes), "{seed}: {} {done:?}", path.display());
+                    assert_eq!(
+                        after.get(path),
+                        Some(bytes),
+                        "{seed}: {} {done:?}",
+                        path.display()
+                    );
                 }
                 if done.is_err() {
                     let zack = |all: &BTreeMap<PathBuf, _>| -> Vec<PathBuf> {
@@ -739,11 +789,20 @@ mod tests {
     fn only_what_the_updater_would_remove_is_in_the_way() {
         let lab = Lab::new();
         let app = lab.0.join("Zack.app");
-        for fine in [".Zack.app.updates-501", ".Zack.app.old-7", "Zack.app.update-1", "notes"] {
+        for fine in [
+            ".Zack.app.updates-501",
+            ".Zack.app.old-7",
+            "Zack.app.update-1",
+            "notes",
+        ] {
             lab.put(fine, "theirs");
         }
         assert_eq!(beside(&app), None);
-        for name in [".Zack.app.previous-1", ".Zack.app.update", ".Zack.app.rollback-1.bak"] {
+        for name in [
+            ".Zack.app.previous-1",
+            ".Zack.app.update",
+            ".Zack.app.rollback-1.bak",
+        ] {
             lab.put(name, "theirs");
             assert_eq!(beside(&app), Some(lab.0.join(name)));
             fs::remove_file(lab.0.join(name)).unwrap();
