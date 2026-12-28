@@ -410,7 +410,11 @@ async fn undo_of_announced_work_says_to_reopen_it() {
          WHERE e.workspace_id=$1 AND e.op='issue.transition'";
     let config = json!({ "type": "slack", "team_id": "T1", "channel_id": "direct",
         "project": uuid::Uuid::nil(), "events": [] });
-    let told = sqlx::query(row).bind(stack.ws).bind(config).execute(&stack.pool).await;
+    let told = sqlx::query(row)
+        .bind(stack.ws)
+        .bind(config)
+        .execute(&stack.pool)
+        .await;
     assert_eq!(told.unwrap().rows_affected(), 1);
     ui.state.apply(Act::Undo { sure: false });
     until(&mut ui, "the refusal", |s| {

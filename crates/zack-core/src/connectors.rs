@@ -74,9 +74,7 @@ pub async fn connector_list(
     let items = page.iter().filter_map(legible).collect();
     Ok(List {
         cursor: match page.last() {
-            Some(last) if rows.len() > page.len() => {
-                Some(cursors.write(&last.get::<Id, _>("id"))?)
-            }
+            Some(last) if rows.len() > page.len() => Some(cursors.write(&last.get::<Id, _>("id"))?),
             _ => None,
         },
         items,
