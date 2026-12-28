@@ -7,6 +7,7 @@ use crate::{
         Edit, Form, Ours, Rules, Spot, edit_file, is_there, shift, take, tree_digest, writable,
     },
     error::{Context, Error, Result},
+    os,
     profile::Store,
     receipt::{Line, Receipt, State, What, digest},
 };
@@ -15,7 +16,6 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -239,7 +239,7 @@ fn is_same(one: &Path, other: &Path) -> std::io::Result<bool> {
             }
             if !meta.is_symlink() {
                 let name = path.strip_prefix(root).unwrap_or(&path);
-                found.insert(name.into(), meta.permissions().mode() & 0o7777);
+                found.insert(name.into(), os::mode(&meta) & 0o7777);
             }
         }
         Ok(found)

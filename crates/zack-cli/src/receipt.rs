@@ -6,6 +6,7 @@ use crate::{
     dir::Dir,
     door::{Ours, may_replace, own, put, take, tree_digest},
     error::{Context, Error, Result},
+    os,
     profile::Store,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -290,7 +291,7 @@ impl<'a> Receipt<'a> {
             list.files.remove(path);
             list.links.insert(path.into(), target.into());
         })?;
-        std::os::unix::fs::symlink(target, path).at(path.display())
+        os::symlink(target, path).at(path.display())
     }
     /// Takes away the files of one kind. What the person made of them is theirs from now on.
     pub fn take(&self, what: What, say: &mut dyn FnMut(bool, String)) -> Result<()> {

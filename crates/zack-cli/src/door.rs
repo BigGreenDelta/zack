@@ -13,6 +13,7 @@ use crate::{
     adapters::Outcome,
     document,
     error::{Context, Error, Result},
+    os,
     receipt::{Receipt, digest},
 };
 use dir::Dir;
@@ -22,10 +23,10 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs, io,
-    os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
+#[cfg_attr(windows, path = "door/dir_windows.rs")]
 pub mod dir;
 
 /// Files that only Zack has, below its private folder.
@@ -73,7 +74,7 @@ pub fn take(path: &Path, ours: Ours) -> io::Result<bool> {
     match ours {
         Ours::File(is) if kind.is_file() && is(&fs::read(path)?) => fs::remove_file(path)?,
         Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => fs::remove_file(path)?,
-        Ours::Socket if kind.is_socket() => fs::remove_file(path)?,
+        Ours::Socket if os::is_socket(kind) => fs::remove_file(path)?,
         Ours::Tree if kind.is_dir() => {
             // Or everything in it would be gone before the folder itself cannot go.
             if !path.parent().is_some_and(writable) {
@@ -328,7 +329,7 @@ pub fn edit_file(
         }
         may_replace(path)?;
         let mode = match fs::metadata(path) {
-            Ok(meta) => meta.permissions().mode() & 0o777,
+            Ok(meta) => os::mode(&meta) & 0o777,
             Err(_) => 0o600,
         };
         (rules.ready)(before.as_deref())?;

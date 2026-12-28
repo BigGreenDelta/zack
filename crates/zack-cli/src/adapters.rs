@@ -2,7 +2,7 @@
 use crate::{
     door::{Edit, Form, Ours, Rules, Spot, edit_file, is_there, look, take},
     error::{Context, Error, Result},
-    jsonc, legacy,
+    jsonc, legacy, os,
     receipt::{Gone, Receipt, What, digest},
     toml_section::{self, Entry},
     yaml_entry,
@@ -49,7 +49,8 @@ impl Homes {
         if let Some(home) = var("ZACK_TEST_HOME") {
             return Ok(Self::at(home));
         }
-        let mut homes = Self::at(var("HOME").ok_or_else(|| Error::invalid("Set HOME."))?);
+        let mut homes =
+            Self::at(os::home().ok_or_else(|| Error::invalid(format!("Set {}.", os::HOME)))?);
         homes.isolated = false;
         if let Some(dir) = var("CLAUDE_CONFIG_DIR") {
             homes.claude_json = dir.join(".claude.json");

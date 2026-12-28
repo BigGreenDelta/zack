@@ -1,7 +1,5 @@
 // `door.rs` is for what runs on the computers of people.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
-#[cfg(not(unix))]
-compile_error!("zack-cli relies on Unix file modes, file locks and domain sockets");
 
 pub mod adapters;
 pub mod argv;
@@ -22,6 +20,7 @@ pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;
+pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;

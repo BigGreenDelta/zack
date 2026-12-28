@@ -2,19 +2,16 @@
 use crate::{
     client::Client,
     error::{Context, Error, Result},
+    os::{self, Stop, Terminal},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{IsTerminal, Read},
-    os::unix::process::ExitStatusExt,
     process::Stdio,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    signal::unix::{SignalKind, signal},
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zack_proto::{
     Collection, KeyMeta, KeyName, KeyRedeemInput, KeyRef, KeySetInput, Lease, LeaseState, List,
     Rev, Secret, SecretMap,
@@ -141,47 +138,10 @@ pub fn read_pipe(input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
     }
     Ok(bytes)
 }
-struct Terminal {
-    tty: std::fs::File,
-    saved: String,
-}
-impl Terminal {
-    fn stty(tty: &std::fs::File, args: &[&str]) -> Result<String> {
-        let output = std::process::Command::new("stty")
-            .args(args)
-            .stdin(tty.try_clone().at("terminal")?)
-            .output()
-            .at("stty")?;
-        if !output.status.success() {
-            return Err(Error::invalid(
-                "Cannot hide terminal input. Pipe the value in instead.",
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().into())
-    }
-    /// Character mode, because line mode cuts pasted input at 4,095 bytes.
-    fn hide() -> Result<Self> {
-        let tty = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/tty")
-            .at("terminal")?;
-        let saved = Self::stty(&tty, &["-g"])?;
-        let hidden = Self { tty, saved };
-        Self::stty(&hidden.tty, &["-echo", "-icanon", "min", "1", "time", "0"])?;
-        Ok(hidden)
-    }
-}
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        let _ = Self::stty(&self.tty, &[&self.saved]);
-        eprintln!();
-    }
-}
 async fn read_tty(prompt: &str) -> Result<Zeroizing<Vec<u8>>> {
     let terminal = Terminal::hide()?;
     eprint!("{prompt}: ");
-    let mut tty = terminal.tty.try_clone().at("terminal")?;
+    let mut tty = terminal.typed()?;
     let read = tokio::task::spawn_blocking(move || {
         let mut line = Zeroizing::new(Vec::with_capacity(MAX_SECRET + 1));
         let mut byte = Zeroizing::new([0u8]);
@@ -194,11 +154,10 @@ async fn read_tty(prompt: &str) -> Result<Zeroizing<Vec<u8>>> {
         }
         Ok(line)
     });
-    let mut interrupt = signal(SignalKind::interrupt()).at("signal")?;
-    let mut terminate = signal(SignalKind::terminate()).at("signal")?;
+    let mut stops = os::Stops::new(false)?;
     tokio::select! {
         line = read => line.map_err(|_| Error::invalid("input failed"))?.at("terminal"),
-        _ = async { tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => () } } => {
+        _ = stops.next() => {
             drop(terminal);
             // The blocked read would otherwise keep the runtime alive.
             std::process::exit(130)
@@ -342,7 +301,7 @@ pub async fn run_child(command: &[String], values: SecretMap) -> Result<u8> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| Error::invalid("Name a command after --"))?;
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd = tokio::process::Command::new(os::program(program));
     cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -362,30 +321,23 @@ pub async fn run_child(command: &[String], values: SecretMap) -> Result<u8> {
     let [a, b] = scrubbers;
     let out = tokio::spawn(pump(out, tokio::io::stdout(), a));
     let err = tokio::spawn(pump(err, tokio::io::stderr(), b));
-    let mut int = signal(SignalKind::interrupt()).at("signal")?;
-    let mut term = signal(SignalKind::terminate()).at("signal")?;
-    let mut hup = signal(SignalKind::hangup()).at("signal")?;
+    let mut stops = os::Stops::new(true)?;
     // Ctrl-C in a terminal already reaches the whole foreground group.
     let forward_int = !std::io::stdin().is_terminal();
     let status = loop {
-        let name = tokio::select! {
+        let stop = tokio::select! {
             status = child.wait() => break status.at(program)?,
-            _ = int.recv() => if forward_int { "-INT" } else { continue },
-            _ = term.recv() => "-TERM",
-            _ = hup.recv() => "-HUP",
+            stop = stops.next() => stop,
         };
+        if stop == Stop::Interrupt && !forward_int {
+            continue;
+        }
         if let Some(pid) = child.id() {
-            let _ = tokio::process::Command::new("kill")
-                .args([name, &pid.to_string()])
-                .status()
-                .await;
+            os::pass_on(stop, pid).await;
         }
     };
     let _ = tokio::join!(out, err);
-    Ok(match status.code() {
-        Some(code) => code as u8,
-        None => 128 + status.signal().unwrap_or(0) as u8,
-    })
+    Ok(os::exit_code(status))
 }
 /// Children never inherit Zack's own settings or credentials.
 pub fn strip_credentials(cmd: &mut tokio::process::Command) {
