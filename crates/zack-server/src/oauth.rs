@@ -404,7 +404,7 @@ struct Tokens {
     connection_id: Id,
     actor_id: Id,
     workspace_id: Id,
-    /// Only for a program that asked.
+    /// Only for a program that asked, and for the app beside it.
     #[serde(skip_serializing_if = "Option::is_none")]
     chosen: Option<Chosen>,
 }
@@ -473,6 +473,10 @@ pub(crate) async fn settle(
     ticked: &Ticked,
     requests: impl IntoIterator<Item = (Id, Purpose)>,
 ) -> Result<(), ErrorCode> {
+    let mut requests: Vec<(Id, Purpose)> = requests.into_iter().collect();
+    // The app hears it too, because the agents may keep the sign-in that they have.
+    let offers = requests.iter_mut().find_map(|(_, p)| p.offers.take());
+    let chosen = offers.map(|offers| offers.pick(&ticked.offers));
     let mut tx = app.scoped(asked, actor).await?;
     let mut changed = 0;
     for (id, mut purpose) in requests {
@@ -481,8 +485,7 @@ pub(crate) async fn settle(
         }
         // Both were only for this decision.
         (purpose.back, purpose.pressed) = (None, None);
-        let offers = purpose.offers.take();
-        purpose.chosen = offers.map(|offers| offers.pick(&ticked.offers));
+        purpose.chosen.clone_from(&chosen);
         // The request joins the workspace of the person who answers it.
         changed += sqlx::query(
             "UPDATE auth_challenges SET state=$3,workspace_id=$4,actor_id=$5,purpose=$6

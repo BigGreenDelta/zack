@@ -84,7 +84,7 @@ pub enum Command {
         /// Name shown for this machine. Default: its host name.
         #[arg(long)]
         label: Option<String>,
-        /// Put Zack into every thread of T3 Code again, after it was left out.
+        /// Put Zack into every thread of T3 Code.
         #[arg(long, conflicts_with = "no_t3")]
         t3: bool,
         /// Keep Zack out of the threads of T3 Code.

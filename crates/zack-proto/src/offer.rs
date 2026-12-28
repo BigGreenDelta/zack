@@ -13,6 +13,9 @@ pub struct Offers {
     /// The further accounts of agent clients.
     #[serde(default)]
     pub accounts: Vec<String>,
+    /// Which of them the person left out before. Their lines are not ticked from the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<usize>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
@@ -38,6 +41,7 @@ fn a_tick_means_the_line_it_stands_at() {
     let mut offers = Offers {
         t3: Some(true),
         accounts: ["One", "Two"].map(String::from).into(),
+        left_out: vec![],
     };
     let chosen = |t3, accounts: &[usize]| Chosen {
         t3,

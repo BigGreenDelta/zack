@@ -810,7 +810,8 @@ fn unknown_code() -> Response {
         "Check the code in Zack, or start the sign-in there again.",
     )
 }
-/// One question for all places of that computer. Without an answer yet the lines are ticked.
+/// One question for all places of that computer. Without an answer yet the lines are ticked, but
+/// not those that the person left out before.
 fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
     let mut out = "<fieldset><legend>Set up Zack in</legend>".to_owned();
     let mut line = |n: usize, usual: bool, text: &str| {
@@ -826,8 +827,14 @@ fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
         line(0, usual, text);
     }
     for (n, name) in offers.accounts.iter().enumerate() {
-        line(n + 1, true, &cut(name, 120));
+        let usual = !offers.left_out.contains(&n);
+        line(n + 1, usual, &cut(name, 120));
     }
+    out.push_str("<p class=\"fine\">Where you clear a box, Zack also takes out what it set up there earlier.");
+    if !offers.accounts.is_empty() {
+        out.push_str(" The boxes for accounts are about these clients outside T3 Code.");
+    }
+    out.push_str("</p>");
     out.push_str("</fieldset>");
     out
 }

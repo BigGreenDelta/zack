@@ -2209,10 +2209,32 @@ async fn the_page_asks_where_the_agents_get_zack() {
             .is(200)
             .json();
         assert_eq!(reply["chosen"], json!({"t3":false,"accounts":[1]}));
+        if linked {
+            // The agents may keep the sign-in that they have, and then only the app fetches one.
+            let own = shown["device_code"].as_str().unwrap();
+            let own = lab.poll(&app, "zack-app", own, VERIFIER).await.is(200);
+            assert_eq!(own.json()["chosen"], reply["chosen"]);
+        }
     }
-    // Whoever does not ask hears nothing of it.
+    // What the person left out before is not ticked from the start.
+    let again = json!({"t3":false,"accounts":["One","Two"],"left_out":[0]}).to_string();
+    let agents = ask(Some(&*again)).await.is(200).json();
+    let page = lab.get(&link(&agents), &cookie).await.is(200);
+    for (n, ticked) in [(0, false), (1, false), (2, true)] {
+        let line = format!(
+            "name=\"on{n}\" value=\"1\"{}>",
+            [" checked", ""][usize::from(!ticked)]
+        );
+        assert!(page.body.contains(&line), "{line}");
+    }
+    assert!(page.body.contains("takes out what it set up there earlier"));
+    assert!(page.body.contains("outside T3 Code"));
+    // Whoever does not ask hears nothing of it, and nobody is asked for them.
     let device = lab.connect(&cookie, "Old", "zack-cli").await;
     assert!(device.tokens.get("chosen").is_none());
+    let old = lab.request_device(&cli, "Old", "zack-cli").await;
+    let page = lab.get(&link(&old), &cookie).await.is(200);
+    assert!(!page.body.contains("Set up Zack in"));
     let many = json!({"accounts":vec!["x"; 31]}).to_string();
     for wrong in [
         "{",

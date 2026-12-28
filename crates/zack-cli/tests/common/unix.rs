@@ -137,10 +137,22 @@ pub fn claude(home: &Path, record: &str) {
 }
 /// A `t3` that notes in the folder of T3 Code how it was called and what it was to send. It shows
 /// the file `thread`, or fails like one that finds no T3 Code. With `torn` it takes a message and
-/// fails all the same.
+/// fails all the same, with `slow` it needs a moment and notes in `order` when, and with `hangs` it
+/// does not come back.
 pub fn t3(home: &Path) {
     program(
         &home.join("bin/t3"),
-        "#!/bin/sh\ncd \"$T3CODE_HOME\" || exit 1\necho \"$*\" >> calls\n[ -e thread ] || exit 1\ncase \"$2\" in\nshow) cat thread;;\nsend) cat >> sent; echo >> sent; [ ! -e torn ];;\nesac\n",
+        r#"#!/bin/sh
+cd "$T3CODE_HOME" || exit 1
+echo "$*" >> calls
+[ ! -e hangs ] || exec sleep 60
+[ -e thread ] || exit 1
+case "$2" in
+show) cat thread;;
+send)
+    [ ! -e slow ] || { echo begin >> order; sleep 1; echo end >> order; }
+    cat >> sent; echo >> sent; [ ! -e torn ];;
+esac
+"#,
     );
 }

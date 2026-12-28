@@ -30,12 +30,12 @@ pub struct Homes {
     pub t3: PathBuf,
     /// The folders of further accounts, as T3 Code names them.
     pub accounts: Vec<Place>,
-    /// The person keeps Zack out of the threads of T3 Code.
-    pub no_t3: bool,
+    /// What the person said about the threads of T3 Code. Nobody asked means no.
+    pub t3_wish: Wish,
     /// Set for test homes. No service manager is contacted.
     pub isolated: bool,
 }
-/// What is to happen with the folder of a further account.
+/// What is to happen with T3 Code, or with the folder of a further account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     SetUp,
@@ -55,6 +55,11 @@ impl Place {
             _ => ".claude.json",
         })
     }
+    /// The file behind all links. The folder can have several names.
+    pub fn real(&self) -> PathBuf {
+        let file = self.file();
+        Spot::of(&file).map_or(file, |spot| spot.place().to_owned())
+    }
 }
 impl Homes {
     pub fn at(home: impl Into<PathBuf>) -> Self {
@@ -70,7 +75,7 @@ impl Homes {
             config: home.join(".config"),
             t3: t3::folder(&home),
             accounts: vec![],
-            no_t3: false,
+            t3_wish: Wish::Repair,
             isolated: true,
             home,
         }
@@ -100,14 +105,14 @@ impl Homes {
         Ok(homes)
     }
     fn find_accounts(&mut self) {
-        // One folder can have several names, and one of them can be the usual one.
+        // One of the names can be the usual one.
         let real = |file: PathBuf| Spot::of(&file).map_or(file, |spot| spot.place().to_owned());
         let usual = [self.claude_json.clone(), self.codex.join("config.toml")];
         let mut seen: Vec<PathBuf> = usual.into_iter().map(real).collect();
         for account in t3::accounts(&self.t3, &self.home) {
             let wish = Wish::Repair;
             let place = Place { account, wish };
-            let file = real(place.file());
+            let file = place.real();
             if place.account.dir.is_dir() && !seen.contains(&file) {
                 seen.push(file);
                 self.accounts.push(place);
@@ -189,57 +194,25 @@ fn ours(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) ->
 fn json_edit(
     text: &str,
     root: &Value,
-    section: &str,
+    client: Client,
     launch: &Launch,
     known: Option<&Installed>,
-    argv: bool,
 ) -> Result<Edit, String> {
+    let section = client.section;
     let entry = &root[section]["zack"];
-    let args: Vec<&str> = launch.args.iter().map(String::as_str).collect();
-    let mut command = vec![launch.command.as_str()];
-    command.extend(&args);
+    let whole = client.entry(launch);
     if entry.is_null() {
-        let value = if argv {
-            json!({"type":"local","enabled":true,"command":command})
-        } else {
-            json!({"command":launch.command,"args":args})
-        };
-        let text = jsonc::set(text, &[section, "zack"], &value)?;
+        let text = jsonc::set(text, &[section, "zack"], &whole)?;
         return Ok(Edit::Write(text, Outcome::Installed));
     }
-    let list = |v: &Value| serde_json::from_value::<Vec<String>>(v.clone()).ok();
-    let current = if argv {
-        list(&entry["command"])
-            .filter(|_| entry["type"] == "local")
-            .and_then(|argv| {
-                let (command, args) = argv.split_first()?;
-                Some(Launch {
-                    command: command.clone(),
-                    args: args.into(),
-                })
-            })
-    } else {
-        entry["command"]
-            .as_str()
-            .zip(list(&entry["args"]))
-            .map(|(command, args)| Launch {
-                command: command.into(),
-                args,
-            })
-    };
-    if !ours(current.as_ref(), launch, known) {
+    if !ours(client.launch(entry).as_ref(), launch, known) {
         return Ok(Edit::Collision(format!("{section}.zack")));
     }
     // Neighbouring fields such as env or timeouts belong to the user.
     let mut text = text.to_owned();
-    let fields = if argv {
-        vec![("command", json!(command))]
-    } else {
-        vec![("command", json!(launch.command)), ("args", json!(args))]
-    };
-    for (name, value) in fields {
-        if entry[name] != value {
-            text = jsonc::set(&text, &[section, "zack", name], &value)?;
+    for name in ["command", "args"] {
+        if !whole[name].is_null() && entry[name] != whole[name] {
+            text = jsonc::set(&text, &[section, "zack", name], &whole[name])?;
         }
     }
     Ok(Edit::Write(text, Outcome::Updated))
@@ -280,26 +253,26 @@ const TRANSPORT: &str = "transport";
 /// The servers that T3 Code starts together with every session, as a child of the client. Without
 /// that it starts them itself, and only when somebody uses them.
 const EAGER: &str = "eagerMcpServers";
+/// `parts`: what of the two the person wrote. It stays as it is.
 fn t3_edit(
     text: &str,
     root: &Value,
     launch: &Launch,
     known: Option<&Installed>,
+    parts: Theirs,
 ) -> Result<Edit, String> {
+    let client = Client::of(t3::NAME);
     let entry = &root["mcpServers"]["zack"];
     let (text, outcome) = if entry.is_null() {
-        let entry = Client::of(t3::NAME).entry(launch);
-        let text = jsonc::set(text, &["mcpServers", "zack"], &entry)?;
+        let text = jsonc::set(text, &["mcpServers", "zack"], &client.entry(launch))?;
         (text, Outcome::Installed)
+    } else if parts.entry {
+        (text.to_owned(), Outcome::Updated)
     } else {
         let flat = flat(entry);
-        let args: Option<Vec<String>> = serde_json::from_value(flat["args"].clone()).ok();
-        let current = flat["command"].as_str().zip(args);
-        let current = current.map(|(command, args)| Launch {
-            command: command.into(),
-            args,
-        });
-        if !ours(current.as_ref(), launch, known) {
+        // One that is the person's was made for the launch in it, and for no other.
+        let known = known.filter(|k| !k.theirs.entry);
+        if !ours(client.launch(&flat).as_ref(), launch, known) {
             return Ok(Edit::Collision("mcpServers.zack".into()));
         }
         let mut text = text.to_owned();
@@ -329,6 +302,10 @@ fn t3_edit(
         jsonc::set(&text, &[EAGER], &json!(eager))?,
         outcome,
     ))
+}
+fn starts_with_each(root: &Value) -> bool {
+    let names = root[EAGER].as_array();
+    names.is_some_and(|names| names.contains(&json!("zack")))
 }
 /// An entry of T3 Code in the form that the other clients have.
 fn flat(entry: &Value) -> Value {
@@ -380,29 +357,31 @@ impl Client {
         data: &Value,
         launch: &Launch,
         known: Option<&Installed>,
+        parts: Theirs,
     ) -> Result<Edit, String> {
         match self.form {
             Form::Toml => toml_edit(text, launch, known),
             Form::Yaml => yaml_edit(text, launch, known),
-            _ if self.shape == Shape::T3 => t3_edit(text, data, launch, known),
-            _ => {
-                let argv = self.shape == Shape::Argv;
-                json_edit(text, data, self.section, launch, known, argv)
-            }
+            _ if self.shape == Shape::T3 => t3_edit(text, data, launch, known, parts),
+            _ => json_edit(text, data, self, launch, known),
         }
     }
-    /// Takes the entry out by its structure. `made`: the section came with it.
-    fn cut(self, text: &str, made: bool) -> Result<String, String> {
+    /// Takes the entry out by its structure, but nothing of the person. `made`: the section came
+    /// with it.
+    fn cut(self, text: &str, made: bool, theirs: Theirs) -> Result<String, String> {
         match self.form {
             Form::Toml => {
                 toml_section::remove(text, &["mcp_servers", "zack"], "# zack connect: MCP")
             }
             Form::Yaml => yaml_entry::remove(text, made),
             _ => {
-                let text = jsonc::remove(text, self.section, "zack", made)?;
-                match self.shape {
-                    Shape::T3 => Ok(jsonc::prune(&text, &is_eager)?.0),
-                    _ => Ok(text),
+                let text = match theirs.entry {
+                    true => text.into(),
+                    false => jsonc::remove(text, self.section, "zack", made)?,
+                };
+                match self.shape == Shape::T3 && !theirs.name {
+                    true => Ok(jsonc::prune(&text, &is_eager)?.0),
+                    false => Ok(text),
                 }
             }
         }
@@ -427,6 +406,20 @@ impl Client {
             Shape::T3 if entry.is_object() => flat(entry),
             _ => entry.clone(),
         }
+    }
+    /// What an entry in the form of `found` starts.
+    fn launch(self, entry: &Value) -> Option<Launch> {
+        let list = |v: &Value| serde_json::from_value::<Vec<String>>(v.clone()).ok();
+        if self.shape == Shape::Argv {
+            let mut argv = list(&entry["command"]).filter(|_| entry["type"] == "local")?;
+            let args = argv.split_off(argv.len().min(1));
+            let command = argv.pop()?;
+            return Some(Launch { command, args });
+        }
+        Some(Launch {
+            command: entry["command"].as_str()?.into(),
+            args: list(&entry["args"])?,
+        })
     }
     /// Whether the entry in the file starts this launch.
     fn starts(self, entry: &Value, launch: &Launch) -> bool {
@@ -513,8 +506,8 @@ fn places(homes: &Homes) -> Vec<Target> {
     .map(|(name, path, _)| Target {
         name,
         path,
-        wish: match name == t3::NAME && homes.no_t3 {
-            true => Wish::LeaveOut,
+        wish: match name == t3::NAME {
+            true => homes.t3_wish,
             false => Wish::SetUp,
         },
     })
@@ -540,6 +533,22 @@ pub struct Installed {
     made: bool,
     /// The file was not there before, and it still is the one that Zack made then.
     created: bool,
+    #[serde(default, skip_serializing_if = "Theirs::nothing")]
+    theirs: Theirs,
+}
+/// What the person had written already, so it stays when Zack goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Theirs {
+    /// The entry itself. It starts the same as the one of Zack.
+    entry: bool,
+    /// Its name among the servers that T3 Code starts with every session.
+    name: bool,
+}
+impl Theirs {
+    fn nothing(&self) -> bool {
+        *self == Self::default()
+    }
 }
 impl Installed {
     /// What the list of 0.1.0 says about it.
@@ -551,6 +560,7 @@ impl Installed {
             back: None,
             made: false,
             created: false,
+            theirs: Theirs::default(),
         }
     }
     fn wrote(&self, launch: &Launch) -> bool {
@@ -619,6 +629,16 @@ fn listed(receipt: &Receipt, place: &Path) -> Option<(PathBuf, Installed)> {
     same.map(|(old, known)| (old.clone(), known.clone()))
 }
 
+impl Homes {
+    /// Keeps out of the folders that the person left out, whatever a later run finds in them.
+    pub fn leave_out(&mut self, files: &BTreeSet<PathBuf>) {
+        for place in &mut self.accounts {
+            if files.contains(&place.real()) {
+                place.wish = Wish::LeaveOut;
+            }
+        }
+    }
+}
 /// Callers hold the `lock_clients` lock.
 pub fn install_clients(homes: &Homes, receipt: &Receipt, launch: &Launch) -> Vec<Report> {
     let mut reports = vec![];
@@ -654,14 +674,13 @@ impl Target {
         let Some(data) = look(&self.path, client.form) else {
             return known.is_some();
         };
-        let entry = client.found(&data);
-        let args = serde_json::from_value(entry["args"].clone()).ok();
-        let current = entry["command"].as_str().zip(args);
-        let current = current.map(|(command, args)| Launch {
-            command: command.into(),
-            args,
-        });
-        ours(current.as_ref(), launch, known.as_ref().map(|(_, k)| k))
+        let current = client.launch(&client.found(&data));
+        let known = known.as_ref().map(|(_, k)| k);
+        match self.name {
+            // Earlier versions never wrote there. Whatever is not on the list is the person's.
+            t3::NAME => known.is_some_and(|k| current.is_some_and(|c| k.wrote(&c))),
+            _ => ours(current.as_ref(), launch, known),
+        }
     }
 }
 /// The entry of one client that starts Zack, as its own file says it now.
@@ -796,6 +815,7 @@ fn install_client(
         back: None,
         made: known.is_some_and(|k| k.made),
         created: known.is_some_and(|k| k.created),
+        theirs: Theirs::default(),
     });
     // The person wrote the same entry, or another tool did. It works, and it is not ours.
     let theirs = Cell::new(false);
@@ -826,26 +846,31 @@ fn install_client(
         removed.set(hooks);
         let entry = &client.found(data);
         old_names.set(old_list(entry));
-        let wrote = known.is_some_and(|k| k.wrote(launch));
-        let whole = client.shape != Shape::T3
-            || data[EAGER]
-                .as_array()
-                .is_some_and(|all| all.contains(&json!("zack")));
-        theirs.set(!wrote && whole && client.starts(entry, launch));
+        let wrote = known.is_some_and(|k| !k.theirs.entry && k.wrote(launch));
+        let name = client.shape != Shape::T3 || starts_with_each(data);
+        let parts = Theirs {
+            entry: !wrote && client.starts(entry, launch),
+            name: known.map_or(name && client.shape == Shape::T3, |k| k.theirs.name && name),
+        };
+        // Everything is there, and nothing of it is from Zack.
+        let listed = client.shape == Shape::T3 && known.is_some();
+        theirs.set(parts.entry && name && !listed);
         if theirs.get() {
             return Ok(Edit::Write(text, Outcome::Updated));
         }
-        let edit = client.put(&text, data, launch, known)?;
+        let edit = client.put(&text, data, launch, known, parts)?;
         if let Edit::Write(after, outcome) = &edit {
             // The file as it would be without us. An entry of version 1 is not part of that.
             // When the person changed the file since, nobody knows.
             let clean = match (outcome, known) {
                 (Outcome::Installed, _) => Some(text),
                 (_, Some(k)) => k.back.as_ref().and_then(|b| b.apply(&text)),
+                _ if parts.entry => Some(text),
                 _ if client.starts(entry, launch) => None,
-                _ => Some(client.cut(&text, false)?),
+                _ => Some(client.cut(&text, false, parts)?),
             };
             let mut mine = mine.borrow_mut();
+            mine.theirs = parts;
             mine.back = clean.map(|clean| Undo::between(&clean, after));
             if *outcome == Outcome::Installed {
                 // Without the entry it is not the file of an earlier time, if there is one.
@@ -931,6 +956,8 @@ enum Found {
     Nothing,
     /// The person's own fields that go with the entry.
     Ours(Vec<String>),
+    /// The entry is the person's. Only its name on another list was not.
+    Name,
     Changed,
 }
 /// Takes back every entry, skill and copy that `zack connect` made here, and nothing else.
@@ -994,6 +1021,10 @@ fn remove_one(
             return Ok(());
         }
         Ok(Found::Nothing) => {}
+        Ok(Found::Name) => say(
+            false,
+            format!("{name} keeps your own zack server and no longer starts it with every session"),
+        ),
         Ok(Found::Ours(own)) => {
             if mine.created && Spot::of(&place)?.place() == old {
                 take(&place, Ours::File(&|bytes| bytes.is_empty())).at(place.display())?;
@@ -1068,6 +1099,16 @@ fn remove_client(receipt: &Receipt, name: &str, place: &Path, mine: &Installed) 
     };
     edit_file(receipt, &Spot::of(place)?, &rules, |text, data| {
         let entry = &client.found(data);
+        let back = || mine.back.as_ref().and_then(|b| b.apply(text));
+        let cut = || client.cut(text, mine.made, mine.theirs);
+        if mine.theirs.entry {
+            found.replace(match entry.is_null() {
+                true => Found::Ours(vec![]),
+                false => Found::Name,
+            });
+            let after = back().map_or_else(cut, Ok)?;
+            return Ok(Edit::Write(after, Outcome::Updated));
+        }
         let launches = [Some(&mine.launch), mine.earlier.as_ref()];
         let mut launches = launches.into_iter().flatten();
         let Some(launch) = launches.find(|l| client.starts(entry, l)) else {
@@ -1081,10 +1122,7 @@ fn remove_client(receipt: &Receipt, name: &str, place: &Path, mine: &Installed) 
         let fields = entry.as_object().into_iter().flatten();
         let own = fields.filter(|(k, v)| ours.get(k) != Some(v));
         found.replace(Found::Ours(own.map(|(k, _)| k.clone()).collect()));
-        let after = match mine.back.as_ref().and_then(|b| b.apply(text)) {
-            Some(before) => before,
-            None => client.cut(text, mine.made)?,
-        };
+        let after = back().map_or_else(cut, Ok)?;
         if !client.form.read(&after)?[client.section]["zack"].is_null() {
             return Err("the entry is written in a way that Zack cannot edit safely".into());
         }

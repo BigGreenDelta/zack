@@ -122,7 +122,7 @@ impl Mock {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let calls: Arc<Mutex<Vec<Call>>> = Default::default();
         let (log, handler): (_, Arc<Handler>) = (calls.clone(), Arc::new(handler));
-        let key = Arc::new(Mutex::new((key, HashSet::new())));
+        let key = Arc::new(Mutex::new((Vec::from_iter(key), HashSet::new())));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve(stream, log.clone(), handler.clone(), key.clone()));
@@ -143,7 +143,8 @@ impl Mock {
         self.to(&format!("/api/v1/op/{name}"))
     }
 }
-type Keys = Arc<Mutex<(Option<String>, HashSet<String>)>>;
+/// Every key that a sign-in brought, and every word that was used once.
+type Keys = Arc<Mutex<(Vec<String>, HashSet<String>)>>;
 async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handler>, key: Keys) {
     let mut stream = BufReader::new(stream);
     loop {
@@ -225,7 +226,7 @@ async fn serve(stream: TcpStream, log: Arc<Mutex<Vec<Call>>>, handler: Arc<Handl
 fn check_proof(call: &Call, key: &Keys) -> Option<String> {
     let mut key = key.lock().unwrap();
     if call.target == "/oauth/device/code" {
-        key.0 = Some(call.form()["proof_public_key"].clone());
+        key.0.push(call.form()["proof_public_key"].clone());
     }
     let get = |name: &str| call.headers.get(name).cloned().unwrap_or_default();
     let (timestamp, nonce) = (get("x-zack-timestamp"), get("x-zack-nonce"));
@@ -241,17 +242,16 @@ fn check_proof(call: &Call, key: &Keys) -> Option<String> {
         call.target,
         hash(&call.body)
     );
-    let public: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(key.0.as_ref()?)
-        .unwrap()
-        .try_into()
-        .unwrap();
+    if key.0.is_empty() {
+        return None;
+    }
     let signature =
         Signature::from_slice(&URL_SAFE_NO_PAD.decode(get("x-zack-proof")).unwrap()).unwrap();
-    let valid = VerifyingKey::from_bytes(&public)
-        .unwrap()
-        .verify_strict(message.as_bytes(), &signature)
-        .is_ok();
+    let valid = key.0.iter().any(|public| {
+        let public: [u8; 32] = URL_SAFE_NO_PAD.decode(public).unwrap().try_into().unwrap();
+        let public = VerifyingKey::from_bytes(&public).unwrap();
+        public.verify_strict(message.as_bytes(), &signature).is_ok()
+    });
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1425,6 +1425,12 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
     assert_eq!(text, "{\n  \"theme\": 1,\n  \"mcpServers\": {\n  }\n}\n");
 }
 
+/// The clients of a person who said yes to T3 Code.
+fn threads(bench: &Bench) -> Homes {
+    let mut homes = Homes::at(&bench.home.0);
+    homes.t3_wish = adapters::Wish::SetUp;
+    homes
+}
 /// T3 Code has a form of its own, and keeps every server that is to start with each session on a
 /// second list.
 #[test]
@@ -1442,7 +1448,7 @@ fn t3_code_has_zack_in_every_thread_until_disconnect() {
     for text in texts {
         let bench = Bench::new();
         let path = bench.home.write(name, text);
-        let homes = Homes::at(&bench.home.0);
+        let homes = threads(&bench);
         for old in [true, false] {
             let reports = install_clients(&homes, &bench.store, &launch(PROFILE, old));
             assert_eq!(reports.len(), 1, "{reports:?}");
@@ -1465,7 +1471,7 @@ fn t3_code_has_zack_in_every_thread_until_disconnect() {
     // It saves its settings anew all the time: other order, no defaults, no comments.
     let bench = Bench::new();
     fs::create_dir_all(bench.home.0.join(".t3/userdata")).unwrap();
-    let homes = Homes::at(&bench.home.0);
+    let homes = threads(&bench);
     install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", false));
     let args = ["mcp", "--profile", "other-0a1b2c3d"];
     let mut saved = json!({"eagerMcpServers":["zack","mine"],"theme":"dark","mcpServers":{"zack":{
@@ -1488,11 +1494,82 @@ fn t3_code_has_zack_in_every_thread_until_disconnect() {
     ] {
         let bench = Bench::new();
         let path = bench.home.write(name, text);
-        let homes = Homes::at(&bench.home.0);
+        let homes = threads(&bench);
         let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
         assert!(!reports[0].ok(), "{reports:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
+}
+
+/// The person has the same server there already, and T3 Code starts it only when somebody uses it.
+/// Only the name on its other list is from Zack, whatever happens in between.
+#[test]
+fn a_server_that_the_person_has_in_t3_code_stays_theirs() {
+    let name = ".t3/userdata/settings.json";
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    let value = |path: &Path| zack_cli::jsonc::read(&read(path)).unwrap();
+    let args = json!(["mcp", "--profile", PROFILE]);
+    let entry = format!(
+        "\"zack\": {{\"command\": {}, \"args\": {args}, \"env\": {{\"A\": \"b\"}}}} // my own",
+        quoted_exe()
+    );
+    let text = format!(
+        "{{\n  // mine\n  \"theme\": \"light\",\n  \"mcpServers\": {{\n    {entry}\n  }},\n}}\n"
+    );
+    let connect =
+        |bench: &Bench, id| install_clients(&threads(bench), &bench.store, &launch(id, false));
+    let eager = |path: &Path| value(path)["eagerMcpServers"] == json!(["zack"]);
+
+    for theme in ["light", "dark"] {
+        let bench = Bench::new();
+        let path = bench.home.write(name, &text);
+        assert!(connect(&bench, PROFILE)[0].ok());
+        assert!(eager(&path) && read(&path).contains(&entry));
+        let changed = read(&path).replace("light", theme);
+        fs::write(&path, &changed).unwrap();
+        assert_eq!(connect(&bench, PROFILE)[0].outcome, Outcome::Unchanged);
+        let gone = remove_clients(&bench.store);
+        assert!(
+            gone[0].text.contains("keeps your own zack server"),
+            "{gone:?}"
+        );
+        assert_eq!(read(&path), text.replace("light", theme));
+    }
+
+    // T3 Code saves it anew in its own form, the person signs in as another agent, and after that
+    // they give the entry another command.
+    let bench = Bench::new();
+    let path = bench.home.write(name, &text);
+    connect(&bench, PROFILE);
+    let mut saved = json!({"eagerMcpServers":["zack"],"mcpServers":{"zack":{"transport":
+        {"type":"stdio","command":EXE,"args":args,"env":[{"name":"A","value":"b"}]}}}});
+    fs::write(&path, saved.to_string()).unwrap();
+    assert!(connect(&bench, PROFILE)[0].ok());
+    let other = connect(&bench, "other-0a1b2c3d");
+    assert!(
+        matches!(other[0].outcome, Outcome::Collision(_)),
+        "{other:?}"
+    );
+    assert_eq!(value(&path), saved);
+    saved["mcpServers"]["zack"]["transport"]["command"] = json!("/my/own");
+    fs::write(&path, saved.to_string()).unwrap();
+    remove_clients(&bench.store);
+    saved.as_object_mut().unwrap().remove("eagerMcpServers");
+    assert_eq!(value(&path), saved);
+
+    // The other way round: the name is the person's, and the entry is not.
+    let bench = Bench::new();
+    let path = bench.home.write(name, "{\"eagerMcpServers\":[\"zack\"]}");
+    connect(&bench, PROFILE);
+    assert!(value(&path)["mcpServers"]["zack"].is_object());
+    let mut saved = value(&path);
+    saved["theme"] = json!("dark");
+    fs::write(&path, saved.to_string()).unwrap();
+    remove_clients(&bench.store);
+    assert_eq!(
+        value(&path),
+        json!({"eagerMcpServers":["zack"],"theme":"dark"})
+    );
 }
 
 /// The settings of a T3 Code with two more accounts of Claude Code and one of Codex.
@@ -1521,22 +1598,15 @@ async fn the_page_asks_once_for_every_account_that_t3_code_names() {
         return;
     }
 
-    // Nobody was asked. What is there works again, and nothing is new in a folder.
+    // Nobody was asked. What is there works again, and nothing is new anywhere.
     let homes = Homes::at(&home.0);
     let names: Vec<_> = homes.accounts.iter().map(|a| &*a.account.name).collect();
     assert_eq!(names, ["Work", "Home", "Two"]);
     let own = Launch::new(Path::new(BIN), PROFILE).unwrap();
     let reports = install_clients(&homes, &bench.store, &own);
     let done: Vec<_> = reports.iter().map(|r| (r.name, r.ok())).collect();
-    assert_eq!(
-        done,
-        [
-            ("T3 Code", true),
-            ("Claude Code", true),
-            ("Claude Code", true)
-        ]
-    );
-    assert!(has(&work) && has(&private) && !has(&two));
+    assert_eq!(done, [("Claude Code", true), ("Claude Code", true)]);
+    assert!(has(&work) && has(&private) && !has(&two) && !has(&settings));
 
     let chosen = Mutex::new(vec![
         json!({"t3":false,"accounts":[0]}),
@@ -1575,8 +1645,9 @@ async fn the_page_asks_once_for_every_account_that_t3_code_names() {
     assert!(skill(".claude-work").exists() && skill(".codex-two").exists());
     assert!(!skill(".claude-home").exists());
 
-    // Another answer takes out what was there.
-    assert_eq!(run(None).await, json!({"t3":true,"accounts":accounts}));
+    // Another answer takes out what was there. The page shows the one from before.
+    let before = json!({"t3":true,"accounts":accounts,"left_out":[1]});
+    assert_eq!(run(None).await, before);
     assert!(has(&work) && !has(&settings) && !has(&two));
     assert!(!skill(".codex-two").exists());
     // It holds until somebody says otherwise.
@@ -1594,6 +1665,239 @@ async fn the_page_asks_once_for_every_account_that_t3_code_names() {
         said.contains("T3 Code disconnected") && !has(&settings),
         "{said}"
     );
+}
+
+/// A server that answers a sign-in. Its reply to the approval has the ticks, unless it is `null`.
+async fn signs_in(chosen: Arc<Mutex<Value>>) -> Mock {
+    Mock::start(None, move |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => {
+            let Answer::Json(status, mut reply) = tokens(1) else {
+                unreachable!()
+            };
+            let chosen = chosen.lock().unwrap().clone();
+            if !chosen.is_null() {
+                reply["chosen"] = chosen;
+            }
+            Answer::Json(status, reply)
+        }
+        "/oauth/revoke" => Answer::Json(200, json!({})),
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"Ada","owner":Id::from_u128(9)}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await
+}
+/// An entry of version 1 lies in the folder of an account that Zack never connected. The person says
+/// no to it, and no later run, repair or change of the sign-in touches it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_account_that_was_left_out_stays_out() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    home.write(".t3/userdata/settings.json", ACCOUNTS);
+    let old = "{\"mcpServers\":{\"zack\":{\"type\":\"stdio\",\"command\":\"/usr/bin/node\",\"args\":[\"/h/.local/bin/zack\",\"mcp\"],\"env\":{}}}}";
+    let work = home.write(".claude-work/.claude.json", old);
+    // The folder has two names, and T3 Code knows the other one.
+    let private = home.write("real-home/.claude.json", old);
+    system::symlink(home.0.join("real-home"), home.0.join(".claude-home")).unwrap();
+    let hook = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop\"}]}]}}";
+    let hooks = home.write("real-home/settings.json", hook);
+    home.write(".codex-two/config.toml", "");
+    let has = |path: &Path| fs::read_to_string(path).unwrap().contains(BIN);
+    let untouched = || {
+        assert_eq!(fs::read_to_string(&private).unwrap(), old);
+        assert_eq!(fs::read_to_string(&hooks).unwrap(), hook);
+        assert!(!home.0.join("real-home/skills").exists());
+    };
+    let chosen = Arc::new(Mutex::new(json!({"t3":true,"accounts":[0]})));
+    let mock = signs_in(chosen.clone()).await;
+    let url = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let run = async |args: &[&str]| {
+        let output = bench.zack(args, "").await;
+        assert!(output.status.success(), "{}{}", out(&output), err(&output));
+        out(&output)
+    };
+    run(&url).await;
+    assert!(has(&work));
+    untouched();
+    for args in [&["doctor"][..], &url] {
+        let said = run(args).await;
+        assert!(!said.contains("Home") && has(&work), "{said}");
+        untouched();
+    }
+    // Another agent of this computer. This server says nothing about ticks.
+    *chosen.lock().unwrap() = Value::Null;
+    run(&[&url[..], &["--switch"]].concat()).await;
+    assert!(has(&work));
+    untouched();
+    // Until the person ticks it.
+    *chosen.lock().unwrap() = json!({"t3":true,"accounts":[0, 1]});
+    run(&[&url[..], &["--switch"]].concat()).await;
+    assert!(has(&work) && has(&private));
+    assert!(home.0.join("real-home/skills/zack/SKILL.md").exists());
+}
+/// Nobody said anything about T3 Code: a server from before that question, and a sign-in from
+/// before it. No answer is a no, and a yes is remembered like a no.
+#[tokio::test]
+async fn without_an_answer_nothing_new_gets_zack() {
+    let name = ".t3/userdata/settings.json";
+    for reused in [false, true] {
+        let bench = Bench::new();
+        let path = bench.home.write(name, "{}\n");
+        let mock = signs_in(Arc::default()).await;
+        let mock = match reused {
+            false => mock,
+            true => {
+                let mock = bench.mock(|call| match &*call.target {
+                    "/api/v1/op/prime" => ok(brief(41)),
+                    "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+                    _ => refused(404, "not_found"),
+                });
+                let mock = mock.await;
+                bench.sign_in(&mock.origin, 900);
+                mock
+            }
+        };
+        let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+        let now = || fs::read_to_string(&path).unwrap();
+        let said = out(&bench.zack(&args, "").await);
+        assert_eq!(now(), "{}\n", "{said}");
+        assert!(said.contains("zack connect --t3"), "{said}");
+        let said = out(&bench.zack(&["doctor"], "").await);
+        assert_eq!(now(), "{}\n", "{said}");
+        assert_eq!(mock.to("/oauth/device/code").len(), usize::from(!reused));
+        out(&bench.zack(&[&args[..], &["--t3"]].concat(), "").await);
+        assert!(now().contains("zack"));
+        // The person takes it out in T3 Code, and later they want it again.
+        fs::write(&path, "{}\n").unwrap();
+        let said = out(&bench.zack(&args, "").await);
+        assert!(now().contains("zack") && !said.contains("--t3"), "{said}");
+        // An entry of Zack is repaired all the same when the answer is gone.
+        fs::remove_file(bench.store.root().join("t3.json")).unwrap();
+        let mut lazy: Value = serde_json::from_str(&now()).unwrap();
+        lazy.as_object_mut().unwrap().remove("eagerMcpServers");
+        fs::write(&path, lazy.to_string()).unwrap();
+        let said = out(&bench.zack(&["doctor"], "").await);
+        assert!(now().contains("eagerMcpServers"), "{said}");
+    }
+}
+/// Zack keeps the answer about T3 Code in its own folder. A file of the person with that name stays,
+/// byte for byte, and Zack says so.
+#[tokio::test]
+async fn a_file_with_the_name_of_the_answer_is_not_zacks() {
+    let mock = signs_in(Arc::default()).await;
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let bodies = [
+        r#"{"notes":"keep"}"#,
+        r#"{"t3":false,"left_out":[],"extra":1}"#,
+        r#"{ "t3": false, "left_out": [] }"#,
+    ];
+    for body in bodies {
+        let bench = Bench::new();
+        bench.home.write(".t3/userdata/settings.json", "{}\n");
+        assert!(bench.zack(&args, "").await.status.success());
+        let file = bench.store.root().join("t3.json");
+        assert!(!file.exists());
+        fs::write(&file, body).unwrap();
+        #[cfg(unix)]
+        chmod(&file, 0o600);
+        let kept = || fs::read_to_string(&file).unwrap() == body;
+        for flag in ["--t3", "--no-t3"] {
+            let output = bench.zack(&[&args[..], &[flag]].concat(), "").await;
+            let said = err(&output);
+            assert!(
+                !output.status.success() && said.contains("is not from Zack"),
+                "{said}"
+            );
+            assert!(kept());
+        }
+        // Everything else goes on, and says it too.
+        let said = out(&bench.zack(&args, "").await);
+        assert!(said.contains("is not from Zack") && kept(), "{said}");
+        let output = bench.zack(&["disconnect"], "").await;
+        let said = out(&output);
+        assert!(
+            said.contains("is not from Zack, so it stays") && kept(),
+            "{said}"
+        );
+        assert!(output.status.success(), "{}", err(&output));
+    }
+    // The one that Zack wrote goes with the rest.
+    let bench = Bench::new();
+    let settings = bench.home.write(".t3/userdata/settings.json", "{}\n");
+    let file = bench.store.root().join("t3.json");
+    for (flag, on) in [("--t3", true), ("--no-t3", false), ("--t3", true)] {
+        bench.zack(&[&args[..], &[flag]].concat(), "").await;
+        assert!(file.exists());
+        bench.zack(&args, "").await;
+        let now = fs::read_to_string(&settings).unwrap();
+        assert_eq!(now.contains("zack"), on);
+    }
+    assert!(bench.zack(&["disconnect"], "").await.status.success());
+    assert!(!file.exists());
+}
+/// The app signs the same person in once more. The agents keep their sign-in, and what the person
+/// ticked this time counts.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_same_person_can_change_the_ticks_in_the_app() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    let settings = home.write(".t3/userdata/settings.json", ACCOUNTS);
+    let work = home.write(".claude-work/.claude.json", "{}");
+    let private = home.write(".claude-home/.claude.json", "{}");
+    home.write(".codex-two/config.toml", "");
+    let mock = signs_in(Arc::new(Mutex::new(json!({"t3":true,"accounts":[0]})))).await;
+    let has = |path: &Path| fs::read_to_string(path).unwrap().contains(BIN);
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    bench.zack(&args, "").await;
+    assert!(has(&settings) && has(&work) && !has(&private));
+    let agent = bench.store.list().unwrap();
+    let json = [&args[..], &["--json"]].concat();
+    for (t3, accounts) in [(false, vec![1]), (true, vec![0])] {
+        let said = json!({"person":Id::from_u128(9),"chosen":{"t3":t3,"accounts":accounts}});
+        let output = bench.zack(&json, &format!("{said}\n")).await;
+        let said = out(&output);
+        assert!(
+            !said.contains("switched") && said.contains("\"done\""),
+            "{said}"
+        );
+        let now = [has(&settings), has(&work), has(&private)];
+        assert_eq!(now, [t3, t3, !t3], "{said}");
+        // Without a new word it holds.
+        bench.zack(&["doctor"], "").await;
+        assert_eq!([has(&settings), has(&work), has(&private)], now);
+    }
+    // An app from before says only who it is.
+    let old = json!({"person":Id::from_u128(9)}).to_string();
+    bench.zack(&json, &old).await;
+    assert!(has(&settings) && has(&work) && !has(&private));
+    assert_eq!(bench.store.list().unwrap(), agent);
+}
+/// The same command in three places is three trials, because one of them can fail alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn every_entry_is_tried_on_its_own() {
+    let bench = Bench::new();
+    let count = bench.home.0.join("count");
+    let exe = bench.home.0.join("bin/zack");
+    let script = format!(
+        "#!/bin/sh\necho >> '{}'\nexec '{BIN}' \"$@\"\n",
+        count.display()
+    );
+    script::program(&exe, &script);
+    for name in [".claude.json", ".cursor/mcp.json", ".gemini/settings.json"] {
+        bench.home.write(name, "{}");
+    }
+    let mock = signs_in(Arc::default()).await;
+    let options = connect::Options {
+        daemon: false,
+        exe,
+        ..options(&mock.origin, &bench.home, Duration::from_millis(40))
+    };
+    connect::run(&bench.store, options).await.unwrap();
+    assert_eq!(fs::read_to_string(count).unwrap().lines().count(), 3);
 }
 
 /// A listener of version 1 marked its table with a comment, also in files with Windows line ends.
@@ -6213,23 +6517,250 @@ async fn a_thread_out_of_reach_is_a_card() {
         assert!(sent(&home).is_empty() && desk.starts().is_empty());
     }
 }
-/// The command ended in the middle. What the thread shows decides, and nothing is said twice.
+/// What a listener wrote down before it told T3 Code something, and then it was stopped.
+#[cfg(unix)]
+fn interrupted(desk: &Desk, seat: &seat::Seat, requests: &[&str], text: &str, ago: i64) {
+    let at: zack_proto::Time = std::time::SystemTime::now().into();
+    let wake = json!({"id":Id::new_v4(),"requests":requests,"text":text,"route":"thread",
+        "at":at - chrono::Duration::seconds(ago),"sent":false,"tries":1});
+    let note = json!({"version":1,"seat":seat,"wake":wake}).to_string();
+    let wakes = desk.bench.store.dir(PROFILE).unwrap().join("wakes");
+    fs::create_dir_all(&wakes).unwrap();
+    chmod(&wakes, 0o700);
+    let file = wakes.join(format!("{}.json", seat.id()));
+    fs::write(&file, note).unwrap();
+    chmod(&file, 0o600);
+}
+/// The command ended in the middle, or the listener did after it. What the thread shows decides. A
+/// thread that does not show it may show it later, so a person looks, and nothing is said twice.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_that_may_have_arrived_is_looked_for() {
-    for arrived in [true, false] {
+async fn a_message_that_may_have_arrived_is_not_sent_again() {
+    // The command fails although T3 Code took the message.
+    for shows in [true, false] {
         let desk = Desk::new(CLAUDE_LINE).await;
         let (seat, home) = threaded(&desk, 1);
-        let request = desk.answered(731, true, seat);
-        let text = zack_cli::wake::text(&[request.parse().unwrap()]);
         fs::write(home.join("torn"), "").unwrap();
-        // The same words from a person's own hand are no other message.
-        let said: &[&str] = if arrived { &[&text] } else { &["Zack?"] };
-        thread(&home, 0, false, said);
+        thread(&home, 0, false, &["Zack?"]);
+        let request = desk.answered(731, true, seat);
         let (mut child, _) = listener(&desk.bench).await;
-        let state = if arrived { "delivered" } else { "open_session" };
+        until("the message", || !sent(&home).is_empty()).await;
+        if shows {
+            thread(&home, 0, false, &["Zack?", &sent(&home)[0]]);
+        }
+        let state = if shows { "delivered" } else { "open_session" };
         until("the end", || desk.told(&request, state)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         child.kill().await.unwrap();
-        assert_eq!(sent(&home).len(), if arrived { 1 } else { 2 });
+        assert_eq!(sent(&home).len(), 1);
+        assert!(shows || !desk.told(&request, "delivered"));
+    }
+    // T3 Code had it, and fifty newer ones came. Or it shows it a little later.
+    for late in [false, true] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        let (seat, home) = threaded(&desk, 1);
+        let request = desk.answered(732, true, seat.clone());
+        let text = "Zack: one request changed. (Delivery 0a1b2c3d4e5f)";
+        interrupted(&desk, &seat, &[&request], text, if late { 0 } else { 600 });
+        thread(&home, 0, false, &["later"; 50]);
+        let (mut child, _) = listener(&desk.bench).await;
+        if late {
+            let calls = || fs::read_to_string(home.join("calls")).unwrap_or_default();
+            until("two looks", || calls().lines().count() >= 2).await;
+            thread(&home, 0, false, &["later", text]);
+            until("the proof", || desk.told(&request, "delivered")).await;
+        } else {
+            until("the card", || desk.told(&request, "open_session")).await;
+            let beats = desk.mock.op("session.beat").into_iter().map(|b| b.json());
+            let why = |b: Value| b["receipts"][0]["why"] == "unclear";
+            assert!(beats.into_iter().any(why));
+        }
+        child.kill().await.unwrap();
+        // Also not after one more start.
+        let (mut child, _) = listener(&desk.bench).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        child.kill().await.unwrap();
+        assert!(sent(&home).is_empty() && desk.starts().is_empty());
+    }
+}
+/// Six answers at once, and later six others: the words are the same, and so is the thread.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_earlier_delivery_proves_nothing_about_a_later_one() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (seat, home) = threaded(&desk, 1);
+    thread(&home, 0, false, &[]);
+    let six = |from: u128| -> Vec<String> {
+        let all = from..from + 6;
+        all.map(|n| desk.answered(n, true, seat.clone())).collect()
+    };
+    let first = six(741);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("receipts", || {
+        first.iter().all(|r| desk.told(r, "delivered"))
+    })
+    .await;
+    child.kill().await.unwrap();
+    let said = sent(&home);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("Zack: 6 requests changed."), "{said:?}");
+    first
+        .iter()
+        .for_each(|r| desk.asks().done(r.parse().unwrap()));
+
+    // The command takes the message and fails, and the thread shows only the first one.
+    fs::write(home.join("torn"), "").unwrap();
+    thread(&home, 0, false, &[&said[0]]);
+    let second = six(751);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the second message", || sent(&home).len() == 2).await;
+    let now = sent(&home);
+    assert!(
+        now[1].starts_with("Zack: 6 requests changed.") && now[1] != now[0],
+        "{now:?}"
+    );
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(second.iter().all(|r| !desk.told(r, "delivered")));
+    // Now it does.
+    thread(&home, 0, false, &[&now[0], &now[1]]);
+    until("receipts", || {
+        second.iter().all(|r| desk.told(r, "delivered"))
+    })
+    .await;
+    child.kill().await.unwrap();
+    assert_eq!(sent(&home).len(), 2);
+}
+/// Five threads whose T3 Code does not answer, and one with an answer. Nobody waits for the others.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threads_that_do_not_answer_hold_up_no_other_session() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (seat, home) = threaded(&desk, 1);
+    thread(&home, 0, false, &[]);
+    let stuck = desk.bench.home.0.join("stuck");
+    fs::create_dir_all(stuck.join("userdata")).unwrap();
+    let runs = "userdata/server-runtime.json";
+    fs::copy(home.join(runs), stuck.join(runs)).unwrap();
+    // It does not come back before its time is up.
+    fs::write(stuck.join("hangs"), "").unwrap();
+    // The sessions stand in the order of their ids.
+    for n in 1..=5 {
+        let place = json!({"id":format!("stuck-{n}"),"home":stuck});
+        let place = Some(serde_json::from_value(place).unwrap());
+        let session = desk.seat(n).session;
+        let seat = seat::Seat {
+            session,
+            t3: place,
+            ..seat.clone()
+        };
+        desk.answered(760 + n, true, seat);
+    }
+    let session = desk.seat(9).session;
+    let healthy = desk.answered(769, true, seat::Seat { session, ..seat });
+    // And one that has nothing to do with T3 Code.
+    let plain = desk.answered(768, true, desk.seat(8));
+    let began = std::time::Instant::now();
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the others", || {
+        desk.told(&healthy, "delivered") && desk.told(&plain, "resumed")
+    })
+    .await;
+    // One look at a thread can take thirty seconds.
+    assert!(
+        began.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        began.elapsed()
+    );
+    let calls = fs::read_to_string(stuck.join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        5,
+        "they were asked beside each other"
+    );
+    child.kill().await.unwrap();
+}
+/// Two sessions of one thread. Their messages come one after the other, also when one takes long.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_thread_gets_one_message_at_a_time() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (seat, home) = threaded(&desk, 1);
+    thread(&home, 0, false, &[]);
+    fs::write(home.join("slow"), "").unwrap();
+    let one = desk.answered(771, true, seat.clone());
+    let session = desk.seat(2).session;
+    let two = desk.answered(772, true, seat::Seat { session, ..seat });
+    let (mut child, _) = listener(&desk.bench).await;
+    until("both", || {
+        [&one, &two].iter().all(|r| desk.told(r, "delivered"))
+    })
+    .await;
+    child.kill().await.unwrap();
+    assert_eq!(sent(&home).len(), 2);
+    let order = fs::read_to_string(home.join("order")).unwrap();
+    assert_eq!(order, "begin\nend\nbegin\nend\n");
+}
+/// Codex runs under T3 Code, and its agent asks with the command in a shell. When the answer comes,
+/// that Codex is gone. The question remembers the thread by itself.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_from_a_shell_of_codex_remembers_its_thread() {
+    let session = Id::from_u128(77).to_string();
+    // The one that asks, and whether T3 Code runs it. A second Codex in the shell is not the thread.
+    for (n, inner) in [(781, false), (782, true)] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        let (_, home) = threaded(&desk, 1);
+        thread(&home, 0, false, &[]);
+        let request = Id::from_u128(n).to_string();
+        let pending = ("pending".into(), String::new());
+        desk.states.lock().unwrap().insert(request.clone(), pending);
+        // Each of them runs its last argument as a command and waits for it.
+        let codex = desk.bench.home.0.join("bin/codex");
+        script::program(
+            &codex,
+            "#!/bin/sh\nfor last; do :; done\nsh -c \"$last\"\nexit 0\n",
+        );
+        let input = json!({"id":request,"question":"Which one?","options":["Yes","No"]});
+        let asks = desk.bench.home.write("ask.sh", &format!(
+            "env -u T3CODE_THREAD_ID CODEX_THREAD_ID={session} '{BIN}' op request.ask <<'E'\n{input}\nE\n"
+        ));
+        let line = format!("sh '{}'", asks.display());
+        let line = match inner {
+            true => format!("'{}' exec \"{line}\"", codex.display()),
+            false => line,
+        };
+        let mut client = desk.bench.command(&[]);
+        let mut ours = tokio::process::Command::new(&codex);
+        for (name, value) in client.as_std_mut().get_envs() {
+            match value {
+                Some(value) => ours.env(name, value),
+                None => ours.env_remove(name),
+            };
+        }
+        ours.env("T3CODE_THREAD_ID", "thread:c")
+            .env("T3CODE_HOME", &home);
+        let output = ours.args(["app-server", &line]).output().await.unwrap();
+        assert!(output.status.success(), "{}{}", out(&output), err(&output));
+        let asked = desk.asks().get(request.parse().unwrap()).unwrap();
+        let asked = asked.unwrap_or_else(|| panic!("{}{}", out(&output), err(&output)));
+        assert_eq!(asked.seat.session, session);
+        assert_eq!(asked.seat.hosted, !inner);
+        let thread = asked.seat.t3.map(|t| (t.id, t.home));
+        assert_eq!(thread, (!inner).then(|| ("thread:c".into(), home.clone())));
+        if inner {
+            continue;
+        }
+        let answer = ("answered".into(), "Yes".into());
+        desk.states.lock().unwrap().insert(request.clone(), answer);
+        desk.signal(&request);
+        let (mut child, _) = listener(&desk.bench).await;
+        until("the message", || desk.told(&request, "delivered")).await;
+        child.kill().await.unwrap();
+        assert_eq!(sent(&home).len(), 1);
+        let calls = fs::read_to_string(home.join("calls")).unwrap();
+        assert!(
+            calls.contains("thread send --json -- thread:c -"),
+            "{calls}"
+        );
     }
 }

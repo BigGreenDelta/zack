@@ -63,7 +63,7 @@ Open `/download` on your Zack server there, for example `https://zack.example.co
 
 Zack adds itself to Claude Code, Codex, OpenCode, Cursor, Gemini CLI, Antigravity and Hermes where it finds them. `zack doctor` checks and repairs this. `zack disconnect` takes it back.
 
-If you use T3 Code, every thread there has Zack too, whichever agent runs in it. If T3 Code knows several accounts, the page where you approve asks which of them get Zack. `zack connect --switch` asks again. `zack connect --no-t3` keeps Zack out of T3 Code, `--t3` brings it back.
+If you use T3 Code, the page where you approve asks whether every thread there gets Zack, whichever agent runs in it. If T3 Code knows several accounts, it asks which of them get Zack too. Where you clear a box, Zack stays out until you tick it again. `zack connect --switch` asks again. `zack connect --t3` puts Zack into T3 Code without the page, `--no-t3` takes it out.
 
 On Windows, Zack works with Claude Code, Codex and OpenCode installed for Windows itself. For a session inside WSL, run the line for Linux inside WSL.
 
