@@ -226,10 +226,11 @@ def asked(id, window=None):
     return turn["session"]
 
 
-def once(id, *states, session=None, all=False):
-    """Exactly one turn in the session that asked, it reads the answer, and the card says how it got there."""
-    wakes = lambda: [l for l in log() if l["wake"] and (l["call"] or {}).get("op") == "request.list"
-                     and (all or id in l["said"])]
+def once(id, *states, session=None, since=None):
+    """Exactly one turn in the session that asked, it reads the answer, and the card says how it got there.
+    `since`: any wake-up after that line of the log, because a text for many names none of them."""
+    wakes = lambda: [l for l in log()[since or 0:] if l["wake"] and (l["call"] or {}).get("op") == "request.list"
+                     and (since or id in l["said"])]
     first = until("the wake-up", wakes, 90)[0]
     until("the answer in the session", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
     card = until("the word on the card", lambda: [r["state"] for r in server.told(id) if r["state"] != "working"])
@@ -372,8 +373,9 @@ def claude():
             asked(id, state["third"])
             ids.append(id)
         state["third"].close()
+        before = len(log())
         server.answer(*ids)
-        said = once(ids[0], "resumed", session=state["session"], all=True)
+        said = once(ids[0], "resumed", session=state["session"], since=before)
         for id in ids:
             until("all answers", lambda: any(f"Yes to {id[:8]}" in (l["heard"] or "") for l in log()))
         return said
@@ -454,6 +456,21 @@ def codex():
         run(program, "app-server", "daemon", "stop", seconds=90)
         server.answer(id)
         return once(id, "resumed", session=state["session"])
+
+    @case
+    def closed_with_server():
+        """Codex's own background server has the session, and takes the text for it."""
+        said = run(program, "app-server", "daemon", "start", seconds=90)
+        if not server_runs():
+            return f"NOT TESTED, there is no server: {(said.stderr or said.stdout).strip()[:300]}"
+        id, text = words()
+        window = Window("third", [program, "resume", state["session"], text])
+        asked(id, window)
+        window.close()
+        server.answer(id)
+        said = once(id, "delivered", "resumed", session=state["session"])
+        run(program, "app-server", "daemon", "stop", seconds=90)
+        return said
 
 
 # ---- OpenCode ----
