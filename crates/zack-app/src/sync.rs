@@ -1286,10 +1286,25 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
         // The gateway can fail after the server committed the request.
         return Err(Fail::Uncertain);
     }
-    if status.is_server_error() || status.as_u16() == 429 {
+    if status.is_server_error() {
         return Err(Fail::Later(format!("server: {status}")));
     }
     let body = res.json::<Value>().await;
+    // A gateway page on a retry says nothing about a previous commit. Check
+    // Zack's code before refused() can synthesize one from the HTTP status.
+    if status.is_client_error()
+        && op.is_some()
+        && body
+            .as_ref()
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str())
+            .is_none_or(|code| code.trim().is_empty())
+    {
+        return Err(Fail::Uncertain);
+    }
+    if status.as_u16() == 429 {
+        return Err(Fail::Later(format!("server: {status}")));
+    }
     if !status.is_client_error() {
         let v = body.map_err(|e| {
             if op.is_some() {

@@ -1447,9 +1447,9 @@ fn a_refusal_without_json_closes_the_window_too() {
             device.sign_in(&origin, "new-token");
             round_now(&mut ui);
         } else {
-            if path == KEY_SET {
-                // Otherwise the next round, right after it, opens the window again.
-                deny(&fake, WHOAMI, status, body);
+            if matches!(path, UPDATE | KEY_SET) {
+                // An opaque write response alone cannot establish a refusal.
+                deny(&fake, SYNC, status, body);
             }
             deny(&fake, path, status, body);
             if path == SYNC {
@@ -1460,8 +1460,7 @@ fn a_refusal_without_json_closes_the_window_too() {
         }
         wait(&mut ui, "the lock", |s| s.locked.is_some());
         let why = match path {
-            KEY_SET => format!("payments/MAIL_KEY was not saved. {SIGNED_OUT}"),
-            UPDATE => SIGNED_OUT.into(),
+            KEY_SET | UPDATE => SIGNED_OUT.into(),
             // A round of its own may have been faster than ours.
             _ => ui.state.locked.clone().unwrap(),
         };
@@ -1538,10 +1537,18 @@ fn a_forbidden_write_of_a_valid_login_is_only_that_write() {
             f.seen.clear();
         }
         write_to(&mut ui, UPDATE);
-        let why = match body {
-            EMPTY => "Not saved: server answered 403 Forbidden",
-            _ => "Not saved: This credential is refused.",
-        };
+        if body == EMPTY {
+            wait(&mut ui, "unconfirmed edit", |s| s.offline && s.queued == 1);
+            assert_eq!(kept(&device), (1, 0));
+            assert_eq!(ui.state.db.issue("Z-42").unwrap().title, "Mine");
+            write_to(&mut ui, KEY_SET);
+            wait(&mut ui, "unconfirmed key", |s| {
+                toasted(s, "No answer for payments/MAIL_KEY")
+            });
+            assert!(ui.state.locked.is_none());
+            continue;
+        }
+        let why = "Not saved: This credential is refused.";
         wait(&mut ui, "the denial", |s| toasted(s, why));
         // The edit is taken back and offered again, the rest of the window stays.
         wait(&mut ui, "the old title", |s| {
