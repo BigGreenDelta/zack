@@ -275,3 +275,78 @@ async fn explicit_list_and_settings_agree() {
             .contains("No one receives Slack messages today.")
     );
 }
+
+#[tokio::test]
+async fn outage_is_one_summary_even_after_a_crash_and_a_second_worker() {
+    let l = setup().await;
+    let mut ids = Vec::new();
+    for _ in 0..30 {
+        ids.push(l.ask().await);
+    }
+    l.sql("UPDATE notification_outbox SET attempts=12,created_at=now()-interval '20 hours' WHERE workspace_id=$1").await;
+    l.answer(ids[0]).await;
+    let (a, b) = tokio::join!(claim(&l.app, l.ws), claim(&l.app, l.ws));
+    let jobs: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert!(job.batch);
+    deliver(&l.app, job).await.unwrap();
+    l.pending().await;
+    l.drain().await;
+    assert_eq!(l.count("status='sent' AND reason='summarized'").await, 30);
+    l.answer(ids[1]).await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 1);
+    assert!(f.edits.is_empty());
+    let summary = &f.posts[0].1;
+    assert_eq!(summary["text"], "29 open decisions");
+    assert!(!summary.to_string().contains("Proceed"));
+    assert_eq!(
+        summary["blocks"][1]["elements"][0]["action_id"],
+        "zack.open"
+    );
+}
+
+#[tokio::test]
+async fn retry_summary_stays_with_one_recipient_and_rechecks_state() {
+    let l = setup().await;
+    let a = l.ask().await;
+    l.ask().await;
+    l.ask().await;
+    l.sql("UPDATE notification_outbox SET created_at=now()-interval '6 minutes' WHERE workspace_id=$1").await;
+    l.fake.lock().unwrap().error = 503;
+    l.drain().await;
+    l.answer(a).await;
+    l.issue(l.b.actor).await;
+    l.pending().await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 2);
+    assert!(
+        f.posts
+            .iter()
+            .any(|(_, m)| m["channel"] == "DA" && m["text"] == "2 open decisions")
+    );
+    assert!(
+        f.posts
+            .iter()
+            .any(|(_, m)| m["channel"] == "DB" && m.to_string().contains("Deploy"))
+    );
+}
+
+#[tokio::test]
+async fn live_questions_remain_individually_actionable() {
+    let l = setup().await;
+    for _ in 0..3 {
+        l.ask().await;
+    }
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.posts.len(), 3);
+    assert!(
+        f.posts
+            .iter()
+            .all(|(_, m)| m.to_string().contains("zack.answer"))
+    );
+}

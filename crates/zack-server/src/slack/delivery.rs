@@ -1,3 +1,5 @@
+#[path = "summary.rs"]
+mod summary;
 use super::{Failure::*, *};
 use std::sync::{Arc, atomic::Ordering};
 use tokio::sync::watch;
@@ -99,7 +101,7 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
        SELECT o.id FROM notification_outbox o JOIN audit_events e ON e.workspace_id=o.workspace_id AND e.id=o.event_id
        WHERE o.workspace_id=$1 AND o.available_at<now()-interval '30 days'
          AND o.status IN ('skipped','canceled','sent') AND (NOT o.uncertain OR o.slack_redacted)
-         AND (o.status<>'sent' OR ((o.slack_redacted OR o.template_args->>'event'='edit'
+         AND (o.status<>'sent' OR ((o.slack_batch IS NOT NULL OR o.slack_redacted OR o.template_args->>'event'='edit'
               OR (o.item LIKE 'request:%' AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1
                 AND o.item='request:'||r.id::text AND r.issue_id IS NOT NULL)))
           AND (NOT e.undoable OR o.template_args->>'event'='edit')
@@ -181,6 +183,7 @@ struct Job {
     attempt: i32,
     expired: bool,
     redaction: bool,
+    batch: bool,
     uncertain: bool,
     post_outcome: Option<String>,
     oldest: String,
@@ -192,23 +195,26 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         "WITH candidate AS (
            SELECT o.id FROM notification_outbox o JOIN workspaces w ON w.id=o.workspace_id
            WHERE o.workspace_id=$1 AND w.slack_active AND o.item IS NOT NULL AND
+           (o.slack_batch IS NULL OR o.slack_batch=o.id) AND
            NOT EXISTS(SELECT FROM connectors c WHERE c.workspace_id=$1 AND c.id=o.connector_id AND c.slack_retry_at>now()) AND
            ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
            AND NOT EXISTS (SELECT FROM notification_outbox p WHERE p.workspace_id=o.workspace_id
              AND p.connector_id=o.connector_id AND p.recipient=o.recipient AND p.item=o.item
              AND p.status IN ('pending','claimed') AND (p.commit_seq,p.id)<(o.commit_seq,o.id)
              AND NOT (o.template_args ? 'redact' AND p.status='pending' AND NOT p.uncertain))
-           ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
+           ORDER BY (o.template_args ? 'redact') DESC,o.uncertain DESC,o.available_at,o.id
+           LIMIT 1 FOR UPDATE OF w,o SKIP LOCKED)
          UPDATE notification_outbox o SET status='claimed',lease=gen_random_uuid(),
          claim_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c
-         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
+         WHERE o.workspace_id=$1 AND o.id=c.id RETURNING o.*,
+            (o.attempts>1 OR o.created_at<=now()-interval '5 minutes') AND o.reason IS DISTINCT FROM 'quiet_hours' AS delayed, (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
             o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
             AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND 'request:'||r.id::text=o.item
               AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state IN ('pending','pending_release')
                  AND (r.deadline IS NULL OR r.deadline>now())))) AS expired")
         .bind(ws).fetch_optional(&mut *tx).await.map_err(db)?;
-    tx.commit().await.map_err(db)?;
-    Ok(row.map(|r| Job {
+    let Some(r) = row else { return Ok(None) };
+    let mut job = Job {
         ws,
         id: r.get("id"),
         lease: r.get("lease"),
@@ -222,17 +228,24 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
         attempt: r.get("attempts"),
         expired: r.get("expired"),
         redaction: r.get::<Value, _>("template_args").get("redact").is_some(),
+        batch: r.get::<Option<Id>, _>("slack_batch").is_some(),
         uncertain: r.get("uncertain"),
         post_outcome: r.get("post_outcome"),
         oldest: r.get("oldest"),
         dm: r.get("dm"),
-    }))
+    };
+    if job.batch || (job.event != "edit" && !job.uncertain && r.get::<bool, _>("delayed")) {
+        job.batch = summary::group(&mut tx, &job).await?;
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(Some(job))
 }
 
 fn disposition(failure: Failure, attempt: i32, jitter: u8) -> (&'static str, &'static str, i64) {
     match failure {
         Skip(reason) => ("skipped", reason, 0),
         Quiet(delay) => ("pending", "quiet_hours", delay),
+        Retry("reconciled", _) => ("pending", "reconciled", 0),
         Retry(reason, after) => {
             let backoff = (1_i64 << attempt.min(10)) + i64::from(jitter % 4);
             ("pending", reason, after.max(backoff.min(900)))
@@ -271,8 +284,11 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
         uncertain=uncertain AND NOT $8,attempts=attempts-CASE WHEN $5='quiet_hours' THEN 1 ELSE 0 END
         WHERE workspace_id=$1 AND id=$2 AND lease=$3 AND status='claimed'")
       .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(&ts)
-      .bind(seconds as f64).bind(state=="sent" || why==Some("post_rate_limited"))
+      .bind(seconds as f64).bind(state=="sent" || matches!(why,Some("post_rate_limited"|"reconciled")))
       .execute(&mut *tx).await.map_err(db)?;
+    if finished.rows_affected() == 1 && j.batch {
+        summary::finish(&mut tx, &j).await?;
+    }
     if finished.rows_affected() == 1 && j.event == "edit" && ts.is_some() {
         // A subsequent ordinary update can make the original card public again.
         sqlx::query("UPDATE notification_outbox src SET slack_redacted=$3 FROM notification_outbox edit
@@ -305,7 +321,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
     if audience(app).is_none() || (!j.redaction && !j.uncertain && !enabled_for(app, j.person)) {
         return Err(Skip("not_enabled"));
     }
-    if j.expired && !j.uncertain {
+    if j.expired && !j.batch && !j.uncertain {
         return Err(Skip("expired"));
     }
     let mut tx = app.scoped(j.ws, j.person).await?;
@@ -584,11 +600,15 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         }
         // Only a complete negative lookup permits retrying a lost open
         // question. Render checks its state again immediately before posting.
-        if j.post_outcome.as_deref() != Some("post_5xx") {
+        if !j.batch && j.post_outcome.as_deref() != Some("post_5xx") {
             let mut tx = app.scoped(j.ws, j.person).await?;
             if j.event != "request.opened" || !open_question(&mut tx, j).await? {
                 return Err(Permanent("unknown_delivery"));
             }
+        }
+        if !j.batch {
+            // Resolve all ambiguous posts before grouping the due retries.
+            return Err(Retry("reconciled", 0));
         }
     }
     if !enabled_for(app, j.person) {
@@ -608,16 +628,18 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         return Err(Permanent("dm_changed"));
     }
     // Resolve a possible prior post before suppressing an obsolete retry.
-    if j.expired {
+    if j.expired && !j.batch {
         return Err(Skip("expired"));
     }
     if recipient(app, j, bot, team).await? != (uid, email) {
         return Err(Skip("membership_changed"));
     }
     let mut tx = app.scoped(j.ws, j.person).await?;
-    let previous: Option<String> = if j.event == "edit" {
+    let previous: Option<String> = if j.batch {
+        None
+    } else if j.event == "edit" {
         Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
-            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent'
+            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent' AND slack_batch IS NULL
             ORDER BY commit_seq DESC LIMIT 1")
             .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
             .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
@@ -634,7 +656,11 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
         }
         None
     };
-    let mut message = render(app, &mut tx, j, previous.is_some()).await?;
+    let mut message = if j.batch {
+        summary::render(app, &mut tx, j).await?
+    } else {
+        render(app, &mut tx, j, previous.is_some()).await?
+    };
     reserve(
         &mut tx,
         j,

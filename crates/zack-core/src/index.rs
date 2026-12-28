@@ -233,7 +233,7 @@ async fn queue_redactions(
          JOIN connectors c ON c.workspace_id=w.id AND c.enabled AND c.archived_at IS NULL
            AND c.slack_bot=src.slack_bot AND c.external_account_id=src.external_account_id
          LEFT JOIN audit_events e ON e.workspace_id=w.id AND e.id=$2
-         WHERE w.id=$1 AND o.template_args->>'event'<>'edit' AND NOT o.slack_redacted
+         WHERE w.id=$1 AND o.template_args->>'event'<>'edit' AND NOT o.slack_redacted AND o.slack_batch IS NULL
            AND ((o.status='sent' AND o.provider_receipt IS NOT NULL)
              OR o.uncertain OR (o.connector_id=c.id AND o.status='claimed'))
          ON CONFLICT DO NOTHING"
