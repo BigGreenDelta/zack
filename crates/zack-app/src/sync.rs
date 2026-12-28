@@ -17,7 +17,8 @@ use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
-use zack_proto::{ErrorCode, Id, Seq};
+pub use zack_proto::origin::canonical as canonical_origin;
+use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -373,45 +374,6 @@ pub const UNCONFIRMED: &str = "The server did not confirm this sign-in.";
 /// actor whose directory listed the connection.
 const PROOF: &str = "whoami-v3:";
 
-fn is_loopback(url: &Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()),
-        None => false,
-    }
-}
-/// Scheme, host and port only, by the same rules as `normalize_origin` in the CLI: HTTPS, or plain
-/// HTTP on this machine.
-pub fn canonical_origin(url: &str) -> Result<String, String> {
-    let url = url.trim();
-    let parsed = if url.contains("://") {
-        Url::parse(url)
-    } else {
-        Url::parse(url).or_else(|_| Url::parse(&format!("https://{url}")))
-    }
-    .ok();
-    // Only scheme and host are repeated. Anything else in the input may be a password.
-    let shown = parsed
-        .as_ref()
-        .filter(|u| matches!(u.scheme(), "http" | "https"))
-        .map_or_else(|| "this".into(), |u| u.origin().ascii_serialization());
-    let bad = |why: &str| format!("Cannot use {shown} as the Zack URL. {why}");
-    let example = "Example: https://zack.example.com";
-    let parsed = parsed.ok_or_else(|| bad(example))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(bad("Leave out user name and password."));
-    }
-    match parsed.scheme() {
-        "https" if parsed.host_str().is_some() => {}
-        "http" if is_loopback(&parsed) => {}
-        "http" => return Err(bad("Use https outside this machine.")),
-        _ => return Err(bad(example)),
-    }
-    Ok(parsed.origin().ascii_serialization())
-}
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
 pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
@@ -606,15 +568,7 @@ impl Login {
             Utc::now().timestamp().to_string(),
             uuid::Uuid::new_v4().simple().to_string(),
         );
-        let text = [
-            method,
-            target,
-            &store::hex(body),
-            &store::hex(&self.token),
-            &at,
-            &nonce,
-        ]
-        .join("\n");
+        let text = proof::message(method, target, body, &self.token, &at, &nonce);
         r.header("X-Zack-Timestamp", at)
             .header("X-Zack-Nonce", nonce)
             .header(
@@ -2738,6 +2692,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             human,
             boss: String::new(),
             short,
+            gone: r.data["enabled"] == false,
+            client: s(&r.data["client"]),
             remote: remote(r),
         });
     }
@@ -2756,18 +2712,9 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         .and_then(|d| d.checked_sub_months(chrono::Months::new(1)))
         .unwrap_or(today);
     let day = |d: NaiveDate| (d - start).num_days() as i32;
-    let month = |n| {
-        start
-            .checked_add_months(chrono::Months::new(n))
-            .unwrap_or(start)
-    };
     db.timeline = Timeline {
-        months: (0..5)
-            .map(|n| (month(n).format("%b").to_string(), day(month(n))))
-            .collect(),
-        span: day(month(5)),
+        start,
         today: day(today),
-        today_label: short(today),
     };
 
     let mut projects: HashMap<String, String> = HashMap::new();
@@ -2802,9 +2749,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             from: d["start_date"]
                 .as_str()
                 .and_then(date)
-                .map_or(day(today), day)
-                .max(0),
-            to: target.map_or(0, day).clamp(0, db.timeline.span),
+                .map_or(day(today), day),
+            to: target.map(day),
             ms: ms
                 .into_iter()
                 .map(|(at, name)| Milestone {
@@ -3234,6 +3180,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             kind,
             from,
             to,
+            asked: person(&card["recipient"]),
             // The contract sends no creation time for requests.
             at: String::new(),
             q,
@@ -3287,7 +3234,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let target = targets.find(|t| t["connection"] == session["connection"]);
         let machine = target.map(|t| s(&t["device_label"])).unwrap_or_default();
         (person(&request["from"]), machine, number(&request["issue"]))
-    });
+    })
+    .into();
 
     for r in all("key_collection") {
         let keys: Vec<String> = r.data["keys"]

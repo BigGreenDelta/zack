@@ -1,4 +1,4 @@
-//! Named still states for `--scene`. Each one is reached through the same actions a person would use.
+//! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
 use crate::model::{Ask, AskKind, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
@@ -30,6 +30,10 @@ fn theme(s: &mut State, t: Theme) {
 fn theme_popover(s: &mut State, t: Theme) {
     theme(s, t);
     at(s, [Act::ThemePicker]);
+}
+fn look(s: &mut State, id: &str) {
+    theme_popover(s, Theme::Dark);
+    at(s, [Act::Look(id.into())]);
 }
 fn accent(s: &mut State, a: Accent) {
     at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
@@ -112,7 +116,7 @@ fn projects(s: &mut State, t: PTab) {
 
 /// The first screen, without a workspace behind it.
 fn welcome(s: &mut State, step: Step) {
-    let t = s.t;
+    let t = s.t.clone();
     *s = State::welcome(Some("https://zack.example".into()), None);
     s.t = t;
     if let Some(w) = &mut s.welcome {
@@ -188,6 +192,8 @@ pub static SCENES: &[Scene] = &[
     ("theme-glass", |s| theme(s, Theme::Glass)),
     ("theme-popover-glass", |s| theme_popover(s, Theme::Glass)),
     ("theme-popover-light", |s| theme_popover(s, Theme::Light)),
+    ("look-evening", |s| look(s, "evening")),
+    ("look-frost", |s| look(s, "frost")),
     ("accent-ember", |s| accent(s, Accent::Ember)),
     ("accent-cobalt", |s| accent(s, Accent::Cobalt)),
     ("accent-emerald", |s| accent(s, Accent::Emerald)),

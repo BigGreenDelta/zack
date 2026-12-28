@@ -1,0 +1,6 @@
+name = "Paper"
+mode = "light"
+ground = "#fbf7ee"
+tint = "#a88f66"
+accent = "#4a5f52"
+glass = 0

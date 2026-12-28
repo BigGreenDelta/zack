@@ -1,11 +1,14 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
-use super::inspector::stand;
+use super::inspector::{prop_chip, stand};
 use super::widgets::*;
 use crate::icons;
+use crate::look::file::Entry;
 use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
-use rune::{Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, text_input};
+use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
+use rune_headless::Slider;
+use std::sync::Arc;
 use zack_proto::card::spelled;
 
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
@@ -60,16 +63,10 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
+/// A press outside. Esc goes through `keys.rs`.
 fn close(s: &mut State, tx: &mut rune::Tx) {
+    tx.instant();
     s.run(Act::CloseOverlay, tx);
-}
-/// Popovers opened by pointer grow in 120 ms. Keyboard opens are instant.
-fn grow(s: &State, e: El) -> El {
-    let small = Transition::asymmetric(
-        Transition::scale(0.97).combined(Transition::opacity()),
-        Transition::none(),
-    );
-    e.transition(if s.pointer { small } else { Transition::none() })
 }
 fn layer(size: (f32, f32), e: El) -> El {
     el().key("layer")
@@ -125,7 +122,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Palette { pick } => palette(s, size, pick),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
-        Overlay::Theme => theme(s),
+        Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
         Overlay::Keys => shortcuts(s, size),
@@ -194,7 +191,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
                 };
                 e = e
                     .children(caps(t, "ret"))
-                    .child(txt(verb, META, t.ink2).ml(-4.0));
+                    .child(low(txt(verb, META, t.ink2)).ml(-4.0));
             }
             e.children(caps(t, i.keys))
                 .key(format!("pal-{id}"))
@@ -206,9 +203,12 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
                     format!("{} {}", i.number, i.text)
                 })
                 // Not on hover: news can put another row under a pointer that rests.
-                .on_pointer_move({
+                .on_pointer_move_local({
                     let pick = id.clone();
-                    move |s: &mut State, _| s.ov = Some(Overlay::Palette { pick: pick.clone() })
+                    move |s: &mut State, _, tx| {
+                        tx.instant();
+                        s.ov = Some(Overlay::Palette { pick: pick.clone() });
+                    }
                 })
                 .on_press(on(Act::PaletteRun(id)))
         }
@@ -234,7 +234,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
 
 fn foot(s: &State) -> El {
     row()
-        .px(12.0)
+        .px(20.0)
         .py(10.0)
         .gap(4.0)
         .items_center()
@@ -297,10 +297,10 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     let bar = foot(s)
         .py(8.0)
         .children(caps(t, "J"))
-        .child(txt("Next", META, t.ink3).ml(2.0))
+        .child(low(txt("Next", META, t.ink3)).ml(2.0))
         .child(el().w(8.0))
         .children(caps(t, "K"))
-        .child(txt("Previous", META, t.ink3).ml(2.0))
+        .child(low(txt("Previous", META, t.ink3)).ml(2.0))
         .child(gap())
         .child(button(
             t,
@@ -332,22 +332,23 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
 
 fn menu(s: &State, m: &Menu) -> El {
     let t = &s.t;
-    let mut e = col()
+    let e = col()
         .key("menu")
         .min_w(200.0)
         .max_w(300.0)
         .padding(4.0)
         .max_h(360.0)
         .scroll(ScrollSpec::default());
+    let mut held = col();
     if !m.title.is_empty() {
-        e = e.child(cut(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
+        held = held.child(cut(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
     }
-    e = e.children(m.items.iter().enumerate().map(|(n, i)| {
+    held = held.children(m.items.iter().enumerate().map(|(n, i)| {
         let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
         r = if n == m.sel {
             r.fill(t.selected)
         } else {
-            r.hover_fill(t.hover)
+            r.hover_fill(t.hover).held(t.pressed)
         };
         r = r
             .children(glyph(s, &i.glyph))
@@ -363,89 +364,127 @@ fn menu(s: &State, m: &Menu) -> El {
             .label(&*i.text)
             .on_press(on(Act::MenuRun(n)))
     }));
+    let e = e.child(motion::pop(s.pointer, held, motion::Corner::TopLeft));
     let e = overlay(t, e).role("menu").label(if m.title.is_empty() {
         "Menu".into()
     } else {
         m.title.clone()
     });
-    grow(
-        s,
-        e.modal_tx(true, close)
-            .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
-    )
+    e.modal_tx(true, close)
+        .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0)
+}
+
+/// The app in small, drawn from the tokens it stands for.
+fn preview(t: &Tokens, p: &Tokens) -> El {
+    let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
+    let bg = match p.ground {
+        Some([a, b]) => row().gradient(a, b),
+        None => row().fill(p.canvas),
+    };
+    let pane = col()
+        .grow(1.0)
+        .h_full()
+        .padding(4.0)
+        .gap(3.0)
+        .radius(3.0)
+        .fill(p.panel)
+        .border(1.0, p.line2)
+        .child(line(22.0, p.ink, 1.0))
+        .child(line(14.0, p.ink3, 1.0))
+        .child(
+            el().size(12.0, 5.0)
+                .mt(1.0)
+                .radius(2.0)
+                .fill(p.accent.solid),
+        );
+    bg.size(60.0, 36.0)
+        .radius(5.0)
+        .clip_rounded(5.0)
+        .py(4.0)
+        .pr(4.0)
+        .child(
+            col()
+                .w(15.0)
+                .px(4.0)
+                .py(2.0)
+                .gap(3.0)
+                .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
+        )
+        .child(pane)
+        // The thumbnail's own edge, or a black theme vanishes in a black popover.
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(5.0)
+                .border(1.0, t.line2)
+                .inert(),
+        )
+}
+/// Tab stops here, Enter and Space press it.
+fn stop(t: &Tokens, e: El) -> El {
+    focusable(e.focusable(true).press_on_return(), t)
+}
+/// Edge, name and press of one choice in the popover.
+fn choice(t: &Tokens, e: El, on_: bool, name: &str, act: Act) -> El {
+    let e = if on_ {
+        e.fill(t.selected).border(1.5, t.accent.mark)
+    } else {
+        e.hover_fill(t.hover)
+    };
+    let e = e.role("radio").checked(on_).label(name);
+    stop(t, e.on_press(on(act)))
+}
+/// Every look besides the four themes, and the ways one gets here and to somebody else.
+fn looks(s: &State) -> El {
+    let t = &s.t;
+    let tile = |e: &Arc<Entry>| {
+        let on_ = t.file.as_ref().is_some_and(|f| f.id == e.id);
+        let name = &*e.sheet.name;
+        let x = col()
+            .key(format!("look-{}", e.id))
+            .w(62.0)
+            .py(3.0)
+            .gap(2.0)
+            .items_center()
+            .radius(7.0)
+            .child(preview(t, &e.paint).size(54.0, 34.0))
+            .child(cut(name, META, if on_ { t.ink } else { t.ink3 }).max_w(56.0));
+        choice(t, x, on_, name, Act::Look(e.id.clone()))
+    };
+    let rows = t.shelf.looks.chunks(3);
+    let button = |l: &str, a| stop(t, ghost(t, l, t.ink2, a));
+    col()
+        .gap(5.0)
+        .child(
+            col()
+                .gap(2.0)
+                .children(rows.map(|r| row().gap(1.0).children(r.iter().map(tile))))
+                .children(t.shelf.broken.iter().map(|b| para(b, META, t.ink3).px(6.0))),
+        )
+        .child(
+            row()
+                .gap(5.0)
+                .child(button("Paste", Act::PasteLook))
+                .child(button("Folder", Act::LookFolder))
+                .children(t.file.as_ref().map(|_| button("Copy", Act::CopyLook))),
+        )
 }
 
 /// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
-/// Each tile is drawn from the tokens of the theme it stands for.
-fn theme(s: &State) -> El {
+fn theme(s: &State, height: f32) -> El {
     let t = &s.t;
     let tile = |n: usize, th: Theme| {
-        let p = Tokens::new(th, t.accent_name);
-        let on_ = t.theme == th;
-        let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
-        let bg = match p.ground {
-            Some([a, b]) => row().gradient(a, b),
-            None => row().fill(p.canvas),
-        };
-        let pane = col()
-            .grow(1.0)
-            .px(5.0)
-            .py(5.0)
-            .gap(3.0)
-            .radius(3.0)
-            .fill(p.panel)
-            .border(1.0, p.line2)
-            .child(line(22.0, p.ink, 1.0))
-            .child(line(14.0, p.ink3, 1.0))
-            .child(
-                el().size(12.0, 5.0)
-                    .mt(1.0)
-                    .radius(2.0)
-                    .fill(p.accent.solid),
-            );
-        let preview = bg
-            .size(60.0, 36.0)
-            .radius(5.0)
-            .clip_rounded(5.0)
-            .py(4.0)
-            .pr(4.0)
-            .child(
-                col()
-                    .w(15.0)
-                    .px(4.0)
-                    .py(2.0)
-                    .gap(3.0)
-                    .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
-            )
-            .child(pane)
-            // The thumbnail's own edge, or a black theme vanishes in a black popover.
-            .child(
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .radius(5.0)
-                    .border(1.0, t.line2)
-                    .inert(),
-            );
-        let mut e = row()
+        let on_ = t.file.is_none() && t.theme == th;
+        let e = row()
+            .key(format!("theme-{}", th.id()))
             .h(46.0)
-            .pl(5.0)
-            .pr(5.0)
+            .px(5.0)
             .gap(9.0)
             .items_center()
             .radius(8.0)
-            .child(preview)
+            .child(preview(t, &Tokens::new(th, t.family)))
             .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
             .child(cap(t, Cap::T(&(n + 1).to_string()), false));
-        e = if on_ {
-            e.fill(t.selected).border(1.5, t.accent.mark)
-        } else {
-            e.hover_fill(t.hover)
-        };
-        let e = e
-            .key(format!("theme-{}", th.id()))
-            .role("radio")
-            .checked(on_)
-            .label(th.name());
-        focusable(e.on_press(on(Act::Theme(th))), t)
+        choice(t, e, on_, th.name(), Act::Theme(th))
     };
     let swatch = |a: Accent| {
         let on_ = t.accent_name == a;
@@ -476,22 +515,20 @@ fn theme(s: &State) -> El {
             .role("radio")
             .checked(on_)
             .label(a.name())
-            .on_hover_change(move |s: &mut State, over, _| {
+            .on_hover_change(move |s: &mut State, over, tx| {
+                tx.instant();
                 if over {
                     s.accent_over = Some(a);
                 } else if s.accent_over == Some(a) {
                     s.accent_over = None;
                 }
             });
-        focusable(e.on_press(on(Act::Accent(a))), t)
+        stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
-    let e = col()
-        .key("theme-popover")
-        .w(204.0)
-        .padding(7.0)
-        .role("dialog")
-        .label("Theme")
+    // It stands 90 above the lower edge, and a small or zoomed window has less room than it wants.
+    let held = pane("looks")
+        .max_h(height - 112.0)
         .child(
             col().gap(2.0).role("radiogroup").label("Theme").children(
                 Theme::ALL
@@ -500,6 +537,8 @@ fn theme(s: &State) -> El {
                     .map(|(n, th)| tile(n, th)),
             ),
         )
+        .child(hair(t.line).my(7.0))
+        .child(looks(s))
         .child(hair(t.line).my(7.0))
         .child(
             row()
@@ -514,28 +553,78 @@ fn theme(s: &State) -> El {
                 .role("radiogroup")
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
-        );
-    let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
-    grow(s, e.pin(Some(8.0), None, None, Some(90.0)))
+        )
+        .children(s.shell.glass.can().then(|| glass(t, t.glass)))
+        .child(hair(t.line).my(7.0))
+        .child(stop(
+            t,
+            row()
+                .key("sounds")
+                .h(28.0)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .hover_fill(t.hover)
+                .held(t.pressed)
+                .child(checkbox(t, s.sounds))
+                .child(txt("Sounds", META_M, t.ink2))
+                .child(gap())
+                .child(cap(t, Cap::T("S"), false))
+                .role("checkbox")
+                .checked(s.sounds)
+                .label("Sounds")
+                .on_press(on(Act::Sounds)),
+        ));
+    let e = col()
+        .key("theme-popover")
+        .w(204.0)
+        .padding(7.0)
+        .role("dialog")
+        .label("Theme")
+        .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
+    sheen(t, overlay(t, e))
+        .raise()
+        .modal_tx(true, close)
+        .pin(Some(8.0), None, None, Some(90.0))
+}
+
+/// How much of the desktop shines through.
+fn glass(t: &Tokens, now: u8) -> El {
+    const KNOB: f32 = 14.0;
+    let share = f32::from(now) / 100.0;
+    let bar = |c, w| el().h(3.0).radius(1.5).fill(c).w(0.0).grow(w);
+    let knob = el()
+        .size(KNOB, KNOB)
+        .radius(KNOB / 2.0)
+        .fill(t.accent.solid)
+        .border(3.0, t.on);
+    let track = row()
+        .h(20.0)
+        .items_center()
+        .child(bar(t.accent.solid, share))
+        .child(knob)
+        .child(bar(t.line2, 1.0 - share));
+    let slider = Slider::new("glass", f32::from(now))
+        .range(0.0..=100.0)
+        .step(5.0)
+        .knob_size(KNOB)
+        .label("Glass")
+        .on_change_tx(|s: &mut State, v, _, tx| {
+            s.pointer = true;
+            s.run(Act::Glass(v as u8), tx);
+        })
+        .content(track)
+        .build();
+    col()
+        .child(hair(t.line).my(7.0))
+        .child(txt("Glass", META, t.ink3).px(6.0))
+        .child(focusable(slider.mx(6.0), t))
 }
 
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
-    let t = &s.t;
-    let e = row()
-        .h(26.0)
-        .px(9.0)
-        .gap(6.0)
-        .items_center()
-        .radius(6.0)
-        .border(1.0, t.line)
-        .hover_fill(t.hover);
-    let e = e
-        .child(g)
-        .child(txt(l, META_M, t.ink2))
-        .key(format!("new-{p:?}"))
-        .role("button")
-        .label(format!("{p:?}: {l}"));
-    focusable(e.on_press(on(Act::DraftMenu(p))), t)
+    let (key, name) = (format!("new-{p:?}"), format!("{p:?}: {l}"));
+    prop_chip(s, key, name, g, l, Act::DraftMenu(p))
 }
 fn title_input(
     s: &State,
@@ -1334,14 +1423,7 @@ pub fn team(s: &State) -> El {
                 Some(line(&w.id, &i.id, Some(Act::Open(i.id.clone()))))
             }),
     );
-    let mut e = col()
-        .key("team")
-        .w(320.0)
-        .max_h(630.0)
-        .py(6.0)
-        .scroll(ScrollSpec::default())
-        .role("dialog")
-        .label("Team");
+    let mut held = col();
     for (title, rows) in [
         ("Waiting for you", agents(AgentState::Waiting)),
         ("Working", working),
@@ -1349,7 +1431,7 @@ pub fn team(s: &State) -> El {
         ("Idle", agents(AgentState::Idle)),
     ] {
         if !rows.is_empty() {
-            e = e
+            held = held
                 .child(txt(title, META, t.ink3).px(14.0).pt(8.0).pb(4.0))
                 .children(rows);
         }
@@ -1370,7 +1452,7 @@ pub fn team(s: &State) -> El {
                 on(Act::VaultTab(false))(s, tx);
                 on(Act::Go(Screen::Agents))(s, tx);
             });
-        e = e
+        held = held
             .child(
                 txt("No agent is connected yet.", BODY, t.ink3)
                     .px(14.0)
@@ -1379,12 +1461,22 @@ pub fn team(s: &State) -> El {
             )
             .child(focusable(connect, t));
     }
+    let e = col()
+        .key("team")
+        .w(320.0)
+        .max_h(630.0)
+        .py(6.0)
+        .scroll(ScrollSpec::default())
+        .role("dialog")
+        .label("Team")
+        .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
     let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
+        tx.instant();
         if s.team {
             s.run(Act::Team, tx);
         }
     });
-    grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
+    e.pin(Some(8.0), None, None, Some(58.0))
 }
 
 /// What Zack has to say, and the button that belongs to it.
@@ -1443,10 +1535,13 @@ pub fn toast(s: &State) -> Option<El> {
         false if bar => 84.0,
         false => 20.0,
     };
-    // A press on it is none outside the dialog below, so it closes nothing.
-    let e = overlay(t, e).paint_order(40).modal_exempt(true);
-    let e = e.pin(None, None, Some(20.0), Some(up));
-    Some(e.transition(rise(s)))
+    // The shell has a name of its own, or the next toast would grow out of this one. A press on it is
+    // none outside the dialog below, so it closes nothing.
+    let e = overlay(t, col().child(motion::rise(s.pointer, e)))
+        .key(format!("toast-{}", x.id))
+        .paint_order(40)
+        .modal_exempt(true);
+    Some(e.pin(None, None, Some(20.0), Some(up)))
 }
 /// The message in the place that the Inbox keeps for it.
 pub fn seated(s: &State) -> Option<El> {
@@ -1458,14 +1553,5 @@ pub fn seated(s: &State) -> Option<El> {
         .elide_middle();
     let e = message(s, x, words).min_h(32.0).max_h(44.0);
     let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
-    Some(e.min_w(0.0).shrink().transition(rise(s)))
-}
-fn rise(s: &State) -> Transition {
-    if !s.pointer {
-        return Transition::none();
-    }
-    Transition::asymmetric(
-        Transition::offset(0.0, 8.0).combined(Transition::opacity()),
-        Transition::none(),
-    )
+    Some(motion::rise(s.pointer, e.min_w(0.0).shrink()))
 }
