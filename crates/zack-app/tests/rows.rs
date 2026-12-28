@@ -369,27 +369,8 @@ fn a_screen_reader_hears_the_place_in_the_whole_list() {
     hears(&ui, 118, "unselected");
 }
 
-/// The board exited here, in Rune's own check of what it may leave unpainted. The way was found by
-/// chance and then shortened: every step counts, because it is about which list was made first.
-#[test]
-fn the_board_survives_a_list_a_resize_and_a_scroll_before_it() {
-    let mut ui = Ui::new(1000);
-    ui.0.pointer_move(700.0, 400.0);
-    ui.0.wheel(700.0, 400.0, -900.0);
-    ui.0.frame(DT);
-    ui.keys("v");
-    ui.0.set_viewport((960.0, 640.0), 1.0);
-    ui.0.frame(DT);
-    ui.keys("v");
-    ui.0.pointer_down(700.0, 400.0);
-    ui.0.frame(DT);
-    ui.0.set_viewport(SIZE, 1.0);
-    ui.0.frame(DT);
-    ui.keys("v");
-    ui.settle();
-}
-
-/// The same by chance: keys, wheel, resizes and drags in any order, on issues and on contacts.
+/// Keys, wheel, resizes and drags in any order, on issues and on contacts. Without
+/// `widgets::several_lists` some of these runs end in Rune's own check of what it left unpainted.
 #[test]
 fn nothing_done_to_a_board_ends_the_app() {
     for seed in 1..=8u64 {
