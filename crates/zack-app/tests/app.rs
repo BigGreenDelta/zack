@@ -468,8 +468,8 @@ impl Ui {
         };
         let texts = on_card(self);
         assert!(texts.len() > 3, "{what}: {} texts", texts.len());
-        for n in 0..texts.len() {
-            let key = texts[n].key.clone().unwrap();
+        for (n, text) in texts.iter().enumerate() {
+            let key = text.key.clone().unwrap();
             self.0.update(move |_, tx| tx.scroll_into_view(key));
             self.0.frame(0.0);
             self.0.frame(1.0);
