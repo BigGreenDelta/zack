@@ -1066,7 +1066,13 @@ export async function refreshManifest(credentials: Credentials) {
     cached?.version === version &&
     Date.now() - cached.at < staleAfter &&
     JSON.stringify(cached.manifest) === JSON.stringify(manifest);
-  await saveJson(path, { at: Date.now(), version, manifest });
+  try {
+    await saveJson(path, { at: Date.now(), version, manifest });
+  } catch (error) {
+    // Only a cache: a sandbox may keep the folder closed, the answer is here.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EROFS" && code !== "EACCES" && code !== "EPERM") throw error;
+  }
   return { manifest, version, fresh };
 }
 

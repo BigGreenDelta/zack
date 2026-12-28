@@ -93,3 +93,20 @@ it("repeats a create whose answer broke off while streaming, with the same key",
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
 }, 30_000);
+
+it.each(["EROFS", "EACCES", "EPERM", "ENOSPC"])(
+  "uses the fresh operation list when its cache fails with %s, unless that is a real fault",
+  async (code) => {
+    const { getManifest } = await client({});
+    const files = await import("./home-fs.ts");
+    const write = vi
+      .spyOn(files, "writeFile")
+      .mockRejectedValue(Object.assign(new Error(code), { code }));
+    const answer = getManifest(credentials);
+    if (code === "ENOSPC") await expect(answer).rejects.toMatchObject({ code });
+    else await expect(answer).resolves.toEqual(manifest);
+    expect(write).toHaveBeenCalledOnce();
+    write.mockRestore();
+  },
+  30_000,
+);
