@@ -870,6 +870,10 @@ fn added(ui: &mut Window, fake: &Mutex<Fake>, titles: &[&str]) -> Vec<String> {
     let add = |title: &&str| {
         run(ui, Act::New((*title).into()));
         run(ui, Act::Create);
+        // At once where it stays, and with nothing that nobody wrote.
+        let new = ui.state.db.issues.iter().find(|i| i.title == **title);
+        let new = new.map(|i| (i.stored, i.desc.as_str()));
+        assert_eq!(new, Some((Stored::Triage, "")), "{title}");
         wait(ui, title, |s| {
             s.db.issues.iter().any(|i| i.title == **title)
         });

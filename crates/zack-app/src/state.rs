@@ -3277,21 +3277,24 @@ impl State {
                 self.seq += 1;
                 let (id, remote) = self.new_issue_id();
                 let desc = d.desc.text.trim().to_string();
+                // A workspace puts it where the server will have it, or it jumps a moment later.
+                let live = self.live.is_some();
+                let stored = if live { Stored::Triage } else { Stored::Todo };
                 let issue = Issue {
                     project: d.project.clone(),
                     prio: d.prio,
                     who: d.who.clone(),
                     up: "now".into(),
-                    desc: if desc.is_empty() {
+                    desc: if desc.is_empty() && !live {
                         "No details yet.".into()
                     } else {
                         desc.clone()
                     },
                     side: self.side,
                     remote: remote.clone(),
-                    ..Issue::new(&id, &title, Stored::Todo)
+                    ..Issue::new(&id, &title, stored)
                 };
-                let msg = if self.live.is_some() {
+                let msg = if live {
                     "Issue added locally".into()
                 } else {
                     format!("{id} created")

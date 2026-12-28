@@ -318,19 +318,13 @@ fn a_row_leaves_signs_out_and_a_card_never_does() {
 #[test]
 fn closing_a_question_names_only_an_issue_that_is_there() {
     for (about, said) in [
-        ("Z-38", "Closed without an answer. Z-38 is blocked."),
+        ("Z-42", "Closed without an answer. Z-42 is blocked."),
         ("", "Closed without an answer."),
     ] {
-        let mut ui = Ui::new();
-        let a = &mut ui.0.state.db.inbox;
-        let a = a.iter_mut().find(|a| a.kind == AskKind::Single).unwrap();
-        a.issue = about.into();
-        let id = a.id.clone();
-        // Nobody closes a question in the moment in which it appears.
-        ui.0.update(|s, tx| s.run(Act::Item(id.clone()), tx));
-        ui.0.frame(0.0);
-        ui.0.frame(2.0);
-        ui.0.update(|s, tx| s.run(Act::Dismiss(id), tx));
+        let mut state = State::mock();
+        state.db.inbox[0].issue = about.into();
+        let mut ui = Ui::of(state, 1440.0, 900.0);
+        ui.keys("e");
         assert_eq!(ui.s().toast.as_ref().unwrap().text, said);
     }
 }
