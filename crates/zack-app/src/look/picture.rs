@@ -111,7 +111,13 @@ mod tests {
         let (from, to) = (dir.join("from.png"), dir.join("to.png"));
         // Black and white stripes, one pixel each: the hardest thing to read on.
         let (w, h) = (2000_u32, 500_u32);
-        let stripe = |n: u32| if n % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] };
+        let stripe = |n: u32| {
+            if n.is_multiple_of(2) {
+                [0, 0, 0, 255]
+            } else {
+                [255; 4]
+            }
+        };
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| stripe(i % w)).collect();
         std::fs::write(&from, block_on(to_png(w, h, rgba)).unwrap()).unwrap();
         let p = Picture::take(&from).unwrap();

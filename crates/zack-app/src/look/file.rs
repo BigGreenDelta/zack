@@ -23,7 +23,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.line {
             0 => write!(f, "{}", self.text),
-            n => write!(f, "Line {n}: {}", self.text),
+            n => write!(f, "line {n}: {}", self.text),
         }
     }
 }
@@ -323,7 +323,7 @@ pub fn read(text: &str) -> Result<Sheet, Problem> {
             Value::Text(x) => color(x),
             Value::Number(_) => None,
         };
-        const LIKE: &str = "needs a colour like \"#6b84a8\"";
+        const LIKE: &str = "needs a color like \"#6b84a8\"";
         if inside {
             let Some(known) = names().find(|k| *k == key) else {
                 return wrong(n, meant(key, names()));
@@ -384,7 +384,7 @@ pub fn read(text: &str) -> Result<Sheet, Problem> {
         return wrong(0, "mode is missing, \"dark\" or \"light\"");
     };
     let Some(ground) = color_of[0] else {
-        return wrong(0, "ground is missing, a colour like \"#0f1115\"");
+        return wrong(0, "ground is missing, a color like \"#0f1115\"");
     };
     let end = if dark { Color::WHITE } else { Color::BLACK };
     Ok(Sheet {
@@ -414,14 +414,14 @@ pub fn write(s: &Sheet, t: &Tokens) -> String {
 # These eight values are the whole look. Text, lines, cards, menus and buttons follow from them,
 # and text always stays readable (4.5:1, over any wallpaper). So choose for the mood.
 #
-#   A good look is one idea, not many colours. Think of a place, a time of day and its light.
+#   A good look is one idea, not many colors. Think of a place, a time of day and its light.
 #   ground  The biggest surface, so it carries the mood. Dark looks: nearly black with a hint of
-#           colour, like "#0e1210". Light looks: nearly white, like "#faf7f1". A loud ground is
+#           color, like "#0e1210". Light looks: nearly white, like "#faf7f1". A loud ground is
 #           tiring after ten minutes.
 #   tint    The light that falls on the ground: lines, quiet text and raised surfaces get their
-#           shade from it. Take a clear, medium colour of the scene. Near the hue of the ground it
+#           shade from it. Take a clear, medium color of the scene. Near the hue of the ground it
 #           looks calm, across from it it looks alive.
-#   accent  The one strong colour: main button, focus, links. Take it from the scene too. Not
+#   accent  The one strong color: main button, focus, links. Take it from the scene too. Not
 #           orange, orange in Zack means that somebody is needed.
 #   glass   How much of the desktop shines through. 0 is solid. 40 to 80 looks like glass.
 
@@ -429,13 +429,13 @@ name = "{name}"
 mode = "{mode}"        # "dark" or "light"
 ground = "{ground}"
 tint = "{tint}"
-accent = "{accent}"    # a colour, or steel, ember, cobalt, emerald, indigo
+accent = "{accent}"    # a color, or steel, ember, cobalt, emerald, indigo
 glass = {glass}             # 0 to 100
 contrast = {contrast}          # 0 quiet, 50 normal, 100 strong
 corners = {corners}          # 0 square, 100 normal, 200 very round
 
 # Only if one single thing should differ. Most looks need nothing here. Remove the # in front.
-# Two more digits are see-through: "#ffffff20". The app takes a text colour that is hard to read,
+# Two more digits are see-through: "#ffffff20". The app takes a text color that is hard to read,
 # and says so. needs, working, blocked and done keep their hue, only how light they are counts.
 [colors]
 "##,

@@ -238,7 +238,7 @@ impl State {
     fn add_look(&mut self, text: &str) {
         let sheet = match file::read(text) {
             Ok(s) => s,
-            Err(p) => return self.say(format!("This is not a look. {p}"), ToastAct::None),
+            Err(p) => return self.say(format!("This is not a look, {p}"), ToastAct::None),
         };
         self.new_look(sheet, "Look added");
     }

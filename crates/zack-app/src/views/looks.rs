@@ -12,7 +12,7 @@ use std::f32::consts::FRAC_PI_2;
 
 /// Room inside the popover, which is as wide as the sidebar.
 const WIDE: f32 = 190.0;
-const TILE: (f32, f32) = (43.0, 30.0);
+const TILE: (f32, f32) = (42.0, 30.0);
 /// Between two tiles.
 const NEXT: f32 = 6.0;
 
