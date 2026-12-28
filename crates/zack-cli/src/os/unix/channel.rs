@@ -4,8 +4,11 @@ use crate::{
     door::{Ours, take},
     error::{Context, Error, Result},
 };
-use std::{io, path::Path};
-use tokio::net::{UnixListener, UnixStream};
+use std::{io, path::Path, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+};
 
 pub type Line = UnixStream;
 pub type Listener = UnixListener;
@@ -56,4 +59,13 @@ pub fn same_user(stream: &Line) -> bool {
     stream
         .peer_cred()
         .is_ok_and(|peer| peer.uid() == effective_uid())
+}
+/// Ends what this side says, and waits a moment until the other side has read all of it.
+pub async fn finish(mut line: Line) -> io::Result<()> {
+    line.shutdown().await?;
+    // It says nothing back. The end of the stream means that it has read everything.
+    let mut rest = [0; 256];
+    let ended = async { while line.read(&mut rest).await.is_ok_and(|n| n > 0) {} };
+    let _ = tokio::time::timeout(Duration::from_secs(3), ended).await;
+    Ok(())
 }

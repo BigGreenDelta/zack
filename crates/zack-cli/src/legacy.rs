@@ -503,7 +503,7 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
                     cleaned.removed += count.get();
                     // This one has the name of version 1. Of the others nobody knows who made
                     // them, so they stay, also with nothing in them.
-                    let real = |to: &Path| Some(fs::canonicalize(&homes.home).ok()?.join(to));
+                    let real = |to: &Path| Some(os::canonicalize(&homes.home).ok()?.join(to));
                     let below = path.strip_prefix(&homes.home).ok().and_then(real);
                     let own =
                         path.ends_with("rules/zack.mdc") && below.as_deref() == Some(spot.place());

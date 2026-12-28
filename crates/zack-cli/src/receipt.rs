@@ -272,7 +272,7 @@ impl<'a> Receipt<'a> {
     }
     /// The link on the list that leads to this file. It stays when the file gets another place.
     pub fn link_to(&self, file: &Path) -> Option<PathBuf> {
-        let leads = |link: &&PathBuf| fs::canonicalize(link).is_ok_and(|to| to == file);
+        let leads = |link: &&PathBuf| os::canonicalize(link).is_ok_and(|to| to == file);
         self.list().links.keys().find(leads).cloned()
     }
     /// Puts a link in its place. The caller has asked for the `state` of the place.

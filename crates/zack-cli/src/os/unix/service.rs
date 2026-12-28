@@ -56,7 +56,7 @@ pub fn service_file(
     exe: &Path,
     homes: &Homes,
 ) -> Result<(PathBuf, String)> {
-    let [agent, unit] = service_files(id, homes);
+    let [agent, unit] = service_files(store, id, homes);
     Ok(match cfg!(target_os = "macos") {
         true => (agent, agent_text(store, id, exe)?),
         false => (unit, unit_text(store, id, exe)?),
@@ -68,7 +68,7 @@ pub fn wake(_store: &Store, _id: &str) -> Option<Result<()>> {
     None
 }
 /// Those of both systems.
-pub fn service_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
+pub fn service_files(_store: &Store, id: &str, homes: &Homes) -> [PathBuf; 2] {
     let unit = format!("systemd/user/zack-{id}.service");
     [agent_path(id, homes), homes.config.join(unit)]
 }
@@ -204,14 +204,19 @@ fn service(id: &str, homes: &Homes, restart: bool) -> Result<()> {
 }
 /// Stops what the service manager runs, so that the file can go. An error says why it would still
 /// start the listener. Without a session there is no service manager, and then it does not.
-pub fn end_service(id: &str, homes: &Homes) -> std::result::Result<(), String> {
+pub fn end_service(store: &Store, id: &str, homes: &Homes) -> std::result::Result<(), String> {
     match homes.isolated {
         true => Ok(()),
-        false => end_service_by(id, homes, &call),
+        false => end_service_by(store, id, homes, &call),
     }
 }
-fn end_service_by(id: &str, homes: &Homes, call: &Call) -> std::result::Result<(), String> {
-    let [agent, unit] = service_files(id, homes);
+fn end_service_by(
+    store: &Store,
+    id: &str,
+    homes: &Homes,
+    call: &Call,
+) -> std::result::Result<(), String> {
+    let [agent, unit] = service_files(store, id, homes);
     if agent.exists() {
         let target = format!("{}/{}", agent_domain(), agent_label(id));
         let ended = call("launchctl", &["bootout", &target]);
@@ -247,6 +252,12 @@ pub fn end_earlier(service: &str) -> Result<()> {
         Ok(()) => call("launchctl", &["bootout", &target]),
         Err(_) => Ok(()),
     }
+}
+/// launchd and systemd do this themselves.
+pub async fn keep(_root: &Path, _id: &str) -> Result<()> {
+    Err(Error::invalid(
+        "The service manager of this system starts the listener again.",
+    ))
 }
 /// Has the service manager forget files that are gone. It does that at the next sign-in anyway, so
 /// an error is none.
@@ -338,8 +349,11 @@ mod tests {
     #[test]
     fn a_service_that_does_not_end_is_named() {
         let dir = std::env::temp_dir().join(format!("zack-end-{}", Id::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Store::open(dir.join("zack")).unwrap();
         let homes = Homes::at(&dir);
-        let [agent, unit] = service_files("p", &homes);
+        let [agent, unit] = service_files(&store, "p", &homes);
         let wanted = unit.with_file_name("default.target.wants");
         for file in [&agent, &unit, &wanted.join("x")] {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -349,7 +363,7 @@ mod tests {
             "print" if loaded.load(Ordering::Relaxed) => Ok(()),
             _ => Err("no bus".into()),
         };
-        let end = || end_service_by("p", &homes, &call);
+        let end = || end_service_by(&store, "p", &homes, &call);
         assert_eq!(end(), Ok(()));
         std::fs::File::create(&agent).unwrap();
         assert_eq!(end(), Err("no bus".into()));

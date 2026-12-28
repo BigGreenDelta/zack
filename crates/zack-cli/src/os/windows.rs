@@ -2,7 +2,7 @@
 use crate::error::{Context, Result};
 use std::{
     ffi::OsString,
-    fs::{self, FileType, Metadata},
+    fs::{FileType, Metadata},
     io,
     path::{Path, PathBuf},
     process::ExitStatus,
@@ -13,11 +13,18 @@ use tokio::{
 };
 
 mod channel;
+pub(crate) mod files;
 mod process;
+pub(crate) mod security;
 pub mod service;
 mod terminal;
-pub use channel::{Line, Listener, accept, answers, bind, connect, listener_at, same_user, unbind};
-pub use process::{GATE, Paused, born, end, group, own_group, parent, parent_id, process, started};
+pub use channel::{
+    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+};
+pub use files::{canonicalize, identity};
+pub use process::{
+    GATE, Paused, Tied, born, end, group, own_group, parent, parent_id, process, started, tie,
+};
 pub use terminal::Terminal;
 
 use super::Stop;
@@ -90,6 +97,11 @@ pub const DANGEROUS: &[&str] = &[
 pub fn same_name(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
 }
+/// Whether the name of a variable begins like this.
+pub fn name_begins(name: &str, start: &str) -> bool {
+    name.get(..start.len())
+        .is_some_and(|head| same_name(head, start))
+}
 
 // ---- Files ----
 
@@ -105,10 +117,6 @@ pub fn mode(_: &Metadata) -> u32 {
 /// Only for what is in a folder that `Dir` has checked, because no other user can put a file there.
 pub fn is_mine(_: &Metadata) -> bool {
     true
-}
-/// The disk and the file on it. Another file has another one, also under the same name.
-pub fn identity(_file: &fs::File) -> io::Result<(u64, u64)> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 pub fn runnable(file: &Path) -> bool {
     let ends = |end: &str| {
@@ -179,7 +187,23 @@ pub fn exit_code(status: ExitStatus) -> u8 {
 /// The program that a person or a file calls by this name. The system itself finds only an `.exe`,
 /// and many a tool is a `.cmd`.
 pub fn program(name: &str) -> PathBuf {
-    name.into()
+    let ends = ["", ".com", ".exe", ".bat", ".cmd"];
+    let named = |at: &Path| {
+        let mut all = ends.iter().map(|end| {
+            let mut file = at.as_os_str().to_owned();
+            file.push(end);
+            PathBuf::from(file)
+        });
+        all.find(|file| runnable(file))
+    };
+    let own = Path::new(name);
+    let found = match name.contains(['/', '\\', ':']) {
+        true => named(own),
+        false => std::env::split_paths(&var("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .find_map(|dir| named(&dir.join(name))),
+    };
+    found.unwrap_or_else(|| own.into())
 }
 /// The name of this computer.
 pub fn computer() -> Option<String> {
