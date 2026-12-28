@@ -616,12 +616,15 @@ pub fn issue_chip(s: &State, id: &str, title: bool) -> El {
         t,
     )
 }
-/// Border, focus halo and padding around a text input.
 /// A field for text of several lines. Enter begins a new one, and Ctrl/Cmd+Enter sends. Its key is one
-/// of `keys::LINES`.
+/// of `keys::LINES`. Text higher than `most` scrolls.
 pub fn lines(input: El, most: f32) -> El {
-    input.wrap().return_inserts_newline(true).max_h(most)
+    col()
+        .max_h(most)
+        .scroll(ScrollSpec::default())
+        .child(input.wrap().return_inserts_newline(true))
 }
+/// Border, focus halo and padding around a text input.
 pub fn field(t: &Tokens, input: El, focused: bool) -> El {
     let e = row()
         // A click beside the text goes into the text too.

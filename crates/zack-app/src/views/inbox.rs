@@ -19,6 +19,8 @@ const TWO: f32 = 785.0;
 const LOW: f32 = 790.0;
 /// The bar that leads back to the list where there is one pane.
 const BAR: f32 = 36.0;
+/// So high an answer in own words gets in a low window: three lines.
+const SAID: f32 = 60.0;
 /// Below the card or the list, always: for what Enter does while there is more to read, and for what
 /// Zack has to say. So a message covers nothing, and nothing moves when it comes or goes.
 const FOOT: f32 = 48.0;
@@ -79,7 +81,13 @@ impl Fit {
         // the question or an answer would have to go for it.
         let reply = match a.kind {
             AskKind::Proposal | AskKind::Notice | AskKind::Backlog => 0.0,
-            _ if s.shell.zoom() < 1.3 => 48.0,
+            _ if s.shell.zoom() < 1.3 => {
+                let said = s.reply.get(&a.id).map_or("", |x| &x.text);
+                // The field has 12 and 8 points inside, and the keys that send beside the text.
+                28.0 + measure(said, &[], BODY, Some(card - 90.0))
+                    .1
+                    .clamp(20.0, SAID)
+            }
             _ => 0.0,
         };
         let bar = if one { BAR } else { 0.0 };
@@ -618,9 +626,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     } else {
         let input = line.unwrap_or_else(|| {
             let key = if focused { "cmd ret" } else { "R" };
-            // In a low window it stays one line high, so no answer has to give way.
-            let most = if low { 20.0 } else { 160.0 };
-            field(t, lines(input, most), focused)
+            field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(7.0)
                 .children(caps(t, key))
         });

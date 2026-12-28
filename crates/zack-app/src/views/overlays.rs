@@ -1303,23 +1303,19 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
                     .children(caps(t, k))
             }))
     };
-    let both = |a, b| row().gap(40.0).child(group(a)).child(group(b));
-    let pair = |a: usize| both(KEYS[a], KEYS[a + 1]);
+    let both = |a, b| row().gap(40.0).child(a).child(b);
     let [write, blocks] = super::wiki::KEYS;
-    let wiki = (s.screen == Screen::Wiki).then(|| both(write, blocks));
+    let wiki = (s.screen == Screen::Wiki).then(|| both(group(write), group(blocks)));
+    let version = concat!("Zack ", env!("CARGO_PKG_VERSION"));
+    let inbox = group(KEYS[2]).child(txt(version, META, t.ink3).mt(20.0));
     let body = pane("shortcuts")
         .shrink()
         .px(24.0)
         .py(20.0)
         .gap(20.0)
         .children(wiki)
-        .child(pair(0))
-        .child(pair(2))
-        .child(txt(
-            concat!("Zack ", env!("CARGO_PKG_VERSION")),
-            META,
-            t.ink3,
-        ));
+        .child(both(group(KEYS[0]), group(KEYS[1])))
+        .child(both(inbox, group(KEYS[3])));
     dialog(s, size, "Keyboard shortcuts", 680.0, body)
 }
 
