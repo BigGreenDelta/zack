@@ -88,6 +88,15 @@ pub fn init(db: &mut Connection) -> Result<()> {
     {
         tx.execute_batch("ALTER TABLE pending ADD COLUMN before_json TEXT")?;
     }
+    for table in ["pending", "checkpoint"] {
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name='restores'")?
+            .exists([table])?
+        {
+            // A pre-upgrade edit has no trustworthy restore counter.
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
+        }
+    }
     tx.commit()
 }
 
@@ -158,6 +167,12 @@ pub struct Pending {
     pub op: String,
     pub input: Value,
     pub base_rev: String,
+}
+
+pub(crate) struct Delivery {
+    pub write: Pending,
+    pub attempt: String,
+    pub restores: Option<String>,
 }
 
 pub(crate) enum Resolution {
@@ -374,17 +389,37 @@ impl Store {
 
     /// Replace the whole replica and move the checkpoint, all or nothing.
     pub fn replace(&mut self, ws: &str, rows: &[Row], seq: &str, epoch: &str) -> Result<()> {
+        self.replace_from(ws, rows, seq, epoch, None)
+    }
+    pub(crate) fn replace_from(
+        &mut self,
+        ws: &str,
+        rows: &[Row],
+        seq: &str,
+        epoch: &str,
+        restores: Option<&str>,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM replica", [])?;
         for r in rows {
             put(&tx, r)?;
         }
-        checkpoint(&tx, ws, seq, epoch)?;
+        checkpoint(&tx, ws, seq, epoch, restores)?;
         tx.commit()
     }
 
     /// Apply ordered deltas and move the checkpoint in one transaction.
     pub fn apply(&mut self, ws: &str, deltas: &[Delta], seq: &str, epoch: &str) -> Result<()> {
+        self.apply_from(ws, deltas, seq, epoch, None)
+    }
+    pub(crate) fn apply_from(
+        &mut self,
+        ws: &str,
+        deltas: &[Delta],
+        seq: &str,
+        epoch: &str,
+        restores: Option<&str>,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         for d in deltas {
             match d {
@@ -397,7 +432,7 @@ impl Store {
                 }
             }
         }
-        checkpoint(&tx, ws, seq, epoch)?;
+        checkpoint(&tx, ws, seq, epoch, restores)?;
         tx.commit()
     }
 
@@ -410,6 +445,14 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
+    }
+
+    /// A replayed receipt or restored server can reuse a sequence we
+    /// already passed. Keep the last replica until its replacement arrives.
+    pub(crate) fn refresh_snapshot(&self) -> Result<()> {
+        self.db
+            .execute("UPDATE checkpoint SET seq='0' WHERE workspace=?1", [MAIN])?;
+        Ok(())
     }
 
     /// Forget the rows and the cursor, not whose replica this is.
@@ -482,25 +525,30 @@ impl Store {
             None
         };
         db.execute(
-            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no)
-             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending))",
-            params![p.key, p.op, input.to_string(), base, before],
+            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),
+                    (SELECT restores FROM checkpoint WHERE workspace=?6))",
+            params![p.key, p.op, input.to_string(), base, before, MAIN],
         )?;
         Ok(())
     }
 
-    pub fn next_write(
+    pub(crate) fn next_write(
         &self,
         blocked: &std::collections::HashSet<String>,
-    ) -> Result<Option<(Pending, String)>> {
+    ) -> Result<Option<Delivery>> {
         let mut q = self.db.prepare_cached(
-            "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending ORDER BY order_no",
+            "SELECT key,op,input,base_rev,coalesce(attempt,key),restores FROM pending ORDER BY order_no",
         )?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
             let p = pending_row(row)?;
             if !blocked.contains(p.subject()) {
-                return Ok(Some((p, row.get(4)?)));
+                return Ok(Some(Delivery {
+                    write: p,
+                    attempt: row.get(4)?,
+                    restores: row.get(5)?,
+                }));
             }
         }
         Ok(None)
@@ -751,11 +799,17 @@ fn put(tx: &Connection, r: &Row) -> Result<()> {
         .execute(params![r.kind, r.id, r.rev, r.data.to_string()])?;
     Ok(())
 }
-fn checkpoint(tx: &Connection, ws: &str, seq: &str, epoch: &str) -> Result<()> {
+fn checkpoint(
+    tx: &Connection,
+    ws: &str,
+    seq: &str,
+    epoch: &str,
+    restores: Option<&str>,
+) -> Result<()> {
     tx.execute(
-        "INSERT INTO checkpoint(workspace,seq,epoch,kinds) VALUES(?1,?2,?3,?4)
-         ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds",
-        params![ws, seq, epoch, REPLICA_KINDS],
+        "INSERT INTO checkpoint(workspace,seq,epoch,kinds,restores) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds,restores=excluded.restores",
+        params![ws, seq, epoch, REPLICA_KINDS,restores],
     )?;
     Ok(())
 }
@@ -836,6 +890,36 @@ mod tests {
         assert_eq!(queue[0], write("first"));
         assert_eq!(queue[1].op, "event.undo");
         assert_eq!(queue[1].input, json!({"event_id":"new"}));
+    }
+
+    #[test]
+    fn retry_keeps_the_restore_counter_of_the_edit_until_the_user_resubmits() {
+        let mut s = Store::open(None).unwrap();
+        s.replace_from(MAIN, &[row(A, "1")], "5", "1", Some("8"))
+            .unwrap();
+        let p = Pending {
+            key: "edit".into(),
+            op: "issue.update".into(),
+            input: json!({"id":A,"expected":"1","patch":{"title":"Mine"}}),
+            base_rev: "1".into(),
+        };
+        s.push(&p).unwrap();
+        s.replace_from(MAIN, &[row(A, "2")], "6", "2", Some("9"))
+            .unwrap();
+        s.rebase(&p, "2").unwrap();
+        let next = s.next_write(&Default::default()).unwrap().unwrap();
+        assert_eq!(next.restores.as_deref(), Some("8"));
+        s.conflict(&next.write, &json!({"code":"cursor_expired"}))
+            .unwrap();
+        assert!(s.retry("edit", "again").unwrap());
+        assert_eq!(
+            s.next_write(&Default::default())
+                .unwrap()
+                .unwrap()
+                .restores
+                .as_deref(),
+            Some("9")
+        );
     }
 
     #[test]

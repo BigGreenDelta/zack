@@ -330,6 +330,7 @@ impl Login {
         http: &reqwest::Client,
         op: &str,
         key: Option<&str>,
+        restores: Option<&str>,
         body: Vec<u8>,
     ) -> Res<Value> {
         let target = format!("/api/v1/op/{op}");
@@ -340,6 +341,9 @@ impl Login {
             .timeout(std::time::Duration::from_secs(30));
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
+        }
+        if let Some(restores) = restores {
+            r = r.header("If-Zack-Restore", restores);
         }
         response(r.body(body), Some(op)).await
     }
@@ -918,11 +922,22 @@ impl Worker {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
         let mut blocked = HashSet::new();
-        while let Some((p, attempt)) = self.store.next_write(&blocked).map_err(sql)? {
+        while let Some(store::Delivery {
+            write: p,
+            attempt,
+            restores,
+        }) = self.store.next_write(&blocked).map_err(sql)?
+        {
             let id = p.input["id"].as_str().unwrap_or_default();
-            match self.call(&p, &attempt).await {
+            match self.call(&p, &attempt, restores.as_deref()).await {
                 Ok(v) => {
                     self.stale = true;
+                    if let Some((at, _)) = self.store.checkpoint(store::MAIN).map_err(sql)?
+                        && let Some(seq) = v["seq"].as_str().and_then(|v| v.parse::<Seq>().ok())
+                        && at.parse::<Seq>().is_ok_and(|at| seq <= at)
+                    {
+                        self.store.refresh_snapshot().map_err(sql)?;
+                    }
                     let rev = find_rev(&v["data"], id);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |=
@@ -966,6 +981,10 @@ impl Worker {
                         return Err(lost);
                     }
                     self.stale = true;
+                    if e["code"] == "cursor_expired" {
+                        self.store.refresh_snapshot().map_err(sql)?;
+                        self.own_revs.clear();
+                    }
                     let rev = e["current_rev"].as_str().filter(|r| {
                         e["code"] == "stale_revision"
                             && *r != p.base_rev
@@ -990,6 +1009,9 @@ impl Worker {
                     let why = match e["code"].as_str() {
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
+                        }
+                        Some("cursor_expired") => {
+                            "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
@@ -1037,7 +1059,10 @@ impl Worker {
             };
             let body =
                 serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
-            let reply = self.login.post(&self.http, "key.list", None, body).await?;
+            let reply = self
+                .login
+                .post(&self.http, "key.list", None, None, body)
+                .await?;
             let data = &reply["data"];
             for item in data["items"].as_array().into_iter().flatten() {
                 if let Some(id) = item["id"].as_str() {
@@ -1051,7 +1076,7 @@ impl Worker {
         }
     }
 
-    async fn call(&self, p: &Pending, attempt: &str) -> Res<Value> {
+    async fn call(&self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
@@ -1073,7 +1098,9 @@ impl Worker {
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
-        self.post(&p.op, attempt, body).await
+        self.login
+            .post(&self.http, &p.op, Some(attempt), restores, body)
+            .await
     }
 
     /// One try, held in memory only. Returns what to tell the person, as an error when the server
@@ -1097,29 +1124,33 @@ impl Worker {
         }
         drop(input);
         let key = uuid::Uuid::new_v4().to_string();
-        Ok(match self.post("key.set", &key, body).await {
-            Ok(_) => format!("{what} is in the vault"),
-            Err(Fail::No(e)) => match e["code"].as_str() {
-                Some("stale_revision") => format!("{what} already exists. Nothing was changed."),
-                Some("forbidden") => match self.recheck().await {
-                    Ok(()) => format!("{what} was not saved, you may not write there."),
-                    Err(Fail::Lost(why)) => return Err(format!("{what} was not saved. {why}")),
-                    Err(_) => format!("{what} was not saved. {UNCONFIRMED}"),
+        Ok(
+            match self
+                .login
+                .post(&self.http, "key.set", Some(&key), None, body)
+                .await
+            {
+                Ok(_) => format!("{what} is in the vault"),
+                Err(Fail::No(e)) => match e["code"].as_str() {
+                    Some("stale_revision") => {
+                        format!("{what} already exists. Nothing was changed.")
+                    }
+                    Some("forbidden") => match self.recheck().await {
+                        Ok(()) => format!("{what} was not saved, you may not write there."),
+                        Err(Fail::Lost(why)) => return Err(format!("{what} was not saved. {why}")),
+                        Err(_) => format!("{what} was not saved. {UNCONFIRMED}"),
+                    },
+                    Some("unauthenticated") => {
+                        return Err(format!("{what} was not saved. {SIGNED_OUT}"));
+                    }
+                    _ => format!(
+                        "{what} was not saved: {}",
+                        e["message"].as_str().unwrap_or("the server refused it")
+                    ),
                 },
-                Some("unauthenticated") => {
-                    return Err(format!("{what} was not saved. {SIGNED_OUT}"));
-                }
-                _ => format!(
-                    "{what} was not saved: {}",
-                    e["message"].as_str().unwrap_or("the server refused it")
-                ),
+                Err(_) => format!("No answer for {what}. Look in the vault before you try again."),
             },
-            Err(_) => format!("No answer for {what}. Look in the vault before you try again."),
-        })
-    }
-
-    async fn post(&self, op: &str, key: &str, body: Vec<u8>) -> Res<Value> {
-        self.login.post(&self.http, op, Some(key), body).await
+        )
     }
 
     /// Whether the server confirmed this login for the rows the store has.
@@ -1188,7 +1219,9 @@ impl Worker {
                     all.extend(rows);
                     if page.next.is_none() {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
-                        self.store.replace(WS, all, &through, &epoch).map_err(sql)?;
+                        self.store
+                            .replace_from(WS, all, &through, &epoch, page.restores.as_deref())
+                            .map_err(sql)?;
                         self.leases_dirty = true;
                         return Ok(true);
                     }
@@ -1208,7 +1241,13 @@ impl Worker {
                     changed |= !deltas.is_empty();
                     since = page.through;
                     self.store
-                        .apply(WS, &deltas, &since.to_string(), &epoch.to_string())
+                        .apply_from(
+                            WS,
+                            &deltas,
+                            &since.to_string(),
+                            &epoch.to_string(),
+                            page.restores.as_deref(),
+                        )
                         .map_err(sql)?;
                     // The next page may fail, and the next pull starts after this one.
                     self.stale |= changed;
@@ -1225,6 +1264,7 @@ impl Worker {
 /// Check commit boundaries and envelope fields, leaving the row payload extensible.
 struct SyncPage {
     epoch: Seq,
+    restores: Option<String>,
     through: Seq,
     high_water: Seq,
     /// Where the listing continues. None on its last page, and only there.
@@ -1301,6 +1341,10 @@ impl SyncPage {
         };
         let page = Self {
             epoch: seq(v, "epoch")?,
+            restores: match given("restores") {
+                Some(_) => Some(seq(v, "restores")?.to_string()),
+                None => None,
+            },
             through,
             high_water,
             next,

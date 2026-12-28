@@ -14,7 +14,7 @@ struct Faults {
     cut_comment: bool,
     lose_priority: bool,
     block_updates: bool,
-    attempts: Vec<(String, Bytes)>,
+    attempts: Vec<(String, Bytes, String)>,
     vault_reads: usize,
 }
 
@@ -59,6 +59,9 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 if path.ends_with("/sync") && status.is_success() {
                     // Verify our server before exercising a newer server's additions.
                     serde_json::from_value::<zack_proto::SyncPage>(value.clone()).unwrap();
+                    if value.get("restores").is_none() {
+                        value["restores"] = json!("0");
+                    }
                     let row =
                         json!({"kind":"future_object","id":"other-format","rev":"1","data":{}});
                     if let Some(rows) = value["objects"].as_array_mut() {
@@ -96,8 +99,11 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     if serde_json::from_slice::<Value>(&body).unwrap()["patch"]["priority"]
                         == "high"
                     {
-                        r.attempts
-                            .push((headers["idempotency-key"].to_str().unwrap().into(), body));
+                        r.attempts.push((
+                            headers["idempotency-key"].to_str().unwrap().into(),
+                            body,
+                            headers["if-zack-restore"].to_str().unwrap().into(),
+                        ));
                         if std::mem::take(&mut r.lose_priority) {
                             return StatusCode::BAD_GATEWAY.into_response();
                         }
@@ -143,6 +149,7 @@ async fn lost_replies_keep_the_payload_and_undo_the_stored_comment() {
         let r = faults.lock().unwrap();
         assert_eq!(r.attempts.len(), 2);
         assert_eq!(r.attempts[0], r.attempts[1]);
+        assert_eq!(r.attempts[0].2, "0");
         assert_eq!(
             serde_json::from_slice::<Value>(&r.attempts[0].1).unwrap()["expected"],
             "2"
@@ -549,5 +556,55 @@ async fn a_restored_server_can_reuse_the_desktops_last_sequence() {
     assert_eq!(current["title"], "Offline");
     check(&stack, &mut ui, "reused sequence").await;
     assert_eq!(ui.state.db.issue("Z-2").unwrap().title, "Beta");
+    proxy.abort();
+}
+
+#[tokio::test]
+async fn privacy_change_replaces_snapshot_without_losing_offline_edits() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    let other = stack.issue("Beta").await;
+    let (mut login, rules) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    let cache = Store::open(Some(&file)).unwrap();
+    let epoch = cache.checkpoint(store::MAIN).unwrap().unwrap().1;
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    edit_title(&mut ui, "Z-1", "Kept title");
+    ui.state.apply(Act::Open("Z-1".into()));
+    ui.state.desc_edit.text = "Kept body".into();
+    ui.state.apply(Act::Close);
+    until(&mut ui, "offline edits", |s| s.offline && s.queued == 2).await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":other["id"],"expected":"1","patch":{"scope":"private"}}),
+        )
+        .await;
+    // Keep writes blocked until a snapshot with the new permissions is on disk.
+    rules.lock().unwrap().block_updates = true;
+    let (_, proxy) = relay(&upstream, port).await;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "snapshot after privacy change", |_| {
+        cache
+            .checkpoint(store::MAIN)
+            .unwrap()
+            .is_some_and(|(seq, e)| seq != "0" && e != epoch)
+    })
+    .await;
+    assert_eq!(cache.pending().unwrap().len(), 2);
+    rules.lock().unwrap().block_updates = false;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "sent", |s| !s.offline && s.queued == 0).await;
+    assert!(ui.state.ov.is_none() && cache.conflicts().unwrap().is_empty());
+    let saved = stack.op("issue.get", json!({"ref":"Z-1"})).await;
+    assert_eq!(saved["title"], "Kept title");
+    assert_eq!(saved["body"], "Kept body");
     proxy.abort();
 }
