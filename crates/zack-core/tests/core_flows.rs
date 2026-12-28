@@ -1314,7 +1314,7 @@ async fn handoffs_are_claimed_released_and_delivered() {
     .bind(winner.actor)
     .bind(w.bob.actor)
     .bind(s(&made["id"]).parse::<Id>().unwrap())
-    .bind(json!({"type":"takeover","instruction":"Sign in","where":"Console"}))
+    .bind(json!({"type":"takeover","parent":made["id"],"instruction":"Sign in","where":"Console"}))
     .fetch_one(&w.admin)
     .await
     .unwrap();
