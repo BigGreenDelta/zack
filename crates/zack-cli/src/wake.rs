@@ -843,7 +843,8 @@ impl Waker {
             && opened
             && let Some(runner) = &desk.runner
         {
-            stop(runner, age > 15 * CHECK).await;
+            // Two clients must not write one record. Windows has no way to ask ours to end.
+            stop(runner, cfg!(windows) || age > 15 * CHECK).await;
         }
         // The session may be getting an answer right now. `torn` says what became of that.
         let reading = self.asks.in_reading()?;
