@@ -2306,10 +2306,8 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
     let entry = format!("args = [\"mcp\", \"--profile\", \"{id}\"]");
     assert!(fs::read_to_string(&codex).unwrap().contains(&entry));
     assert_eq!(
-        fs::read(bench.home.0.join(".claude/skills/zack/SKILL.md"))
-            .unwrap()
-            .len(),
-        847
+        fs::read_to_string(bench.home.0.join(".claude/skills/zack/SKILL.md")).unwrap(),
+        zack_proto::BASE_SKILL_MD
     );
     let unit = bench
         .home

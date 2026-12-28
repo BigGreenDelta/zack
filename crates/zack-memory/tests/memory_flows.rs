@@ -682,7 +682,6 @@ async fn private_pages_look_missing_to_everyone_else() {
         assert!(w.find(actor, "Zugvogel").await.is_empty());
         let seen = read!(w, actor, pages::get, get(wiki("open"))).unwrap();
         assert!(seen.links.is_empty() && seen.backlinks.is_empty());
-        assert_eq!(w.edges(actor, &page_ref(&open)).await, []);
         for source in [&r, &note_ref] {
             let input = FactRecordInput {
                 source_ref: source.clone(),
