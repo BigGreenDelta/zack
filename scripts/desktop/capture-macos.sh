@@ -46,13 +46,15 @@ win() { P=$(pid); W= X=0 Y=0 WW=0 H=0; [ -z "$P" ] || read -r W X Y WW H <<< "$(
 quit() { local p; p=$(pid); [ -z "$p" ] || { osascript -e "tell application id \"$id\" to quit" >/dev/null 2>&1; sleep 1; kill "$p" 2>/dev/null; sleep 0.3; }; }
 says() { desk tree "$(pid)" | grep -q "$1"; } # what a screen reader finds in our window
 gone() { [ -z "$(pid)" ]; }
+copies() { pgrep -f 'Zack.app/Contents/MacOS/zack-app'; } # also those that run from somewhere else
+copy() { copies | head -1; }
 events() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $(pid)) to $1" 2>> "$work/osa.err"; }
 menu() { events "click menu item \"$2\" of menu \"$1\" of menu bar 1" > /dev/null; sleep "${3:-0.6}"; }
 shot() { win; screencapture -x -l"$W" "$out/$1.png"; }
 desktop() { screencapture -x "$out/$1.png"; }
 
 "$work/desk" mode >> "$report" & display=$!
-trap 'kill $display 2>/dev/null' EXIT
+trap 'kill $display ${server:-} ${watch:-} 2>/dev/null' EXIT
 sleep 4
 note "$(sw_vers -productVersion) $(uname -m), $(desk screen | tr '\n' ' ')"
 desk move 5 500
@@ -153,6 +155,62 @@ open "zack://wiki"
 check "with a workspace a link opens the page it names" soon 10 says "New page"
 shot link-wiki; quit
 
+# A link with the server's address, and a sign-in up to the browser, without a terminal ---------------
+# The server is a small one on this Mac. It never approves anybody.
+port=47813 origin=http://127.0.0.1:47813
+link="zack://connect?url=http%3A%2F%2F127.0.0.1%3A$port"
+: > "$work/server.log"
+python3 "$here/signin-server.py" "$port" "$work/server.log" /connect/AB-CD 2> "$work/server.err" & server=$!
+terminals() { { pgrep -xi 'terminal|iterm2?|ghostty|warp|kitty|alacritty|wezterm-gui'; desk terminals; } | sort; }
+below() { # below <pid>: the names of all programs that it started, and that those started
+  ps -axo pid=,ppid=,pgid=,comm= | awk -v top="$1" '
+    { p = $1; up[p] = $2; group[p] = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); sub(/.*\//, ""); name[p] = $0 }
+    END { for (p in name) if (p != top) {
+      for (q = p; q in up && q != top && q + 0 > 1; ) q = up[q]
+      if (q == top || group[p] == top) print name[p]
+    } }'
+}
+# Looks five times a second until the end of this script, because a window that comes up and closes
+# again counts too.
+watching() {
+  local p
+  while sleep 0.2; do
+    for p in $(copies); do below "$p" >> "$work/started"; done
+    terminals >> "$work/terminals"
+  done
+}
+calm() { # calm <what>: no terminal is new since the watch began, and no shell came from Zack
+  check "$1: no terminal opens" test -z "$(sort -u "$work/terminals" | comm -13 "$work/terminals.before" -)"
+  check "$1: Zack starts no shell" test -z "$(grep -xE -- '-?(sh|bash|zsh|dash|fish|csh|tcsh|ksh|login)' "$work/started")"
+}
+terminals > "$work/terminals.before"
+: > "$work/terminals"; : > "$work/started"
+watching & watch=$!
+
+home dark steel 160 110 1200 760; start
+check "Zack asks for the address of the server" soon 20 says "Address of your Zack server"
+sleep 2; desktop started; calm "a start from Applications"
+open "$link"
+check "a zack://connect link fills in the address, and the screen names the host" soon 20 says "Sign in only if $origin is"
+shot link-connect; quit
+home dark steel 160 110 1200 760
+open -n -a "$app" --env HOME="$home" --stdout "$work/app.out" --stderr "$work/app.err" "$link"
+check "the same link starts Zack" soon 40 says "Sign in only if $origin is"
+sleep 2; shot link-connect-start
+check "and nobody signs in before the button is pressed" says "Sign in only if $origin is"
+check "and no browser opened" test ! -s "$work/server.log"
+check "Sign in can be pressed" desk press "$(pid)" "Sign in"
+check "Zack shows the code" soon 40 says "AB-CD"
+check "and the browser opens the page" soon 80 grep -qx /connect/AB-CD "$work/server.log"
+sleep 3; desktop sign-in; calm "a sign-in up to the browser"
+# Without this line a watch that sees nothing would pass.
+check "the watch sees what Zack starts" grep -qx zack "$work/started"
+note "Zack started: $(sort "$work/started" | uniq -c | tr -s ' \n' ' ')"
+kill $server 2> /dev/null; wait $server 2> /dev/null
+quit
+osascript -e 'quit app "Safari"' > /dev/null 2>&1
+[ ! -s "$work/server.err" ] || tail -5 "$work/server.err" | tee -a "$report"
+
 # Needs you ---------------------------------------------------------------------------------------
 # A Mac in a data centre runs without Notification Center. A person's Mac always has it.
 center=com.apple.notificationcenterui
@@ -203,6 +261,118 @@ hdiutil attach "$dmg" -nobrowse -mountpoint /Volumes/Zack > /dev/null && open /V
 check "the disk image holds the app and Applications" test -d /Volumes/Zack/Zack.app -a -L /Volumes/Zack/Applications
 osascript -e 'tell application "Finder" to close every window' > /dev/null 2>&1
 hdiutil detach /Volumes/Zack -force > /dev/null
+
+# The first start of a download ----------------------------------------------------------------------
+# What a person meets who takes the disk image with a browser, in the words of macOS. Only on a machine
+# that is thrown away afterwards: it puts another copy in the place of the app, and may allow it.
+# How far macOS lets a script go is written down and no failure.
+words() { # words <process> <title> [<pattern>]: the texts and buttons that it shows
+  local p; p=$(pgrep -x "$1" | head -1)
+  note "$2:"
+  [ -z "$p" ] || desk tree "$p" | grep -E 'AX(StaticText|Heading|Button|TextField)' | grep -E "${3:-.}" | sed 's/^ */      /' | tee -a "$report"
+}
+shows() { desk tree "$(pgrep -x "$1" | head -1)" | grep -qE "$2"; }
+who() { note "windows belong to: $(osascript -e 'tell application "System Events" to get name of every process whose (count of windows) > 0' 2>&1)"; }
+copy_runs() { [ -n "$(copy)" ]; }
+if [ -n "${CI:-}" ]; then
+  ditto "$app" "$work/Zack.app" # whoever uses this machine next gets it back
+  gate=CoreServicesUIAgent settings="System Settings" got=$HOME/Downloads/Zack.dmg
+  note "Gatekeeper: $(spctl --status 2>&1 | head -1)"
+  if ! spctl --status 2>&1 | grep -q "assessments enabled"; then
+    sudo -n spctl --global-enable 2>&1 | tee -a "$report"
+    note "Gatekeeper, switched on: $(spctl --status 2>&1 | head -1)"
+  fi
+
+  # A copy that nobody dragged anywhere moves itself. The disk image of another download stays.
+  image="/Volumes/Zack 1"; cp "$dmg" "$work/second.dmg"
+  moves() { # moves <app> <name>
+    home dark steel 160 110 1200 760
+    open -n -a "$1" --env HOME="$home"
+    check "$2: Zack offers to move to Applications" soon 40 eval 'desk tree "$(copy)" | grep -q "AXButton.*Move to Applications"'
+    check "$2: and no sign-in" test -z "$(desk tree "$(copy)" | grep -E 'AXButton.*(Sign in|Try again)')"
+    open -a "$1" "$link"; sleep 2; desktop "move-$2"
+    check "$2: the button can be pressed" desk press "$(copy)" "Move to Applications"
+    check "$2: Zack opens from Applications" soon 80 eval '[ -n "$(pid)" ]'
+    check "$2: and goes on with the address" soon 40 says "Sign in only if $origin is"
+    check "$2: its disk image is ejected" soon 80 eval '[ ! -d "$image" ]'
+    check "$2: and no other one" test -d /Volumes/Zack/Zack.app
+    check "$2: only the new copy runs" test "$(copies | wc -l | tr -d ' ')" = 1
+    check "$2: it is whole" codesign --verify --deep --strict "$app"
+    check "$2: nothing is left beside it" soon 40 eval '[ -z "$(find "$(dirname "$app")" -maxdepth 1 -iname ".zack*")" ]'
+    sleep 2; desktop "moved-$2"; quit; calm "$2"
+    note "$2: the Trash holds $(ls "$HOME/.Trash" 2>&1 | tr '\n' ' ')"
+    hdiutil detach "$image" -force > /dev/null 2>&1
+  }
+  version() { defaults read "$app/Contents/Info" CFBundleShortVersionString; }
+  now=$(version)
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.0.1" "$app/Contents/Info.plist"
+  codesign --force --deep --sign - "$app" 2> /dev/null
+  hdiutil attach "$dmg" -mountpoint /Volumes/Zack > /dev/null
+  hdiutil attach "$work/second.dmg" -mountpoint "$image" > /dev/null
+  moves "$image/Zack.app" image
+  check "image: the older Zack gave way" test "$(version)" = "$now"
+  hdiutil attach "$work/second.dmg" -mountpoint "$image" > /dev/null
+  aside=$(security translocate-create "$image/Zack.app" 2>&1 | grep -o '/.*Zack.app' | tail -1)
+  note "macOS sets a download aside at: ${aside:-nowhere}"; mount | grep AppTranslocation | tee -a "$report"
+  [ ! -d "$aside" ] || moves "$aside" aside
+  hdiutil detach "$image" -force > /dev/null 2>&1; hdiutil detach /Volumes/Zack -force > /dev/null 2>&1
+
+  mkdir -p "$HOME/Downloads"; cp "$dmg" "$got"
+  mark="0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
+  xattr -w com.apple.quarantine "$mark" "$got"
+  rm -rf "$app"
+  # It waits for as long as macOS asks something.
+  open "$got" & opening=$!
+  if ! soon 60 test -d /Volumes/Zack/Zack.app; then
+    desktop download-image-stopped; words "$gate" "macOS does not open the disk image by itself"; who
+    kill $opening 2> /dev/null
+    hdiutil attach "$got" -mountpoint /Volumes/Zack > /dev/null
+  fi
+  sleep 2; desktop download-image
+  osascript -e 'with timeout of 60 seconds' \
+    -e "tell application \"Finder\" to duplicate (POSIX file \"/Volumes/Zack/Zack.app\" as alias) to (POSIX file \"$(dirname "$app")\" as alias)" \
+    -e 'end timeout' > /dev/null 2>> "$work/osa.err"
+  check "Finder copies Zack from the disk image to Applications" test -x "$app/Contents/MacOS/zack-app"
+  if kept=$(xattr -p com.apple.quarantine "$app" 2> /dev/null); then
+    note "the copy is marked as a download: $kept"
+  else
+    xattr -w com.apple.quarantine "$mark" "$app"; note "the copy had no mark of a download, so the script set it"
+  fi
+  note "macOS judges it: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
+
+  open "$app" 2> "$work/open.err" & opening=$!
+  if soon 60 shows "$gate" 'AXButton.*(Done|OK|Open|Move to)'; then
+    sleep 1; desktop download-first-start; words "$gate" "macOS says at the first start"
+    desk press "$(pgrep -x "$gate" | head -1)" Done | tee -a "$report"
+  else
+    desktop download-first-start; note "no question of macOS found at the first start"; who
+  fi
+  kill $opening 2> /dev/null; [ ! -s "$work/open.err" ] || note "open says: $(tr '\n' ' ' < "$work/open.err")"
+  if [ -z "$(copy)" ]; then
+    open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"
+    soon 40 shows "$settings" 'Privacy & Security'
+    osascript -e "tell application \"System Events\" to tell process \"$settings\" to set size of window 1 to {820, 1000}" > /dev/null 2>> "$work/osa.err"
+    soon 30 shows "$settings" 'Open Anyway'; sleep 1
+    desktop download-privacy; words "$settings" "Privacy & Security says" 'Zack|Anyway|Allow|App Store|Security'
+    if desk press "$(pgrep -x "$settings" | head -1)" "Open Anyway" | tee -a "$report" | grep -q pressed; then
+      sleep 3; desktop download-open-anyway; words "$gate" "macOS asks after Open Anyway"
+      desk press "$(pgrep -x "$gate" | head -1)" "Open Anyway" | tee -a "$report"
+      if ! soon 30 copy_runs; then
+        desktop download-stopped; words SecurityAgent "It stops here. macOS asks for"; words "$gate" "and"; who
+      fi
+    fi
+  fi
+  if copy_runs; then
+    sleep 3; desktop download-open
+    note "the download runs from $(ps -o comm= -p "$(copy)")"
+    check "the first screen of the download is the sign-in" soon 20 eval "desk tree $(copy) | grep -q 'Welcome to Zack'"
+    kill "$(copy)"
+  fi
+  calm "the first start of a download"
+  osascript -e "quit app \"$settings\"" -e 'tell application "Finder" to close every window' > /dev/null 2>&1
+  hdiutil detach /Volumes/Zack -force > /dev/null 2>&1
+  rm -rf "$app"; ditto "$work/Zack.app" "$app"
+fi
 
 [ ! -s "$work/osa.err" ] || { note "osascript said:"; sort -u "$work/osa.err" | head -20 | tee -a "$report"; }
 [ ! -s "$work/app.err" ] || { note "the app said:"; tail -20 "$work/app.err" | tee -a "$report"; }
