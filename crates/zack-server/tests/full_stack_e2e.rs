@@ -578,6 +578,54 @@ async fn cli_connects_and_gets_its_briefing() {
     assert!(full.stdout.len() < BRIEF_LIMIT);
 }
 
+/// What the command writes lands on the issue or the project that was named, or is not written.
+#[tokio::test]
+async fn the_command_notes_time_on_what_it_names() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Call the customer").await;
+    let project = json!({ "id": Id::new_v4(), "expected": "0", "name": "Spring Fair", "slug": "spring-fair", "tier": "firma", "health": "unknown", "archived": false });
+    let project = stack.op("project.save", project).await;
+    let cli = stack.cli("Codex").await;
+    let number = format!("Z-{}", issue["number"]);
+    let say = async |args: &[&str]| {
+        let output = cli.run(args, "").await;
+        let text = show(&output.stdout) + &show(&output.stderr);
+        (output.status.success(), text)
+    };
+
+    let (done, text) = say(&["time", "start", &number, "Prepare"]).await;
+    assert!(done && text.contains("Call the customer"), "{text}");
+    let (done, text) = say(&["time", "stop"]).await;
+    assert!(done && text.contains("Stopped after 0:0"), "{text}");
+    let (_, text) = say(&["time", "stop"]).await;
+    assert!(text.contains("No timer is running"), "{text}");
+    let (done, text) = say(&["time", "add", "1:30", "yesterday", "#spring-fair", "Booth"]).await;
+    assert!(
+        done && text.contains("1:30") && text.contains("Spring Fair"),
+        "{text}"
+    );
+    for wrong in [["1h", "#nowhere"], ["1h", "Z-99999"], ["soon", ""]] {
+        let (done, text) = say(&["time", "add", wrong[0], wrong[1]]).await;
+        assert!(!done && !text.contains("unexpected"), "{wrong:?}: {text}");
+    }
+    let (_, help) = say(&["time", "--help"]).await;
+    assert!(
+        help.contains("zack time add PHRASE") && help.contains("time.save"),
+        "{help}"
+    );
+
+    // The person has both, written by the agent and billable to nobody yet.
+    let list = stack.op("time.list", json!({})).await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    let on = |note: &str| items.iter().find(|e| e["note"] == note).unwrap();
+    assert_eq!(on("Prepare")["issue"], issue["id"]);
+    assert_eq!(on("Booth")["project"], project["id"]);
+    for entry in items {
+        assert!(entry["author"] != entry["person"] && entry["billable"] == false);
+    }
+}
+
 #[tokio::test]
 async fn a_handoff_releases_its_key_into_one_child_process() {
     let stack = Stack::new().await;
@@ -1442,6 +1490,8 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
 #[path = "desktop/contacts.rs"]
 mod contacts;
 
+#[path = "desktop/time.rs"]
+mod time;
 #[path = "desktop/wiki.rs"]
 mod wiki;
 #[path = "desktop/writes.rs"]

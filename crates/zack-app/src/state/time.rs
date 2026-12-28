@@ -181,7 +181,7 @@ fn plain(cents: u32) -> String {
         rest => format!("{}.{rest:02}", cents / 100),
     }
 }
-/// "1,240.50 EUR". Whole amounts have no cents.
+/// "1,240.50 EUR".
 pub fn money(cents: i64, currency: &str) -> String {
     let whole = (cents / 100).to_string();
     let mut text = String::new();
@@ -191,10 +191,7 @@ pub fn money(cents: i64, currency: &str) -> String {
         }
         text.push(c);
     }
-    match cents % 100 {
-        0 => format!("{text} {currency}"),
-        rest => format!("{text}.{rest:02} {currency}"),
-    }
+    format!("{text}.{:02} {currency}", cents % 100)
 }
 
 impl State {
@@ -291,7 +288,12 @@ impl State {
                     old.push(spot);
                 }
             }
-            let name = |l: &Line| self.time_name(&l.spot).to_lowercase();
+            let name = |l: &Line| {
+                (
+                    l.spot.project.is_empty(),
+                    self.time_name(&l.spot).to_lowercase(),
+                )
+            };
             let mut all: Vec<Line> = lines.into_values().collect();
             all.sort_by_key(name);
             if week.contains(&self.today()) {
@@ -1147,7 +1149,7 @@ impl State {
                     item(icon, month(before), false, Export(before, end(first))),
                 ];
                 let icon = Glyph::Icon(&icons::PLUS);
-                items.push(item(icon, "Import from a CSV file…".into(), false, Import));
+                items.push(item(icon, "Import a CSV file…".into(), false, Import));
                 self.menu(About::Nothing, "Export as CSV", "time-export", items);
             }
             Export(from, to) => {

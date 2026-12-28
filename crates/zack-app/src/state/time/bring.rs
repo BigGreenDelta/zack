@@ -251,7 +251,8 @@ impl State {
         out.more = more.join(" ");
         Ok(out)
     }
-    pub(crate) fn take_table(&mut self, path: &std::path::Path) {
+    /// Reads a file that somebody chose. Nothing is sent before a yes.
+    pub fn take_table(&mut self, path: &std::path::Path) {
         let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024 * 1024);
         let text = if big { None } else { std::fs::read(path).ok() };
         let text = text.map(|b| String::from_utf8_lossy(&b).into_owned());

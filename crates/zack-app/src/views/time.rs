@@ -84,16 +84,16 @@ pub fn view(s: &State, room: super::Room) -> El {
     if lines.is_empty() && agents.total() == 0 {
         let (title, hint) = match (&s.time.only, c.team) {
             (Only::All, true) => (
-                "No time this week",
+                "No time in this week",
                 "It shows up here once somebody tracks it.",
             ),
             (_, true) => (
-                "No time this week",
+                "No time in this week",
                 "Another project or company may have some.",
             ),
             _ => (
-                "No time this week",
-                "Press T on an issue, or type what you did above.",
+                "No time in this week",
+                "Press T on an issue, or type above what you did.",
             ),
         };
         body = body.child(empty(&s.t, title, hint, None));
@@ -434,7 +434,9 @@ fn subject(s: &State, l: &Line, c: Columns) -> El {
     } else {
         ink
     };
-    e.children(s.db.project(&l.spot.project).map(|p| bead16(t, p.bead)))
+    // Without a bead the name still stands where the others stand.
+    let bead = s.db.project(&l.spot.project).map(|p| bead16(t, p.bead));
+    e.child(bead.unwrap_or_else(|| el().size(16.0, 16.0)))
         .child(cut(name, BODY, ink))
 }
 /// Hours of one day on one thing. A press makes it a field.
@@ -619,20 +621,25 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
     let mut what = row().grow(1.0).w(0.0).min_w(0.0).gap(8.0).items_center();
     let issue = s.db.issue(&w.issue);
     let project = s.db.project(&w.project);
+    let place = issue.is_some() || project.is_some();
+    let note = !w.note.is_empty() && !(tight && place);
+    // A long note leaves the name its room.
+    let named = |name: &str| {
+        let name = cut(name, MEDIUM, t.ink);
+        if note { name.max_w(width * 0.4) } else { name }
+    };
     if let Some(i) = issue {
         what = what
             .child(issue_ring(t, i))
             .child(number(t, i, META, t.ink3))
-            .child(cut(&i.title, MEDIUM, t.ink));
+            .child(named(&i.title));
     } else if let Some(p) = project {
-        what = what
-            .child(bead16(t, p.bead))
-            .child(cut(&p.name, MEDIUM, t.ink));
+        what = what.child(bead16(t, p.bead)).child(named(&p.name));
     } else if w.note.is_empty() {
         what = what.child(cut("No project", BODY, t.ink3));
     }
-    if !w.note.is_empty() && !(tight && (issue.is_some() || project.is_some())) {
-        what = what.child(cut(&w.note, BODY, t.ink2));
+    if note {
+        what = what.child(cut(&w.note, BODY, t.ink2).grow(1.0).w(0.0));
     }
     e = e.child(what);
     if !tight && w.author != w.who && !w.agent {

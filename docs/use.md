@@ -69,7 +69,7 @@ What an agent works on an issue is noted by itself and stands apart. It counts a
 
 Only you and the admins see your hours. Admins also see the week of the **Team**, and on a project they set whether its hours are billable, at which rate and up to how many. The export writes a CSV file.
 
-**From Clockify:** export the detailed report there as CSV. Then choose **Import from a CSV file** in the export menu under Time. To fetch everything with an API key instead:
+**From Clockify:** export the detailed report there as CSV. Then choose **Import a CSV file** in the export menu under Time. To fetch everything with an API key instead:
 
 ```sh
 zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key
