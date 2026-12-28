@@ -1444,9 +1444,12 @@ pub async fn issue_transition(
     .await
     .map_err(db)?;
     let private = old.issue.scope == Some(Scope::Private);
-    // Whoever stops the work of somebody else could take the issue next. That is one act.
+    // Whoever stops the work of somebody else could take the issue next. That is one act. Finishing
+    // it is refused to them anyway.
     let stopped = old.keeper(&viewer).filter(|_| {
-        old.issue.status == Status::InProgress && status != Status::InProgress && !cancels
+        old.issue.status == Status::InProgress
+            && !matches!(status, Status::InProgress | Status::Done)
+            && !cancels
     });
     // Behind the switch only starting and handing in its own issue is left to an agent.
     let waits = stopped.is_some()

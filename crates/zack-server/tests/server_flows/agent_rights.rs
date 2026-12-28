@@ -1543,6 +1543,9 @@ async fn an_agent_takes_over_the_work_of_its_person() {
         let card = desk.staged(agent, "issue.transition", stop).await;
         assert_eq!(card["recipient"], desk.owner.to_string());
     }
+    // Finishing it is no question to anybody.
+    let done = moved(&busy, "done", Some(cites(&source)));
+    desk.refused(agent, 403, "issue.transition", done).await;
     assert_eq!(desk.status(&busy).await, "in_progress");
     // Nor does undoing what it did there itself.
     let shifted = desk.issue(&desk.person, "Shifted").await;
