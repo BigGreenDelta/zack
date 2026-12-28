@@ -452,7 +452,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         let words = format!("Unblocks {}", i.blocks.join(", "));
-        foot = foot.child(low(txt(words, META, t.ink3)).pr(10.0));
+        foot = foot.child(super::widgets::low(txt(words, META, t.ink3)).pr(10.0));
     }
     sheen(
         t,
