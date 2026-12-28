@@ -2,10 +2,10 @@
 //! workspace that the first released importer brought over.
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
-use zack_core::migrate_v1::rest::{Kind, RestReport, migrate_v1_rest};
+use zack_core::migrate_v1::rest::{Kind, RestReport, Run, migrate_v1_rest};
 use zack_core::{Core, Envelope, Output, Principal, migrate_v1::migrate_v1};
 use zack_proto::{Id, operation};
 
@@ -39,13 +39,26 @@ async fn between_databases<F: Future<Output = ()> + Send + 'static>(test: impl F
     ] {
         run(&world.v1, sql).await;
     }
-    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
-    zack_core::run_migrations(&world.v2, &files).await.unwrap();
+    zack_core::run_migrations(&world.v2, &migrations())
+        .await
+        .unwrap();
     let result = tokio::spawn(test(world)).await;
     for name in &names {
         run(&server, &format!("DROP DATABASE {name} WITH (FORCE)")).await;
     }
     result.unwrap();
+}
+fn migrations() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
+}
+/// Look first, and apply what was looked at.
+async fn repair(source: &str, v2: &PgPool, dry: bool) -> Result<RestReport, String> {
+    let preview = migrate_v1_rest(source, v2, Run::Preview).await?;
+    let copy = preview.copy.clone().unwrap();
+    if dry {
+        return Ok(preview);
+    }
+    migrate_v1_rest(source, v2, Run::Apply(&copy.digest)).await
 }
 struct World {
     v1: PgPool,
@@ -68,7 +81,7 @@ impl World {
         run(&self.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
     }
     async fn rest(&self, dry: bool) -> Value {
-        json!(migrate_v1_rest(&self.source, &self.v2, dry).await.unwrap())
+        json!(repair(&self.source, &self.v2, dry).await.unwrap())
     }
     /// Everything of the first import and of the repair, one after the other in the same place.
     async fn both(&self) -> [Vec<String>; 2] {
@@ -115,10 +128,12 @@ impl World {
         rows
     }
 }
-/// What other people read of the agent's page: what it says today, and when it was last confirmed.
-const PUBLIC: [&str; 3] = [
+/// What other people read of the agent's page: what it says today, and its facts.
+const PUBLIC: [&str; 5] = [
+    "Agreed",
     "Final text",
     "plan",
+    "Rough idea",
     "Verified on 2025-01-09, to be checked again every 30 days. Carried over from Zack v1.",
 ];
 
@@ -157,64 +172,382 @@ async fn texts_from_the_moment_of_publication_stay_private() {
 }
 
 #[tokio::test]
-async fn neither_a_human_author_nor_a_late_fact_proves_that_a_page_was_public() {
+async fn a_human_author_does_not_prove_that_a_page_was_public() {
     between_databases(async |w: World| {
         run(
             &w.v1,
             "DELETE FROM event WHERE entity='doc';
-             UPDATE doc SET created_by=owner_id,body_md=E'Final text\n\nSaid here\n\nSource: chat',
-                agent_notes=NULL WHERE slug='plan';
-             UPDATE doc_version SET actor_id='10000000-0000-4000-8000-000000000001' WHERE body_md='First sketch';
-             UPDATE doc_version SET body_md=(SELECT body_md FROM doc WHERE slug='plan') WHERE body_md='Final text';
-             UPDATE doc_entry SET created_at='2025-01-08 14:00Z' WHERE text='Agreed';
-             INSERT INTO doc_entry(doc_id,at,kind,text,source,actor_id) VALUES
-                ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Said here','chat','10000000-0000-4000-8000-000000000003'),
-                ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Said','elsewhere','10000000-0000-4000-8000-000000000003')",
+             UPDATE doc SET created_by=owner_id WHERE slug='plan';
+             UPDATE doc_version SET actor_id='10000000-0000-4000-8000-000000000001' WHERE body_md='First sketch'",
         )
         .await;
-        // Only the fact that the page itself tells, with its source, is for everybody.
-        let public = ["Final text", "plan", "Said here", PUBLIC[2]].map(str::to_owned);
-        for found in w.both().await {
-            let found: Vec<_> = found
-                .iter()
-                .map(|t| t.split('\n').next().unwrap().to_owned())
-                .collect();
-            assert_eq!(found, public);
-        }
+        assert_eq!(w.both().await, [PUBLIC, PUBLIC]);
     })
     .await;
 }
 
 #[tokio::test]
+async fn facts_have_the_readers_of_their_page() {
+    // With a new import, and with an earlier one that was repaired.
+    for repaired in [false, true] {
+        between_databases(async move |w: World| readers(w, repaired).await).await;
+    }
+}
+async fn readers(w: World, repaired: bool) {
+    run(
+        &w.v1,
+        "INSERT INTO actor(id,kind,handle,name,owner_id,role) VALUES
+            ('10000000-0000-4000-8000-000000000005','agent','bob-agent','Other agent','10000000-0000-4000-8000-000000000002','member');
+         INSERT INTO doc_entry(doc_id,at,kind,text,source,review_state,actor_id) VALUES
+            ('40000000-0000-4000-8000-000000000002','2025-01-02Z','note','For Bob alone','chat','accepted','10000000-0000-4000-8000-000000000002'),
+            ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Not decided','chat','pending','10000000-0000-4000-8000-000000000003'),
+            ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Refused','chat','rejected','10000000-0000-4000-8000-000000000003')",
+    )
+    .await;
+    const QUIET: &str = "40000000-0000-4000-8000-000000000002";
+    let shared = ["Agreed", "Rough idea", PUBLIC[4]];
+    w.import().await;
+    if repaired {
+        as_first_released(&w.v2).await;
+        run(&w.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+        assert_eq!(w.rest(false).await["applied"], true);
+    }
+    let mut people = vec![];
+    for (who, person) in [
+        ("ada", "ada"),
+        ("ada-agent", "ada"),
+        ("bob", "bob"),
+        ("bob-agent", "bob"),
+    ] {
+        people.push((who, person, signed_in(&w.v2, who).await));
+    }
+    for (who, person, reader) in &people {
+        assert_eq!(
+            facts(&w.v2, *reader, PLAN).await,
+            shared,
+            "{who} {repaired}"
+        );
+        let own: &[&str] = if *person == "bob" {
+            &["For Bob alone"]
+        } else {
+            &[]
+        };
+        assert_eq!(facts(&w.v2, *reader, QUIET).await, own, "{who} {repaired}");
+    }
+    // Nobody finds what was never accepted, in the archive only the owner of the page.
+    let waiting = "source_table='doc_entry' AND data->>'text' IN ('Not decided','Refused')";
+    assert_eq!(
+        (
+            w.archive("ada", waiting).await,
+            w.archive("bob", waiting).await
+        ),
+        (2, 0)
+    );
+
+    // The page turns private and back. Its facts go with it, like one written in v2.
+    let ada = people[0].2;
+    call(&w.v2, ada, "fact.record", json!({"id":Id::new_v4(),"page":PLAN,"kind":"note","text":"New","source_ref":format!("page:{PLAN}"),
+            "valid_from":"2025-03-01T00:00:00Z"})).await;
+    let mut all = shared.to_vec();
+    all.insert(1, "New");
+    for scope in ["private", "workspace"] {
+        let page = call(
+            &w.v2,
+            ada,
+            "page.get",
+            json!({"ref":format!("page:{PLAN}")}),
+        )
+        .await;
+        call(
+            &w.v2,
+            ada,
+            "page.save",
+            json!({"id":PLAN,"expected":page["rev"],"slug":page["slug"],"title":page["title"],
+                "markdown":page["markdown"],"purpose":page["purpose"],"scope":scope}),
+        )
+        .await;
+        for (who, person, reader) in &people {
+            let expected: &[&str] = if scope == "workspace" || *person == "ada" {
+                &all
+            } else {
+                &[]
+            };
+            assert_eq!(
+                facts(&w.v2, *reader, PLAN).await,
+                expected,
+                "{who} {scope} {repaired}"
+            );
+        }
+    }
+}
+/// The first lines of all facts of a page that somebody may read, by name.
+async fn facts(pool: &PgPool, who: Principal, page: &str) -> Vec<String> {
+    let Ok(found) = ask(pool, who, "fact.list", json!({"page":page,"history":true})).await else {
+        return vec![];
+    };
+    let mut texts: Vec<_> = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            f["text"]
+                .as_str()
+                .unwrap()
+                .split('\n')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[tokio::test]
 async fn another_copy_of_v1_is_refused_whatever_is_missing() {
-    between_databases(async |w: World| {
-        w.earlier().await;
-        let first = w.rest(true).await;
-        assert_eq!(first["blockers"], json!([]));
-        let again = w.rest(true).await;
-        let before = everything(&w.v2).await;
-        for (sql, blocks) in [
-            ("DELETE FROM doc_version WHERE body_md='Final text'", "0 were never imported and 1 imported ones are missing"),
-            ("DELETE FROM doc_version WHERE body_md='Text at release'", "and 2 imported ones are missing"),
-            ("UPDATE key_version SET ciphertext='x'", "1 rows differ"),
-            ("INSERT INTO project(slug,name,tier) VALUES('late','Late','firma')", "1 were never imported"),
-        ] {
+    // Each on its own copy, so that no other difference stands in for the one meant.
+    for (sql, counts) in [
+        (
+            "DELETE FROM doc_version WHERE body_md='Final text'",
+            [0, 0, 1],
+        ),
+        (
+            "DELETE FROM doc_version WHERE body_md='Text at release'",
+            [0, 0, 1],
+        ),
+        ("UPDATE key_version SET ciphertext='x'", [1, 0, 0]),
+        (
+            "INSERT INTO project(slug,name,tier) VALUES('late','Late','firma')",
+            [0, 1, 0],
+        ),
+    ] {
+        between_databases(async move |w: World| {
+            w.earlier().await;
+            assert_eq!(w.rest(true).await["blockers"], json!([]));
+            let before = everything(&w.v2).await;
             run(&w.v1, sql).await;
             let report = w.rest(false).await;
+            let [other, new, gone] = counts;
+            assert_eq!(report["blockers"], json!([format!(
+                "this is not the v1 copy that was imported: {other} rows differ, {new} were never imported and {gone} imported ones are missing"
+            )]), "{sql}");
             assert_eq!(report["applied"], false, "{sql}");
-            let why = report["blockers"][0].as_str().unwrap_or_default();
-            assert!(why.contains(blocks), "{sql}: {why}");
+            assert_eq!(everything(&w.v2).await, before);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn only_the_copy_that_was_previewed_is_applied() {
+    between_databases(previewed).await;
+}
+async fn previewed(w: World) {
+    w.earlier().await;
+    let before = everything(&w.v2).await;
+    let seen = w.rest(true).await["copy"].clone();
+    assert_eq!(w.rest(true).await["copy"], seen);
+    let seen = seen["digest"].as_str().unwrap().to_owned();
+    let apply = async || {
+        let report = migrate_v1_rest(&w.source, &w.v2, Run::Apply(&seen))
+            .await
+            .unwrap();
+        (report.applied, report.blockers)
+    };
+    let refused = async |what: &str| {
+        let (applied, why) = apply().await;
+        assert!(!applied, "{what}");
+        assert_eq!(why.len(), 1, "{what}: {why:?}");
+        assert!(why[0].starts_with("this is not the copy that was previewed"));
+        assert_eq!(everything(&w.v2).await, before, "{what}");
+    };
+    // The first import recorded none of these, only the digest can tell.
+    for (change, back) in [
+        (
+            "UPDATE client SET name='Another'",
+            "UPDATE client SET name='Client'",
+        ),
+        (
+            "INSERT INTO session(id,token) VALUES('s2','x')",
+            "DELETE FROM session WHERE id='s2'",
+        ),
+        (
+            "ALTER TABLE client RENAME note TO remark",
+            "ALTER TABLE client RENAME remark TO note",
+        ),
+        ("CREATE TABLE late(id uuid)", "DROP TABLE late"),
+    ] {
+        run(&w.v1, change).await;
+        refused(change).await;
+        run(&w.v1, back).await;
+    }
+    // The same rows in a database with another name.
+    w.v1.close().await;
+    let name = w.source.rsplit_once('/').unwrap().1;
+    let other = format!("{name}_b");
+    renamed(&w.v2, name, &other).await;
+    let moved = migrate_v1_rest(&w.source.replace(name, &other), &w.v2, Run::Apply(&seen))
+        .await
+        .unwrap();
+    assert!(!moved.applied && moved.blockers[0].starts_with("this is not the copy"));
+    renamed(&w.v2, &other, name).await;
+    assert_eq!(everything(&w.v2).await, before);
+
+    assert_eq!(apply().await, (true, vec![]));
+    let done = everything(&w.v2).await;
+    let v1 = PgPool::connect(&w.source).await.unwrap();
+    run(&v1, "INSERT INTO client(name) VALUES('Another')").await;
+    let later = w.rest(false).await;
+    assert_eq!(later["applied"], false);
+    let why = later["blockers"][0].as_str().unwrap();
+    assert!(why.starts_with(&format!(
+        "this workspace was already repaired from copy {seen}"
+    )));
+    assert_eq!(everything(&w.v2).await, done);
+}
+/// Waits until the last connection to it is gone.
+async fn renamed(server: &PgPool, from: &str, to: &str) {
+    let sql = format!("ALTER DATABASE {from} RENAME TO {to}");
+    for _ in 0..100 {
+        if sqlx::raw_sql(&sql).execute(server).await.is_ok() {
+            return;
         }
-        assert_eq!(everything(&w.v2).await, before);
-        // The import never recorded a request, only the digest can tell.
-        let known = w.rest(true).await;
-        run(&w.v1, "UPDATE request SET owner_id='10000000-0000-4000-8000-000000000002' WHERE answered_at IS NULL").await;
-        assert!(first["copy"]["rows"].as_u64().unwrap() > 0);
-        assert_eq!(again["copy"], first["copy"]);
-        assert_ne!(known["copy"], first["copy"]);
-        assert_ne!(w.rest(true).await["copy"], known["copy"]);
-    })
-    .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    run(server, &sql).await;
+}
+
+/// The columns that v2 holds itself. Everything else has to be in the archive as it was, so a new
+/// column of v1 that somebody forgets makes this test fail.
+const HELD: &[(&str, &str)] = &[
+    (
+        "actor",
+        "id created_at kind handle name slack_user_id autonomy_preset action_policy capability_profile",
+    ),
+    ("project", "id created_at slug name tier note archived_at"),
+    (
+        "task",
+        "id created_at updated_at num title body project_id priority status assignee_id creator_id planned_on due_on options selections answer blocker tags trashed_at",
+    ),
+    ("task_link", "id created_at from_id to_id kind"),
+    ("comment", "id created_at task_id author_id kind body"),
+    (
+        "doc",
+        "id created_at updated_at updated_by body_md stand_md agent_notes project_id draft archived_at",
+    ),
+    (
+        "doc_entry",
+        "id created_at doc_id at kind text source source_ref quote said_by review_state actor_id",
+    ),
+];
+/// Left in v1 on purpose, so the report has to name them.
+const LEFT: &[(&str, &str)] = &[
+    (
+        "actor",
+        "user_id invite_email worker_delivery run_default workspace_run_default wake_after wake_enabled",
+    ),
+    ("task", "uncertain_run_id run_preference previous_run"),
+];
+fn listed(list: &[(&str, &str)], table: &str, column: &str) -> bool {
+    list.iter()
+        .any(|(t, columns)| *t == table && columns.split(' ').any(|c| c == column))
+}
+
+#[tokio::test]
+async fn every_other_column_is_in_the_archive_as_it_was() {
+    // Nothing, what looks like nothing, and something.
+    for values in [
+        ["NULL"; 5],
+        ["0", "false", "''", "'{}'", "'[]'"],
+        ["7", "true", "'x'", "'{x}'", "'{\"x\":0}'"],
+    ] {
+        between_databases(async move |w: World| arrives(w, values).await).await;
+    }
+}
+async fn arrives(w: World, values: [&str; 5]) {
+    run(&w.v1, "ALTER TABLE doc ADD COLUMN later integer; UPDATE event SET after='{}' WHERE summary='Task done';
+        UPDATE actor SET invite_email=handle||'@example.test' WHERE kind='human'").await;
+    let columns: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT table_name::text,column_name::text,data_type::text,is_nullable='YES' FROM information_schema.columns
+         WHERE table_schema='public' AND table_name=ANY($1)",
+    )
+    .bind(HELD.iter().map(|(t, _)| *t).collect::<Vec<_>>())
+    .fetch_all(&w.v1)
+    .await
+    .unwrap();
+    for (table, column, kind, nullable) in &columns {
+        // An agent needs its person.
+        let fixed = (table.as_str(), column.as_str()) == ("actor", "owner_id");
+        if fixed || listed(HELD, table, column) || listed(LEFT, table, column) {
+            continue;
+        }
+        let [number, yes, text, list, json] = values;
+        let value = match kind.as_str() {
+            "integer" | "bigint" | "real" | "double precision" | "numeric" => number,
+            "boolean" => yes,
+            "text" => text,
+            "ARRAY" => list,
+            "jsonb" => json,
+            _ if number == "NULL" => "NULL",
+            _ => continue,
+        };
+        if value != "NULL" || *nullable {
+            run(&w.v1, &format!("UPDATE {table} SET {column}={value}")).await;
+        }
+    }
+    let report = w.import().await;
+    let mut source = w.v1.acquire().await.unwrap();
+    sqlx::query("SET TIME ZONE 'UTC'")
+        .execute(&mut *source)
+        .await
+        .unwrap();
+    for (table, _) in HELD {
+        let rows: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(t) FROM {table} t"))
+            .fetch_all(&mut *source)
+            .await
+            .unwrap();
+        assert!(!rows.is_empty(), "{table}");
+        for mut row in rows {
+            let id = row["id"].as_str().unwrap().to_owned();
+            let (taken, kept): (bool, Option<Value>) = sqlx::query_as(
+                "SELECT EXISTS(SELECT FROM migration_map WHERE source_table=$1 AND source_id=$2),
+                    (SELECT data FROM legacy_records WHERE source_table=$1 AND source_id=$2)",
+            )
+            .bind(table)
+            .bind(&id)
+            .fetch_one(&w.v2)
+            .await
+            .unwrap();
+            // What did not come over is in the archive whole.
+            row.as_object_mut()
+                .unwrap()
+                .retain(|c, _| !listed(LEFT, table, c) && !(taken && listed(HELD, table, c)));
+            assert_eq!(kept, Some(row), "{table} {id}");
+        }
+    }
+    let left = &report["rest"]["not_possible"];
+    let rows = |reason: &str, name: &str| left[reason][name].clone();
+    assert_eq!(
+        rows(
+            "sessions, tokens and sign-in stay in v1",
+            "actor.invite_email"
+        ),
+        3
+    );
+    assert_eq!(
+        rows(
+            "state of machines and agent sessions is over",
+            "actor.wake_after"
+        ),
+        4
+    );
+    assert_eq!(
+        rows(
+            "it stands beside the changes that say who may read an event",
+            "event.after"
+        ),
+        1
+    );
 }
 
 #[tokio::test]
@@ -386,6 +719,99 @@ async fn gives_up(w: World) {
     }
 }
 
+/// The workspace of the first released import, before the release with this command.
+async fn before_the_release(w: &World) {
+    w.import().await;
+    as_first_released(&w.v2).await;
+    run(
+        &w.v2,
+        "DROP TABLE legacy_records; DELETE FROM _sqlx_migrations WHERE version IN (9,25)",
+    )
+    .await;
+}
+/// A container that starts, with its own connections, and stops again.
+async fn deploy(w: &World, files: &Path) -> Result<(), String> {
+    let pool = PgPool::connect_with((*w.v2.connect_options()).clone())
+        .await
+        .unwrap();
+    let result = zack_core::run_migrations(&pool, files).await;
+    pool.close().await;
+    result.map_err(|e| format!("{e:?}"))
+}
+
+#[tokio::test]
+async fn the_numbers_are_known_before_the_deployment() {
+    between_databases(numbers).await;
+}
+async fn numbers(w: World) {
+    before_the_release(&w).await;
+    let before = everything(&w.v2).await;
+    let early = w.rest(false).await;
+    assert_eq!(early["applied"], false);
+    assert!(
+        early["blockers"][0].as_str().unwrap().contains("0009"),
+        "{early}"
+    );
+    let tried = migrate_v1_rest(&w.source, &w.v2, Run::BeforeDeploy)
+        .await
+        .unwrap();
+    assert_eq!((tried.blockers.len(), tried.applied), (0, false));
+    assert_eq!(everything(&w.v2).await, before);
+    let held = json!({"facts":0,"links":1,"names":3,"versions":4});
+    assert_eq!(json!(tried.newly_held_back), held);
+
+    deploy(&w, &migrations()).await.unwrap();
+    let after = migrate_v1_rest(&w.source, &w.v2, Run::Preview)
+        .await
+        .unwrap();
+    assert_eq!(json!(after.held_back), held);
+    assert_eq!(json!(after.held_back), json!(tried.held_back));
+    assert_eq!(json!(after.kinds), json!(tried.kinds));
+    assert_eq!(json!(after.archive), json!(tried.archive));
+    assert_eq!(json!(after.not_possible), json!(tried.not_possible));
+}
+
+#[tokio::test]
+async fn a_deployment_that_stopped_half_way_goes_through_the_second_time() {
+    between_databases(half_way).await;
+}
+async fn half_way(w: World) {
+    before_the_release(&w).await;
+    // The first start got as far as 0009.
+    let first = std::env::temp_dir().join(format!("zack-half-way-{}", Id::new_v4().simple()));
+    std::fs::create_dir(&first).unwrap();
+    for file in std::fs::read_dir(migrations()).unwrap() {
+        let file = file.unwrap();
+        if !file.file_name().to_string_lossy().starts_with("0025") {
+            std::fs::copy(file.path(), first.join(file.file_name())).unwrap();
+        }
+    }
+    let started = deploy(&w, &first).await;
+    std::fs::remove_dir_all(&first).unwrap();
+    started.unwrap();
+    let mut busy = w.v2.begin().await.unwrap();
+    sqlx::query("LOCK TABLE actors IN ROW EXCLUSIVE MODE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let stopped = deploy(&w, &migrations()).await.unwrap_err();
+    assert!(stopped.contains("55P03"), "{stopped}");
+    busy.rollback().await.unwrap();
+    // Old texts are held back already, and the command waits for the rest.
+    let held = "SELECT count(*) FROM page_versions WHERE NOT audience_verified";
+    let half = count(&w.v2, held).await;
+    assert!(half > 0);
+    let why = w.rest(false).await;
+    assert!(
+        why["blockers"][0].as_str().unwrap().contains("0025"),
+        "{why}"
+    );
+
+    deploy(&w, &migrations()).await.unwrap();
+    assert_eq!(count(&w.v2, held).await, half);
+    assert_eq!(w.rest(false).await["applied"], true);
+}
+
 async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(pool)
@@ -465,6 +891,16 @@ async fn signed_in(pool: &PgPool, handle: &str) -> Principal {
     }
 }
 async fn call(pool: &PgPool, who: Principal, op: &str, input: Value) -> Value {
+    ask(pool, who, op, input)
+        .await
+        .unwrap_or_else(|e| panic!("{op}: {e:?}"))
+}
+async fn ask(
+    pool: &PgPool,
+    who: Principal,
+    op: &str,
+    input: Value,
+) -> Result<Value, zack_proto::ErrorCode> {
     let envelope = Envelope {
         input: operation(op)
             .unwrap()
@@ -475,11 +911,10 @@ async fn call(pool: &PgPool, who: Principal, op: &str, input: Value) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     match Core::new(pool.clone(), None)
         .dispatch(who, envelope, deadline)
-        .await
+        .await?
     {
-        Ok(Output::Public(v)) => v,
-        Ok(_) => panic!("{op}: unexpected secret"),
-        Err(e) => panic!("{op}: {e:?}"),
+        Output::Public(v) => Ok(v),
+        _ => panic!("{op}: unexpected secret"),
     }
 }
 
@@ -500,7 +935,7 @@ async fn as_first_released(pool: &PgPool) {
          DELETE FROM memory_edges WHERE from_id IN (SELECT id FROM gone) OR to_id IN (SELECT id FROM gone);
          DELETE FROM memory_entities WHERE id IN (SELECT id FROM gone);
          DELETE FROM migration_map WHERE source_table LIKE 'legacy:%' OR source_table IN
-            ('task#done','comment#resolved','doc#verified','doc#parent','request','doc_suggestion');
+            ('task#done','comment#resolved','doc#verified','doc#parent','request','doc_suggestion','copy');
          UPDATE page_versions v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE page_aliases v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE memory_facts v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
@@ -519,7 +954,7 @@ async fn as_first_released(pool: &PgPool) {
 
 async fn follows(world: World) {
     let World { v1, v2, source } = world;
-    let rest = async |dry: bool| migrate_v1_rest(&source, &v2, dry).await;
+    let rest = async |dry: bool| repair(&source, &v2, dry).await;
     let early = rest(false).await.unwrap_err();
     assert!(early.contains("never imported"), "{early}");
 
@@ -545,7 +980,7 @@ async fn follows(world: World) {
     }
     // What v2 has no field for is named, and the last old version is not a second current text.
     assert_eq!(
-        fresh.notes["doc.verified_at has no field in v2, the archive keeps it"],
+        fresh.notes["doc.verified_at is in the archive as it was"],
         2
     );
     assert_eq!(
@@ -560,11 +995,11 @@ async fn follows(world: World) {
     assert_eq!(
         plan(&v2).await,
         seen(&[
-            ("Agreed", "private", false),
+            ("Agreed", "workspace", true),
             ("Final text", "workspace", true),
             ("First sketch", "private", false),
             ("plan", "workspace", true),
-            ("Rough idea", "private", false),
+            ("Rough idea", "workspace", true),
             ("shared-name", "private", false),
             ("Text at release", "private", false),
             (
@@ -591,14 +1026,14 @@ async fn follows(world: World) {
         "purpose":page["purpose"],"scope":"workspace"});
     call(&v2, ada, "page.save", edit).await;
 
-    // Others keep what is public today: no old text, no other name, no fact.
+    // Others keep what is public today and the facts: no old text, no other name.
     let epoch = "SELECT access_epoch FROM workspaces";
     let started = count(&v2, epoch).await;
     let held = "SELECT (SELECT count(*) FROM page_versions WHERE NOT audience_verified)*100
         +(SELECT count(*) FROM page_aliases WHERE NOT audience_verified)*10+(SELECT count(*) FROM memory_facts WHERE NOT audience_verified)";
     run(&v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
     // Of the page edited above that includes the text the import ended with.
-    assert_eq!(count(&v2, held).await, 534);
+    assert_eq!(count(&v2, held).await, 530);
     assert_eq!(count(&v2, epoch).await, started + 1);
     let repaired = everything(&v2).await;
     run(&v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
@@ -644,12 +1079,12 @@ async fn follows(world: World) {
     assert_eq!(
         plan(&v2).await,
         seen(&[
-            ("Agreed", "private", false),
+            ("Agreed", "workspace", true),
             ("Final text", "workspace", true),
             ("Final text", "workspace", true),
             ("First sketch", "private", false),
             ("plan", "workspace", true),
-            ("Rough idea", "private", false),
+            ("Rough idea", "workspace", true),
             ("shared-name", "private", false),
             ("Text at release", "private", false),
             (
@@ -769,7 +1204,7 @@ async fn follows(world: World) {
     let last = rest(false).await.unwrap();
     assert_eq!(last.changes(), 0, "{last:?}");
 
-    // Times of another copy of v1 say nothing about these rows.
+    // Another copy of v1 adds nothing any more, and neither does the import itself.
     run(
         &v1,
         "UPDATE doc SET body_md='Changed in v1' WHERE slug='plan'",
@@ -779,7 +1214,19 @@ async fn follows(world: World) {
     let other = rest(false).await.unwrap();
     assert!(!other.applied);
     assert!(
-        other.blockers[0].contains("not the v1 copy that was imported"),
+        other.blockers[0].contains("already repaired from copy"),
+        "{:?}",
+        other.blockers
+    );
+    let other = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+        .await
+        .unwrap();
+    assert!(!other.applied);
+    assert!(
+        other
+            .blockers
+            .iter()
+            .any(|b| b.contains("already repaired from copy")),
         "{:?}",
         other.blockers
     );
