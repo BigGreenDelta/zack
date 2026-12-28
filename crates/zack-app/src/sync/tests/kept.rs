@@ -1295,6 +1295,34 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
     drop(ui);
 }
+/// The words are what the issue says by now, because another window saved them. Nothing is sent, and
+/// they do not wait for a later start, when the issue may say something newer.
+#[test]
+fn a_field_that_needs_no_save_any_more_is_forgotten_at_once() {
+    let (fake, device, mut ui) = with_lena();
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    let issue = ui.state.db.issue("Z-42").unwrap();
+    let (r, title) = (issue.remote.clone().unwrap(), issue.title.clone());
+    let lena = ui.state.db.contact(C1).unwrap().name.clone();
+    drop(ui);
+    let fields = json!([
+        {"issue": r.id, "on": [r.id, r.rev], "patch": {"title": title}, "seen": null},
+        {"contact": C1, "fields": [lena, null, null, null], "seen": null}]);
+    let local = json!({"op": "drafts", "input": {"fields": fields}, "joins": null});
+    let db = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    let row = "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES('drafts',?1,'{}')";
+    db.execute(row, [local.to_string()]).unwrap();
+    drop(db);
+    let mut ui = window(&device);
+    ui.hooks.on_key_capture = Some(crate::keys::capture);
+    wait(&mut ui, "a list", |s| {
+        s.db.issue("Z-42").is_some() && s.current
+    });
+    lands(&device, "nothing", str::is_empty);
+    for op in ["issue.update", "contact.save"] {
+        assert!(sent::<Value>(&fake, op).is_empty(), "{op}");
+    }
+}
 /// The source of refused evidence is corrected in the open form. The newest words win over those the
 /// refusal brought.
 #[test]

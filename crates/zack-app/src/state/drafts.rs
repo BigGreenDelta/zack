@@ -280,14 +280,7 @@ impl State {
     }
     /// `None` if nobody typed anything.
     fn drafts_now(&self) -> Option<Value> {
-        let drafts = self.drafts();
-        let empty = |v: &Value| match v {
-            Value::Array(a) => a.is_empty(),
-            Value::Object(o) => o.is_empty(),
-            _ => true,
-        };
-        let none = drafts.as_object().is_some_and(|o| o.values().all(empty));
-        (!none).then_some(drafts)
+        Some(self.drafts()).filter(crate::store::holds_text)
     }
     /// Puts every typed word on this disk and waits until it is there. Never waits for the network.
     /// Whoever clears the screen asks this first, and clears nothing if it fails.
@@ -393,7 +386,7 @@ impl State {
             return false;
         }
         for mut v in ready {
-            // It was saved, and the end came before the disk knew that.
+            // Another window saved it meanwhile.
             if let (Some(i), Some(patch)) = (
                 v["issue"].as_str().and_then(|id| self.db.issue(id)),
                 v["patch"].as_object_mut(),
@@ -412,6 +405,8 @@ impl State {
                 self.save_issue(&v, seen);
             }
         }
+        // Also where nothing was left to save, nothing of it waits for another start.
+        self.refresh_drafts();
         true
     }
     /// One dialog at a time comes back, once nothing else is open.

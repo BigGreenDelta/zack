@@ -1383,6 +1383,9 @@ impl Worker {
             tracing::warn!("local queue: {e}");
             return false;
         }
+        if let Some(d) = &mut self.seen_drafts {
+            store::left_field(d, p);
+        }
         self.unsent.insert(p.key.clone())
     }
     fn write_down(&mut self, p: Pending, replaces: Option<String>, seen: Seen) {

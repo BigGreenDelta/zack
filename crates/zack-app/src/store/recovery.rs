@@ -572,13 +572,7 @@ impl Store {
         let joins = merge_editors(&next, other, seen, &previous);
         forget(&mut next, other, seen);
         combine(&mut next, other, seen);
-        let empty = |v: &Value| match v {
-            Value::Array(a) => a.is_empty(),
-            Value::Object(o) => o.is_empty(),
-            _ => true,
-        };
-        let any = next.as_object().is_some_and(|o| !o.values().all(empty));
-        Self::write_drafts(&tx, any.then_some(&next), joins)?;
+        Self::write_drafts(&tx, holds_text(&next).then_some(&next), joins)?;
         tx.commit()
     }
 
@@ -1246,6 +1240,58 @@ mod tests {
         }
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    /// The app can end between any two of its steps. The queue has the last word of a field, and the
+    /// half of it that was typed before is gone in the same step, or the next start would send it last.
+    #[test]
+    fn a_saved_field_leaves_no_older_half_of_it_behind() -> Result<()> {
+        let issue =
+            json!({"issue":"i","on":["i","6"],"patch":{"title":"T","body":"Half"},"seen":null});
+        let other = json!({"issue":"other","on":["other","2"],"patch":{"body":"Half"},"seen":null});
+        let contact = json!({"contact":"c","fields":["Half",null,null,null],"seen":null});
+        let all = |fields: &[&Value]| json!({"comments":{"i":"mine"},"fields":fields});
+        let mut s = Store::open(None)?;
+        s.save_drafts(Some(&all(&[&issue, &other, &contact])), None)?;
+        // Another property of the same issue says nothing about its words.
+        let prio = json!({"id":"i","expected":"6","patch":{"priority":1}});
+        s.push(&pending("prio", "issue.update", prio))?;
+        let owner = json!({"id":"c","expected":"3","owner_id":"me"});
+        s.push(&pending("owner", "contact.save", owner))?;
+        assert_eq!(s.drafts()?, Some(all(&[&issue, &other, &contact])));
+
+        let words = json!({"id":"i","expected":"6","patch":{"body":"Half a thought"}});
+        s.push(&pending("words", "issue.update", words))?;
+        assert_eq!(s.drafts()?, Some(all(&[&other, &contact])));
+        // What is typed after that save is newer than it and stays, shorter or longer.
+        for later in ["Ha", "Half a thought and more"] {
+            let mut on = issue.clone();
+            on["patch"] = json!({"body":later});
+            s.save_drafts(
+                Some(&all(&[&on, &other, &contact])),
+                Some(&all(&[&other, &contact])),
+            )?;
+            assert_eq!(s.drafts()?, Some(all(&[&on, &other, &contact])));
+            s.save_drafts(
+                Some(&all(&[&other, &contact])),
+                Some(&all(&[&on, &other, &contact])),
+            )?;
+        }
+        let name = json!({"id":"c","expected":"3","name":"Half a name"});
+        s.push(&pending("name", "contact.save", name.clone()))?;
+        assert_eq!(s.drafts()?, Some(all(&[&other])));
+        // A write the queue does not take leaves the words where they are.
+        s.save_drafts(Some(&all(&[&contact])), Some(&all(&[&other])))?;
+        assert!(
+            s.push(&pending("name", "contact.save", name.clone()))
+                .is_err()
+        );
+        assert_eq!(s.drafts()?, Some(all(&[&contact])));
+        // The last text of all leaves nothing.
+        s.save_drafts(Some(&json!({"fields":[contact]})), Some(&all(&[&contact])))?;
+        s.push(&pending("again", "contact.save", name))?;
+        assert_eq!(s.drafts()?, None);
         Ok(())
     }
 

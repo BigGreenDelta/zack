@@ -1,5 +1,6 @@
 //! Contacts of the open project: what is typed there, and every action on them.
 use super::*;
+use crate::store::CONTACT_FIELDS as WIRE;
 use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 #[derive(Clone, Debug)]
@@ -201,7 +202,6 @@ impl Contacts {
 fn fields(c: &Contact) -> [&str; 4] {
     [&c.name, &c.company, &c.email, &c.phone]
 }
-const WIRE: [&str; 4] = ["name", "company", "email", "phone"];
 /// What the server takes, in characters.
 const MOST: [usize; 4] = [180, 160, 254, 60];
 const NOTE: usize = 20_000;
