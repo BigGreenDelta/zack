@@ -24,9 +24,8 @@ pub fn routes() -> Router<Arc<App>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Known {
-    /// Issues the computer works on, with commas in between.
-    #[serde(default)]
-    issues: String,
+    /// The issue the computer works on.
+    issue: Option<Id>,
 }
 
 /// The installation of an agent that signed this very request. A copied token is not enough.
@@ -46,22 +45,11 @@ async fn installation(
 async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let who = installation(&app, &parts, &body).await?;
-    let known = Query::<Known>::try_from_uri(&parts.uri)
-        .ok()
-        .and_then(|Query(known)| {
-            let ids = known.issues.split(',').filter(|id| !id.is_empty());
-            ids.map(|id| id.parse().ok()).collect::<Option<Vec<Id>>>()
-        })
-        .filter(|ids| ids.len() <= 100)
-        .ok_or_else(|| {
-            Problem::new(
-                ErrorCode::InvalidInput,
-                "issues takes up to 100 ids, with commas.",
-            )
-        })?;
+    let Query(known) = Query::<Known>::try_from_uri(&parts.uri)
+        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use issue with an id."))?;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
-    let work = runner::work(&mut tx, &viewer, &known).await?;
+    let work = runner::work(&mut tx, &viewer, known.issue).await?;
     let body = serde_json::to_vec(&work).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
 }
@@ -69,34 +57,26 @@ async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem>
 async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let who = installation(&app, &parts, &body).await?;
-    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let (workspace, actor, connection) = (who.workspace, who.actor, who.connection);
+    let mut tx = app.scoped(workspace, actor).await?;
     // Workspace first, the lock order every write uses.
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-        .bind(who.workspace)
+        .bind(workspace)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
     let changed = sqlx::query(
         "UPDATE connections SET starts_work=false WHERE workspace_id=$1 AND id=$2 AND starts_work",
     )
-    .bind(who.workspace)
-    .bind(who.connection)
+    .bind(workspace)
+    .bind(connection)
     .execute(&mut *tx)
     .await
     .map_err(db)?
     .rows_affected();
     if changed > 0 {
-        let subjects = [("connection", who.connection)];
-        let by = Some(who.connection);
-        let hint = oauth::record(
-            &mut tx,
-            who.workspace,
-            who.actor,
-            by,
-            "runner.off",
-            &subjects,
-        )
-        .await?;
+        let (by, on) = (Some(connection), [("connection", connection)]);
+        let hint = oauth::record(&mut tx, workspace, actor, by, "runner.off", &on).await?;
         tx.commit().await.map_err(db)?;
         app.core.publish_hint(hint);
     }

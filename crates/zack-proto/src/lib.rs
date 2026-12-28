@@ -6,6 +6,7 @@ pub mod fsm;
 pub mod loopback;
 pub mod place;
 pub mod registry;
+pub mod runner;
 pub mod types;
 pub use dto::*;
 pub use fixtures::*;

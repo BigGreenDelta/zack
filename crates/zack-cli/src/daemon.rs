@@ -8,6 +8,7 @@ use crate::{
     error::{Context, Error, Result},
     mcp_stdio::purge_expired,
     profile::{Store, valid_profile_id},
+    runner::Runner,
     terms,
     wake::Waker,
 };
@@ -274,6 +275,14 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             let _ = daemon.fatal.send(error);
         }
     });
+    let runner = Arc::new(Runner::new(daemon.client.clone(), daemon.waker.clone())?);
+    tasks.spawn({
+        let (daemon, runner) = (daemon.clone(), runner.clone());
+        async move {
+            let error = runner.run(daemon.wake.subscribe()).await;
+            let _ = daemon.fatal.send(error);
+        }
+    });
     let mut int = signal(SignalKind::interrupt()).at("signal")?;
     let mut term = signal(SignalKind::terminate()).at("signal")?;
     let result = tokio::select! {
@@ -291,6 +300,9 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         worker.abort();
     }
     let _ = take(&socket, Ours::Socket);
+    if result.as_ref().is_err_and(Error::is_final) {
+        runner.close().await;
+    }
     if result.is_ok() {
         // Tells people the truth right away instead of after the 90 s staleness limit.
         let last = async { tokio::join!(daemon.beat_all(false), daemon.waker.goodbye()) };

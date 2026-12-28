@@ -25,6 +25,7 @@ mod migrate;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod runner;
 pub mod seat;
 pub mod setup;
 pub mod terms;
@@ -107,6 +108,11 @@ pub enum Command {
         /// Install and start the listener as a service of this user.
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
+    },
+    /// Let issues that you give to the agent start by themselves on this computer.
+    Runner {
+        #[command(subcommand)]
+        action: RunnerAction,
     },
     /// Compact briefing.
     Prime {
@@ -263,6 +269,20 @@ impl From<OpKind> for Kind {
             OpKind::Destructive => Self::Destructive,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum RunnerAction {
+    /// Ask to start work in this git repository. You allow it in the browser.
+    On {
+        /// Its short name or id.
+        #[arg(long)]
+        project: String,
+    },
+    /// End what runs and switch this computer off.
+    Stop,
+    /// What runs, what is next and why the rest waits.
+    Status,
 }
 
 /// The installation that gets access. Default: this one.
@@ -490,6 +510,14 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 let status = daemon::start_detached(&store, &id, &exe(&store)?, socket).await?;
                 commands::print_line(&status.to_string())?;
             }
+        }
+        Command::Runner { action } => {
+            let runner = runner::Runner::open(open()?)?;
+            commands::print_line(&match action {
+                RunnerAction::On { project } => runner.on(&project).await?,
+                RunnerAction::Stop => runner.stop().await?,
+                RunnerAction::Status => runner.status().await?,
+            })?;
         }
         Command::Prime { since, project } => {
             let since =

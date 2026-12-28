@@ -45,14 +45,20 @@ impl Shop {
                 .await
                 .hidden("csrf"),
         };
+        // "off computer" names one field, and "allow" all of them.
+        let (action, what) = action.split_once(' ').unwrap_or((action, ""));
         let (connection, project) = (self.agent.text("connection_id"), self.project.to_string());
-        let fields = [
+        let mut fields = vec![
             ("csrf", csrf.as_str()),
             ("action", action),
-            ("connection", connection),
-            ("project", &project),
             ("folder", folder),
         ];
+        if what != "project" {
+            fields.push(("connection", connection));
+        }
+        if what != "computer" {
+            fields.push(("project", &project));
+        }
         self.lab.submit("/runner", cookie, &fields).await
     }
     /// The signed request of the listener.
@@ -100,7 +106,7 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     let shop = Shop::new().await;
     assert_eq!(
         shop.work().await,
-        json!({ "on": false, "folders": [], "issues": [], "known": [] })
+        json!({ "on": false, "folders": [], "issues": [], "known": null })
     );
     // Looking at the question decides nothing.
     let page = shop
@@ -131,11 +137,10 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     check_page("runner", &page);
     assert!(page.body.contains("/work/till") && page.body.contains("Turn off"));
     for (action, left) in [
-        ("computer_off", (false, true, 1)),
-        ("computer_on", ON),
-        ("project_off", (true, false, 1)),
-        ("project_on", ON),
-        ("forget", (true, true, 0)),
+        ("off computer", (false, true, 1)),
+        ("on computer", ON),
+        ("off project", (true, false, 1)),
+        ("on project", ON),
     ] {
         shop.press(&shop.cookie, action, "").await.is(303);
         assert_eq!(shop.on().await, left, "{action}");
@@ -188,13 +193,29 @@ async fn no_token_and_no_other_person_switches_it_on() {
     // A colleague does not see the computer, and naming it does not help.
     let (_, email) = shop.lab.human("noor", "admin").await;
     let noor = shop.lab.sign_in(&email).await;
-    let page = shop.lab.get(&shop.asked("/work/till"), &noor).await.is(200);
-    assert!(page.body.contains("This cannot be allowed") && !page.body.contains("Codex"));
+    let page = shop.lab.get(&shop.asked("/work/till"), &noor).await.is(404);
+    assert!(!page.body.contains("Codex"));
+    // She has a form of her own, for a computer of her own.
+    let hers = shop.lab.connect(&noor, "Codex", "zack-cli").await;
+    let hers = format!(
+        "/runner?connection={}&project={}&folder=/hers",
+        hers.id("connection_id"),
+        shop.project
+    );
+    let csrf = shop.lab.get(&hers, &noor).await.is(200).hidden("csrf");
     shop.press(&shop.cookie, "allow", "/work/till")
         .await
         .is(303);
-    for action in ["computer_off", "forget", "allow"] {
-        shop.press(&noor, action, "/home/noor").await.is(404);
+    for action in ["off computer", "allow"] {
+        let action = action.split(' ').next().unwrap();
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("action", action),
+            ("connection", shop.agent.text("connection_id")),
+            ("project", &project),
+            ("folder", "/home/noor"),
+        ];
+        shop.lab.submit("/runner", &noor, &fields).await.is(404);
         assert_eq!(shop.on().await, ON, "{action}");
     }
 
@@ -211,7 +232,8 @@ async fn no_token_and_no_other_person_switches_it_on() {
     }
     assert_eq!(shop.work().await["folders"][0]["folder"], "/work/till");
     // It is no operation, so no agent tool has it.
-    assert!(zack_proto::OPS.iter().all(|op| !op.name.contains("runner")));
+    let ops = zack_proto::OPERATIONS;
+    assert!(ops.iter().all(|op| !op.name.contains("runner")));
 }
 
 #[tokio::test]
@@ -244,7 +266,7 @@ async fn a_computer_switches_only_itself_off() {
     let once = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='runner.off'";
     assert_eq!(shop.lab.count(once).await, 1);
     assert_eq!(shop.work().await["on"], false);
-    shop.signed(&shop.agent, "GET", "/api/v1/runner?issues=x")
+    shop.signed(&shop.agent, "GET", "/api/v1/runner?issue=x")
         .await
         .is(400);
 }

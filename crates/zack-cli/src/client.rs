@@ -792,6 +792,19 @@ impl Client {
             staged: false,
         })
     }
+    /// The routes of the runner, which are no operations. See docs/RUNNER.md.
+    pub async fn runner(&self, method: Method, target: &str) -> Result<Value> {
+        let request = Request {
+            method,
+            target,
+            body: b"",
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+    }
     pub async fn stream(&self, last: Seq) -> Result<Response> {
         let response = self
             .send(&Request {

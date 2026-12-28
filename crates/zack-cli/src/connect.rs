@@ -1031,7 +1031,7 @@ fn wants_app(store: &Store, options: &Options) -> bool {
         && browser().is_some()
         && (options.mode == Mode::Switch || signed_in() != Some(true))
 }
-fn open_browser(link: &reqwest::Url) -> bool {
+pub(crate) fn open_browser(link: &reqwest::Url) -> bool {
     browser().is_some_and(|opener| {
         std::process::Command::new(opener)
             .arg(link.as_str())

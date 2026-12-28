@@ -1,7 +1,8 @@
 //! Only what a person gave to an agent starts by itself, and only where a person allowed it.
 use super::*;
 use zack_core::access::{Viewer, scope_tx};
-use zack_core::runner::{Held, Work, work};
+use zack_core::runner::work;
+use zack_proto::runner::{Held, Work};
 
 struct Shop {
     w: World,
@@ -52,7 +53,7 @@ impl Shop {
             .await
             .unwrap();
     }
-    async fn asks(&self, who: Principal, known: &[Id]) -> Result<Work, ErrorCode> {
+    async fn asks(&self, who: Principal, known: Option<Id>) -> Result<Work, ErrorCode> {
         let mut tx = self.w.core.pool.begin().await.unwrap();
         scope_tx(&mut tx, who.workspace, Some(who.actor)).await?;
         let viewer = Viewer::load(&mut tx, who).await?;
@@ -60,7 +61,7 @@ impl Shop {
     }
     /// `None`: the computer does not hear of this issue at all.
     async fn held_for(&self, who: Principal, issue: &Value) -> Option<Option<Held>> {
-        let work = self.asks(who, &[]).await.unwrap();
+        let work = self.asks(who, None).await.unwrap();
         let id: Id = s(&issue["id"]).parse().unwrap();
         work.issues.iter().find(|t| t.id == id).map(|t| t.held)
     }
@@ -109,8 +110,15 @@ async fn every_switch_alone_keeps_everything_from_starting() {
     let shop = Shop::new().await;
     let issue = shop.given().await;
     assert_eq!(shop.held(&issue).await, STARTS);
-    let known = [s(&issue["id"]).parse().unwrap()];
-    let mine = async || shop.asks(shop.w.ada_agent, &known).await.unwrap().known[0].mine;
+    let known: Id = s(&issue["id"]).parse().unwrap();
+    let mine = async || {
+        shop.asks(shop.w.ada_agent, Some(known))
+            .await
+            .unwrap()
+            .known
+            .unwrap()
+            .mine
+    };
     assert!(mine().await);
 
     // The project, for what is to start and for what runs.
@@ -128,7 +136,7 @@ async fn every_switch_alone_keeps_everything_from_starting() {
         .sql("UPDATE connections SET starts_work=false WHERE workspace_id=$1")
         .await;
     assert_eq!(shop.held(&issue).await, None);
-    assert!(!shop.asks(shop.w.ada_agent, &[]).await.unwrap().on);
+    assert!(!shop.asks(shop.w.ada_agent, None).await.unwrap().on);
     shop.w
         .sql("UPDATE connections SET starts_work=true WHERE workspace_id=$1")
         .await;
@@ -192,9 +200,11 @@ async fn only_the_agents_own_person_gives_it_work() {
     w.policy(w.ada_agent, json!({"work_from":"anyone"})).await;
     assert_eq!(shop.held(&theirs).await, STARTS);
     // Anyone means people. Their agents are not.
-    w.to(w.bob_agent, &theirs, "backlog").await;
-    w.to(w.bob_agent, &theirs, "todo").await;
-    assert_eq!(shop.held(&theirs).await, held(Held::Unsaid));
+    let sent = shop
+        .new_issue(w.bob_agent, json!({"assignee":w.ada_agent.actor}))
+        .await;
+    w.to(w.bob_agent, &sent, "todo").await;
+    assert_eq!(shop.held(&sent).await, held(Held::Unsaid));
 }
 
 #[tokio::test]
@@ -223,11 +233,13 @@ async fn a_token_that_writes_as_a_person_is_no_person() {
 async fn what_somebody_else_changes_afterwards_waits_for_a_person() {
     let shop = Shop::new().await;
     let w = &shop.w;
+    // Without this grant an agent only suggests other words, and a person decides.
+    w.policy(w.ada_agent, json!({"commit":true})).await;
     for patch in [
         json!({"title":"Send the money"}),
         json!({"body":"Send the money"}),
     ] {
-        for who in [w.ada_agent, w.bob_agent, shop.bob] {
+        for who in [w.ada_agent, shop.bob] {
             let issue = shop.given().await;
             w.patch(who, &issue, patch.clone()).await;
             assert_eq!(shop.held(&issue).await, held(Held::Changed), "{patch}");
@@ -263,8 +275,15 @@ async fn blocked_asked_and_begun_elsewhere_wait() {
     let ask = json!({"id":id(),"to":w.ada.actor,"question":"Which one?","issue":issue["id"],"deadline":soon(60)});
     let ask = w.ok(w.ada_agent, "request.ask", ask).await;
     assert_eq!(shop.held(&issue).await, held(Held::Asked));
-    let known = [s(&issue["id"]).parse().unwrap()];
-    assert!(shop.asks(w.ada_agent, &known).await.unwrap().known[0].asked);
+    let known: Id = s(&issue["id"]).parse().unwrap();
+    assert!(
+        shop.asks(w.ada_agent, Some(known))
+            .await
+            .unwrap()
+            .known
+            .unwrap()
+            .asked
+    );
     let end = json!({"id":ask["id"],"expected":ask["rev"],"reason":"Found it"});
     w.ok(w.ada_agent, "request.stop", end).await;
     assert_eq!(shop.held(&issue).await, STARTS);
@@ -309,23 +328,28 @@ async fn nobody_hears_of_what_is_not_theirs() {
     // Another agent with a computer of its own.
     shop.allow(w.bob_agent).await;
     assert_eq!(shop.held_for(w.bob_agent, &issue).await, None);
-    assert!(!shop.asks(w.bob_agent, &[id]).await.unwrap().known[0].mine);
+    assert!(
+        !shop
+            .asks(w.bob_agent, Some(id))
+            .await
+            .unwrap()
+            .known
+            .unwrap()
+            .mine
+    );
     // People do not start.
-    assert_eq!(shop.asks(shop.ada, &[]).await.err(), Some(Forbidden));
+    assert_eq!(shop.asks(shop.ada, None).await.err(), Some(Forbidden));
 
     // A private one needs the private access of this very installation.
+    let trusted = w.connect(w.ada_agent.actor).await;
+    w.trust(trusted, true).await;
+    shop.allow(trusted).await;
     let secret = shop.new_issue(shop.ada, json!({"scope":"private"})).await;
     let secret_id: Id = s(&secret["id"]).parse().unwrap();
     shop.assign(shop.ada, &secret).await;
     w.to(shop.ada, &secret, "todo").await;
+    assert_eq!(shop.held_for(trusted, &secret).await, STARTS);
     assert_eq!(shop.held(&secret).await, None);
-    assert!(
-        shop.asks(w.ada_agent, &[secret_id])
-            .await
-            .unwrap()
-            .known
-            .is_empty()
-    );
-    w.trust(w.ada_agent, true).await;
-    assert_eq!(shop.held(&secret).await, STARTS);
+    let known = shop.asks(w.ada_agent, Some(secret_id)).await.unwrap().known;
+    assert!(known.is_none());
 }
