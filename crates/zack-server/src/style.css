@@ -118,4 +118,4 @@ nav [aria-current],.lists [aria-current]{color:var(--ink);font-weight:600;box-sh
 .lists [aria-current]{box-shadow:inset 0 -2px var(--mark)}
 .moves{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}
 details .f{margin-top:12px}
-.card+.bar{margin:8px 0}
+.card+.bar{margin:8px 0;flex-wrap:wrap}.card+.bar p{flex:1 0 100%}

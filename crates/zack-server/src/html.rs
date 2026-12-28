@@ -4,6 +4,7 @@ mod agents;
 mod home;
 mod keys;
 mod phone;
+pub(crate) mod push;
 
 use crate::{
     App, AppRef, Problem,
@@ -91,6 +92,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .merge(files())
         .merge(phone::routes())
+        .merge(push::routes())
         .route("/connect", routing::get(connect_front).post(connect_typed))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
@@ -354,6 +356,10 @@ struct Form {
     priority: String,
     /// Who opened the form.
     by: String,
+    /// Where a browser takes notifications, and the keys it reads them with.
+    endpoint: String,
+    key: String,
+    secret: String,
     agent: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,

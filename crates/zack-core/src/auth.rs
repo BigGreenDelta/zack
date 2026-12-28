@@ -15,6 +15,45 @@ use zeroize::Zeroizing;
 
 /// Presence older than this is shown as idle without a listener.
 const STALE_SECONDS: i64 = 90;
+/// App sessions end after 30 days without use.
+const APP_SESSION_IDLE_DAYS: i64 = 30;
+
+/// Whether the person or agent `actor` may still come in, as part of a statement. `actor` is the
+/// alias of a row of `actors`. Sign-in, Slack and notifications all ask here.
+pub fn welcome_sql(actor: &str) -> String {
+    format!(
+        "({actor}.enabled AND {actor}.archived_at IS NULL AND NOT EXISTS(SELECT FROM actors boss
+             WHERE boss.workspace_id={actor}.workspace_id AND boss.id={actor}.owner_id
+               AND NOT (boss.enabled AND boss.archived_at IS NULL))
+           AND NOT EXISTS(SELECT FROM removed_logins gone
+             WHERE gone.workspace_id={actor}.workspace_id AND (lower(gone.email)=lower({actor}.verified_email)
+               OR lower(gone.email)=(SELECT lower(boss.verified_email) FROM actors boss
+                 WHERE boss.workspace_id={actor}.workspace_id AND boss.id={actor}.owner_id))))"
+    )
+}
+/// Whether somebody is still signed in with `connection`, the alias of a row of `connections`:
+/// they may come in, nobody ended the connection, and its session or token is not over.
+pub fn signed_in_sql(connection: &str) -> String {
+    let welcome = welcome_sql("holder");
+    let live = live_token_sql("token");
+    format!(
+        "({connection}.revoked_at IS NULL AND {connection}.archived_at IS NULL
+           AND EXISTS(SELECT FROM actors holder WHERE holder.workspace_id={connection}.workspace_id
+             AND holder.id={connection}.actor_id AND {welcome})
+           AND (EXISTS(SELECT FROM token_families running WHERE running.workspace_id={connection}.workspace_id
+               AND running.connection_id={connection}.id AND running.revoked_at IS NULL
+               AND running.expires_at>clock_timestamp())
+             OR EXISTS(SELECT FROM api_tokens token WHERE token.workspace_id={connection}.workspace_id
+               AND token.id={connection}.id AND {live})))"
+    )
+}
+/// Whether the row `token` of `api_tokens` still counts. App sessions end when nobody uses them.
+pub fn live_token_sql(token: &str) -> String {
+    format!(
+        "({token}.revoked_at IS NULL AND NOT ({token}.app_session
+           AND coalesce({token}.last_used_at,{token}.created_at)<now()-interval '{APP_SESSION_IDLE_DAYS} days'))"
+    )
+}
 
 /// Everybody sees who is present. What they work on is named only to those who may read it.
 pub(crate) async fn sessions(

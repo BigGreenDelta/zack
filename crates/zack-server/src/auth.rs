@@ -29,7 +29,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use zack_core::{Principal, Tx};
+use zack_core::{
+    Principal, Tx,
+    auth::{live_token_sql, signed_in_sql, welcome_sql},
+};
 use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
@@ -196,15 +199,8 @@ struct Session {
     proof_key: Vec<u8>,
     digest: Option<Vec<u8>>,
 }
-/// Not revoked, and for app sessions used within 30 days.
-macro_rules! live_token {
-    () => {
-        "revoked_at IS NULL
-           AND NOT (app_session AND coalesce(last_used_at,created_at)<now()-interval '30 days')"
-    };
-}
-/// One rule for every credential: live connection, enabled actor and owner,
-/// no removed login, live token family where one exists.
+/// One rule for every credential, `signed_in_sql`. A caller with a token family has to name the
+/// one of this connection, and a token has none.
 async fn session(
     app: &App,
     workspace: Id,
@@ -213,30 +209,21 @@ async fn session(
     via: Via,
 ) -> Result<Session, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let row = sqlx::query(concat!(
-        "SELECT a.id,a.kind,a.role,a.name,o.name AS of,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
+    let row = sqlx::query(&format!(
+        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
                 f.expires_at,f.current_digest,
+                (SELECT o.name FROM actors o WHERE o.workspace_id=a.workspace_id AND o.id=a.owner_id) AS of,
                 coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
          FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
          JOIN workspaces w ON w.id=c.workspace_id
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
          LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
-         WHERE c.workspace_id=$1 AND c.id=$2 AND c.revoked_at IS NULL AND c.archived_at IS NULL
-           AND a.enabled AND a.archived_at IS NULL
-           AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
-           AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=c.workspace_id
-             AND lower(r.email) IN (lower(a.verified_email),lower(o.verified_email)))
-           AND ($3::uuid IS NULL OR (f.id=$3 AND f.revoked_at IS NULL
-             AND f.expires_at>clock_timestamp()))
-           AND (NOT $4 OR EXISTS (SELECT FROM api_tokens WHERE workspace_id=$1 AND id=$2 AND ",
-        live_token!(),
-        "))"
+         WHERE c.workspace_id=$1 AND c.id=$2 AND f.id IS NOT DISTINCT FROM $3 AND {}",
+        signed_in_sql("c")
     ))
     .bind(workspace)
     .bind(connection)
     .bind(family)
-    .bind(via == Via::ApiToken)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?
@@ -430,12 +417,12 @@ async fn browser(app: &App, parts: &Parts) -> Result<Caller, ErrorCode> {
 async fn api_token(app: &App, token: &str) -> Result<Caller, ErrorCode> {
     let prefix = token.get(..15).ok_or(ErrorCode::Unauthenticated)?;
     let mut tx = app.at_home().await?;
-    let row = sqlx::query(concat!(
+    let row = sqlx::query(&format!(
         "SELECT workspace_id,id,actor_id,name,token_hash,
                 last_used_at IS NULL OR last_used_at<now()-interval '1 minute' OR NOT EXISTS (
                   SELECT FROM connections c WHERE c.workspace_id=t.workspace_id AND c.id=t.id) AS stale
-         FROM api_tokens t WHERE prefix=$1 AND ",
-        live_token!()
+         FROM api_tokens t WHERE prefix=$1 AND {}",
+        live_token_sql("t")
     ))
     .bind(prefix)
     .fetch_optional(&mut *tx)
@@ -837,14 +824,12 @@ async fn login_target(
         None => app.home().await?,
     };
     let mut tx = app.scoped(home.unwrap_or_default(), Id::nil()).await?;
-    let found: Option<(Id, Id)> = sqlx::query_as(
+    let found: Option<(Id, Id)> = sqlx::query_as(&format!(
         "SELECT a.workspace_id,a.id FROM actors a
-         WHERE lower(a.verified_email)=$1 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
-           AND ($2::uuid IS NULL OR a.workspace_id=$2)
-           AND NOT EXISTS (SELECT FROM removed_logins r
-             WHERE r.workspace_id=a.workspace_id AND lower(r.email)=$1)
+         WHERE lower(a.verified_email)=$1 AND a.kind='human' AND ($2::uuid IS NULL OR a.workspace_id=$2) AND {}
          ORDER BY a.workspace_id=$3 DESC NULLS LAST,a.created_at LIMIT 1",
-    )
+        welcome_sql("a")
+    ))
     .bind(email)
     .bind(pinned)
     .bind(home)
@@ -1005,11 +990,11 @@ pub(crate) async fn finish_login(
         Some(actor) => actor,
         None => first_owner(app, &mut tx, workspace, &email).await?,
     };
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2 AND a.enabled
-           AND a.archived_at IS NULL AND lower(a.verified_email)=$3
-           AND NOT EXISTS (SELECT FROM removed_logins r WHERE r.workspace_id=$1 AND lower(r.email)=$3))",
-    )
+    let allowed: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=$2
+           AND lower(a.verified_email)=$3 AND {})",
+        welcome_sql("a")
+    ))
     .bind(workspace)
     .bind(actor)
     .bind(&email)

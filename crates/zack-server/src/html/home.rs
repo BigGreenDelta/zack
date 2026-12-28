@@ -261,7 +261,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/agents\">Agents</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/agents\">Agents</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
@@ -429,8 +429,12 @@ pub(super) fn words(code: &str) -> String {
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
 /// without the issue.
-async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
-    let rows = sqlx::query(&format!(
+pub(super) async fn needs(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    limit: i64,
+) -> Result<Vec<PgRow>, ErrorCode> {
+    sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
@@ -473,10 +477,24 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     .bind(viewer.actor)
     .bind(viewer.owner)
     .bind(viewer.delegated)
-    .bind(ROWS)
+    .bind(limit)
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)?;
+    .map_err(db)
+}
+/// What a row of `needs` is, in one word.
+pub(super) fn chip(kind: &str) -> &'static str {
+    match kind {
+        "key" => "Key",
+        "handoff" => "Handoff",
+        "ask" => "Question",
+        "takeover" => "Takeover",
+        "approval" => "Approval",
+        _ => "Proposal",
+    }
+}
+async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let rows = needs(tx, viewer, ROWS).await?;
     let empty = "All clear. Nothing waiting on you.";
     let total = rows.first().map_or(0, |row| row.get("total"));
     let more = "And # more in the Zack app.";
@@ -485,13 +503,13 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let receiver = text("receiver").unwrap_or_default();
         let title = text("title").unwrap_or_default();
         let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
-        let (chip, title) = match row.get("kind") {
-            "key" => ("Key", key_question(&receiver, keys)),
-            "handoff" => ("Handoff", release_question(&receiver)),
-            "ask" => ("Question", title),
-            "takeover" => ("Takeover", title),
-            "approval" => ("Approval", APPROVAL_QUESTION.into()),
-            op => ("Proposal", proposal_question(op, &title, Some(&title))),
+        let kind = row.get("kind");
+        let title = match kind {
+            "key" => key_question(&receiver, keys),
+            "handoff" => release_question(&receiver),
+            "ask" | "takeover" => title,
+            "approval" => APPROVAL_QUESTION.into(),
+            op => proposal_question(op, &title, Some(&title)),
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
@@ -502,7 +520,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
-            chip: chip.into(),
+            chip: chip(kind).into(),
         }
     }))
 }
