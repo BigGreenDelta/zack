@@ -442,6 +442,7 @@ impl Family {
         app: &App,
         generation: i64,
         deadline: Time,
+        chosen: Option<Chosen>,
     ) -> Result<(Vec<u8>, String), ErrorCode> {
         let seconds = ACCESS_SECONDS.min((deadline - Utc::now()).num_seconds().max(0));
         let until = Utc::now() + TimeDelta::seconds(seconds);
@@ -454,6 +455,7 @@ impl Family {
             connection_id: self.connection,
             actor_id: self.actor,
             workspace_id: self.workspace,
+            chosen,
         });
         Ok((body.map_err(|_| ErrorCode::Unavailable)?, refresh))
     }
@@ -691,7 +693,7 @@ async fn redeem_device(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    let (body, refresh) = family.issue(app, 0, deadline)?;
+    let (body, refresh) = family.issue(app, 0, deadline, purpose.chosen)?;
     sqlx::query(
         "INSERT INTO token_families(workspace_id,id,connection_id,generation,current_digest,expires_at)
          VALUES($1,$2,$3,0,$4,$5)",
@@ -900,7 +902,7 @@ async fn refresh(app: &App, parts: &Parts, body: &[u8], token: &str) -> Result<R
             return Err(SPENT);
         };
         let next = next.cast_signed();
-        let (body, successor) = family.issue(app, next, deadline)?;
+        let (body, successor) = family.issue(app, next, deadline, None)?;
         sqlx::query(
             "UPDATE token_families SET generation=$3,previous_digest=current_digest,current_digest=$4,
                 grace_until=$5,sealed_successor=$6 WHERE workspace_id=$1 AND id=$2",
