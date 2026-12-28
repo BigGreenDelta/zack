@@ -333,7 +333,7 @@ pub async fn search_with(
             })
         })
         .collect::<Result<Vec<_>, ErrorCode>>()?;
-    let hint = "Nothing contains these words. These are related.";
+    let hint = "Nothing contains all of these words. These are related.";
     Ok(SearchOutput {
         items,
         cursor: next,
