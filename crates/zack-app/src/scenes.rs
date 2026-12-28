@@ -1,5 +1,6 @@
 //! Named still states for `--scene`. Each one is reached through the same actions a person would use.
 use crate::signin::{Agent, Step};
+use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
@@ -63,6 +64,11 @@ fn agents(note: Option<&str>) -> Step {
         agent("OpenCode", "connected"),
     ];
     Step::Agents(found, note.map(String::from))
+}
+fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
+    at(s, [Act::OpenProject("checkout".into())]);
+    let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
+    at(s, acts.map(Act::Contact));
 }
 
 type Scene = (&'static str, fn(&mut State));
@@ -138,5 +144,10 @@ pub static SCENES: &[Scene] = &[
     ("welcome-sample", |s| {
         *s = State::demo();
         at(s, [Act::Go(Screen::Inbox)]);
+    }),
+    ("contacts-list", |s| contacts(s, [])),
+    ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
+    ("contacts-open", |s| {
+        contacts(s, [ContactAct::Open("lena".into())])
     }),
 ];
