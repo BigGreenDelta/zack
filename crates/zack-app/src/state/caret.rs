@@ -225,8 +225,9 @@ impl State {
         })
     }
     /// A key after a field was cut off. True: it does nothing to what is on screen now. That ends with
-    /// Esc, with a click, with a dialog the person closes, or with a step in a list once the typing has
-    /// paused. No key in a dialog ends it, but after a pause the letters are for the dialog.
+    /// Esc, with a click, with a dialog the person closes, or with an arrow in a list once the typing has
+    /// paused. No letter ends it, not even J or K, for it may be the first of a word. No key in a dialog
+    /// ends it either, but after a pause the letters are for the dialog.
     pub(crate) fn astray(&mut self, letter: bool, esc: bool, step: bool, tx: &mut Tx) -> bool {
         let Some(last) = self.cut_off.as_ref().map(|c| c.last) else {
             return false;
@@ -246,8 +247,8 @@ impl State {
         let list = self.is_list() || self.on_contacts() || self.screen == Screen::Inbox;
         let fresh = !tx.key_repeat();
         // The first arrow after a dialog closed by itself was still meant for the dialog.
-        let aimed = !letter && self.menu_lost;
-        let knows = !over && fresh && (esc || step && paused && list && !aimed);
+        let arrow = step && !letter && !self.menu_lost;
+        let knows = !over && fresh && (esc || arrow && paused && list);
         if knows {
             self.release();
             self.menu_lost = false;
