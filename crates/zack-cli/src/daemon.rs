@@ -3,11 +3,11 @@ use crate::{
     adapters::Homes,
     client::{Client, SseParser, backoff},
     dir::{Access, Dir, effective_uid},
-    door::{Ours, take},
+    door::{Ours, own, take},
     error::{Context, Error, Result},
     keys::strip_credentials,
     mcp_stdio::purge_expired,
-    profile::Store,
+    profile::{Store, valid_profile_id},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -129,7 +129,7 @@ impl Journal {
             .iter()
             .map(|e| format!("{}\n", json!(e)))
             .collect();
-        journal.dir.write(JOURNAL, text.as_bytes(), 0o600)?;
+        own::write(&journal.dir, JOURNAL, text.as_bytes())?;
         Ok(journal)
     }
     fn record(&mut self, effect: Effect) -> Result<()> {
@@ -172,7 +172,7 @@ fn load_sessions(dir: &Dir) -> Result<Option<Sessions>> {
 }
 fn save_sessions(dir: &Dir, sessions: &Sessions) -> Result<()> {
     let bytes = serde_json::to_vec(sessions).map_err(|_| Error::invalid("sessions"))?;
-    dir.write(SESSIONS, &bytes, 0o600)
+    own::write(dir, SESSIONS, &bytes)
 }
 /// Delivery state belongs to one connection, because the server counts acknowledgements per
 /// connection. After a new sign-in the registered hooks carry over and their cursors restart.
@@ -205,10 +205,10 @@ fn delivery_state(profile: &Dir, connection: Id) -> Result<(Dir, Sessions)> {
         }
     };
     for old in older {
-        all.remove_tree(old.path().file_name().unwrap_or_default())?;
+        own::remove_tree(&all, old.path().file_name().unwrap_or_default())?;
     }
     for name in [SESSIONS, JOURNAL] {
-        match profile.remove(name) {
+        match own::remove(profile, name) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e).at(name),
             _ => {}
         }
@@ -815,9 +815,20 @@ pub fn service_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
     let unit = format!("systemd/user/zack-{id}.service");
     [agent_path(id, homes), homes.config.join(unit)]
 }
+/// Whose listener such a file starts.
+pub fn service_id(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let agent = || name.strip_prefix(AGENT)?.strip_suffix(".plist");
+    let unit = name.strip_prefix("zack-");
+    let id = unit
+        .and_then(|n| n.strip_suffix(".service"))
+        .or_else(agent)?;
+    valid_profile_id(id).then(|| id.to_owned())
+}
 
+const AGENT: &str = "io.github.duozokker.zack.listener.";
 fn agent_label(id: &str) -> String {
-    format!("io.github.duozokker.zack.listener.{id}")
+    format!("{AGENT}{id}")
 }
 fn agent_path(id: &str, homes: &Homes) -> PathBuf {
     let dir = homes.home.join("Library/LaunchAgents");
