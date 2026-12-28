@@ -797,6 +797,8 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
     until(ui, what, |s| {
         let mut db = s.db.clone();
         db.quiet.retain(|q| expected.quiet.contains(q));
+        // What the server's clock said is no row of the replica.
+        db.clock = expected.clock;
         db == expected
     })
     .await;
