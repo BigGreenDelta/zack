@@ -383,7 +383,7 @@ fn nothing_stays_marked_that_nobody_sees() {
         ..Default::default()
     };
     for act in [
-        Act::Fold(St::Todo),
+        Act::Fold(crate::state::lists::Group::Status(St::Todo)),
         Act::SetFilter(high),
         Act::Go(Screen::My),
         Act::Go(Screen::Inbox),

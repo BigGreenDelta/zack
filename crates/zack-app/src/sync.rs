@@ -2419,7 +2419,9 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
+            "page.save" | "project.save" | "contact.save" if p.input["archived"] == true => {
+                rows.retain(|r| r.id != id)
+            }
             "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {

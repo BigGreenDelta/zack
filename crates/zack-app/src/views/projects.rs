@@ -2,6 +2,7 @@
 use super::contacts;
 use super::issues::{TIGHT, capsule, groups};
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, PTab, Screen, State};
@@ -117,7 +118,8 @@ fn overview(s: &State) -> El {
             ))
             .child(cell(70.0, row().justify_end().child(target)).pr(0.0));
         focusable(
-            e.key(format!("project-{}", p.id))
+            actions::menu(e, On::Project(p.id.clone()))
+                .key(format!("project-{}", p.id))
                 .role("button")
                 .label(&*p.name)
                 .on_press(on(Act::OpenProject(p.id.clone()))),

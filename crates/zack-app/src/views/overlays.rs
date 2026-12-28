@@ -1,6 +1,7 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
 use super::inspector::stand;
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::*;
@@ -8,57 +9,17 @@ use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, Transition, col, el, row, text_input};
 use zack_proto::card::spelled;
 
-const KEYS: [(&str, &[(&str, &str)]); 4] = [
-    (
-        "Everywhere",
-        &[
-            ("Search or run", "cmd"),
-            ("New issue", "C"),
-            ("Undo", "Z"),
-            ("Theme", "Shift V"),
-            ("Sidebar", "["),
-            ("Close", "Esc"),
-            ("Shortcuts", "?"),
-        ],
-    ),
-    (
-        "Go to, press G first",
-        &[
-            ("Inbox", "I"),
-            ("My Issues", "M"),
-            ("All Issues", "A"),
-            ("Projects", "P"),
-            ("Views", "V"),
-            ("Wiki & Memory", "W"),
-            ("Agents & Vault", "K"),
-        ],
-    ),
-    (
-        "Inbox",
-        &[
-            ("Answer", "1 2 3"),
-            ("Take the recommended one", "ret"),
-            ("Reply", "R"),
-            ("Snooze", "H"),
-            ("Dismiss", "E"),
-            ("Next, previous", "J K"),
-        ],
-    ),
-    (
-        "Issues",
-        &[
-            ("Peek", "Space"),
-            ("Open", "ret"),
-            ("Select", "X"),
-            ("Status", "S"),
-            ("Priority", "P"),
-            ("Assign", "A"),
-            ("Filter", "F"),
-            ("List or board", "V"),
-            ("Add a contact, on Contacts", "N"),
-        ],
-    ),
-];
+const INBOX: (&str, &[(&str, &str)]) = (
+    "Inbox",
+    &[
+        ("Answer", "1 2 3"),
+        ("Take the recommended one", "ret"),
+        ("Reply", "R"),
+        ("Snooze", "H"),
+        ("Dismiss", "E"),
+        ("Next, previous", "J K"),
+    ],
+);
 
 fn close(s: &mut State, tx: &mut rune::Tx) {
     s.run(Act::CloseOverlay, tx);
@@ -1250,23 +1211,43 @@ fn connect(s: &State, size: (f32, f32)) -> El {
 
 fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
-    let group = |(title, rows): (&str, &[(&str, &str)])| {
+    // The first issue stands for all when none is meant.
+    let app = actions::rows(s, &On::App);
+    let any = s.db.issues.iter().find(|i| !i.draft);
+    let issue = match actions::current(s) {
+        on @ (On::Issues(_) | On::Contact(_)) => on,
+        _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
+    };
+    let here = actions::rows(s, &issue);
+    let keys = |rows: &'_ [actions::Row], to: bool| -> Vec<(String, &'static str)> {
+        let rows = rows.iter().filter(|r| !r.keys.is_empty());
+        let rows = rows.filter(|r| r.keys.starts_with("G ") == to);
+        rows.map(|r| (r.name.clone(), r.keys.trim_start_matches("G ")))
+            .collect()
+    };
+    let mut every = vec![("Search or run".into(), "cmd")];
+    every.extend(keys(&app, false));
+    every.push(("Close".into(), "Esc"));
+    let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
+        let rows = rows.iter().map(|(l, k)| (l.to_string(), *k));
+        (title, rows.collect::<Vec<_>>())
+    };
+    let group = |(title, rows): (&str, Vec<(String, &str)>)| {
         col()
             .w(0.0)
             .grow(1.0)
             .child(txt(title, MEDIUM, t.ink).mb(6.0))
-            .children(rows.iter().map(|(l, k)| {
+            .children(rows.into_iter().map(|(l, k)| {
                 row()
                     .h(28.0)
                     .gap(4.0)
                     .items_center()
-                    .child(txt(*l, BODY, t.ink2).grow(1.0))
+                    .child(txt(l, BODY, t.ink2).grow(1.0))
                     .children(caps(t, k))
             }))
     };
     let both = |a, b| row().gap(40.0).child(group(a)).child(group(b));
-    let pair = |a: usize| both(KEYS[a], KEYS[a + 1]);
-    let [write, blocks] = super::wiki::KEYS;
+    let [write, blocks] = super::wiki::KEYS.map(fixed);
     let wiki = (s.screen == Screen::Wiki).then(|| both(write, blocks));
     let body = pane("shortcuts")
         .shrink()
@@ -1274,8 +1255,11 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         .py(20.0)
         .gap(20.0)
         .children(wiki)
-        .child(pair(0))
-        .child(pair(2));
+        .child(both(
+            ("Everywhere", every),
+            ("Press G first", keys(&app, true)),
+        ))
+        .child(both(fixed(INBOX), (issue.title(), keys(&here, false))));
     dialog(s, size, "Keyboard shortcuts", 680.0, body)
 }
 

@@ -1034,21 +1034,7 @@ impl State {
             }
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };
-                let item = |icon, text: &str, act| MenuItem {
-                    glyph: Glyph::Icon(icon),
-                    text: text.into(),
-                    on: false,
-                    act: Act::Wiki(act),
-                };
-                let mut items = vec![
-                    item(&icons::PLUS, "New page inside", Do::New(Some(page.clone()))),
-                    item(&icons::PAGE, "Rename", Do::Rename(page.clone())),
-                ];
-                if p.parent.is_some() {
-                    let act = Do::Move(page.clone(), None);
-                    items.push(item(&icons::PAGE, "Move to the top", act));
-                }
-                items.push(item(&icons::PAGE, "Archive", Do::Archive(page.clone())));
+                let items = self.action_items(&actions::On::Page(page.clone()), 1);
                 let title = p.name.clone();
                 self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }

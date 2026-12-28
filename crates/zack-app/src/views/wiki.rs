@@ -1,5 +1,6 @@
 //! Wiki & Memory: page tree, the page you write in, its facts and backlinks, its versions.
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
@@ -402,13 +403,9 @@ fn tree(s: &State, width: f32) -> El {
             .role("treeitem")
             .label(name(s, p))
             .checked(cur);
-        let (to, id, menu) = (p.id.clone(), p.id.clone(), p.id.clone());
-        let e = e
+        let (to, id) = (p.id.clone(), p.id.clone());
+        let e = actions::menu(e, On::Page(p.id.clone()))
             .on_press(on(Act::OpenPage(p.id.clone())))
-            .on_secondary_press(move |s: &mut State, _, tx| {
-                s.pointer = true;
-                s.run(act(Do::Menu(menu.clone())), tx);
-            })
             .drag_payload(Moved(p.id.clone()))
             .on_payload_hover(move |s: &mut State, h, _| {
                 if h.downcast_ref::<Moved>().is_none() {

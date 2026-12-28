@@ -243,6 +243,13 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
     })
 }
 
+/// A due date, and in another colour once it is over.
+pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
+    let late = d.day < s.db.timeline.today;
+    let ink = if late { s.t.needs.ink } else { s.t.ink3 };
+    txt(&d.label, num(style), ink)
+}
+
 // ── Badges ─────────────────────────────────────────────────────────────────
 /// Person: circle, one letter. Agent: square, two letters.
 pub fn badge(s: &State, who: &str) -> El {
@@ -430,6 +437,14 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
+    icon_press(t, i, name, on(act))
+}
+pub(super) fn icon_press(
+    t: &Tokens,
+    i: &'static Icon,
+    name: &str,
+    press: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
     let e = el()
         .size(28.0, 28.0)
         .radius(6.0)
@@ -438,7 +453,7 @@ pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
         .hover_fill(t.hover)
         .hover_group()
         .child(ic(i, 16.0, t.ink3).group_color(t.ink));
-    focusable(e.role("button").label(name).help(name).on_press(on(act)), t)
+    focusable(e.role("button").label(name).help(name).on_press(press), t)
 }
 /// A text action in tables and headers.
 pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {

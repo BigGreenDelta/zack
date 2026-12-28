@@ -1,0 +1,214 @@
+//! How the issue lists and boards are grouped and sorted, and the due date of an issue.
+use super::*;
+use chrono::{Datelike, Days, NaiveDate};
+
+/// The field that groups or sorts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Status,
+    Priority,
+    Who,
+    Project,
+    Due,
+}
+impl By {
+    pub const ALL: [By; 5] = [By::Status, By::Priority, By::Who, By::Project, By::Due];
+    pub fn name(self) -> &'static str {
+        match self {
+            By::Status => "Status",
+            By::Priority => "Priority",
+            By::Who => "Assignee",
+            By::Project => "Project",
+            By::Due => "Due date",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum When {
+    Overdue,
+    Week,
+    Later,
+    Never,
+}
+/// One group of a list, one column of a board. People and projects go by their ID.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    Status(St),
+    Priority(u8),
+    Who(String),
+    Project(String),
+    Due(When),
+}
+impl Group {
+    /// In the key of an element.
+    pub fn key(&self) -> String {
+        match self {
+            Group::Status(st) => format!("{st:?}"),
+            g => format!("{g:?}"),
+        }
+    }
+    /// What an issue dropped here becomes. A stretch of time is no date.
+    pub fn takes(&self, id: &str) -> Option<Act> {
+        let ids = vec![id.to_string()];
+        Some(match self {
+            Group::Status(st) => Act::Status(ids, *st),
+            Group::Priority(p) => Act::Priority(ids, *p),
+            Group::Who(w) if !w.is_empty() => Act::Assign(ids, w.clone()),
+            Group::Project(p) if !p.is_empty() => Act::Move(ids, p.clone()),
+            Group::Due(When::Never) => Act::Due(ids, None),
+            _ => return None,
+        })
+    }
+}
+
+impl State {
+    /// My Issues and All Issues can be arranged. A project and a cycle stay as they are.
+    fn arranged(&self) -> bool {
+        matches!(self.screen, Screen::Issues | Screen::My)
+    }
+    fn group_by(&self) -> By {
+        if self.arranged() {
+            self.group
+        } else {
+            By::Status
+        }
+    }
+    pub fn group_of(&self, i: &Issue) -> Group {
+        match self.group_by() {
+            By::Status => Group::Status(i.st),
+            By::Priority => Group::Priority(i.prio),
+            By::Who => Group::Who(self.db.person(&i.who).map_or("", |w| &w.id).into()),
+            By::Project => Group::Project(self.db.project(&i.project).map_or("", |p| &p.id).into()),
+            By::Due => Group::Due(match &i.due {
+                None => When::Never,
+                Some(d) => match d.day - self.db.timeline.today {
+                    ..0 => When::Overdue,
+                    0..7 => When::Week,
+                    _ => When::Later,
+                },
+            }),
+        }
+    }
+    pub fn group_name(&self, g: &Group) -> String {
+        match g {
+            Group::Status(st) => st.name(),
+            Group::Priority(p) => PRIORITY[*p as usize],
+            Group::Who(w) if w.is_empty() => "Nobody",
+            Group::Who(w) => self.db.name(w),
+            Group::Project(p) => self.db.project(p).map_or("No project", |p| &p.name),
+            Group::Due(When::Overdue) => "Overdue",
+            Group::Due(When::Week) => "Next 7 days",
+            Group::Due(When::Later) => "Later",
+            Group::Due(When::Never) => "No due date",
+        }
+        .into()
+    }
+    /// The issues of the screen in their groups, as they are drawn. A person or a project without
+    /// issues has no group.
+    pub fn groups(&self) -> Vec<(Group, Vec<&Issue>)> {
+        let d = &self.db;
+        let mut pool = self.pool();
+        // From the workspace they come by priority.
+        match self.sort {
+            By::Priority => {}
+            _ if !self.arranged() => {}
+            By::Status => pool.sort_by_key(|i| i.st as u8),
+            By::Who => pool.sort_by_cached_key(|i| d.name(&i.who).to_lowercase()),
+            By::Project => pool.sort_by_cached_key(|i| {
+                let p = d.project(&i.project);
+                (p.is_none(), p.map(|p| p.name.to_lowercase()))
+            }),
+            By::Due => pool.sort_by_key(|i| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
+        }
+        let some = matches!(self.group_by(), By::Who | By::Project);
+        let nobody = std::iter::once(String::new());
+        let all: Vec<Group> = match self.group_by() {
+            By::Status => St::ORDER.map(Group::Status).into(),
+            By::Priority => (0..5).rev().map(Group::Priority).collect(),
+            By::Who => {
+                let who = d.who.iter().map(|w| w.id.clone());
+                who.chain(nobody).map(Group::Who).collect()
+            }
+            By::Project => {
+                let projects = d.projects.iter().map(|p| p.id.clone());
+                projects.chain(nobody).map(Group::Project).collect()
+            }
+            By::Due => [When::Overdue, When::Week, When::Later, When::Never]
+                .map(Group::Due)
+                .into(),
+        };
+        let mut lists: HashMap<Group, Vec<&Issue>> = HashMap::new();
+        for i in pool {
+            lists.entry(self.group_of(i)).or_default().push(i);
+        }
+        all.into_iter()
+            .map(|g| {
+                let list = lists.remove(&g).unwrap_or_default();
+                (g, list)
+            })
+            .filter(|(_, list)| !some || !list.is_empty())
+            .collect()
+    }
+    /// Shut, so its issues are not drawn. A board only folds Done.
+    pub fn folded(&self, g: &Group) -> bool {
+        self.fold.contains(g) && (!self.is_board() || *g == Group::Status(St::Done))
+    }
+    /// Issue IDs in the order they are drawn.
+    pub fn order(&self) -> Vec<String> {
+        let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
+        open.flat_map(|(_, list)| list)
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
+    // ── Due date ───────────────────────────────────────────────────────────
+
+    pub(super) fn due_on(&self, d: NaiveDate) -> Due {
+        Due {
+            label: d.format("%b %-d").to_string(),
+            day: self.db.timeline.today + (d - self.today()).num_days() as i32,
+        }
+    }
+    pub(super) fn due_date(&self, d: &Due) -> NaiveDate {
+        self.today() + chrono::Duration::days((d.day - self.db.timeline.today).into())
+    }
+    pub(super) fn due_items(&self, ids: &[String], now: Option<NaiveDate>) -> Vec<MenuItem> {
+        let today = self.today();
+        let monday = 7 - u64::from(today.weekday().num_days_from_monday());
+        let item = |text: &str, on, act| MenuItem {
+            glyph: Glyph::Icon(&icons::CALENDAR),
+            text: text.into(),
+            on,
+            act,
+        };
+        let mut all: Vec<_> = [
+            ("Today", 0),
+            ("Tomorrow", 1),
+            ("Monday", monday),
+            ("In two weeks", 14),
+        ]
+        .into_iter()
+        .map(|(text, n)| {
+            let d = today + Days::new(n);
+            item(text, now == Some(d), Act::Due(ids.to_vec(), Some(d)))
+        })
+        .collect();
+        all.push(item("Other date…", false, Act::OtherDay(ids.to_vec())));
+        all.push(item("No due date", false, Act::Due(ids.to_vec(), None)));
+        all
+    }
+    pub(super) fn set_due(&mut self, ids: Vec<String>, to: Option<NaiveDate>) {
+        let due = to.map(|d| self.due_on(d));
+        let verb = due
+            .as_ref()
+            .map_or("has no due date".into(), |d| format!("is due {}", d.label));
+        let note = due.as_ref().map_or("removed the due date".into(), |d| {
+            format!("set the due date to {}", d.label)
+        });
+        let done = self.set(&ids, verb, |_, _| note.clone(), |i| i.due.clone_from(&due));
+        for id in done {
+            let r = self.remote(&id);
+            self.send("issue.update", r, json!({"patch": {"due_on": to}}));
+        }
+    }
+}

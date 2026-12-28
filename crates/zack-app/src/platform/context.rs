@@ -3,7 +3,7 @@
 //!
 //! ```ignore
 //! context::menu(row, move |s| vec![
-//!     Entry::act("Open", Act::Open(id.clone())).keys("enter"),
+//!     Entry::act("Open", Act::Open(id.clone())).keys("ret"),
 //!     Entry::act("Copy link", Act::CopyLink(id.clone())),
 //!     Entry::Line,
 //!     Entry::more("Status", statuses(s, &id)),
@@ -22,7 +22,7 @@ pub enum Entry {
     Act {
         title: String,
         act: Act,
-        keys: Option<&'static str>,
+        keys: Option<String>,
         on: bool,
         off: bool,
         danger: bool,
@@ -44,10 +44,14 @@ impl Entry {
     pub fn more(title: impl Into<String>, entries: Vec<Entry>) -> Self {
         Self::More(title.into(), entries)
     }
-    /// The key that does the same, as Rune spells it: `enter`, `mod+k`, `shift+v`.
+    /// The key that does the same, as the screen shows it: "ret", "Space", "S".
     pub fn keys(mut self, k: &'static str) -> Self {
         if let Self::Act { keys, .. } = &mut self {
-            *keys = Some(k);
+            *keys = match k {
+                "ret" => Some("enter".into()),
+                "" => None,
+                k => Some(k.to_lowercase()),
+            };
         }
         self
     }
@@ -275,7 +279,7 @@ mod tests {
             let row = el().key("row").size(200.0, 40.0).fill(s.t.panel);
             let row = menu(row, |_| {
                 vec![
-                    Entry::act("Open", Act::Open("Z-42".into())).keys("enter"),
+                    Entry::act("Open", Act::Open("Z-42".into())).keys("ret"),
                     Entry::act("Gone", Act::Close).enabled(false),
                     Entry::Line,
                     Entry::more(

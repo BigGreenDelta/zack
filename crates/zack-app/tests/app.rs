@@ -2,6 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use zack_app::model::*;
 use zack_app::signin::Step;
+use zack_app::state::lists::Group;
 use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
@@ -356,7 +357,7 @@ fn space_peeks_and_v_toggles_the_board() {
     );
     assert_eq!(cols[5][2], 44.0);
     ui.click("col-Done");
-    assert!(!ui.s().fold.contains(&St::Done));
+    assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");
     assert!(!ui.has("board"));
 }
@@ -1034,7 +1035,8 @@ fn nothing_goes_through_what_floats() {
         }),
         ("menu", Screen::Issues, "menu", |s, tx| {
             s.sel = s.order().into_iter().take(2).collect();
-            s.run(Act::BulkMenu(Prop::Priority), tx);
+            let ids = s.sel.iter().cloned().collect();
+            s.run(Act::PropMenu(Prop::Priority, ids), tx);
         }),
         ("proof", Screen::Issues, "dialog", |s, _| {
             s.ov = Some(Overlay::Evidence)

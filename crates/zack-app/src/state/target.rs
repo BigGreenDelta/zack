@@ -99,6 +99,7 @@ impl State {
         (
             (self.screen, self.proj.clone(), self.side, self.board),
             (self.view.clone(), self.filter.clone(), self.fold.clone()),
+            (self.group, self.sort),
             (self.contacts.board, self.contacts.fold.clone()),
             self.cursor_row(),
         )
@@ -132,6 +133,7 @@ impl State {
                         Prop::Status => (i.st as u8, i.stored).hash(&mut h),
                         Prop::Priority => i.prio.hash(&mut h),
                         Prop::Who => self.db.lasting_person(&i.who).hash(&mut h),
+                        Prop::Due => i.due.as_ref().map(|d| d.day).hash(&mut h),
                         _ => self.db.lasting_project(&i.project).hash(&mut h),
                     }
                 }
@@ -212,9 +214,9 @@ impl State {
                 None => list("contacts"),
             };
         }
-        let st = self.db.issue(&self.cur).map(|i| i.st);
-        match (&self.proj, st.filter(|_| self.is_board())) {
-            (_, Some(st)) => vec!["board".into(), format!("cards-{st:?}")],
+        let group = self.db.issue(&self.cur).map(|i| self.group_of(i));
+        match (&self.proj, group.filter(|_| self.is_board())) {
+            (_, Some(g)) => vec!["board".into(), format!("cards-{}", g.key())],
             (Some(p), _) if self.screen == Screen::Projects => vec![format!("project-{p}")],
             _ if self.screen == Screen::Projects => list("cycles"),
             _ => list("issues"),
