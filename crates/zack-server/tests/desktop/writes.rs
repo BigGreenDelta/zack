@@ -288,11 +288,7 @@ async fn desktop_writes() {
     title_page(&mut ui, "Notes");
     act!(Act::Go(Screen::Wiki));
     ui.state.apply(Act::OpenPage("notes".into()));
-    ui.update(|s, tx| {
-        let id = s.wiki.ed.doc.blocks[0].id;
-        s.wiki.ed.field(id.into()).unwrap().insert("Check tax");
-        s.wiki_typed(id.into(), tx);
-    });
+    type_page(&mut ui, "Check tax");
     act!(Act::Go(Screen::Wiki));
     assert_eq!(ui.state.db.page("notes").unwrap().md, "Check tax");
 
@@ -629,6 +625,16 @@ fn title_page(ui: &mut Window, title: &str) {
     ui.update(|s, tx| {
         s.wiki.title = rune::TextEdit::new(title);
         s.wiki_titled(tx);
+    });
+}
+/// Type at the end of the first block.
+fn type_page(ui: &mut Window, words: &str) {
+    ui.update(|s, tx| {
+        let id = s.wiki.ed.doc.blocks[0].id;
+        let field = s.wiki.ed.field(id.into()).unwrap();
+        field.set_caret(field.text.len());
+        field.insert(words);
+        s.wiki_typed(id.into(), tx);
     });
 }
 async fn send_proof(ui: &mut Window, outcome: &str) {

@@ -1221,6 +1221,10 @@ impl State {
         if let Some(k) = jump {
             tx.scroll_key_to(k, 20.0);
         }
+        if comment || field.is_some() || self.screen != Screen::Wiki {
+            // The caret goes there and not into the page.
+            self.wiki.want = None;
+        }
         self.wiki_done(tx);
     }
     /// The text field the open dialog starts in.

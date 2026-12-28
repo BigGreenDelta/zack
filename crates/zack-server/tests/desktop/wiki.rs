@@ -208,12 +208,11 @@ async fn the_wiki_never_loses_a_word() {
         d.queue();
         d.until("offline", |s| s.offline && s.queued == 1).await;
     }
-    // The first save was tried, so the server may have it. All that follows is one more save,
-    // however long the connection is gone.
+    // Nothing leaves without a connection, so it stays one save, however long that takes.
     for words in ["!", "?"] {
         a.write(0, words);
         a.queue();
-        a.until("one more save", |s| s.queued == 2).await;
+        a.until("one save", |s| s.queued == 1 && s.offline).await;
     }
     a.plug(&stack).await;
     a.until("A is saved", |s| !s.offline && s.queued == 0).await;
@@ -228,7 +227,7 @@ async fn the_wiki_never_loses_a_word() {
     }
     assert_eq!(page(slug).await["markdown"], both);
     let rev = |v: &Value| text(&v["rev"]).parse::<u64>().unwrap();
-    assert_eq!(rev(&page(slug).await), rev(&base["value"]) + 3);
+    assert_eq!(rev(&page(slug).await), rev(&base["value"]) + 2);
 
     // The same line, twice. The first one is there, the second one waits, across a restart too.
     b.cut().await;
