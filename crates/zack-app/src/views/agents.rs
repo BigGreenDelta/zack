@@ -211,7 +211,11 @@ fn vault(s: &State) -> El {
         .children(rows);
     if s.db.leases.is_empty() {
         access = access.child(table_row(t).child(txt(
-            "No agent can read a key right now.",
+            if s.vault_unavailable {
+                "Access unavailable. Reopen the Vault to retry."
+            } else {
+                "No agent can read a key right now."
+            },
             BODY,
             t.ink3,
         )));
