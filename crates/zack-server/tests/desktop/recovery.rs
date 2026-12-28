@@ -16,6 +16,8 @@ struct Faults {
     block_updates: bool,
     legacy_pages: bool,
     block: Option<&'static str>,
+    /// Pulls fail, and a single page can be read all the same.
+    single_pages: bool,
     lose_titles: bool,
     pause: Option<(&'static str, Arc<tokio::sync::Notify>)>,
     page_posts: usize,
@@ -71,7 +73,8 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     }
                     // Without a pull nobody reads a single page either.
                     if r.block.is_some_and(|op| {
-                        path.ends_with(op) || op == "/sync" && path.ends_with("/page.get")
+                        path.ends_with(op)
+                            || op == "/sync" && !r.single_pages && path.ends_with("/page.get")
                     }) {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }

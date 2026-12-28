@@ -805,6 +805,14 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
 /// and paragraphs of a page can be retried after reading the current revision.
 #[tokio::test]
 async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
+    failed_pull_between_edits(false).await;
+}
+/// The same when the page itself can be read, so that its saves do not wait for the pull.
+#[tokio::test]
+async fn a_page_read_during_failed_pulls_hides_nothing_either() {
+    failed_pull_between_edits(true).await;
+}
+async fn failed_pull_between_edits(single_pages: bool) {
     let stack = Stack::new().await;
     let (page, project, contact) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
     let notes = |expected: &str, first: &str| {
@@ -829,7 +837,11 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     let mut ui = window(&login, &file);
     let id = contact.to_string();
     until(&mut ui, "snapshot", |s| s.db.contact(&id).is_some()).await;
-    rules.lock().unwrap().block = Some("/sync");
+    {
+        let mut r = rules.lock().unwrap();
+        (r.block, r.single_pages) = (Some("/sync"), single_pages);
+    }
+    let waiting = if single_pages { [2, 5] } else { [3, 6] };
     stack.op("page.save", notes("1", "Their paragraph")).await;
     stack.op("project.save", shop("1", "Their goal")).await;
     stack
@@ -848,14 +860,30 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
     ui.state.contacts.company.text = "My company".into();
     ui.state.apply(Act::Contact(ContactAct::Close));
-    until(&mut ui, "first three", |s| s.offline && s.queued == 3).await;
+    until(&mut ui, "first three", |s| {
+        s.offline && s.queued == waiting[0]
+    })
+    .await;
     paragraph(&mut ui, 2, "My fifth");
     ui.state.apply(Act::OpenProject("shop".into()));
     ui.state.apply(Act::Health(Health::Risk));
     ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
     ui.state.contacts.phone.text = "555123".into();
     ui.state.apply(Act::Contact(ContactAct::Close));
-    until(&mut ui, "second three", |s| s.offline && s.queued == 6).await;
+    until(&mut ui, "second three", |s| {
+        s.offline && s.queued == waiting[1]
+    })
+    .await;
+    let now = stack
+        .op("page.get", json!({"ref":format!("page:{page}")}))
+        .await;
+    // The second edit of the page waits behind the project.
+    let so_far = if single_pages {
+        "Their paragraph\n\nMy third\n\nFive"
+    } else {
+        "Their paragraph\n\nThree\n\nFive"
+    };
+    assert_eq!(now["markdown"], so_far);
     rules.lock().unwrap().block = None;
     wake(&mut ui);
 
