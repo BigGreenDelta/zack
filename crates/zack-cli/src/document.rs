@@ -17,6 +17,14 @@ pub fn json(text: &str) -> Parsed {
     }
 }
 
+/// JSON as most tools read it: no comments, no trailing commas.
+pub fn strict_json(text: &str) -> Parsed {
+    if !text.trim().is_empty() {
+        serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|e| e.to_string())?;
+    }
+    json(text)
+}
+
 pub fn toml(text: &str) -> Parsed {
     fn value(v: toml::Value) -> Value {
         match v {
@@ -91,6 +99,9 @@ mod tests {
             assert!(yaml(text).is_err(), "{text}");
         }
         assert!(json("{\"m\":{\"a\":1,\"a\":2}}").is_err());
+        for text in ["{\"a\":1,}", "{\"a\":1 // b\n}", "{\"a\":1,\"a\":1}"] {
+            assert!(strict_json(text).is_err(), "{text}");
+        }
         assert_eq!((yaml(""), json(" ")), (Ok(Value::Null), Ok(Value::Null)));
     }
 }
