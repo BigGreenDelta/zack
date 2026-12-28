@@ -1231,7 +1231,7 @@ async fn store_button(
            AND o.dm=$5 AND o.provider_receipt=$6 AND o.status='sent'
            AND (NOT $7 OR EXISTS(SELECT FROM requests r WHERE r.workspace_id=o.workspace_id
              AND o.item='request:'||r.id::text AND r.target_id=a.id AND r.kind='ask'
-             AND r.rev=$8 AND r.archived_at IS NULL AND {}
+             AND r.rev=$8 AND r.archived_at IS NULL AND r.body->>'notice' IS DISTINCT FROM 'true' AND {}
              AND (r.state='fallback' OR (r.state='pending' AND r.deadline>now()))))",
          zack_core::slack_request_visible_sql(None)))
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(channel).bind(ts).bind(opening).bind(expected)
@@ -1384,7 +1384,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
            AND NOT EXISTS(SELECT FROM removed_logins l WHERE l.workspace_id=a.workspace_id AND lower(l.email)=lower(a.verified_email))
            AND lower(a.verified_email)=lower($5) AND o.dm=$6 AND o.provider_receipt=$7 AND o.status='sent'
-           AND r.kind='ask' AND r.archived_at IS NULL AND {}",
+           AND r.kind='ask' AND r.archived_at IS NULL AND r.body->>'notice' IS DISTINCT FROM 'true' AND {}",
          zack_core::slack_request_visible_sql(None)))
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(email).bind(channel).bind(ts)
         .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;

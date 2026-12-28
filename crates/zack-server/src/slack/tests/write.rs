@@ -165,3 +165,13 @@ async fn question_without_choices_takes_a_written_answer() {
     ).bind(l.ws).fetch_one(&l.db).await.unwrap();
     assert_eq!(stored, ("Order tomorrow".to_owned(), false));
 }
+
+#[tokio::test]
+async fn a_notice_can_only_be_answered_in_the_original_window() {
+    let l = setup().await;
+    l.op(l.agent,"request.ask",json!({"id":Id::new_v4(),"to":l.a.actor,"question":"Answer on your laptop","notice":true,"deadline":soon()})).await;
+    let msg = l.last().await;
+    let buttons = msg["blocks"][1]["elements"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0]["action_id"], "zack.open");
+}

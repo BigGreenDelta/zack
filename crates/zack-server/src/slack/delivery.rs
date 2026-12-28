@@ -866,7 +866,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .iter()
                     .map(|o| o.as_str().map(crate::spelled))
                     .collect();
-                if !crate::hides(&body) && app.config.slack_signing_secret.is_some() {
+                if body["notice"] != true
+                    && !crate::hides(&body)
+                    && app.config.slack_signing_secret.is_some()
+                {
                     if let Some(labels) = labels
                         && labels.len() <= 23
                         && labels.iter().all(|s| s.chars().count() <= 75)
