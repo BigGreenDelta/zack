@@ -7,6 +7,8 @@ const REDACTED: &[u8] = b"[REDACTED]";
 /// Overlapping occurrences are covered by one marker.
 pub struct Scrubber {
     secrets: Vec<Zeroizing<Vec<u8>>>,
+    /// Bytes that some secret begins with. All others pass without a comparison.
+    starts: [bool; 256],
     /// Unreleased bytes: the start of a possible match.
     held: Zeroizing<Vec<u8>>,
     /// How many bytes at the front of `held` belong to a match that already has its marker.
@@ -16,8 +18,13 @@ impl Scrubber {
     pub fn new(mut secrets: Vec<Zeroizing<Vec<u8>>>) -> Self {
         secrets.retain(|v| !v.is_empty());
         let longest = secrets.iter().map(|v| v.len()).max().unwrap_or(0);
+        let mut starts = [false; 256];
+        for secret in &secrets {
+            starts[usize::from(secret[0])] = true;
+        }
         Self {
             secrets,
+            starts,
             // Large enough that ordinary reads leave no copies behind by growing it.
             held: Zeroizing::new(Vec::with_capacity(longest + 32 * 1024)),
             covered: 0,
@@ -37,7 +44,12 @@ impl Scrubber {
             let rest = &self.held[at..];
             let mut matched = 0;
             let mut undecided = false;
-            for secret in &self.secrets {
+            let secrets = if self.starts[usize::from(rest[0])] {
+                self.secrets.as_slice()
+            } else {
+                &[]
+            };
+            for secret in secrets {
                 if rest.starts_with(secret) {
                     matched = matched.max(secret.len());
                 } else if !end && secret.starts_with(rest) {

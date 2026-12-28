@@ -76,6 +76,8 @@ struct Service {
 }
 impl Service {
     async fn start(pki: &Pki) -> Self {
+        // Deprecated for its missing post-quantum key exchange, which a test does without.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
