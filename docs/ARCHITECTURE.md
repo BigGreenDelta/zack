@@ -69,7 +69,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 41 | api_tokens | v1 `zk_` tokens: actor_id, name, prefix unique, token_hash, app_session, last_used_at, revoked_at |
 | 42 | removed_logins | primary key(workspace_id,email), removed_at |
 | 43 | files | v1 uploads: name, mime, size, data, owner_only, created_by, deleted_at |
-| 44 | legacy_records | v1 rows without a place in v2: unique(source_table,source_id,private_to), at, actor_id, subject, data. Read by workspace owners or the one person it was private to, written only by the import |
+| 44 | legacy_records | v1 rows without a place in v2: unique(source_table,source_id,private_to), at, actor_id, subject, data. Read by workspace owners or the one person it belongs to, written only by the import |
 
 ## Commit, visibility and sync
 

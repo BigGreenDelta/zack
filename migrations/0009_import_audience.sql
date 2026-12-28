@@ -3,7 +3,7 @@
 -- nothing in the imported rows proves which of the old ones were ever published.
 --
 -- So this does not guess. Of what the import wrote, others keep only what the page says in public
--- today: a version with its current name, title and text, its current name itself, and a fact that stands in the
+-- today: a version with its current name, title and text, its current name, and a fact that stands in the
 -- current text word for word, with its source. Everything else goes back to the owner of the page, who
 -- still reads all of it. Nothing is deleted, and nothing releases these rows later.
 --

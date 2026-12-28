@@ -194,9 +194,11 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 ## Complete an earlier import
 
-The first released importer gave every old version, name and fact of a shared page the audience the page has today. An agent's page began as a draft in v1, so text from before it was published became readable. It also left behind what v2 keeps in another shape. Two steps repair that, in this order:
+The first released importer gave every old version, name and fact of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind what v2 keeps in another shape. Two steps repair that, in this order:
 
-1. Deploy. Migration `0009` hides old rows of pages that an agent began, until somebody can say when they were published. It rather hides too much.
+1. Deploy, at a quiet time. Migration `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, its current name, and facts that stand in the current text word for word, with their source. Everything else goes back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one.
+
+   `0009` and `0025` wait at most five seconds for a lock. If somebody holds a table longer, the migration fails with `55P03`, the new container stops, nothing has changed and the old one keeps running. Start the deployment again.
 2. Run the command once, as the owner of the tables. `V2_COPY` is the v1 copy the workspace was imported from:
 
    ```sh
@@ -208,26 +210,35 @@ The first released importer gave every old version, name and fact of a shared pa
 
 Without `--apply` it does all the work and takes it back, so the counts are the real ones. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs. It needs no vault key.
 
+The command compares ids and digests of everything the first import recorded with the copy, in both directions, and stops before it writes when anything differs. The first import recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. For those, `copy.digest` has to be the same in the dry run and in the real run, and the copy has to come from the dump that was imported.
+
 | v1 | v2 |
 |---|---|
 | Done date, resolved mark | A comment on the issue, dated and signed as in v1 |
-| Parent page | A link `part of` from the page to its parent |
+| Parent page | A link `part of` from the page to its parent, unless somebody placed the page in v2 |
 | Verified on | A note among the facts of the page |
 | Open question | A pending request with its deadline |
-| Pending page suggestion | A proposal to the same reviewer. It expires after seven days |
-| When a page was published | Who reads old versions, names and facts, corrected in both directions |
+| Pending page suggestion | A proposal to the same reviewer, for shared pages. It expires after seven days |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
-`legacy_records` is an archive with row security. Workspace owners read it, except what was private to one person, which only that person reads. Agents read nothing. No screen or operation shows it yet. Sessions, tokens and stored keys stay in v1, and anything that looks like a token or a password is cut out of the texts.
+`legacy_records` is an archive with row security. Workspace owners read it, except what belongs to one person: everything about a page goes to the owner of the page, a question to the person asked, and history with a list of readers to the people on that list. If nobody of them is left, the row is left out and counted, and nobody stands in. Agents read nothing. No screen or operation shows the archive yet. Sessions, tokens and stored keys stay in v1, and anything that looks like a token or a password is cut out of the texts.
 
 | Field | Meaning |
 |---|---|
 | `blockers` | Has to be `[]`. Anything here stops the run, for example a v1 copy other than the imported one |
-| `kinds` | Per kind `found`, `taken_over`, `already_there`, `changed_in_v2` (left alone) and `archive_only` with the reason |
-| `readers` | Old rows `withheld` because they are from a draft, and `released` because v1 had published them |
+| `copy` | Tables, rows and a digest of the v1 copy |
+| `kinds` | Per kind `found`, `taken_over`, `already_there`, `changed_in_v2` (somebody changed the record, left or moved it, so it is left alone) and `archive_only` with the reason |
+| `held_back` | Old versions, names and facts that only the owner of their page reads |
 | `archive` | `found`, `written` and `already_there` per v1 table |
 | `not_possible` | Rows that stay in v1, by reason and table |
 | `removed_secrets` | Values cut out of archived texts |
+
+### Back to an older image
+
+An older image does not start on this database: it refuses migrations it has no file for. Never delete rows from `_sqlx_migrations` and never drop tables to get around that. The next deployment would run those migrations again on tables that already have them. Either:
+
+- **Build the old code with the new migrations.** In a separate checkout of the commit that ran before, take only the folder `migrations/` from the commit that was deployed (`git checkout <deployed commit> -- migrations`) and build that image. It starts, finds everything applied and changes nothing. What `0009` holds back stays held back.
+- **Restore the backup.** Stop the service first, so nobody writes. Restore into a new database, compare the row counts with the ones noted at the backup, point the service there and start the old image. Everything written since the backup is lost.
 
 ## Roll back
 
