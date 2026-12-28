@@ -210,6 +210,9 @@ impl World {
                     filled(&code, action),
                     &[("action", "verify"), ("otp", "123456")],
                 );
+                // The sign-in itself can fail, and that takes nothing away either.
+                let down = self.broken.press(action, &pre, &code).await.is(503);
+                self.comes_back(&down, fields);
                 let page = self.lab.press(action, &pre, &code).await;
                 let cookie = page.cookie();
                 (page, cookie)

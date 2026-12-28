@@ -135,7 +135,7 @@ button[aria-busy]{opacity:.6}
 .whole del{border-left:3px solid var(--needs);color:var(--ink3);text-decoration:line-through}
 .after{border-top:1px solid var(--line);margin-top:16px;padding-top:8px}
 nav{display:flex;max-width:640px;margin:0 auto 12px;gap:4px}
-nav a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;border-radius:8px;font-size:.75rem;line-height:1rem;color:var(--ink3);text-decoration:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+nav a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;padding:0 3px;border-radius:8px;font-size:min(.75rem,5vw);line-height:1rem;color:var(--ink3);text-decoration:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 nav a::before{content:"";width:24px;height:24px;background:currentColor;-webkit-mask:url(/assets/@NAV@) 0 0/120px 24px no-repeat;mask:url(/assets/@NAV@) 0 0/120px 24px no-repeat}
 nav a:nth-child(2)::before{-webkit-mask-position:-24px 0;mask-position:-24px 0}
 nav a:nth-child(3)::before{-webkit-mask-position:-48px 0;mask-position:-48px 0}

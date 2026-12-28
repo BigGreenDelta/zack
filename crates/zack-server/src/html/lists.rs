@@ -511,7 +511,7 @@ fn decision_item(row: &PgRow) -> Item {
     let question: Option<String> = row.get("question");
     Item {
         href: format!("/approve/{}", row.get::<Id, _>("id")),
-        title: fit(&question.unwrap_or_default(), 300),
+        title: fit(&question.unwrap_or_default(), 140),
         detail: fit(
             &joined(&[
                 answer.map(|text| format!("Answer: {text}")),

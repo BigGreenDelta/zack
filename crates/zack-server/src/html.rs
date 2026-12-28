@@ -489,6 +489,13 @@ impl SignIn<'_> {
         );
         reply
     }
+    /// An error that has nothing to do with what was entered. A form that waits stays on the page.
+    fn unable(&self, app: &App, parts: &Parts, code: ErrorCode) -> Response {
+        if self.form.is_none() {
+            return failed(code);
+        }
+        self.show(app, parts, code.http_status(), Some(trouble(code)))
+    }
     /// Handles the two sign-in steps. Success returns to the same page.
     async fn post(&self, app: &Arc<App>, parts: &Parts, form: &Form) -> Response {
         match self.step(app, parts, form).await {
@@ -527,7 +534,7 @@ impl SignIn<'_> {
                     Err(ErrorCode::InvalidInput) => {
                         self.show(app, parts, 400, Some("Enter a complete email address."))
                     }
-                    Err(code) => failed(code),
+                    Err(code) => self.unable(app, parts, code),
                 }
             }
             "verify" => {
@@ -555,11 +562,30 @@ impl SignIn<'_> {
                             Some("This link was used or has expired. Ask for a new code."),
                         ),
                     },
-                    Err(code) => failed(code),
+                    Err(code) => match (self.form, form.challenge) {
+                        // The code may still be good, so it can be sent again.
+                        (Some(_), Some(challenge)) => {
+                            let status = code.http_status();
+                            let text = Some(trouble(code));
+                            self.code(app, pre, status, text, challenge, &form.email)
+                        }
+                        _ => self.unable(app, parts, code),
+                    },
                 }
             }
             _ => self.show(app, parts, 401, Some("Sign in first. Nothing was changed.")),
         })
+    }
+}
+/// Why somebody could not sign in who has a form waiting.
+fn trouble(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::RateLimited => {
+            "Too many attempts. Wait a few minutes, then sign in from here. What you typed is still on this page."
+        }
+        _ => {
+            "Zack is not reachable right now. What you typed is still on this page. Try again in a moment."
+        }
     }
 }
 fn pre_cookie(parts: &Parts) -> Option<&str> {
