@@ -329,6 +329,45 @@ fn a_file_that_became_invalid_is_left_alone_until_it_is_repaired() {
     }
 }
 
+/// The same before Zack comes: nothing is written, and the line names the file and the reason.
+#[test]
+fn a_file_that_was_invalid_before_stays_byte_for_byte() {
+    let home = Home::new();
+    let broken = [
+        (
+            HERMES,
+            "mcp_servers:\n  mine:\n    url: a\n  mine:\n    url: b\n",
+        ),
+        (
+            CODEX,
+            "[mcp_servers.mine]\nurl = \"a\"\n[mcp_servers.mine]\nurl = \"b\"\n",
+        ),
+        (
+            CURSOR,
+            "{\"mcpServers\":{\"mine\":{\"url\":\"a\"},\"mine\":{\"url\":\"b\"}}}\n",
+        ),
+    ];
+    for (file, text) in broken {
+        home.write(file, text);
+    }
+    let store = home.store();
+    let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
+    let copies = adapters::Copies::of(&store);
+    let reports = adapters::install_clients(&home.homes(), &store, &copies, &launch);
+    for (file, text) in broken {
+        let path = home.at(file);
+        let report = reports.iter().find(|r| r.path == path).unwrap();
+        let line = report.to_string();
+        assert!(!report.ok(), "{line}");
+        let place = format!("left unchanged. {}: ", path.display());
+        assert!(
+            line.contains(&place) && line.contains("duplicate"),
+            "{line}"
+        );
+        assert_eq!(home.read(file), text);
+    }
+}
+
 /// Somebody emptied every file by hand. Nothing of Zack is in them, so nothing stays.
 #[test]
 fn an_emptied_file_is_done_and_stays_empty() {
