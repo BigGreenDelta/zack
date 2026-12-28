@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
+    time::Duration,
 };
 use zack_proto::{Id, Presence};
 
@@ -210,6 +211,21 @@ impl Seat {
                 Some(born(pid).as_deref() == Some(known))
             }
         }
+    }
+    /// A running Claude Code whose entry nobody can read, for example because it is in the middle of
+    /// writing it. Returns how long that is so. It can be this session.
+    pub fn unlisted(&self) -> Option<Duration> {
+        let dir = self.config_dir().filter(|_| self.host == Host::Claude)?;
+        let files = fs::read_dir(dir.join("sessions")).ok()?.flatten();
+        let ages = files.filter_map(|file| {
+            let path = file.path();
+            path.extension().filter(|end| *end == "json")?;
+            let pid = path.file_stem()?.to_str()?.parse().ok()?;
+            let at = file.metadata().and_then(|meta| meta.modified()).ok()?;
+            let runs = !matches!(started(pid), Started::No);
+            (runs && entry(&path).is_none()).then(|| at.elapsed().unwrap_or(Duration::MAX))
+        });
+        ages.min()
     }
     /// Whether a person opened it in Claude Code beside the client that Zack started, see `born`.
     /// `claude -p` is on the same list, and a wrapper can have started it under another number.
@@ -612,7 +628,7 @@ fn entry(file: &Path) -> Option<Entry> {
         if let Ok(entry) = serde_json::from_slice(&fs::read(file).ok()?) {
             return Some(entry);
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
     }
     None
 }
@@ -994,7 +1010,7 @@ mod tests {
         assert!(entry(&file).is_none());
         let late = file.clone();
         let write = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(3));
+            std::thread::sleep(Duration::from_millis(3));
             fs::write(late, whole).unwrap();
         });
         let read = entry(&file);

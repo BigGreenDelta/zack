@@ -168,7 +168,8 @@ async fn call_noted(
         asks.own_lines(client, Some(&seat), brief).await;
     }
     // Nothing but the output comes after this. The shell's record does not name the call.
-    Ok((reply, Reading(read.map(|read| asks.reply(read, None)))))
+    let sent = read.map(|read| asks.reply(read, None)).transpose()?;
+    Ok((reply, Reading(sent)))
 }
 /// What the session behind this shell gets to know. It counts once the reply is printed.
 struct Reading(Option<asks::Sending>);

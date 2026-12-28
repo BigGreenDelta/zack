@@ -2653,6 +2653,10 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
         (Some("working"), None) => format!("{who} read the answer at {at}."),
         (Some("delivered"), None) => format!("{who} was told at {at}."),
         (Some("resumed"), None) => format!("{who} was started again at {at}."),
+        _ if receipt["why"] == "unclear" => format!(
+            "Open the {}. Zack could not confirm that this session read the answer. Look at the session before you go on.",
+            window(receipt, machine)
+        ),
         _ => {
             let to = match issue {
                 "" => String::new(),
@@ -2665,9 +2669,6 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
                 Some("hosted") => " Zack did not start it, because another app runs it.",
                 Some("stopped") => " Zack did not start it, because its owner said Stop.",
                 Some("unread") => " It was told and ended before it read the answer.",
-                Some("unclear") => {
-                    " It ended just when it got the answer. Look whether it went on with it."
-                }
                 _ => "",
             };
             format!(

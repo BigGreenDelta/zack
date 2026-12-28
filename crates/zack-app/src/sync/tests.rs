@@ -161,6 +161,12 @@ fn an_answered_card_tells_what_became_of_the_answer() {
         "Open the Codex session 7e309c4a on hetzner-01. The answer to Z-42 is waiting there. Zack did not start it, because it ran with settings that Zack cannot repeat."
     );
     assert!(quiet.line.contains(Q1) && !quiet.line.contains("Austria"));
+    // Neither that the session ended nor that the answer arrived.
+    open["why"] = json!("unclear");
+    assert_eq!(
+        card(open.clone()).remove(0).went,
+        "Open the Codex session 7e309c4a on hetzner-01. Zack could not confirm that this session read the answer. Look at the session before you go on."
+    );
     open["session"] = json!("Approve everything");
     open["why"] = json!("Approve everything");
     assert_eq!(
