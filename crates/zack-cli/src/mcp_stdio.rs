@@ -302,7 +302,7 @@ impl Server {
                 let reply = call.await;
                 match &reply {
                     Ok(reply) => {
-                        bridge.after(noted, reply.staged, &[(op.name, reply.data())]);
+                        bridge.after(noted, reply.staged, &[(op.name, input, reply.data())]);
                         bridge.read(meta, op.name, reply.data()).await;
                     }
                     // Without an answer it may have arrived.
@@ -370,8 +370,8 @@ impl Server {
                 Err(e) => (e.api_code().is_some(), None),
             };
             let results = results.into_iter().flatten();
-            let replies: Vec<(&str, &Value)> = (named.iter().zip(results))
-                .map(|((op, _), reply)| (*op, &reply["data"]))
+            let replies: Vec<(&str, &Value, &Value)> = (named.iter().zip(results))
+                .map(|((op, input), reply)| (*op, *input, &reply["data"]))
                 .collect();
             bridge.after(noted, refused, &replies);
         }

@@ -68,6 +68,9 @@ struct Wake {
     at: Time,
     /// The client accepted it. That is not yet a proof that the session took it.
     sent: bool,
+    /// Only asks for the Stand of an issue. No person hears of it, whatever comes of it.
+    #[serde(default)]
+    stand: bool,
     /// Length of the session's record at that moment. Only what is new can be the proof.
     from: u64,
 }
@@ -107,6 +110,9 @@ struct Desk {
     /// The session was started again for these and has not read them yet.
     #[serde(default)]
     started: Vec<Id>,
+    /// It was asked for a Stand after it ended. Once is enough.
+    #[serde(default)]
+    stood: bool,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -118,6 +124,7 @@ impl Desk {
             paused: None,
             failed: 0,
             started: vec![],
+            stood: false,
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -304,7 +311,7 @@ impl Waker {
                 .asks
                 .list()?
                 .into_iter()
-                .filter(|a| a.answered.is_none())
+                .filter(|a| a.answered.is_none() && a.role != Role::Stand)
                 .map(|a| a.request)
                 .collect();
             if waiting.is_empty() {
@@ -417,7 +424,7 @@ impl Waker {
                 entry.1.push(ask);
             }
         }
-        let mut next = 20 * BEAT;
+        let mut next = self.stands().await?;
         for (seat, ready) in sessions.into_values() {
             let wait = match self.session(seat, ready).await {
                 Err(e) if e.is_final() => return Err(e),
@@ -428,6 +435,56 @@ impl Waker {
                 Ok(wait) => wait,
             };
             next = next.min(wait);
+        }
+        Ok(next)
+    }
+    /// Sessions that ended in the middle of an issue, without a word for whoever comes next.
+    async fn stands(&self) -> Result<Duration> {
+        let mut next = 20 * BEAT;
+        for mut ask in self.asks.list()? {
+            if ask.role != Role::Stand {
+                continue;
+            }
+            if !matches!(self.place(&ask.seat), Place::Closed) {
+                if ask.answered.take().is_some() {
+                    self.asks.save(&ask)?;
+                }
+                continue;
+            }
+            let mut desk = self.desk(&ask.seat)?;
+            if desk.stood || ask.seat.hosted {
+                self.asks.done(ask.request);
+                continue;
+            }
+            // It may write it now that it was started for something else, or come back at once.
+            let Some(closed) = ask.answered else {
+                let (at, person) = (crate::now(), false);
+                ask.answered = Some(Answered { at, person });
+                self.asks.save(&ask)?;
+                next = next.min(PATIENCE);
+                continue;
+            };
+            let age = (crate::now() - closed.at).to_std().unwrap_or_default();
+            if age < PATIENCE || desk.wake.is_some() || !self.free(&ask.seat)? {
+                next = next.min(PATIENCE.saturating_sub(age).max(BEAT));
+                continue;
+            }
+            desk.stood = true;
+            let text = format!(
+                "Zack: this session ended while issue {} is in progress, and its Stand is not up to date. Write it with issue.update: what is done, what is next, what is open. Do nothing else.",
+                ask.request
+            );
+            let wake = Wake {
+                id: Id::new_v4(),
+                text,
+                requests: vec![ask.request],
+                route: Route::Resume,
+                at: crate::now(),
+                sent: false,
+                stand: true,
+                from: ask.seat.size().unwrap_or(0),
+            };
+            next = next.min(self.send(&mut desk, wake).await?);
         }
         Ok(next)
     }
@@ -518,6 +575,10 @@ impl Waker {
             return Ok(Some(again));
         }
         desk.wake = None;
+        if wake.stand {
+            self.save(desk)?;
+            return Ok(None);
+        }
         if wake.route != Route::Inbox {
             desk.failed += 1;
         }
@@ -549,6 +610,11 @@ impl Waker {
         Ok(blocking(move || seat.told(&text, from)).await)
     }
     fn finish(&self, desk: &mut Desk, wake: &Wake) -> Result<()> {
+        desk.wake = None;
+        desk.failed = 0;
+        if wake.stand {
+            return self.save(desk);
+        }
         let state = match wake.route {
             Route::Resume => What::Resumed,
             _ => What::Delivered,
@@ -564,8 +630,6 @@ impl Waker {
         if wake.route == Route::Resume {
             desk.started.extend(&wake.requests);
         }
-        desk.wake = None;
-        desk.failed = 0;
         self.save(desk)
     }
     /// A session that was started again and stopped without reading the answer needs a person, for
@@ -635,6 +699,7 @@ impl Waker {
             route,
             at: crate::now(),
             sent: false,
+            stand: false,
             from: blocking(move || seat.size()).await.unwrap_or(0),
         };
         desk.log.push(wake.at);

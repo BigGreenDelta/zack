@@ -386,10 +386,7 @@ pub fn hosted(host: Host) -> bool {
         // `cli` is a terminal. The others are scripts, editors and apps.
         Host::Claude => var("CLAUDE_CODE_ENTRYPOINT").is_some_and(|v| v != "cli"),
         // An app server that is not Codex's own daemon belongs to an editor or an app.
-        Host::Codex => {
-            let args = arguments(std::os::unix::process::parent_id());
-            has(&args, "app-server") && !has(&args, "--managed-daemon")
-        }
+        Host::Codex => hosted_codex(&[std::os::unix::process::parent_id()]),
         Host::Opencode => has(&arguments(std::os::unix::process::parent_id()), "--stdio"),
     }
 }
@@ -423,6 +420,25 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
         path: var("PATH").and_then(|p| p.into_string().ok()),
         hosted: hosted(host),
         machine: machine().into(),
+    })
+}
+/// The session whose shell runs this process, if an agent and not a person does.
+pub fn of_shell() -> Option<Seat> {
+    if let Some(thread) = var("CODEX_THREAD_ID").and_then(|t| t.into_string().ok()) {
+        let mut seat = from_meta(Host::Codex, &serde_json::json!({"threadId":thread}))?;
+        // The program above is a shell. What runs the thread is not known from here.
+        seat.hosted = hosted_codex(&ancestors());
+        return Some(seat);
+    }
+    // Claude Code sets it for every command it runs, so a person's own shell costs nothing.
+    var("CLAUDECODE")?;
+    claude_now(true).map(|(seat, _)| seat)
+}
+fn hosted_codex(above: &[u32]) -> bool {
+    above.iter().any(|pid| {
+        let args = arguments(*pid);
+        let has = |what: &str| args.iter().any(|a| a == what);
+        has("app-server") && !has("--managed-daemon")
     })
 }
 fn arguments(pid: u32) -> Vec<String> {

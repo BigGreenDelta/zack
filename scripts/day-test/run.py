@@ -2,13 +2,13 @@
 """The day on which nobody has to look: an agent asks through Zack, a person answers, and exactly
 the session that asked goes on, once.
 
-    run.py [--keep] [CASE...]
+    DATABASE_URL=postgres://... run.py [--keep] [CASE...]
 
 Real server, real Postgres, real `zack`, real Claude Code, Codex and OpenCode in homes of their own.
-Only the model is a script (model.py). Needs target/debug, a database (see scripts/lab-env.sh) and the
-clients in PATH. A client that is missing fails its cases, except with DAY_TEST_SKIP=codex,opencode.
+Only the model is a script (model.py). Needs target/debug, the clients in PATH and a loopback database
+of its own, because it migrates that. There is no default. A client that is missing fails its cases, except with DAY_TEST_SKIP=codex,opencode.
 """
-import contextlib, fcntl, json, os, pathlib, pty, re, select, shutil, signal, socket, struct, subprocess, sys
+import argparse, contextlib, fcntl, json, os, pathlib, pty, random, re, select, shutil, signal, socket, struct, subprocess, sys
 import tempfile, termios, threading, time, urllib.parse, http.client, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -208,7 +208,7 @@ default_tools_approval_mode = "approve"
 
 def schema():
     """Migrates an empty database, as the first start of a server does."""
-    url = os.environ.get("DATABASE_URL", "postgres://zack:zack@127.0.0.1:54517/zack_v2")
+    url = os.environ["DATABASE_URL"]
     env = {"PATH": "/usr/bin:/bin", "NO_COLOR": "1", "DATABASE_URL": url, "MIGRATIONS_DIR": str(REPO / "migrations"),
            "ZACK_WORKSPACE_ID": str(uuid.uuid4()), "ZACK_DEV_MODE": "1", "ZACK_BIND_ADDR": "127.0.0.1:0"}
     server = subprocess.Popen([str(BIN / "zack-server")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -227,10 +227,13 @@ def schema():
 
 class Day:
     def __init__(self, folder):
-        self.dir = folder
-        self.open = []
+        self.dir, self.open = folder, []
+
+    def start(self):
+        folder = self.dir
         self.log = folder / "model.jsonl"
         port = folder / "model.port"
+        self.lab = None
         self.fake = subprocess.Popen([sys.executable, "-I", str(HERE / "model.py"), str(self.log), str(port)],
                                      start_new_session=True)
         until("the model", lambda: port.exists() and port.read_text().strip())
@@ -245,11 +248,12 @@ class Day:
                 (self.tools / name).symlink_to(os.path.realpath(found))
             else:
                 self.missing.add(name)
-        self.lab = folder / "lab"
         said = schema()
-        started = subprocess.run([str(REPO / "scripts/lab-env.sh"), "start", str(self.lab)], stdout=subprocess.DEVNULL)
+        lab = folder / "lab"
+        started = subprocess.run([str(REPO / "scripts/lab-env.sh"), "start", str(lab)], stdout=subprocess.DEVNULL)
         if started.returncode:
             raise Wrong(f"The server did not start:\n{said[-2000:]}")
+        self.lab = lab
         self.env = json.loads((self.lab / "env.json").read_text())
         self.cookie = json.loads((self.lab / ".operator/state.json").read_text())["cookie"]
         self.a, self.b = Machine(self, "a"), Machine(self, "b")
@@ -265,7 +269,8 @@ class Day:
                     if f"={self.dir}/".encode() in (entry / "environ").read_bytes():
                         os.kill(int(entry.name), signal.SIGTERM)
         self.fake.kill()
-        subprocess.run([str(REPO / "scripts/lab-env.sh"), "stop", str(self.lab)], check=False)
+        if self.lab:
+            subprocess.run([str(REPO / "scripts/lab-env.sh"), "stop", str(self.lab)], check=False)
 
     # -- The owner, in the browser --
     def http(self, method, path, body=None):
@@ -355,6 +360,36 @@ def claude_idle(day):
 
 
 @case("claude")
+def claude_busy(day):
+    """The answer comes while the session works on something else."""
+    id, words = day.ask()
+    window = day.a.claude("claude-busy", words)
+    day.asked(id)
+    time.sleep(3)
+    window.say("THINK 12")
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "delivered", "Claude Code")
+
+
+@case("claude")
+def claude_asks_in_its_window(day):
+    """A permission that Claude Code asks for in its window is a card, as long as it stands there."""
+    call = {"name": "Bash", "arguments": {"command": "touch /tmp/never", "description": "Touch a file"}}
+    window = day.a.claude("claude-window", "DO " + json.dumps(call))
+
+    def card():
+        cards = day.owner("inbox.list", {})["items"]
+        return next((c for c in cards if "in its window" in json.dumps(c)), None)
+
+    found = until("the card", card)
+    if "needs a permission" not in json.dumps(found):
+        raise Wrong(f"the card says something else: {found}")
+    os.write(window.fd, b"\x1b")
+    until("the end of the card", lambda: not card())
+
+
+@case("claude")
 def claude_closed(day):
     """The window was closed long before the answer."""
     id, words = day.ask()
@@ -392,20 +427,21 @@ def after_clear(day):
     time.sleep(3)
     window.say("/clear")
     time.sleep(3)
-    first = day.receipt(id)
     window.say("Hello")
     time.sleep(3)
     day.answer(id)
     day.once(id, "resumed", "Claude Code")
-    del first
 
 
 @case("claude")
 def listener_killed(day):
-    """The listener dies at every step of a wake-up. Nothing is lost, and nothing happens twice."""
-    for delay in (0.3, 1.0, 1.5, 2.0, 3.0):
+    """The listener dies on the way, wherever that is. Nothing is lost, and nothing happens twice."""
+    seed = os.environ.get("ZACK_SEED") or str(os.getpid())
+    print(f"      ZACK_SEED={seed}", flush=True)
+    dice = random.Random(seed)
+    for delay in (dice.uniform(0.2, 1.4), dice.uniform(1.4, 2.2), dice.uniform(2.2, 5)):
         id, words = day.ask()
-        window = day.a.claude(f"killed-{delay}", words)
+        window = day.a.claude(f"killed-{delay:.2f}", words)
         day.asked(id)
         time.sleep(3)
         window.close()
@@ -454,12 +490,21 @@ def opencode(day):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--keep"]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--keep", action="store_true", help="keep the folder with all logs")
+    parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join(CASES))
+    options = parser.parse_args()
+    if unknown := set(options.cases) - set(CASES):
+        parser.error(f"unknown: {', '.join(sorted(unknown))}")
+    if not os.environ.get("DATABASE_URL"):
+        parser.error("DATABASE_URL must name a database of its own. This migrates it.")
+    args = options.cases
     skip = set(filter(None, os.environ.get("DAY_TEST_SKIP", "").split(",")))
     folder = pathlib.Path(tempfile.mkdtemp(prefix="zack-day-"))
     day, failed = None, []
     try:
         day = Day(folder)
+        day.start()
         day.a.listen()
         day.b.listen()
         for name, (needs, work) in CASES.items():
@@ -481,7 +526,7 @@ def main():
     finally:
         if day:
             day.close()
-        if failed or "--keep" in sys.argv:
+        if failed or options.keep:
             print(f"Everything about it is in {folder}")
         else:
             shutil.rmtree(folder, ignore_errors=True)

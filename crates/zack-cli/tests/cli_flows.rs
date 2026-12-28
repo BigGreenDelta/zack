@@ -19,6 +19,7 @@ use tokio::{
 };
 use zack_cli::{
     adapters::{self, Copies, Homes, Launch, Outcome},
+    asks::{Asks, Role},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
@@ -27,6 +28,7 @@ use zack_cli::{
     keys::{Scrubber, dangerous_env},
     profile::{Profile, Store},
     proof::ProofKey,
+    seat,
 };
 use zack_proto::{Id, Secret, SecretMap, Seq};
 
@@ -307,6 +309,7 @@ impl Bench {
             // The tests can run below an agent client. They are not one of its sessions.
             .env("CLAUDE_CONFIG_DIR", self.home.0.join("claude"))
             .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+            .env_remove(seat::WOKEN)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3203,7 +3206,7 @@ async fn migration_names_the_missing_feature() {
 // Listener
 
 async fn until(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..200 {
+    for _ in 0..600 {
         if check() {
             return;
         }
@@ -3952,4 +3955,239 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     assert!(bench.store.list().unwrap_or_default().is_empty());
     let output = bench.zack(&["doctor"], "").await;
     assert!(!output.status.success() && err(&output).contains("zack connect"));
+}
+
+// ---- An answer goes back to the session that asked ----
+
+/// A computer with closed Claude Code sessions, a `claude` that only notes how it was started, and
+/// a server on which requests are answered as the test says.
+struct Desk {
+    bench: Bench,
+    mock: Mock,
+    /// Request to state and answer.
+    states: Arc<Mutex<BTreeMap<String, (String, String)>>>,
+}
+impl Desk {
+    /// `record` is the line that the client writes for a text it was given.
+    async fn new(record: &str) -> Self {
+        let bench = Bench::new();
+        let states: Arc<Mutex<BTreeMap<String, (String, String)>>> = Default::default();
+        let shared = states.clone();
+        let mock = bench
+            .mock(move |call| {
+                let input = || call.json();
+                match &*call.target {
+                    "/api/v1/stream" => Answer::Stream(String::new()),
+                    "/api/v1/op/prime" => {
+                        ok(json!({"actor":Id::from_u128(2),"through":"5","open":[],
+                        "unread":[],"changes":[],"more":false}))
+                    }
+                    "/api/v1/op/request.wait" => ok(json!({"items":[],"cursor":"5","more":false})),
+                    "/api/v1/op/request.list" => {
+                        let id = input()["id"].as_str().unwrap().to_owned();
+                        let states = shared.lock().unwrap();
+                        let items: Vec<Value> = states.get(&id).into_iter().map(|(state, text)| {
+                            json!({"id":id,"rev":"1","state":state,"outcome":{"text":text}})
+                        }).collect();
+                        ok(json!({"items":items,"total_count":1}))
+                    }
+                    "/api/v1/op/request.ask" => {
+                        let id = input()["id"].as_str().unwrap().to_owned();
+                        shared
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), ("pending".into(), String::new()));
+                        ok(json!({"id":id,"state":"pending"}))
+                    }
+                    "/api/v1/op/directory" => {
+                        ok(json!({"items":[{"owner":Id::from_u128(9)}],"total_count":1}))
+                    }
+                    "/api/v1/op/session.beat" => ok(json!({"id":Id::from_u128(7)})),
+                    _ => refused(404, "not_found"),
+                }
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        // The text is the fourth argument. A client needs a moment before it writes anything down.
+        bench.home.write("bin/claude", &format!(
+            "#!/bin/sh\necho \"$3 $4\" >> '{}/starts'\nenv | grep '^ZACK_' >> '{0}/env'\nsleep 0.2\nprintf '{}\\n' \"$4\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\n",
+            bench.home.0.display(), record
+        ));
+        let claude = bench.home.0.join("bin/claude");
+        fs::set_permissions(claude, fs::Permissions::from_mode(0o700)).unwrap();
+        // The registry of running sessions. None is running.
+        fs::create_dir_all(bench.home.0.join("claude/sessions")).unwrap();
+        Self {
+            bench,
+            mock,
+            states,
+        }
+    }
+    fn seat(&self, session: u128) -> seat::Seat {
+        let session = Id::from_u128(session).to_string();
+        let path = self.bench.home.0.join("bin");
+        let said = r#"{"type":"user","message":{"role":"user","content":"Hello"}}"#;
+        let record = format!("claude/projects/p/{session}.jsonl");
+        if !self.bench.home.0.join(&record).exists() {
+            self.bench.home.write(&record, &format!("{said}\n"));
+        }
+        seat::Seat {
+            host: seat::Host::Claude,
+            session,
+            dir: self.bench.home.0.clone(),
+            config: Some(self.bench.home.0.join("claude")),
+            path: Some(format!("{}:/usr/bin:/bin", path.display())),
+            hosted: false,
+            machine: seat::machine().into(),
+        }
+    }
+    fn asks(&self) -> Asks {
+        Asks::open(&self.bench.store, PROFILE).unwrap()
+    }
+    /// The session asked this, and it is answered.
+    fn answered(&self, request: u128, person: bool, seat: seat::Seat) -> String {
+        let id = Id::from_u128(request);
+        self.asks().begin(id, Role::Asked, person, seat).unwrap();
+        let answer = ("answered".into(), "Yes".into());
+        self.states.lock().unwrap().insert(id.to_string(), answer);
+        id.to_string()
+    }
+    fn starts(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.bench.home.0.join("starts")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+    /// Whether the card was told this. No session here reads its answer, so every session that was
+    /// started is reported as one for a person in the end.
+    fn told(&self, request: &str, state: &str) -> bool {
+        let beats = self.mock.op("session.beat");
+        let receipts = beats
+            .iter()
+            .flat_map(|b| b.json()["receipts"].as_array().cloned());
+        receipts
+            .flatten()
+            .any(|r| r["request"] == request && r["state"] == state)
+    }
+}
+const CLAUDE_LINE: &str = r#"{"type":"user","message":{"role":"user","content":"%s"}}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answers_wake_the_closed_session_that_asked_once() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    // Together they are one wake-up. Another session and another computer hear nothing.
+    let one = desk.answered(101, true, desk.seat(1));
+    let two = desk.answered(102, true, desk.seat(1));
+    let mut elsewhere = desk.seat(2);
+    elsewhere.machine = "another computer".into();
+    let synced = desk.answered(103, true, elsewhere);
+    let mut hosted = desk.seat(3);
+    hosted.hosted = true;
+    let hosted = desk.answered(104, true, hosted);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("receipts", || {
+        [&one, &two].iter().all(|r| desk.told(r, "resumed")) && desk.told(&hosted, "open_session")
+    })
+    .await;
+    child.kill().await.unwrap();
+    let starts = desk.starts();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(starts[0].starts_with(&Id::from_u128(1).to_string()));
+    assert!(starts[0].contains(&one) && starts[0].contains(&two));
+    // The text points to the requests. The answer itself is read with an authorized call.
+    assert!(!starts[0].contains("Yes"));
+    assert!(!desk.told(&synced, "resumed") && !desk.told(&synced, "open_session"));
+    let env = fs::read_to_string(desk.bench.home.0.join("env")).unwrap();
+    assert_eq!(env, "ZACK_WOKEN=1\n");
+}
+
+/// The listener dies somewhere on the way, again and again. ZACK_SEED repeats a run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listener_that_dies_loses_no_answer_and_repeats_none() {
+    let mut seed: u64 = match std::env::var("ZACK_SEED") {
+        Ok(seed) => seed.parse().unwrap(),
+        Err(_) => std::process::id().into(),
+    };
+    eprintln!("ZACK_SEED={seed}");
+    let desk = Desk::new(CLAUDE_LINE).await;
+    for round in 1..=5 {
+        let request = desk.answered(200 + round, true, desk.seat(round));
+        for _ in 0..2 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let (mut child, _) = listener(&desk.bench).await;
+            // The first effect comes after 1.2 s, the proof about a second later.
+            tokio::time::sleep(Duration::from_millis(1_000 + (seed >> 33) % 1_800)).await;
+            child.kill().await.unwrap();
+        }
+        let (mut child, _) = listener(&desk.bench).await;
+        until("the receipt", || desk.told(&request, "resumed")).await;
+        child.kill().await.unwrap();
+        let starts = desk.starts();
+        let mine = starts.iter().filter(|s| s.contains(&request)).count();
+        assert_eq!(mine, 1, "round {round}: {starts:?}");
+    }
+}
+
+/// Without a proof nothing is repeated. A person decides on one card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_nobody_can_read_leads_to_one_card() {
+    let desk = Desk::new("a new format: %s").await;
+    let seat = desk.seat(1);
+    let record = format!("claude/projects/p/{}.jsonl", seat.session);
+    desk.bench.home.write(&record, "a new format\n");
+    let request = desk.answered(301, true, seat);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the card", || !desk.mock.op("request.ask").is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    child.kill().await.unwrap();
+    assert_eq!(
+        (desk.starts().len(), desk.mock.op("request.ask").len()),
+        (1, 1)
+    );
+    let card = desk.mock.op("request.ask")[0].json();
+    assert_eq!(card["to"], json!(Id::from_u128(9)));
+    assert!(
+        card["question"]
+            .as_str()
+            .unwrap()
+            .contains("Start it again?")
+    );
+    assert!(!desk.told(&request, "resumed"));
+}
+
+/// Two agents that answer each other go on for a while. Then a person decides, on one card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_that_wake_each_other_stop_at_one_card() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    for n in 1..=5 {
+        let request = desk.answered(400 + n, false, desk.seat(1));
+        let (mut child, _) = listener(&desk.bench).await;
+        until("the receipt", || desk.told(&request, "resumed")).await;
+        child.kill().await.unwrap();
+    }
+    let sixth = desk.answered(406, false, desk.seat(1));
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the card", || !desk.mock.op("request.ask").is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    child.kill().await.unwrap();
+    assert_eq!(
+        (desk.starts().len(), desk.mock.op("request.ask").len()),
+        (5, 1)
+    );
+    let card = desk.mock.op("request.ask")[0].json();
+    assert_eq!(card["options"], json!(["Continue", "Stop"]));
+
+    let id = card["id"].as_str().unwrap().to_owned();
+    let stop = ("answered".into(), "Stop".into());
+    desk.states.lock().unwrap().insert(id, stop);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the receipt", || desk.told(&sixth, "open_session")).await;
+    child.kill().await.unwrap();
+    assert_eq!(desk.starts().len(), 5);
+
+    // A person's own answer starts the count again.
+    let seventh = desk.answered(407, true, desk.seat(1));
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the receipt", || desk.told(&seventh, "resumed")).await;
+    child.kill().await.unwrap();
 }

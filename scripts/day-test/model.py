@@ -4,7 +4,7 @@
     model.py LOG PORTFILE
 
 A user text with `DO {"name":...,"arguments":{...}}` becomes that tool call. The line with which Zack
-wakes a session becomes a read of that request. Everything else is answered with `ok`. LOG gets one
+wakes a session becomes a read of that request. `THINK 9` takes nine seconds. Everything else is answered with `ok`. LOG gets one
 JSON line per request: who asked, what the user said last and what came back.
 """
 import json, re, sys, threading, time, uuid
@@ -139,6 +139,9 @@ class Model(BaseHTTPRequestHandler):
         if path.endswith("/count_tokens"):
             return self.reply(b'{"input_tokens":10}')
         call, said = plan(body)
+        slow = re.search(r"THINK (\d+)", said)
+        if slow:
+            time.sleep(int(slow[1]))
         who = next((self.headers[h] for h in ("x-claude-code-session-id", "session_id", "session-id") if self.headers.get(h)), None)
         line = {"at": round(time.time(), 2), "path": path, "session": who, "said": said[-1200:],
                 "turns": len(turns(body)), "tools": sum(1 for _ in tools(body)), "call": call and call["arguments"]}

@@ -96,6 +96,8 @@ Hint = {through:Seq,epoch:Seq}
 - The text names the request and nothing else. The answer is read with the session's own authorized call.
 - The intent is on disk before the effect. After a crash the client's own record decides whether the text arrived. If that record cannot be read, nothing is repeated and the owner gets a card.
 - Five wake-ups in ten minutes or twenty in a row without a person's answer pause the session until its owner decides on one card.
+- A session that took an issue on and ends without a Stand is started once to write it, a minute after it was closed. No person hears of that.
+- A question or permission that stands in Claude Code's window for a minute becomes a card for the owner, which says on which computer to answer it. Zack never answers it. The card is withdrawn when the question is gone. Codex and OpenCode do not tell what stands in their windows.
 - `session.beat` carries receipts for the card: delivered, resumed or waiting for a person, and when the session read the answer. Only the last one proves that it goes on. Receipts travel only in `agent_session` replica rows.
 
 ## Private key path and handoff example

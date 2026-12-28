@@ -1,5 +1,6 @@
 //! Command-line access to every operation, with flags derived from the registry schemas.
 use crate::{
+    asks::{self, Asks},
     client::{Client, Reply},
     error::{Context, Error, Result},
     export, jsonc, keys,
@@ -93,7 +94,7 @@ pub async fn wait(client: &Client, since: Seq, seconds: Option<u32>, id: Option<
     if let Some(id) = id {
         input["id"] = json!(id);
     }
-    let reply = client.call_op("request.wait", &input, None).await?;
+    let reply = call_noted(client, "request.wait", &input, None).await?;
     print_line(&reply.data().to_string())
 }
 
@@ -111,6 +112,29 @@ fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         return Err(Error::invalid("The input is larger than 4 MiB."));
     }
     Ok(bytes)
+}
+/// One operation from an agent's shell. The session that asks here waits like one that asks
+/// through MCP.
+async fn call_noted(client: &Client, op: &str, input: &Value, key: Option<&str>) -> Result<Reply> {
+    let seat = crate::seat::of_shell();
+    let asks = Asks::open(client.store(), client.id());
+    let (Some(seat), Ok(asks)) = (seat, asks) else {
+        return client.call_op(op, input, key).await;
+    };
+    let begun = asks.sending(&seat, &[(op, input)]);
+    let reply = client.call_op(op, input, key).await;
+    match &reply {
+        Ok(reply) => {
+            asks.sent(&seat, &begun, reply.staged, &[(op, input, reply.data())]);
+            let answers = asks.answers(op, reply.data());
+            if let Some(news) = asks.read(&seat, answers) {
+                let _ = client.call_op("session.beat", &news, None).await;
+            }
+        }
+        // Without an answer it may have arrived.
+        Err(e) => asks.sent(&seat, &begun, e.api_code().is_some(), &[]),
+    }
+    reply
 }
 /// `zack op <name>`: any operation, with its input object on stdin.
 pub async fn op(
@@ -136,7 +160,11 @@ pub async fn op(
         *body = b"{}".to_vec();
     }
     check_object(&body)?;
-    finish(&client.call_op_body(name, &body, key).await?, out)
+    let reply = match serde_json::from_slice(&body) {
+        Ok(input) if asks::concerns(name) => call_noted(&client, name, &input, key).await?,
+        _ => client.call_op_body(name, &body, key).await?,
+    };
+    finish(&reply, out)
 }
 fn finish(reply: &Reply, out: Option<&Path>) -> Result<()> {
     match out {
@@ -622,9 +650,7 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
         return deliver_credential(&client, parsed).await;
     }
     finish(
-        &client
-            .call_op(&spec.name, &parsed.input, parsed.key.as_deref())
-            .await?,
+        &call_noted(&client, &spec.name, &parsed.input, parsed.key.as_deref()).await?,
         parsed.out.as_deref(),
     )
 }

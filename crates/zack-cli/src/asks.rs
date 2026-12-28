@@ -7,7 +7,7 @@ use crate::{
     seat::{self, Seat},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::ErrorKind;
 use zack_proto::{Id, Time};
 
@@ -24,6 +24,9 @@ pub enum Role {
     Claimed,
     /// The listener's own question whether a session may go on.
     Guard,
+    /// Not a request but an issue that this session took on. Nobody who comes next can read where
+    /// it stands. The id is that of the issue.
+    Stand,
     /// The listener's note that the client asks something in its own window.
     Window,
 }
@@ -121,6 +124,123 @@ impl Asks {
             }
         }
         Ok(())
+    }
+}
+
+/// Operations that can make a session wait or end its waiting. None of them carries a secret.
+pub fn concerns(op: &str) -> bool {
+    const OPS: &[&str] = &[
+        "request.ask",
+        "request.handoff",
+        "request.takeover",
+        "request.claim",
+        "request.list",
+        "request.wait",
+        "key.request",
+        "issue.transition",
+        "issue.update",
+    ];
+    OPS.contains(&op)
+}
+/// What the calls of a session mean for it.
+impl Asks {
+    /// Before the writes are sent. Returns what is new, for `sent`.
+    pub fn sending(&self, seat: &Seat, writes: &[(&str, &Value)]) -> Vec<Id> {
+        let mut begun = vec![];
+        for (op, input) in writes {
+            let Some((id, role)) = waits_for(op, input) else {
+                continue;
+            };
+            match self.begin(id, role, *op != "request.handoff", seat.clone()) {
+                Ok(true) => begun.push(id),
+                Ok(false) => {}
+                // The agent can still wait for the answer itself.
+                Err(e) => eprintln!("Zack cannot note who asked: {e}"),
+            }
+        }
+        begun
+    }
+    /// After the replies. `refused` means that the server took none of the writes.
+    pub fn sent(
+        &self,
+        seat: &Seat,
+        begun: &[Id],
+        refused: bool,
+        replies: &[(&str, &Value, &Value)],
+    ) {
+        if refused {
+            for id in begun {
+                self.done(*id);
+            }
+            return;
+        }
+        for (op, input, data) in replies {
+            if let Some(id) = got(op, data) {
+                let _ = self.begin(id, Role::Asked, true, seat.clone());
+            }
+            self.stand(seat, op, input);
+            // Some are decided at once, for example work that needs no release.
+            let id = data["id"].as_str().and_then(|id| id.parse().ok());
+            if let (Some(id), Some(state)) = (id, data["state"].as_str())
+                && begun.contains(&id)
+                && let Ok(Some(ask)) = self.get(id)
+                && settled(ask.role, state)
+            {
+                self.done(id);
+            }
+        }
+    }
+    /// Work that a session took on needs a Stand before the session ends.
+    fn stand(&self, seat: &Seat, op: &str, input: &Value) {
+        let Some(issue) = input["id"].as_str().and_then(|id| id.parse().ok()) else {
+            return;
+        };
+        match op {
+            "issue.transition" if input["status"] == "in_progress" => {
+                let _ = self.begin(issue, Role::Stand, false, seat.clone());
+            }
+            "issue.transition" => {
+                self.done(issue);
+            }
+            "issue.update" if input["patch"]["stand"].is_object() => {
+                self.done(issue);
+            }
+            _ => {}
+        }
+    }
+    /// The requests in this reply that are decided and that somebody here waits for.
+    pub fn answers(&self, op: &str, data: &Value) -> Vec<Ask> {
+        let items = data["items"].as_array().into_iter().flatten();
+        let found: Vec<&Value> = match op {
+            "request.list" => items.collect(),
+            "request.wait" => items
+                .map(|signal| &signal["outcome"])
+                .chain([&data["current"]])
+                .collect(),
+            _ => return vec![],
+        };
+        let found = found.into_iter().filter_map(|r| {
+            let ask = self.get(r["id"].as_str()?.parse().ok()?).ok()??;
+            settled(ask.role, r["state"].as_str()?).then_some(ask)
+        });
+        found.collect()
+    }
+    /// The session has read these, so nobody has to wake it for them. Returns what to tell the
+    /// server. Another session of the connection sees an answer too, and is not the one that waits.
+    pub fn read(&self, seat: &Seat, answers: Vec<Ask>) -> Option<Value> {
+        let mine = answers
+            .into_iter()
+            .filter(|ask| ask.seat.session == seat.session);
+        let receipts: Vec<Value> = mine
+            .filter(|ask| self.done(ask.request))
+            .map(|ask| {
+                json!({"request":ask.request,"state":"working","at":crate::now(),
+                    "client":seat.host.name()})
+            })
+            .collect();
+        (!receipts.is_empty()).then(|| {
+            json!({"session_id":seat.id(),"state":"working","listener":true,"receipts":receipts})
+        })
     }
 }
 

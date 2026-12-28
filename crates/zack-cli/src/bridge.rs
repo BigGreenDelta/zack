@@ -4,10 +4,10 @@
 //! listener. The line is open as long as the client runs. The key to Claude's inbox stays in this
 //! process: the listener sends the text, and this process puts it in.
 use crate::{
-    asks::{self, Ask, Asks, Role},
+    asks::{self, Asks},
     client::{Client, backoff},
     daemon,
-    error::Result,
+    error::{Error, Result},
     seat::{self, Host, Seat},
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -71,6 +74,8 @@ pub struct Bridge {
     seen: Mutex<HashMap<String, (Seat, Instant)>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
+    connected: AtomicBool,
+    started: AtomicBool,
     /// Something changed that the listener should hear at once.
     news: tokio::sync::Notify,
 }
@@ -89,6 +94,8 @@ impl Bridge {
             client,
             seen: Default::default(),
             posted: Default::default(),
+            connected: Default::default(),
+            started: Default::default(),
             news: Default::default(),
         }))
     }
@@ -109,102 +116,71 @@ impl Bridge {
     }
     /// Called with the writes of one call before they are sent.
     pub async fn before(self: &Arc<Self>, meta: &Value, writes: &[(&str, &Value)]) -> Noted {
-        let begins: Vec<_> = writes
-            .iter()
-            .filter_map(|(op, input)| Some((*op, asks::waits_for(op, input)?)))
-            .collect();
-        let wanted = !begins.is_empty() || writes.iter().any(|(op, _)| *op == "key.request");
+        // Reads look for the session themselves, and only if they find an answer.
+        let matters = |(op, _): &(&str, &Value)| {
+            asks::concerns(op) && !matches!(*op, "request.list" | "request.wait")
+        };
         // Codex and OpenCode name themselves in every call, and that is all we ever learn of them.
-        let seat = match wanted || self.host != Host::Claude {
+        let seat = match self.host != Host::Claude || writes.iter().any(matters) {
             true => self.seat(meta).await,
             false => None,
         };
-        let mut begun = vec![];
-        if let Some(seat) = &seat {
-            for (op, (id, role)) in begins {
-                match self
-                    .asks
-                    .begin(id, role, op != "request.handoff", seat.clone())
-                {
-                    Ok(true) => begun.push(id),
-                    Ok(false) => {}
-                    // The agent can still wait for the answer itself.
-                    Err(e) => eprintln!("Zack cannot note who asked: {e}"),
-                }
-            }
+        let begun = match &seat {
+            Some(seat) => self.asks.sending(seat, writes),
+            None => vec![],
+        };
+        if !begun.is_empty() && !self.connected.load(Ordering::Relaxed) {
+            self.start_listener();
         }
         Noted { seat, begun }
     }
-    /// Called with the replies. `refused` means that the server took none of the writes.
-    pub fn after(self: &Arc<Self>, noted: Noted, refused: bool, replies: &[(&str, &Value)]) {
-        if refused {
-            for id in &noted.begun {
-                self.asks.done(*id);
-            }
-        }
-        for (op, data) in replies {
-            if let (Some(id), Some(seat)) = (asks::got(op, data), &noted.seat) {
-                let _ = self.asks.begin(id, Role::Asked, true, seat.clone());
-            }
-            // Some are decided at once, for example work that needs no release.
-            let id = data["id"].as_str().and_then(|id| id.parse().ok());
-            if let (Some(id), Some(state)) = (id, data["state"].as_str())
-                && noted.begun.contains(&id)
-                && let Ok(Some(ask)) = self.asks.get(id)
-                && asks::settled(ask.role, state)
-            {
-                self.asks.done(id);
-            }
+    /// Called with operation, input and reply. `refused` means that the server took none of them.
+    pub fn after(&self, noted: Noted, refused: bool, replies: &[(&str, &Value, &Value)]) {
+        if let Some(seat) = &noted.seat {
+            self.asks.sent(seat, &noted.begun, refused, replies);
         }
         if !noted.begun.is_empty() {
             self.news.notify_one();
         }
     }
-    /// The agent reads what became of its requests. Nobody has to wake it for those any more.
+    /// The agent reads what became of its requests.
     pub async fn read(self: &Arc<Self>, meta: &Value, op: &str, data: &Value) {
-        let found: Vec<&Value> = match op {
-            "request.list" => data["items"].as_array().into_iter().flatten().collect(),
-            "request.wait" => data["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|signal| &signal["outcome"])
-                .chain([&data["current"]])
-                .collect(),
-            _ => return,
-        };
-        let mut read: Vec<Ask> = found
-            .into_iter()
-            .filter_map(|r| {
-                let ask = self.asks.get(r["id"].as_str()?.parse().ok()?).ok()??;
-                asks::settled(ask.role, r["state"].as_str()?).then_some(ask)
-            })
-            .collect();
-        if read.is_empty() {
+        let answers = self.asks.answers(op, data);
+        if answers.is_empty() {
             return;
         }
         let Some(seat) = self.seat(meta).await else {
             return;
         };
-        // Another session of this connection sees the answer too, and is not the one that waits.
-        read.retain(|ask| ask.seat.session == seat.session && self.asks.done(ask.request));
-        if read.is_empty() {
+        let Some(news) = self.asks.read(&seat, answers) else {
             return;
-        }
+        };
         let client = self.client.clone();
         // The agent does not wait for this. If it gets lost, the card says a little less.
         tokio::spawn(async move {
-            let receipts: Vec<Value> = read
-                .iter()
-                .map(|ask| {
-                    json!({"request":ask.request,"state":"working","at":crate::now(),
-                        "client":seat.host.name()})
-                })
-                .collect();
-            let input = json!({"session_id":seat.id(),"state":"working","listener":true,
-                "receipts":receipts});
-            if let Err(e) = client.call_op("session.beat", &input, None).await {
+            if let Err(e) = client.call_op("session.beat", &news, None).await {
                 eprintln!("Zack cannot report that the work goes on: {e}");
+            }
+        });
+    }
+    /// A listener that ran here once and is gone would leave the answer lying. Tried once.
+    fn start_listener(&self) {
+        let (store, id) = (self.client.store().clone(), self.client.id().to_owned());
+        let ran = store
+            .profile_dir(&id)
+            .is_ok_and(|dir| dir.entry("daemon.lock").is_ok());
+        if !ran || self.started.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tokio::spawn(async move {
+            let started = match std::env::current_exe() {
+                Ok(exe) => daemon::start_detached(&store, &id, &exe, None)
+                    .await
+                    .map(drop),
+                Err(e) => Err(Error::invalid(e.to_string())),
+            };
+            if let Err(e) = started {
+                eprintln!("{e}");
             }
         });
     }
@@ -245,7 +221,9 @@ impl Bridge {
     pub async fn run(self: Arc<Self>) {
         let mut attempt = 0;
         loop {
-            if self.line(&mut attempt).await.is_err() {
+            let line = self.line(&mut attempt).await;
+            self.connected.store(false, Ordering::Relaxed);
+            if line.is_err() {
                 attempt += 1;
             }
             tokio::time::sleep(Duration::from_secs(1) + backoff(attempt)).await;
@@ -257,6 +235,7 @@ impl Bridge {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         *attempt = 0;
+        self.connected.store(true, Ordering::Relaxed);
         let (read, mut write) = stream.into_split();
         let mut read = BufReader::new(read);
         let mut told: Option<(Vec<Open>, Instant)> = None;
