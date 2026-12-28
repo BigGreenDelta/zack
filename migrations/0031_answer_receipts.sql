@@ -4,4 +4,3 @@ SET LOCAL statement_timeout = '5min';
 ALTER TABLE agent_sessions ADD COLUMN receipts jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE agent_sessions
     ADD CONSTRAINT receipts_are_a_list CHECK (jsonb_typeof(receipts) = 'array') NOT VALID;
-ALTER TABLE agent_sessions VALIDATE CONSTRAINT receipts_are_a_list;
