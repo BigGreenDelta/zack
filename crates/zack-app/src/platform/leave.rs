@@ -204,7 +204,7 @@ pub(super) fn save(s: &mut State) -> Result<(), String> {
 /// The window stays and says why.
 fn stay(s: &mut State, why: String, tx: &mut Tx) -> Option<u64> {
     super::links::front(s, None);
-    s.say(why, ToastAct::None);
+    s.warn(why, ToastAct::None);
     s.arm(tx);
     s.shell.leave.said = s.toast.as_ref().map(|t| t.id);
     s.shell.leave.said

@@ -24,14 +24,20 @@ pub fn digest(key: &[u8; 32], input: &KeyRequestInput) -> Result<[u8; 32], Error
     }
     let mut refs = input.refs.clone();
     refs.sort();
-    let bytes = serde_json::to_vec(&(
+    let base = (
         "key.request",
         refs,
         input.target,
         input.minutes,
         &input.reason,
         input.issue,
-    ))
+    );
+    // Requests that show nothing new keep the digest they always had.
+    let bytes = if input.show {
+        serde_json::to_vec(&("key.request.show", base))
+    } else {
+        serde_json::to_vec(&base)
+    }
     .map_err(|_| InvalidInput)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| InvalidInput)?;
     mac.update(&bytes);

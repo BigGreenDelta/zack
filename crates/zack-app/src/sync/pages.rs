@@ -898,7 +898,7 @@ impl Worker {
                 self.unkept.retain(|old| old.key != k.key);
                 self.unkept.push(k);
                 if !self.store_rest() {
-                    self.tell(News::Say(super::UNSAVED.into()));
+                    self.tell(News::Warn(super::UNSAVED.into()));
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),

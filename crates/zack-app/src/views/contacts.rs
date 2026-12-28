@@ -4,6 +4,7 @@ use super::issues::{
     Head, ROOMY, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
 };
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::sound::Sound;
@@ -25,14 +26,15 @@ fn act(a: ContactAct) -> Act {
 pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
     let t = &s.t;
     let on = s.contacts.on;
+    let menu = icon_button(
+        t,
+        &icons::MORE,
+        "Project menu",
+        act(ContactAct::ProjectMenu),
+    );
+    let menu = menu.key("project-menu");
     if !on && !s.db.contacts.iter().any(|c| c.project == p.id) {
-        let menu = icon_button(
-            t,
-            &icons::MORE,
-            "Project menu",
-            act(ContactAct::ProjectMenu),
-        );
-        return head.child(gap()).child(menu.key("project-menu"));
+        return head.child(gap()).child(menu);
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
     let mut tabs = vec![tab("Issues", false), tab("Contacts", true)];
@@ -41,7 +43,7 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
     if !on {
-        return head;
+        return head.child(menu);
     }
     let part = |i, name: &str, board| {
         let now = s.contacts.board == board;
@@ -118,7 +120,7 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
     Head {
         key: format!("stage-{stage:?}"),
         mark: stage_mark(t, stage),
-        name: stage.name(),
+        name: stage.name().into(),
         count,
         fold: act(ContactAct::Fold(stage)),
     }
@@ -190,22 +192,15 @@ fn step(s: &State, c: &Contact, i: &Issue, style: TextStyle) -> El {
         .child(issue_ring(t, i))
         .child(cut(step_title(c, &i.title), style, t.ink2));
     if let Some(d) = &i.due {
-        e = e.child(due(s, d, META));
+        e = e.child(due_text(s, d, META));
     }
     e
-}
-fn due(s: &State, d: &Due, style: TextStyle) -> El {
-    let late = d.day < s.db.timeline.today;
-    txt(
-        &d.label,
-        num(style),
-        if late { s.t.needs.ink } else { s.t.ink3 },
-    )
 }
 fn interactive(e: El, s: &State, c: &Contact) -> El {
     let (over, open) = (c.id.clone(), c.id.clone());
     let company = if c.company.is_empty() { "" } else { ", " };
-    e.key(format!("contact-{}", c.id))
+    let e = e
+        .key(format!("contact-{}", c.id))
         .role("option")
         .label(format!(
             "{}{company}{}, {}",
@@ -221,14 +216,8 @@ fn interactive(e: El, s: &State, c: &Contact) -> El {
                 s.contacts.cur = over.clone();
             }
         })
-        .on_press(on(act(ContactAct::Open(open))))
-}
-fn lock(s: &State, c: &Contact) -> Option<El> {
-    c.private.then(|| {
-        ic(&icons::LOCK, 12.0, s.t.ink3)
-            .role("image")
-            .label("Private")
-    })
+        .on_press(on(act(ContactAct::Open(open))));
+    actions::menu(e, On::Contact(c.id.clone()))
 }
 
 /// Only a `wide` row says more than who it is.
@@ -248,7 +237,7 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
     let half = || row().grow(1.0).w(0.0).min_w(0.0).gap(8.0).items_center();
     let mut who = half()
         .child(cut(&c.name, MEDIUM, t.ink))
-        .children(lock(s, c));
+        .children(lock(&s.t, c.private));
     if !c.company.is_empty() {
         who = who.child(cut(&c.company, BODY, t.ink3));
     }
@@ -331,7 +320,7 @@ fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {
                     .w(0.0)
                     .min_w(0.0),
             )
-            .children(lock(s, c).map(|l| row().h(20.0).items_center().child(l)))
+            .children(lock(&s.t, c.private).map(|l| row().h(20.0).items_center().child(l)))
             .child(badge(s, &c.owner)),
     );
     if !c.company.is_empty() {
@@ -350,7 +339,7 @@ fn contact(s: &State, c: &Contact) -> El {
     let t = &s.t;
     let head = head(t)
         .child(txt("Contact", BODY, t.ink3))
-        .children(lock(s, c))
+        .children(lock(&s.t, c.private))
         .child(gap())
         .child(
             icon_button(
@@ -475,7 +464,7 @@ fn next_step(s: &State, c: &Contact) -> El {
             .child(cut(step_title(c, &i.title), BODY, t.ink))
             .child(gap());
         if let Some(d) = &i.due {
-            e = e.child(due(s, d, BODY));
+            e = e.child(due_text(s, d, BODY));
         }
         return e.child(badge(s, &i.who)).key("contact-next");
     }
@@ -632,8 +621,6 @@ fn composer(s: &State) -> El {
         .label(hint)
         .placeholder(hint, t.ink3)
         .color(t.ink)
-        .wrap()
-        .max_h(160.0)
         .on_edit(|s: &mut State| &mut s.contacts.note)
         .on_submit(|s: &mut State, tx| {
             tx.instant();
@@ -647,9 +634,9 @@ fn composer(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(top)
         .child(
-            field(t, input, x.note.focused)
+            field(t, lines(input, 160.0), x.note.focused)
                 .py(7.0)
-                .children(caps(t, "ret")),
+                .children(caps(t, "cmd ret")),
         )
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             if (s.contacts.foot - rect[3]).abs() > 0.5 {

@@ -1,10 +1,11 @@
 use super::*;
-use crate::state::{Act, State};
+use crate::state::{Act, Screen, State};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod archive;
 mod pages;
 
 mod kept;
@@ -915,7 +916,7 @@ fn every_answer_that_waits_is_told_as_sent_for_review() {
         live.send(op, base, input);
         let mut said = String::new();
         until(live, &mut rest, |n| match n {
-            News::Say(x) => {
+            News::Say(x) | News::Warn(x) => {
                 said.clone_from(x);
                 true
             }
@@ -954,6 +955,8 @@ struct Fake {
     hung: Vec<String>,
     /// Pulls bring nothing new.
     quiet: bool,
+    /// So much is the clock of the server ahead of ours.
+    ahead: Duration,
     /// Workspace, actor and connection behind a token. Every other token is [1, 2, 3].
     who: HashMap<String, [u128; 3]>,
     /// Answer one write with a newer revision.
@@ -968,6 +971,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// How the hits of a search were found.
+    found_by: &'static str,
     /// Issues somebody deletes with the next commit.
     deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
@@ -1242,6 +1247,15 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.ends_with("/search") {
+        let by = f.found_by;
+        let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
+        let hits = [format!("issue:{I1}"), "page:unknown".into(), "x".into()];
+        let items: Vec<Value> = hits.iter().map(|id| hit(id)).collect();
+        (
+            200,
+            json!({"data": {"items": items, "total_count": 3}, "seq": f.rev.to_string()}),
+        )
     } else if f.down {
         (503, json!({"error": {"code": "unavailable"}}))
     } else if f.asks {
@@ -1275,6 +1289,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         head,
         body: serde_json::from_slice(&body).unwrap_or_default(),
     });
+    let ahead = f.ahead;
     drop(f);
     if status == 0 {
         return;
@@ -1283,9 +1298,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         Some((_, bare @ (EMPTY | PAGE))) => bare.to_string(),
         _ => reply.to_string(),
     };
+    let date = (Utc::now() + ahead).to_rfc2822();
     let _ = write!(
         c,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} X\r\nDate: {date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
         text.len()
     );
 }
@@ -1501,6 +1517,20 @@ fn origins_are_https_or_this_machine() {
         ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
         ("http://localhost:8080", "http://localhost:8080"),
         ("http://[::1]:8080", "http://[::1]:8080"),
+        // What people type.
+        ("localhost:13710", "http://localhost:13710"),
+        ("localhost", "http://localhost"),
+        ("127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        (
+            "zack.mycompany.test:8443",
+            "https://zack.mycompany.test:8443",
+        ),
+        (
+            "localhost.example.com:80",
+            "https://localhost.example.com:80",
+        ),
+        ("10.0.0.1:8080", "https://10.0.0.1:8080"),
     ];
     for (url, origin) in good {
         assert_eq!(canonical_origin(url).as_deref(), Ok(origin), "{url}");
@@ -1636,6 +1666,16 @@ fn queued(n: &News, count: usize) -> bool {
     matches!(n, News::Link { queued, .. } if *queued == count)
 }
 type Window = rune::Runtime<State>;
+/// Whoever wants to send from a field of several lines presses Ctrl or Cmd with Enter.
+fn sends(ui: &Window, key: &rune::Key) -> rune::Mods {
+    let all = ui.elements();
+    let field = all.iter().find(|e| e.focused).and_then(|e| e.key.clone());
+    let lines = field.is_some_and(|f| crate::keys::LINES.contains(&&*f));
+    rune::Mods {
+        cmd: lines && *key == rune::Key::Enter,
+        ..Default::default()
+    }
+}
 fn window(device: &Device) -> Window {
     window_of(device.start().unwrap())
 }
@@ -3415,6 +3455,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         legacy: vec![],
         agents: None,
         tx,
+        query: watch::channel(String::new()).0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -3962,6 +4003,88 @@ fn a_link_opened_offline_waits_for_the_next_list() {
 }
 
 #[test]
+fn the_palette_shows_what_the_server_found_by_meaning() {
+    let (fake, _device, mut ui) = open_window();
+    let searches = || {
+        let f = fake.lock().unwrap();
+        let all = f.seen.iter().filter(|s| s.line.ends_with("/search"));
+        all.map(|s| s.body["query"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let kind = |ui: &mut Window, text: &str| {
+        let text = text.to_owned();
+        ui.update(|s, _| {
+            s.query = rune::TextEdit::new(&text);
+            s.palette_typed();
+        });
+    };
+    let under = |s: &State, title: &str| {
+        let rows = s.results();
+        let at = rows.iter().position(|r| r.as_ref().err() == Some(&title))?;
+        rows[at + 1].as_ref().ok().map(|r| r.number.clone())
+    };
+    let found = |s: &State| under(s, "Found in text");
+    ui.update(|s, tx| s.run(Act::Palette, tx));
+    let pulls = |f: &Mutex<Fake>| {
+        let f = f.lock().unwrap();
+        f.seen.iter().filter(|s| s.line.contains(SYNC)).count()
+    };
+    // The hint of the fresh stream causes one more pull. Typing is counted after it.
+    wait(&mut ui, "the pull after the hint", |_| pulls(&fake) > 1);
+    let before = pulls(&fake);
+    // Words that no title has. Fast typing asks once.
+    for text in ["pay", "payment", "payment never arrives"] {
+        kind(&mut ui, text);
+    }
+    wait(&mut ui, "the server's hit", |s| found(s).is_some());
+    assert_eq!(found(&ui.state).as_deref(), Some("Z-42"));
+    assert_eq!(searches(), ["payment never arrives"]);
+    // Typing pulls nothing and unknown ids add no row.
+    assert_eq!(pulls(&fake), before);
+    let rows = ui.state.results();
+    assert_eq!(rows.iter().filter(|r| r.is_ok()).count(), 2, "{rows:?}");
+
+    // An answer belongs to its text only, and nothing is listed twice.
+    kind(&mut ui, "webhooks");
+    assert_eq!(found(&ui.state), None);
+    let end = Instant::now() + Wait::from_secs(10);
+    while searches().len() < 2 && Instant::now() < end {
+        std::thread::sleep(Wait::from_millis(5));
+    }
+    wait(&mut ui, "the second answer", |s| s.found.0 == "webhooks");
+    assert_eq!(found(&ui.state), None);
+
+    // A hit without the words says so.
+    fake.lock().unwrap().found_by = "similarity";
+    kind(&mut ui, "money got lost");
+    wait(&mut ui, "a related hit", |s| under(s, "Related").is_some());
+    assert_eq!(under(&ui.state, "Related").as_deref(), Some("Z-42"));
+    assert_eq!(found(&ui.state), None);
+
+    // The number of an issue, however it is typed.
+    for text in ["Z-42", "z42", "Z 42", "z-42"] {
+        kind(&mut ui, text);
+        assert_eq!(
+            under(&ui.state, "Issues").as_deref(),
+            Some("Z-42"),
+            "{text}"
+        );
+    }
+
+    // The whole name is first, however many longer ones stand before it in the list.
+    let one = (*ui.state.db.issues[0]).clone();
+    let longer = (1..8).map(|n| format!("Harbour rules {n}"));
+    for (n, title) in longer.chain(["Harbour rules".into()]).enumerate() {
+        let id = format!("Z-{}", 900 + n);
+        let mut issue = one.clone();
+        (issue.id, issue.title) = (id, title);
+        ui.state.db.issues.push(issue.into());
+    }
+    kind(&mut ui, "harbour rules");
+    assert_eq!(under(&ui.state, "Issues").as_deref(), Some("Z-907"));
+}
+
+#[test]
 fn an_edit_uses_the_counter_shown_to_its_window() {
     let (tx, mut cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
@@ -3970,6 +4093,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         agents: None,
         legacy: vec![],
         tx,
+        query: watch::channel(String::new()).0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -4175,6 +4299,70 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
         (&undone[0]["event_id"], &undone[1]["event_id"]),
         (&json!(C1), &json!(I9))
     );
+}
+
+fn said(s: &State) -> &str {
+    s.toast.as_ref().map_or("", |t| &t.text)
+}
+
+#[test]
+fn an_empty_workspace_offers_to_connect_an_agent() {
+    let (_fake, _device, mut ui) = with_lena();
+    ui.update(|s, tx| {
+        (s.db.inbox, s.db.quiet) = (vec![].into(), vec![].into());
+        s.run(Act::Go(Screen::Inbox), tx);
+    });
+    let offered = |ui: &mut Window| words(ui).iter().any(|w| w == "Connect an agent");
+    assert!(!offered(&mut ui), "one is there");
+    ui.update(|s, _| s.db.agents.clear());
+    assert!(offered(&mut ui));
+}
+
+/// Before the server gave it a number, nothing says one, and who is online hears nothing of "local".
+#[test]
+fn something_new_says_so_in_the_same_words_and_without_a_number() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    let step = |s: &mut State| {
+        s.contacts.step = TextEdit::new("Call back");
+        s.apply(Act::Contact(ContactAct::SaveStep));
+    };
+    let issue = |s: &mut State| {
+        s.apply(Act::New("Ship it".into()));
+        s.apply(Act::Create);
+    };
+    let project = |s: &mut State| {
+        s.apply(Act::NewProject);
+        s.draft.title = TextEdit::new("Website");
+        s.apply(Act::CreateProject);
+    };
+    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
+    type Make<'a> = &'a dyn Fn(&mut State);
+    let all: [(&str, Make); 4] = [
+        ("Next step", &step),
+        ("Issue", &issue),
+        ("Website", &project),
+        ("Page", &page),
+    ];
+    for (what, make) in all {
+        act(&mut ui, ContactAct::Open(C1.into()));
+        ui.update(|s, _| {
+            s.offline = false;
+            make(s);
+            assert_eq!(said(s), format!("{what} created"));
+        });
+    }
+    fake.lock().unwrap().down = true;
+    round_now(&mut ui);
+    wait(&mut ui, "offline", |s| s.offline);
+    for (what, make) in all {
+        act(&mut ui, ContactAct::Open(C1.into()));
+        ui.update(|s, _| {
+            make(s);
+            let words = "saved on this computer. Others see it when you are online.";
+            assert_eq!(said(s), format!("{what} {words}"));
+        });
+    }
 }
 
 #[test]
@@ -4583,4 +4771,141 @@ async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
     fake.lock().unwrap().denied.clear();
     assert!(worker.round().await);
     assert_eq!(fake.lock().unwrap().title, "Verify webhooks");
+}
+
+#[test]
+fn an_issue_asks_before_it_leaves_the_backlog() {
+    let me = Some(U1.parse().unwrap());
+    let inbox = |hours: i64, who: &str| {
+        let mut all = rows();
+        all.retain(|r| r.kind != "request");
+        all.iter_mut().find(|r| r.id == A1).unwrap().data["owner"] = json!(U1);
+        let i = all.iter_mut().find(|r| r.id == I2).unwrap();
+        i.data["status"] = json!("backlog");
+        i.data["assignee"] = json!(who);
+        i.data["creator"] = json!(who);
+        i.data["expires_at"] = json!((Utc::now() + Duration::hours(hours)).to_rfc3339());
+        all
+    };
+    let cards = |rows| project(rows, today(), me).inbox;
+    assert!(cards(inbox(50, U1)).is_empty(), "too early");
+    assert!(cards(inbox(-1, U1)).is_empty(), "too late");
+    assert_eq!(cards(inbox(47, A1)).len(), 1, "my agent has it");
+    let card = cards(inbox(47, U1)).remove(0);
+    // Whose question waits for me is not a matter of this card.
+    let mut asked = inbox(47, U1);
+    asked.extend(rows().into_iter().filter(|r| r.id == Q1));
+    let asked = cards(asked);
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().any(|a| a.cx == card.cx));
+    let labels: Vec<_> = card.opts.iter().map(|o| &*o.label).collect();
+    assert_eq!(
+        (&*card.issue, &labels[..]),
+        ("Z-44", &["Keep", "Let it go"][..])
+    );
+
+    // Kept, and not asked again before the server has said so.
+    let kept = Pending {
+        key: "kept".into(),
+        op: "issue.update".into(),
+        base_rev: "2".into(),
+        input: json!({"id": I2, "expected": "2", "patch": {"renew_backlog": true}}),
+    };
+    let queued = overlay(inbox(47, U1).into_iter().map(Arc::new).collect(), &[kept]);
+    assert!(project(queued, today(), me).inbox.is_empty());
+
+    for (choice, status) in [(0, Stored::Backlog), (1, Stored::Canceled)] {
+        let mut s = State::new(
+            project(inbox(47, U1), today(), me),
+            crate::theme::Theme::Dark,
+            crate::theme::Accent::Steel,
+        );
+        let id = s.db.inbox[0].id.clone();
+        s.apply(Act::Choose(id, choice));
+        assert!(s.db.inbox.is_empty());
+        assert_eq!(s.db.issue("Z-44").unwrap().stored, status);
+    }
+}
+
+#[test]
+fn a_question_for_several_answers_is_drawn_with_ticks() {
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    ask.data["body"]["several"] = json!(true);
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.inbox[0].kind, AskKind::Multi);
+}
+
+/// An agent at work whose computer sends signs all the time, but which said nothing since then.
+fn silent(since: DateTime<Utc>) -> Vec<Row> {
+    let mut all = rows();
+    for r in &mut all {
+        match r.kind.as_str() {
+            "agent_session" => {
+                r.data["last_seen"] = json!(Utc::now().to_rfc3339());
+                (r.data["state"], r.data["since"]) = (json!("working"), json!(since.to_rfc3339()));
+            }
+            // Somebody edits what it works on.
+            "issue" => r.data["updated_at"] = json!(Utc::now().to_rfc3339()),
+            _ => {}
+        }
+    }
+    all
+}
+#[test]
+fn an_agent_that_says_nothing_is_quiet_and_not_working() {
+    let now = Utc::now();
+    let quiet = |min: i64| {
+        let mut db = project(silent(now - Duration::minutes(min)), today(), None);
+        db.clock = Some((now, Instant::now()));
+        db.agents[0].quiet(&db)
+    };
+    assert_eq!(quiet(2), None);
+    assert_eq!(quiet(6).as_deref(), Some("Quiet for 6 min"));
+    assert_eq!(quiet(130).as_deref(), Some("Quiet for 2 h"));
+}
+/// The clock of this computer is an hour behind the one of the server.
+#[test]
+fn quiet_is_measured_with_the_clock_of_the_server() {
+    let (origin, fake) = serve();
+    let then = Utc::now() + Duration::minutes(60 - 6);
+    let session = silent(then).into_iter().find(|r| r.kind == "agent_session");
+    let mut f = fake.lock().unwrap();
+    (f.ahead, f.more) = (Duration::hours(1), session.into_iter().collect());
+    drop(f);
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the clock", |s| {
+        s.db.agents
+            .iter()
+            .any(|a| a.quiet(&s.db).as_deref() == Some("Quiet for 6 min"))
+    });
+}
+/// Nobody touches anything, and the words on screen still become true.
+#[test]
+fn quiet_goes_on_while_somebody_looks() {
+    for team in [false, true] {
+        let mut s = State::mock();
+        s.db = project(silent(Utc::now() - Duration::minutes(4)), today(), None);
+        s.db.clock = Some((Utc::now(), Instant::now()));
+        let env = rune::Env::new(true, 1.0);
+        let mut ui = rune::Runtime::new(s, crate::views::view, (1440.0, 900.0), env);
+        ui.poll = Some(State::poll);
+        let act = if team {
+            Act::Team
+        } else {
+            Act::Go(Screen::Agents)
+        };
+        ui.update(|s, tx| s.run(act, tx));
+        let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
+        assert!(!says(&mut ui, "Quiet for 5 min"));
+        for min in 5..7 {
+            ui.state.db.clock.as_mut().unwrap().0 += Duration::seconds(61);
+            ui.frame(61.0);
+            assert!(
+                says(&mut ui, &format!("Quiet for {min} min")),
+                "{team} {min}"
+            );
+        }
+    }
 }

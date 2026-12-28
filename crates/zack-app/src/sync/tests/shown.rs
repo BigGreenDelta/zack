@@ -21,6 +21,7 @@ impl Desk {
             agents: None,
             legacy: vec![],
             tx,
+            query: watch::channel(String::new()).0,
             rx,
             sent: 0,
             frame: Frame::default(),
@@ -96,7 +97,8 @@ impl Desk {
     }
     /// A key goes down. The next frame takes it.
     pub(super) fn down(&mut self, key: Key) {
-        self.press(key, Mods::default());
+        let mods = sends(&self.ui, &key);
+        self.press(key, mods);
     }
     pub(super) fn press(&mut self, key: Key, mods: Mods) {
         self.ui.key(KeyEvent { key, mods });
@@ -133,7 +135,7 @@ impl Desk {
     }
     /// One press of a key, or one more from a key that is still down.
     pub(super) fn held(&mut self, code: PhysicalKeyCode, key: Key, repeat: bool) {
-        let mods = Mods::default();
+        let mods = sends(&self.ui, &key);
         self.ui.physical_key_input(
             PhysicalInput::Key {
                 key: code,

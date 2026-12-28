@@ -187,6 +187,7 @@ impl Agents {
         command
             .args(["connect", "--json", "--url", &options.origin])
             .env("ZACK_HOME", &options.root)
+            .env(fork::HELD, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

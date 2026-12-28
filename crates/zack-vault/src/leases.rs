@@ -42,6 +42,8 @@ pub(crate) fn decode(row: &PgRow) -> Result<Lease, ErrorCode> {
         state,
         expires_at: row.get("expires_at"),
         used_at: row.get("used_at"),
+        show: row.try_get("show").map_err(db)?,
+        calls: None,
     })
 }
 
@@ -79,7 +81,7 @@ fn context(auth: AuthContext, human: bool, time: Time, expected: Rev, current: R
     }
 }
 
-struct Policy {
+pub(crate) struct Policy {
     owner: Id,
     visible: Vec<Id>,
     approvers: Vec<Id>,
@@ -96,7 +98,7 @@ impl Policy {
     }
 }
 
-type Policies = BTreeMap<KeyName, Policy>;
+pub(crate) type Policies = BTreeMap<KeyName, Policy>;
 
 // Consistent lock order across multi-key requests. Rotation locks the collection before leases.
 async fn policies(tx: &mut Tx<'_>, workspace: Id, refs: &[KeyRef]) -> Result<Policies, ErrorCode> {
@@ -190,13 +192,43 @@ fn card(b: &Batch, requester: Id, recipient: Id) -> Card {
             field: "access".into(),
             before: None,
             after: Some(
-                serde_json::json!({"refs":b.refs,"minutes":b.minutes,"target":b.target,"issue":b.issue}),
+                serde_json::json!({"refs":b.refs,"minutes":b.minutes,"target":b.target,"issue":b.issue,"says":b.says}),
             ),
         }],
         target: Some(b.target),
         expires_at: Some(b.expires_at),
         url: format!("/requests/{}", b.id),
     }
+}
+
+/// What approving allows, one sentence for each of `refs`. A version never changes its host, so
+/// the words stay true for as long as the batch exists.
+pub async fn says(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    refs: &[KeyRef],
+    show: bool,
+) -> Result<Vec<String>, ErrorCode> {
+    let hosts: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT v.use_host FROM jsonb_array_elements($2) WITH ORDINALITY AS k(key,n)
+        LEFT JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k.key->>'ref','/',1)
+          AND c.archived_at IS NULL
+        LEFT JOIN secrets s ON s.workspace_id=$1 AND s.collection_id=c.id
+          AND s.name=split_part(k.key->>'ref','/',2) AND s.archived_at IS NULL
+        LEFT JOIN secret_versions v ON v.workspace_id=$1 AND v.secret_id=s.id
+          AND v.version=(k.key->>'version')::bigint
+        ORDER BY k.n",
+    )
+    .bind(workspace)
+    .bind(Json(refs))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    // An unknown host counts as none, so the card never promises too much.
+    let hosts = hosts.iter().map(|host| host.as_deref()?.parse().ok());
+    Ok(hosts
+        .map(|host| release_says(host.as_ref().filter(|_| !show)))
+        .collect())
 }
 
 struct ReviewRow {
@@ -280,7 +312,10 @@ async fn load_batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<ReviewRow,
         expires_at,
         card: None,
         leases,
+        show: row.get("show"),
+        says: vec![],
     };
+    batch.says = says(tx, workspace, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(card(
             &batch,
@@ -424,8 +459,8 @@ pub async fn request(
     sqlx::query(
         "INSERT INTO
             key_batches(workspace_id,id,request_id,caller_connection_id,idempotency_key,digest,refs,
-            target_connection_id,target_actor_id,issue_id,reason,minutes,deadline,state)
-        VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending')",
+            target_connection_id,target_actor_id,issue_id,reason,minutes,deadline,show,state)
+        VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending')",
     )
     .bind(auth.workspace)
     .bind(id)
@@ -439,6 +474,7 @@ pub async fn request(
     .bind(input.reason)
     .bind(i32::from(u16::from(input.minutes)))
     .bind(deadline)
+    .bind(input.show)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -450,7 +486,7 @@ async fn insert_lease(
     workspace: Id,
     batch: Id,
     parent: Option<Id>,
-    refs: &[KeyRef],
+    (refs, show): (&[KeyRef], bool),
     effect: &Effect,
 ) -> Result<Lease, ErrorCode> {
     let (Effect::Root(State::Lease {
@@ -465,11 +501,11 @@ async fn insert_lease(
     let id = Id::new_v4();
     let row = sqlx::query(
         "INSERT INTO
-            key_leases(workspace_id,id,batch_id,root_id,target_actor_id,target_connection_id,refs,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+            key_leases(workspace_id,id,batch_id,root_id,target_actor_id,target_connection_id,refs,expires_at,show)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *",
     )
         .bind(workspace).bind(id).bind(batch).bind(parent.unwrap_or(id)).bind(target.actor).bind(target.connection)
-        .bind(Json(refs)).bind(expires_at).fetch_one(&mut **tx).await.map_err(db)?;
+        .bind(Json(refs)).bind(expires_at).bind(show).fetch_one(&mut **tx).await.map_err(db)?;
     decode(&row)
 }
 
@@ -519,6 +555,7 @@ pub async fn grant(
             minutes: b.minutes,
             reason: b.reason.clone(),
             issue: b.issue,
+            show: b.show,
         };
         if !matches_digest(root, &original, &digest)? {
             return Err(Forbidden);
@@ -583,7 +620,7 @@ pub async fn grant(
     .map_err(db)?;
     for effect in &effects {
         if matches!(effect, Effect::Root(_)) {
-            insert_lease(tx, auth.workspace, b.id, None, &b.refs, effect).await?;
+            insert_lease(tx, auth.workspace, b.id, None, (&b.refs, b.show), effect).await?;
         }
     }
     Ok(load_batch(tx, auth.workspace, b.id).await?.batch)
@@ -591,7 +628,7 @@ pub async fn grant(
 
 // Read immutable refs first so every path can lock collections before leases.
 // Reload mutable fields under lock, parents before children.
-async fn lock_leases(
+pub(crate) async fn lock_leases(
     tx: &mut Tx<'_>,
     workspace: Id,
     ids: &[Id],
@@ -696,7 +733,7 @@ pub async fn extend(
             auth.workspace,
             lease.batch_id,
             Some(lease.id),
-            &lease.refs,
+            (&lease.refs, lease.show),
             effect,
         )
         .await;
@@ -752,6 +789,71 @@ pub async fn revoke(
     )
 }
 
+/// Whether this caller may use this lease now, and until when.
+pub(crate) async fn usable<'a>(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    human: bool,
+    id: Id,
+    leases: &'a BTreeMap<Id, Lease>,
+    keys: &Policies,
+) -> Result<(&'a Lease, Time), ErrorCode> {
+    let lease = leases.get(&id).ok_or(NotFound)?;
+    if lease.target.actor != auth.actor || lease.target.connection != auth.connection {
+        return Err(TargetMismatch);
+    }
+    current(keys, &lease.refs)?;
+    let parent = leases.get(&lease.root_id).ok_or(Forbidden)?;
+    if parent.id != parent.root_id || parent.refs != lease.refs || parent.batch_id != lease.batch_id
+    {
+        return Err(Forbidden);
+    }
+    connection(tx, auth.workspace, parent.target).await?;
+    let time = now(tx).await?;
+    lease_state(parent)?;
+    if parent.expires_at <= time {
+        return Err(Expired);
+    }
+    vault::step(
+        Some(lease_state(lease)?),
+        Event::Redeem,
+        context(auth, human, time, lease.rev, lease.rev),
+    )?;
+    Ok((lease, lease.expires_at.min(parent.expires_at)))
+}
+
+/// The value of one version, and where Zack may send it.
+pub(crate) async fn open(
+    tx: &mut Tx<'_>,
+    root: &VaultRoot,
+    workspace: Id,
+    key: &KeyRef,
+    policy: &Policy,
+) -> Result<(Secret, Option<KeyUse>), ErrorCode> {
+    let row = sqlx::query(
+        "SELECT key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext,use_host,use_place
+        FROM secret_versions WHERE workspace_id=$1 AND secret_id=$2 AND version=$3",
+    )
+    .bind(workspace)
+    .bind(policy.object)
+    .bind(key.version.get())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(KeyChanged)?;
+    let used = crypto::read_use(&row)?;
+    let binding = Binding {
+        workspace,
+        object: policy.object,
+        collection: policy.collection,
+        name: key.r#ref.parts().1,
+        version: key.version.get(),
+        r#use: used.as_ref(),
+    };
+    let value = crypto::unseal(root, &binding, &Envelope::read(&row)?)?;
+    Ok((value, used))
+}
+
 pub async fn redeem(
     tx: &mut Tx<'_>,
     root: &VaultRoot,
@@ -770,68 +872,33 @@ pub async fn redeem(
     let actor = principal(tx, auth).await?;
     let (leases, keys) = lock_leases(tx, auth.workspace, &input.leases).await?;
     let mut covered = BTreeSet::new();
+    let mut shown = BTreeSet::new();
     let mut until = None;
     for id in &input.leases {
-        let lease = leases.get(id).ok_or(NotFound)?;
-        if lease.target.actor != auth.actor || lease.target.connection != auth.connection {
-            return Err(TargetMismatch);
-        }
-        current(&keys, &lease.refs)?;
-        let parent = leases.get(&lease.root_id).ok_or(Forbidden)?;
-        if parent.id != parent.root_id
-            || parent.refs != lease.refs
-            || parent.batch_id != lease.batch_id
-        {
-            return Err(Forbidden);
-        }
-        connection(tx, auth.workspace, parent.target).await?;
-        let time = now(tx).await?;
-        lease_state(parent)?;
-        if parent.expires_at <= time {
-            return Err(Expired);
-        }
-        vault::step(
-            Some(lease_state(lease)?),
-            Event::Redeem,
-            context(auth, actor.human, time, lease.rev, lease.rev),
-        )?;
-        let expiry = lease.expires_at.min(parent.expires_at);
+        let (lease, expiry) = usable(tx, auth, actor.human, *id, &leases, &keys).await?;
         until = Some(until.map_or(expiry, |t: Time| t.min(expiry)));
         covered.extend(&lease.refs);
+        if lease.show {
+            shown.extend(&lease.refs);
+        }
     }
     current(&keys, &input.refs)?;
     if !input.refs.iter().all(|r| covered.contains(r)) {
         return Err(Forbidden);
     }
     let mut values = SecretMap::new();
-    for k in input.refs {
+    for k in &input.refs {
         let p = keys.get(&k.r#ref).ok_or(KeyChanged)?;
         let name = k.r#ref.parts().1;
         if values.contains_key(name) {
             return Err(InvalidInput);
         }
-        let row = sqlx::query(
-            "SELECT key_epoch,salt,wrapping_nonce,wrapped_dek,data_nonce,ciphertext
-            FROM secret_versions WHERE workspace_id=$1 AND secret_id=$2 AND version=$3",
-        )
-        .bind(auth.workspace)
-        .bind(p.object)
-        .bind(k.version.get())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?
-        .ok_or(KeyChanged)?;
-        let binding = Binding {
-            workspace: auth.workspace,
-            object: p.object,
-            collection: p.collection,
-            name,
-            version: k.version.get(),
-        };
-        values.insert(
-            name.to_owned(),
-            crypto::unseal(root, &binding, &Envelope::read(&row)?)?,
-        );
+        let (value, used) = open(tx, root, auth.workspace, k, p).await?;
+        // The card said the agent never sees this key.
+        if used.is_some() && !shown.contains(k) {
+            return Err(Forbidden);
+        }
+        values.insert(name.to_owned(), value);
     }
     let stamp = now(tx).await?;
     if Some(stamp) >= until {

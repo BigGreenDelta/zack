@@ -291,6 +291,14 @@ macro_rules! issue_visible {
     };
 }
 
+/// Whether issue `i` is work that anybody still sees: neither it nor its project is archived.
+#[macro_export]
+macro_rules! issue_live {
+    () => {
+        "(i.archived_at IS NULL AND NOT EXISTS(SELECT FROM projects _o
+           WHERE _o.workspace_id=i.workspace_id AND _o.id=i.project_id AND _o.archived_at IS NOT NULL))"
+    };
+}
 /// Row filter for page alias `p`, with the same binds.
 #[macro_export]
 macro_rules! page_visible {
@@ -374,7 +382,7 @@ pub async fn actor_sees_issue(
 ) -> Result<bool, ErrorCode> {
     sqlx::query_scalar(concat!(
         "SELECT EXISTS(SELECT FROM issues i JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=$2
-         WHERE i.workspace_id=$1 AND i.id=$3 AND i.archived_at IS NULL AND (i.scope='workspace'
+         WHERE i.workspace_id=$1 AND i.id=$3 AND (i.scope='workspace'
            OR (CASE WHEN a.kind='human' THEN a.id ELSE a.owner_id END=",
         human_of!("i.workspace_id", "i.creator_id"),
         " AND (a.kind='human' OR EXISTS(SELECT FROM connections c WHERE c.workspace_id=$1 AND c.actor_id=$2

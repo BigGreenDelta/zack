@@ -6,8 +6,8 @@ use axum::extract::Query;
 use serde_json::json;
 use zack_core::access::{self, Why};
 use zack_proto::{
-    EntityKind, Fields, Hit, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
-    IssueUpdateInput, List, Mode, Priority, SearchInput, Status,
+    EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
+    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
 };
 
 const FIND: &str = "/find";
@@ -119,12 +119,11 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
         project: None,
         kinds: Some(vec![EntityKind::Issue, EntityKind::Page]),
         as_of: None,
-        vector: None,
         limit: Some(50),
         cursor: None,
     };
     let found = fetch(app, caller, Input::Search(Box::new(input))).await?;
-    let found: List<Hit> = serde_json::from_value(found).map_err(|_| ErrorCode::Unavailable)?;
+    let found: SearchOutput = serde_json::from_value(found).map_err(|_| ErrorCode::Unavailable)?;
     let more = "And # more. Search for more words.";
     let total = found.items.len() as i64;
     Ok(list(
@@ -143,7 +142,11 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 href: path,
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
-                chip: chip.into(),
+                from_agent: None,
+                chip: match hit.found_by {
+                    FoundBy::Words => chip.into(),
+                    FoundBy::Similarity => format!("Related {}", chip.to_lowercase()),
+                },
             }
         },
     ))

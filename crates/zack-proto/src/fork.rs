@@ -3,6 +3,10 @@
 //! but until then the file counts as open.
 use std::{fs::File, io, ops::Deref, thread::sleep, time::Duration};
 
+/// In the environment of `zack connect --json` when the program that started it keeps the input open
+/// for as long as it waits. If the input then ends without a word, that program is gone.
+pub const HELD: &str = "ZACK_HELD";
+
 /// Starts a program that was written a moment ago. Linux refuses one that is still open for writing,
 /// also when only such a copy is. Every other error comes back at once.
 pub fn patiently<T>(mut start: impl FnMut() -> io::Result<T>) -> io::Result<T> {

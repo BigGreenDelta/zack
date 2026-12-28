@@ -4,19 +4,23 @@ use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Looked, Prop, State};
 use crate::theme::Tokens;
-use rune::{Color, El, Icon, col, el, row, text_input};
+use rune::{Align, Color, El, Icon, Side as Edge, col, el, row, text_input};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
     let Some(i) = s.open.as_ref().and_then(|id| s.db.issue(id)) else {
         return el();
     };
-    let mut head = head(t).child(number(t, i, BODY, t.ink3));
+    let mut head = head(t)
+        .child(number(t, i, BODY, t.ink3))
+        .children(lock(t, i.private));
     if let Some((n, st)) = i.pr {
         head = head.child(pr_chip(t, n, st, true));
     }
+    let archive = Act::Archive(i.id.clone());
     let head = head
         .child(gap())
+        .children((!i.draft).then(|| icon_button(t, &icons::ARCHIVE, "Archive", archive)))
         .child(icon_button(
             t,
             &icons::LINK,
@@ -92,8 +96,8 @@ pub fn view(s: &State) -> El {
             .on_edit(|s: &mut State| &mut s.desc_edit)
             .mt(18.0),
     );
-    if !i.subs.is_empty() {
-        let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
+    let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
+    if !subs.is_empty() {
         let done = subs.iter().filter(|x| x.st == St::Done).count();
         body = body.child(
             section(s, "Sub-issues", &format!("{done} of {}", subs.len())).children(
@@ -142,19 +146,47 @@ pub fn view(s: &State) -> El {
         .placeholder("Comment, or @ an agent to wake it", t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
+        .on_input_change(|s: &mut State, _| s.mention = Some(0))
         .on_submit(|s: &mut State, tx| {
             tx.instant();
             s.pointer = false;
             s.run(Act::Comment, tx);
         });
+    let input = field(t, lines(input, 160.0), s.comment.focused);
     let foot = col()
         .px(16.0)
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(field(t, input, s.comment.focused).children(caps(t, "ret")));
+        .child(input.py(7.0).children(caps(t, "cmd ret")));
+    let foot = foot.children(mentions(s));
     let label = format!("{} {}", i.number(), i.title);
     drawer(s, "inspector", label, [head, body, foot])
+}
+/// People and agents for the "@" in the comment.
+fn mentions(s: &State) -> Option<El> {
+    let t = &s.t;
+    let (_, who) = s.mentions()?;
+    let rows = who.into_iter().enumerate().map(|(n, w)| {
+        let e = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
+        let e = if Some(n) == s.mention {
+            e.fill(t.selected)
+        } else {
+            e.hover_fill(t.hover)
+        };
+        e.child(badge(s, &w.id))
+            .child(cut(&w.name, BODY, t.ink))
+            .key(format!("mention-{n}"))
+            .role("option")
+            .label(&*w.name)
+            .checked(Some(n) == s.mention)
+            .preserve_focus_on_press(true)
+            .on_press(on(Act::Mention(n)))
+    });
+    let list = col().w(260.0).padding(4.0).role("listbox").label("Mention");
+    let list = overlay(t, list.children(rows)).key("mentions");
+    let list = list.anchored("comment", Edge::Top, Align::Start, 14.0);
+    Some(list.paint_order(30))
 }
 /// Width of the panel.
 pub(super) const DRAWER: f32 = 480.0;
@@ -240,7 +272,7 @@ pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, ac
 fn props(s: &State, i: &Issue) -> El {
     let t = &s.t;
     let chip = |p: Prop, g: El, l: &str| {
-        let act = Act::PropMenu(p, i.id.clone());
+        let act = Act::PropMenu(p, vec![i.id.clone()]);
         prop_chip(s, format!("prop-{p:?}"), format!("{p:?}: {l}"), g, l, act)
     };
     let mut e = row()
@@ -262,6 +294,10 @@ fn props(s: &State, i: &Issue) -> El {
             PRIORITY[i.prio as usize],
         ))
         .child(chip(Prop::Who, badge(s, &i.who), s.db.name(&i.who)));
+    let late = i.due.as_ref().is_some_and(|d| d.day < s.db.timeline.today) && i.st != St::Done;
+    let ink = if late { t.needs.ink } else { t.ink3 };
+    let day = i.due.as_ref().map_or("Due date", |d| &d.label);
+    e = e.child(chip(Prop::Due, ic(&icons::CALENDAR, 14.0, ink), day));
     if let Some(p) = s.db.project(&i.project) {
         e = e.child(chip(Prop::Project, bead(t, p.bead), &p.name));
     }

@@ -771,7 +771,7 @@ impl Mapper<'_> {
             let row = json!({
                 "id":id,"created_at":t["created_at"],"updated_at":t["updated_at"],
                 "archived_at":if trash { t["trashed_at"].as_str().or(t["updated_at"].as_str()) } else { None },
-                "rev":1,"number":number,"title":title,"body":Some(&body).filter(|b| !b.trim().is_empty()),
+                "withdrawn":trash,"rev":1,"number":number,"title":title,"body":Some(&body).filter(|b| !b.trim().is_empty()),
                 "creator_id":creator,"assignee_id":assignee,"project_id":project,"status":status,"priority":priority,
                 "scope":"workspace","side":side,"stand":stand,"review_required":false,"due_on":t["due_on"],
                 "planned_on":t["planned_on"],"expires_at":if status == "backlog" { Some(expires) } else { None },"position":0,
@@ -1420,6 +1420,7 @@ impl Mapper<'_> {
                     object: id,
                     name: &name,
                     version: number,
+                    r#use: None,
                 };
                 let sealed = seal(root, &binding, &value).map_err(code("sealing a key"))?;
                 self.report.verified_key_versions += 1;

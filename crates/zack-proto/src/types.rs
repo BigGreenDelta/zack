@@ -197,6 +197,18 @@ impl FromStr for Ref {
         })
     }
 }
+impl Ref {
+    /// The issue somebody means who types `Z-42`, `z42` or `Z 42`. Stored references are strict.
+    pub fn typed_issue(text: &str) -> Option<u32> {
+        let text = text.trim().to_ascii_lowercase();
+        let rest = text
+            .strip_prefix("zck")
+            .or_else(|| text.strip_prefix('z'))?;
+        let digits = rest.trim_start_matches([' ', '-']);
+        let plain = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
+        digits.parse().ok().filter(|n| plain && *n > 0)
+    }
+}
 impl fmt::Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
