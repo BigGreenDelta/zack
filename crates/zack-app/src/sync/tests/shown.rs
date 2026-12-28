@@ -997,7 +997,7 @@ fn words_in_sight(height: f32, low: bool) {
     };
     // Less than what is in sight at once, so no line is left out.
     let read = |d: &mut Desk| {
-        for step in 0..8 {
+        for step in 0..14 {
             d.scroll(100.0 * step as f32);
         }
     };
@@ -1190,18 +1190,32 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
 /// The old lines would fit the new window, and the new lines do not. No layout ever had both.
 #[test]
 fn a_window_that_gets_narrower_and_higher_at_once_shows_only_what_it_shows() {
-    let text = format!("{}Total 1999", format!("{}\n", "W".repeat(24)).repeat(17));
+    // In a low window the text scrolls above the answers, in a high one with them.
+    for (from, to, before, lines) in [
+        ((1440.0, 600.0), (1020.0, 900.0), 1, 17),
+        ((1440.0, 500.0), (1020.0, 789.0), 1, 14),
+        ((1440.0, 800.0), (1020.0, 1100.0), 15, 17),
+    ] {
+        let text = format!("{}\n", "W".repeat(30)).repeat(lines);
+        let text = format!("{text}Total 1999");
+        narrower_and_higher(from, to, &"Short\n".repeat(before), &text);
+    }
+}
+fn narrower_and_higher(from: (f32, f32), to: (f32, f32), before: &str, text: &str) {
     let resized = || {
         let mut d = Desk::new("i2");
-        d.ui.set_viewport((1440.0, 600.0), 1.0);
-        d.sync(|d| rewrites(d, 0, "Short", &text));
+        d.ui.set_viewport(from, 1.0);
+        d.sync(|d| rewrites(d, 0, before, text));
         d.wait(1.0);
         assert!(d.below("1999") > 0.0 && d.ui.state.unread());
         let old = d.below("1999");
-        d.ui.set_viewport((960.0, 900.0), 1.0);
+        d.ui.set_viewport(to, 1.0);
         d.next(0.0);
         d.wait(1.0);
-        assert!(old < 300.0, "the old lines fit the new height");
+        assert!(
+            old < to.1 - from.1,
+            "{to:?} {old}: the old lines fit the new height"
+        );
         assert!(d.below("1999") > 0.0 && d.ui.state.unread());
         d
     };
@@ -1215,14 +1229,14 @@ fn a_window_that_gets_narrower_and_higher_at_once_shows_only_what_it_shows() {
 
     // What was read to its end before stays read.
     let mut d = Desk::new("i2");
-    d.ui.set_viewport((1440.0, 600.0), 1.0);
-    d.sync(|d| rewrites(d, 0, "Short", &text));
+    d.ui.set_viewport(from, 1.0);
+    d.sync(|d| rewrites(d, 0, before, text));
     d.wait(1.0);
     while d.ui.state.unread() {
         d.enter();
         d.wait(0.5);
     }
-    d.ui.set_viewport((960.0, 900.0), 1.0);
+    d.ui.set_viewport(to, 1.0);
     d.next(0.0);
     d.wait(1.0);
     assert!(!d.ui.state.unread());
@@ -1445,7 +1459,7 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
 #[test]
 fn what_cannot_be_read_cannot_be_answered() {
     const CUT: &str = "Not counted. This window is too small to show all of the question.";
-    let small = (640.0, 600.0);
+    let small = (200.0, 600.0);
     for suggestion in [false, true] {
         let mut d = Desk::new("i2");
         if suggestion {
