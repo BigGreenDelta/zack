@@ -116,7 +116,9 @@ case $1 in
   if [ "$(readlink "$bin")" = "$lib/bin/zack-app" ]; then rm -f "$bin"; fi
   rm -rf "$lib"; rmdir "$HOME/.local/lib" 2>/dev/null || :;;
 esac"#;
-        program(&release.join("zack-x86_64-unknown-linux-gnu"), &zack);
+        for system in ["unknown-linux-gnu", "apple-darwin"] {
+            program(&release.join(format!("zack-x86_64-{system}")), &zack);
+        }
         program(&release.join("Zack/bin/zack"), &zack);
         program(&release.join("Zack/bin/zack-app"), app);
         let bundle = release.join("mac/Zack.app/Contents");
@@ -260,6 +262,8 @@ pub enum Step {
     Link(&'static str),
     /// Moves a file to the dotfiles and leaves a link to it.
     Move(&'static str),
+    /// A link to an empty file of the person takes the place of the file.
+    Empty(&'static str),
     Rename(&'static str, &'static str),
 }
 /// A home while a person works in it, with Zack and, in `own`, as it would be without.
@@ -569,6 +573,24 @@ impl Life {
                 if self.edited.iter().any(|e| e == path) {
                     self.edited.push(name.clone());
                 }
+                self.keep_folders(&name);
+                self.keep_folders(path);
+            }
+            Step::Empty(path) => {
+                let real = self.home.join(path);
+                let name = format!("dot/empty-{}", path.rsplit('/').next().unwrap());
+                let empty = self.home.join(&name);
+                if !real.is_file() || empty.exists() {
+                    return;
+                }
+                fs::create_dir_all(empty.parent().unwrap()).unwrap();
+                fs::write(&empty, "").unwrap();
+                chmod(&empty, 0o640);
+                fs::remove_file(&real).unwrap();
+                symlink(&empty, &real).unwrap();
+                self.edited.retain(|e| e != path);
+                self.own.insert(name.clone(), Item::File(0o640, vec![]));
+                self.own.insert(path.into(), Item::Link(empty));
                 self.keep_folders(&name);
                 self.keep_folders(path);
             }
@@ -1041,6 +1063,7 @@ fn random(seed: u64) -> Option<String> {
             5 if opencode == NEWER => Step::Rename(NEWER, OPENCODE),
             6 => Step::Link([SKILL, COMMAND, VIEWER][dice.roll(3) as usize]),
             7 | 8 => Step::Move([&files[..], &[profile]].concat()[dice.roll(7) as usize]),
+            9 => Step::Empty([&files[..], &[profile]].concat()[dice.roll(7) as usize]),
             _ => Step::Edit(files[dice.roll(6) as usize], dice.roll(9)),
         };
         life.step(&step);

@@ -455,9 +455,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
         }
         Command::Setup { action } => {
-            let homes = adapters::Homes::from_env()?;
-            let store = Store::from_env_for_setup(&homes.home)?;
-            setup::run(&store, &homes, action).await?;
+            setup::run(&adapters::Homes::from_env()?, action).await?;
         }
         Command::Daemon {
             foreground,

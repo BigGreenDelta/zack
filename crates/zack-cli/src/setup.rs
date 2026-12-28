@@ -1,7 +1,7 @@
 //! Puts an unpacked release in its place and takes it away again. `install.sh` calls this after
 //! it checked the signature. Everything here is on the receipt first.
 use crate::{
-    adapters::{Homes, Outcome},
+    adapters::{self, Homes, Outcome},
     commands, connect,
     door::{
         Edit, Form, Ours, Rules, Spot, edit_file, is_there, shift, take, tree_digest, writable,
@@ -25,6 +25,8 @@ pub enum Setup {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Names what starts Zack here. Reads only the files of agents, and changes nothing.
+    Look,
 }
 #[derive(Args)]
 pub struct Install {
@@ -41,8 +43,14 @@ pub struct Install {
     #[arg(long)]
     origin: String,
 }
-pub async fn run(store: &Store, homes: &Homes, action: Setup) -> Result<()> {
+pub async fn run(homes: &Homes, action: Setup) -> Result<()> {
+    if matches!(action, Setup::Look) {
+        let lines = adapters::look_for_entries(homes);
+        return lines.iter().try_for_each(|line| commands::print_line(line));
+    }
+    let store = &Store::from_env_for_setup(&homes.home)?;
     match action {
+        Setup::Look => Ok(()),
         Setup::Install(new) => install(store, &homes.home, &new).await,
         Setup::Uninstall { data } => uninstall(store, homes, &data).await,
     }
@@ -323,7 +331,7 @@ fn add_line(receipt: &Receipt, shell: &Path, bin: &Path) -> Result<()> {
         };
         let ours = Line {
             text: format!("{end}\n{line}\n"),
-            created: known.as_ref().map_or(created, |(_, k)| k.created),
+            created,
         };
         let noted = receipt.note(|list| {
             if let Some((old, _)) = &known {
@@ -393,7 +401,10 @@ fn take_line(
                 false,
                 format!("Your own version of a line of Zack stays in {at}: {theirs}"),
             ),
-            Ok(_) if line.created => {
+            // Only the file that Zack made, under its own name.
+            Ok(Outcome::Updated)
+                if line.created && Spot::of(shell).is_ok_and(|now| now.place() == shell) =>
+            {
                 take(shell, Ours::File(&|bytes| bytes.is_empty())).at(at)?;
             }
             Ok(_) => {}
@@ -432,6 +443,18 @@ async fn uninstall(store: &Store, homes: &Homes, data: &Path) -> Result<()> {
     let lines = receipt.list().lines.clone();
     for (shell, line) in &lines {
         take_line(&receipt, shell, line, &mut say)?;
+    }
+    if !lines.keys().all(|shell| is_there(shell)) {
+        // The person put that file somewhere else, and only the list knows where the line was.
+        for shell in [".profile", ".zprofile"].map(|name| homes.home.join(name)) {
+            if fs::read_to_string(&shell).is_ok_and(|text| text.contains(MARK)) {
+                let at = shell.display();
+                say(
+                    false,
+                    format!("{at} was moved, so the line that ends with {MARK} stays in it"),
+                );
+            }
+        }
     }
     clear_staging(&receipt)?;
     let files = receipt.list().files.clone();

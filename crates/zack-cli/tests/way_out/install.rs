@@ -1,6 +1,6 @@
 //! What `install.sh` puts in its place with the real command, and how it takes that back.
 use super::{
-    CURSOR, chmod,
+    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, chmod,
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
@@ -394,5 +394,134 @@ fn half_of_a_deleted_app_is_finished_by_the_next_run() {
         assert!(!rest.exists() && app.join("Contents/Info.plist").exists());
         life.ok(&["--uninstall"]);
         assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
+/// The shell profile that the installer made is the person's as soon as it is anywhere else.
+#[test]
+fn an_empty_profile_goes_only_where_the_installer_made_it() {
+    for (system, name) in [("Linux", ".profile"), ("Darwin", ".zprofile")] {
+        for case in ["untouched", "moved", "back", "linked", "own"] {
+            for again in [false, true] {
+                let what = format!("{system}, {case}, installed again: {again}");
+                let mut life = Life::new(system, &[]);
+                life.ok(&[]);
+                let (at, other) = (life.home.join(name), life.home.join("dot"));
+                match case {
+                    "moved" | "back" => fs::rename(&at, &other).unwrap(),
+                    "linked" | "own" => {
+                        fs::remove_file(&at).unwrap();
+                        let empty = if case == "own" { &at } else { &other };
+                        fs::write(empty, "").unwrap();
+                        chmod(empty, 0o640);
+                    }
+                    _ => {}
+                }
+                if other.exists() {
+                    symlink("dot", &at).unwrap();
+                }
+                if case == "back" {
+                    life.ok(&[]);
+                    fs::remove_file(&at).unwrap();
+                    fs::rename(&other, &at).unwrap();
+                }
+                if again {
+                    life.ok(&[]);
+                }
+                life.ok(&["--uninstall"]);
+                // Back in its place it is the file of the list again.
+                let gone = matches!(case, "untouched" | "back");
+                assert_eq!(at.exists(), !gone, "{what}");
+                if at.exists() {
+                    assert_eq!(fs::read(&at).unwrap(), b"", "{what}");
+                }
+                let link = matches!(case, "moved" | "linked");
+                assert_eq!(at.is_symlink(), link, "{what}");
+            }
+        }
+    }
+}
+
+/// The list has the other place, so the line is not ours to take.
+#[test]
+fn a_line_in_a_profile_that_was_moved_is_named() {
+    let files = [
+        (".profile", "-> dot/profile".into()),
+        ("dot/profile", "a\n".into()),
+    ];
+    let mut life = Life::new("Linux", &files);
+    life.ok(&[]);
+    let at = life.home.join(".profile");
+    fs::remove_file(&at).unwrap();
+    fs::rename(life.home.join("dot/profile"), &at).unwrap();
+    let before = life.read(".profile");
+    let said = life.ok(&["--uninstall"]);
+    let line = format!("{} was moved, so the line", at.display());
+    assert!(said.contains(&line), "{said}");
+    assert_eq!(life.read(".profile"), before);
+}
+
+/// The files of agents came back from a backup, and nothing else of Zack did. A command from the
+/// release looks into them. Without one the script says what nobody checked.
+#[test]
+fn agents_that_start_zack_are_named_without_a_command_and_a_list() {
+    let exe = "/home/x/.local/bin/zack";
+    let args = ["mcp", "--code", "--profile", "example-01234567"];
+    let entry = |file: &str| {
+        let one = serde_json::json!({ "command": exe, "args": args });
+        let all: Vec<&str> = [exe].into_iter().chain(args).collect();
+        let text = match file {
+            CODEX => format!("[mcp_servers.zack]\ncommand = {exe:?}\nargs = {args:?}\n"),
+            HERMES => format!("mcp_servers:\n  zack:\n    command: {exe}\n    args: {args:?}\n"),
+            f if f.contains("opencode") => {
+                let one = serde_json::json!({"type":"local","enabled":true,"command":all});
+                format!("// personal\n{}\n", serde_json::json!({"mcp":{"zack":one}}))
+            }
+            _ => format!("{}\n", serde_json::json!({"mcpServers":{"zack":one}})),
+        };
+        format!("\u{feff}{}", text.replace('\n', "\r\n"))
+    };
+    let raw = concat!(env!("CARGO_MANIFEST_DIR"), "/../zack-server/src/install.sh");
+    for system in ["Linux", "Darwin"] {
+        let files = CLIENTS.map(|f| (f, entry(f)));
+        let mut life = Life::new(system, &files);
+        for (n, file) in CLIENTS.into_iter().enumerate() {
+            let to = life.home.join(format!("dot-{n}"));
+            fs::rename(life.home.join(file), &to).unwrap();
+            symlink(&to, life.home.join(file)).unwrap();
+        }
+        let before = super::home::tree(&life.home);
+        let checked = life.no(&["--uninstall"]);
+        life.said.clear();
+        assert!(!life.run(Command::new("sh").args([raw, "--uninstall"])));
+        for (said, has) in [
+            (&checked, "Agents still start Zack"),
+            (&life.said, "nobody checked them"),
+        ] {
+            assert!(
+                said.contains(has) && !said.contains("Zack is removed"),
+                "{said}"
+            );
+            for file in CLIENTS {
+                let at = life.home.join(file).display().to_string();
+                assert!(said.lines().any(|l| l.ends_with(&at)), "{file}: {said}");
+            }
+        }
+        assert!(!checked.contains("nobody checked"), "{checked}");
+        assert_eq!(super::home::tree(&life.home), before);
+
+        // The word alone starts nothing, and nobody can tell with half of a file.
+        let files = [
+            (CURSOR, "{\"theme\": \"zack\"}".to_owned()),
+            (OPENCODE, "{\"mcp\": {\"zack\": ".into()),
+        ];
+        let mut life = Life::new(system, &files);
+        let said = life.no(&["--uninstall"]);
+        assert!(said.contains("nobody can read"), "{said}");
+        assert!(said.contains(OPENCODE) && !said.contains(CURSOR), "{said}");
+        fs::remove_file(life.home.join(OPENCODE)).unwrap();
+        let before = super::home::tree(&life.home);
+        assert_eq!(life.ok(&["--uninstall"]), "Zack is removed\n");
+        assert_eq!(super::home::tree(&life.home), before);
     }
 }
