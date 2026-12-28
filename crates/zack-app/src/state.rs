@@ -3128,7 +3128,7 @@ impl State {
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
-                if !self.order().contains(&self.cur) {
+                if !self.ordered().iter().any(|i| i.id == self.cur) {
                     self.cur = self.first();
                 }
             }
