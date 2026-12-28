@@ -4294,6 +4294,17 @@ impl Desk {
         chmod(&file, 0o600);
         file
     }
+    /// Its client. Whoever started it waits for it. Until then its group is still there.
+    #[cfg(unix)]
+    fn at_work(&self, file: &Path) -> tokio::task::JoinHandle<()> {
+        let mut client = tokio::process::Command::new("/bin/sleep");
+        let client = client.arg("300").process_group(0).kill_on_drop(true);
+        let mut client = client.spawn().unwrap();
+        let born = seat::born(client.id().unwrap()).unwrap();
+        let run = fs::read_to_string(file).unwrap();
+        fs::write(file, run.replace("999999999 1", &born)).unwrap();
+        tokio::spawn(async move { drop(client.wait().await) })
+    }
     /// Something happened to this request, and the server says so to whoever listens.
     fn signal(&self, request: &str) {
         self.signals.lock().unwrap().push(request.into());
@@ -4530,18 +4541,8 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
             other.origin = "http://127.0.0.1:9".into();
         }
         desk.bench.store.save(&other).unwrap();
-        let mut client = tokio::process::Command::new("/bin/sleep")
-            .arg("300")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let born = seat::born(client.id().unwrap()).unwrap();
-        // Whoever started it waits for it. Until then its group is still there.
-        let client = tokio::spawn(async move { client.wait().await });
         let file = desk.runs(&desk.seat(own));
-        let run = fs::read_to_string(&file).unwrap();
-        fs::write(&file, run.replace("999999999 1", &born)).unwrap();
+        let client = desk.at_work(&file);
 
         let stop = ["--profile", OTHER, "runner", "stop"];
         let stop = desk.bench.zack(&stop, "").await;
@@ -4565,7 +4566,7 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
     }
 }
 
-/// Only Linux finds a process by its mark. Elsewhere the group of each turn is all there is.
+/// Not every one of them carries the mark, or shows it. Then it goes with its group.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_what_every_turn_left_in_its_group() {
@@ -4583,13 +4584,32 @@ async fn a_stop_ends_what_every_turn_left_in_its_group() {
     child.kill().await.unwrap();
     let left = fs::read_to_string(left).unwrap();
     let left: Vec<u32> = left.lines().map(|pid| pid.parse().unwrap()).collect();
-    assert_eq!(left.len(), 2);
+    assert_eq!(left.len(), 4);
     assert!(left.iter().all(|pid| seat::born(*pid).is_some()));
     assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
     assert!(
         left.iter().all(|pid| seat::born(*pid).is_none()),
         "{left:?}"
     );
+}
+
+/// Nobody could stop it after that: its number and its sign-in are gone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_ends_an_agent_that_started_by_itself() {
+    let own = Id::new_v4().as_u128();
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let file = desk.runs(&desk.seat(own));
+    let client = desk.at_work(&file);
+    let output = desk.bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let ended = tokio::time::timeout(Duration::from_secs(5), client).await;
+    assert!(ended.is_ok(), "it goes on without a sign-in");
+    assert!(!file.exists());
+    let cards = desk.mock.op("request.ask");
+    assert_eq!(cards.len(), 1);
+    let said = cards[0].json()["question"].to_string();
+    assert!(said.contains("Z-50: It was stopped."), "{said}");
 }
 
 /// They name the sessions of this computer, so they go with the sign-in. A file of the person stays.

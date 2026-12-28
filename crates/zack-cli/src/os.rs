@@ -26,5 +26,7 @@ pub enum Started {
     Unknown,
     No,
 }
+/// What the runner's clients and all they start carry in their environment: the session.
+pub const MARK: &str = "ZACK_RUN";
 /// Names and values.
 pub type Env = Vec<(String, String)>;
