@@ -197,9 +197,13 @@ def files():
 
 
 def pictures(name, data):
-    """Every image in a file, so a check does not depend on the version of zlib."""
+    """What has to be equal and what may differ by a hair, for every image in a file.
+
+    So a check does not depend on the version of zlib."""
     if name.endswith(".svg"):
-        return data
+        color = r"#([0-9a-f]{6})\b"
+        text = data.decode()
+        return [(re.sub(color, "#", text), np.array([list(bytes.fromhex(c)) for c in re.findall(color, text)], float))]
     starts = [m.start() for m in re.finditer(rb"\x89PNG\r\n\x1a\n", data)]
     found = [Image.open(io.BytesIO(data[s:])).convert("RGBA") for s in starts]
     return [(i.size, seen(i)) for i in found]
@@ -213,9 +217,7 @@ def seen(im):
 
 def same(a, b):
     """Equal, except for the last bit that another processor may round the other way."""
-    if isinstance(a, bytes) or [i[0] for i in a] != [i[0] for i in b]:
-        return a == b
-    return all(abs(i[1] - j[1]).max() <= 2 for i, j in zip(a, b))
+    return [i[0] for i in a] == [i[0] for i in b] and all(abs(i[1] - j[1]).max() <= 2 for i, j in zip(a, b))
 
 
 def main():
