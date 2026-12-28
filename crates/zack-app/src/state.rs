@@ -276,7 +276,7 @@ pub enum Act {
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
     Move(Vec<String>, String),
-    Archive(Vec<String>),
+    Archive(String),
     ArchiveProject(String),
     /// By [`Archived::id`].
     BringBack(String),
@@ -1480,7 +1480,7 @@ impl State {
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
             Act::Move(i, v) => Act::Move(all(i), project(v)),
-            Act::Archive(i) => Act::Archive(all(i)),
+            Act::Archive(i) => Act::Archive(id(i)),
             Act::ArchiveProject(p) => Act::ArchiveProject(project(p)),
             Act::OpenProject(p) => Act::OpenProject(project(p)),
             Act::Block(a, b) => Act::Block(id(a), id(b)),
@@ -2782,21 +2782,17 @@ impl State {
                     self.issue_menu(p, vec![id], &anchor);
                 }
             }
-            Act::Archive(ids) => {
+            Act::Archive(id) => {
                 self.commit_inspector();
-                let found = ids.iter().filter_map(|i| self.db.issue(i));
-                let found: Vec<_> = found.map(|i| (i.called(), i.remote.clone())).collect();
-                let msg = match &found[..] {
-                    [] => return,
-                    [(name, _)] => format!("{name} archived"),
-                    all => format!("{} issues archived", all.len()),
+                let Some(i) = self.db.issue(&id).cloned() else {
+                    return;
                 };
-                self.change(msg, |db| db.archive_issues(|i| ids.contains(&i.id)));
+                self.change(format!("{} archived", i.called()), |db| {
+                    db.archive_issues(|i| i.id == id)
+                });
                 self.repair();
-                for (_, remote) in found {
-                    let input = json!({"patch": {"archived": true}});
-                    self.send("issue.update", remote, input);
-                }
+                let input = json!({"patch": {"archived": true}});
+                self.send("issue.update", i.remote, input);
             }
             Act::ArchiveProject(id) => {
                 self.commit_inspector();

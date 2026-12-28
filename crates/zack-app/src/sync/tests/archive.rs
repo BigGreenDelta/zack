@@ -41,7 +41,7 @@ fn archive_and_bring_back_on_screen() {
     let mut s = state();
     let before = s.db.clone();
     s.apply(Act::Open("Z-42".into()));
-    s.apply(Act::Archive(vec![I1.into()]));
+    s.apply(Act::Archive(I1.into()));
     assert!(s.db.issue("Z-42").is_none() && s.open.is_none());
     assert_eq!(s.db.archived[0].name(), "Verify webhooks");
     s.apply(Act::OpenProject("checkout".into()));
@@ -54,4 +54,15 @@ fn archive_and_bring_back_on_screen() {
     assert_eq!(s.db.issues.len(), before.issues.len());
     s.undo(false);
     assert_eq!(s.db.archived.len(), 1);
+}
+
+#[test]
+fn an_archived_project_takes_its_cycle_along() {
+    let mut rows = rows();
+    let cycle = json!({"id": I9, "rev": "1", "project": P1, "name": "May", "start": "2026-12-01", "end": "2027-01-31"});
+    rows.push(row("cycle", I9, "1", cycle));
+    assert!(project(rows.clone(), today(), None).cycle.is_some());
+    let shut = rows.iter_mut().find(|r| r.id == P1).unwrap();
+    shut.data["archived"] = json!(true);
+    assert!(project(rows, today(), None).cycle.is_none());
 }

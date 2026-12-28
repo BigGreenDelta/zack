@@ -8,7 +8,7 @@ use crate::access::{Why, because};
 use crate::backlinks::refresh;
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
-use crate::{Call, Tx, human_of, index, issue_visible};
+use crate::{Call, Tx, human_of, index, issue_live, issue_visible};
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, fsm, *};
 
@@ -444,7 +444,7 @@ macro_rules! filter_matches {
 // The exact filtered total still needs all matching IDs.
 const ISSUE_PAGE: &str = concat!(
     "WITH candidates AS (
-       SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND NOT $7 AND ",issue_visible!(),"
+       SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND ",issue_live!()," AND NOT $7 AND ",issue_visible!(),"
      ), found AS (
        SELECT id,number,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM candidates WHERE ",filter_matches!("$5")," AND ",filter_matches!("$6"),"
@@ -457,12 +457,12 @@ const ISSUE_PAGE: &str = concat!(
 
 const LIST: &str = concat!(
     "WITH everything AS (
-       SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND ", issue_visible!(), "
+       SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND ", issue_live!(), " AND ", issue_visible!(), "
        UNION ALL
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x)
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -1351,28 +1351,43 @@ async fn candidate(
         let (next, _) = fsm::issue::step(Some(state), fsm::issue::Event::RenewBacklog, ctx)?;
         i.expires_at = next.expires_at;
     }
-    match p.archived {
-        Some(true) => i.archived = Some(true),
-        Some(false) => {
-            i.archived = None;
-            i.expires_at = match i.expires_at {
-                Some(_) => Some(now(tx).await? + chrono::Duration::hours(168)),
-                None => None,
-            };
-            // It comes back alone if its parent went elsewhere meanwhile.
-            if let Some(parent) = i.parent {
-                let fits = |q: &Issue| {
-                    q.project == i.project
-                        && (q.scope == i.scope || q.scope != Some(Scope::Private))
-                };
-                let parent = kept(tx, viewer, &[parent]).await?;
-                i.parent = i.parent.filter(|_| parent.first().is_some_and(fits));
-            }
+    if let Some(archived) = p.archived {
+        i.archived = archived.then_some(true);
+        if old.issue.archived.is_some() {
+            fit(tx, viewer, &mut i).await?;
         }
-        None => {}
     }
     check(tx, viewer, &i, Some(&old.issue), old.owner).await?;
     Ok(i)
+}
+/// An issue that comes back leaves behind what no longer fits. Nobody could change it until now.
+async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), ErrorCode> {
+    let ws = viewer.workspace;
+    if i.expires_at.is_some() {
+        i.expires_at = Some(now(tx).await? + chrono::Duration::hours(168));
+    }
+    if let Some(parent) = i.parent {
+        let fits = |q: &Issue| {
+            q.project == i.project && (q.scope == i.scope || q.scope != Some(Scope::Private))
+        };
+        let parent = kept(tx, viewer, &[parent]).await?;
+        i.parent = i.parent.filter(|_| parent.first().is_some_and(fits));
+    }
+    if let (Some(_), Some(id)) = (i.side, i.project) {
+        let project = crate::projects::projects(tx, ws, &[id]).await?;
+        i.side = i.side.filter(|_| project[0].tier == Tier::Produkt);
+    }
+    if let Some(id) = i.cycle {
+        let cycle = crate::projects::cycles(tx, ws, &[id], &[]).await?;
+        let fits = |c: &Cycle| c.project.is_none() || c.project == i.project;
+        i.cycle = i.cycle.filter(|_| cycle.first().is_some_and(fits));
+    }
+    if let Some(id) = i.assignee.filter(|_| i.scope == Some(Scope::Private))
+        && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)
+    {
+        i.assignee = None;
+    }
+    Ok(())
 }
 async fn patched(
     tx: &mut Tx<'_>,
@@ -1495,8 +1510,10 @@ pub async fn issue_transition(
     };
     let blocked = sqlx::query_scalar(concat!(
         "SELECT EXISTS(SELECT FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
-          WHERE r.workspace_id=$1 AND r.to_id=$5 AND r.relation='blocks' AND i.archived_at IS NULL
+          WHERE r.workspace_id=$1 AND r.to_id=$5 AND r.relation='blocks'
             AND i.status NOT IN ('done','canceled') AND ",
+        issue_live!(),
+        " AND ",
         issue_visible!(),
         ")"
     ))
@@ -1734,6 +1751,9 @@ pub(crate) async fn restore(
             .filter(|t| old.issue.status == Status::Backlog && *t > time)
             .unwrap_or(week)
     });
+    if old.issue.archived.is_some() && issue.archived.is_none() {
+        fit(tx, viewer, &mut issue).await?;
+    }
     check(tx, viewer, &issue, Some(&old.issue), old.owner).await?;
     let saved = store(tx, viewer, &issue, evidence.as_ref()).await?;
     record(tx, call, "event.undo", Some(&old), &saved).await

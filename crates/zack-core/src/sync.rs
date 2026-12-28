@@ -8,7 +8,7 @@ use crate::access::{
     provenance, redact, resolve_many, unjson, visible, visible_facts, withheld,
 };
 use crate::backlinks::{self, Around};
-use crate::{Call, Output, Tx, human_of, issue_visible};
+use crate::{Call, Output, Tx, human_of, issue_live, issue_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
@@ -2056,7 +2056,12 @@ async fn project_signals(
             continue;
         }
         let lease_target = signal.connection.is_some();
-        if !lease_target && !visible(tx, viewer, kind, *id).await? {
+        // That an issue was archived is news as well.
+        let shown = match kind.as_str() {
+            "issue" => !crate::issues::kept(tx, viewer, &[*id]).await?.is_empty(),
+            _ => lease_target || visible(tx, viewer, kind, *id).await?,
+        };
+        if !shown {
             continue;
         }
         let outcome = if kind == "request"
@@ -2555,8 +2560,10 @@ pub async fn prime(
         return Err(CursorExpired);
     }
     let mut open: Vec<Id> = sqlx::query_scalar(concat!(
-        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL
+        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2
            AND i.status NOT IN ('done','canceled') AND ($5::uuid IS NULL OR i.project_id=$5) AND ",
+        issue_live!(),
+        " AND ",
         issue_visible!(),
         " ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
             array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT $6"
@@ -2682,8 +2689,10 @@ async fn lines(
     let issues: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(concat!(
         "SELECT 'Z-'||i.number,i.status,i.title,i.stand->>'next',i.id=ANY($6)
          FROM issues i
-         WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND ($5::uuid IS NULL OR i.project_id=$5)
+         WHERE i.workspace_id=$1 AND ($5::uuid IS NULL OR i.project_id=$5)
            AND (i.id=ANY($6) OR i.status='todo' AND i.assignee_id IS NULL) AND ",
+        issue_live!(),
+        " AND ",
         issue_visible!(),
         " ORDER BY array_position($6,i.id),
             array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT 8"

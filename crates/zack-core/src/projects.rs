@@ -104,6 +104,8 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
          WHERE p.workspace_id=$1 AND p.quiet_at IS NOT NULL AND p.id IN (
            SELECT project_id FROM issues JOIN i USING (id) WHERE workspace_id=$1
            UNION ALL SELECT project_id FROM pages JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='page'
+           UNION ALL SELECT p.project_id FROM memory_facts f JOIN t USING (id)
+             JOIN pages p ON p.workspace_id=$1 AND p.id=f.page_id WHERE f.workspace_id=$1 AND t.kind='fact'
            UNION ALL SELECT project_id FROM milestones JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='milestone'
            UNION ALL SELECT project_id FROM cycles JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='cycle'
            UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact'

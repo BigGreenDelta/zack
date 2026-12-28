@@ -2863,7 +2863,12 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             goal: s(&t["goal"]),
         });
     };
+    let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
+    let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
     let cycle = all("cycle").find(|c| {
+        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
+            return false;
+        }
         let at = |k: &str| c.data[k].as_str().and_then(date);
         at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
     });
@@ -3448,10 +3453,9 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             caption: String::new(),
         });
     }
-    let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
     let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
     db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
-    for id in archived("project").filter_map(|r| projects.get(&r.id)) {
+    for id in shut.iter().filter_map(|id| projects.get(*id)) {
         db.archive_project(id);
     }
     db.derive();

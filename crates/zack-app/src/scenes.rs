@@ -207,10 +207,10 @@ pub static SCENES: &[Scene] = &[
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),
     ("projects-archive", |s| {
-        let ids = s.db.issues.iter().filter(|i| !i.draft).take(3);
-        let ids = ids.map(|i| i.id.clone()).collect();
+        let issue = s.db.issues.iter().find(|i| !i.draft);
+        let issue = issue.map(|i| i.id.clone()).unwrap_or_default();
         let project = s.db.projects[1].id.clone();
-        at(s, [Act::Archive(ids), Act::ArchiveProject(project)]);
+        at(s, [Act::Archive(issue), Act::ArchiveProject(project)]);
         projects(s, PTab::Archive);
     }),
     ("vault-dark", |s| at(s, [Act::OpenVault])),

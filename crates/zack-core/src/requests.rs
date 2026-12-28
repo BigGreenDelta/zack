@@ -6,7 +6,7 @@ use crate::access::{
 };
 use crate::auth::{mac, process_key};
 use crate::sync::{Audience, Frame, batch_changed};
-use crate::{Call, Core, Deadline, Tx, human_of, request_visible};
+use crate::{Call, Core, Deadline, Tx, human_of, issue_live, request_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
@@ -788,7 +788,10 @@ async fn whole(
         None => true,
     };
     let issue = match (r.issue, reader) {
-        (Some(id), Some(viewer)) if full && visible(tx, viewer, "issue", id).await? => Some(id),
+        (Some(id), Some(viewer)) if full => {
+            let issue = crate::issues::kept(tx, viewer, &[id]).await?;
+            issue.first().map(|i| i.id)
+        }
         (id, None) => id,
         _ => None,
     };
@@ -968,7 +971,7 @@ pub async fn inbox_list(
              AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
            UNION ALL
            SELECT 'issue',i.id,i.expires_at-interval '24 hours' FROM issues i
-           WHERE i.workspace_id=$1 AND i.status='backlog' AND i.archived_at IS NULL
+           WHERE i.workspace_id=$1 AND i.status='backlog' AND ",issue_live!(),"
              AND i.expires_at>clock_timestamp() AND i.expires_at<=clock_timestamp()+interval '24 hours'
              AND (COALESCE(i.assignee_id,i.creator_id)=$2 OR $4 AND (SELECT a.owner_id FROM actors a
                     WHERE a.workspace_id=$1 AND a.id=COALESCE(i.assignee_id,i.creator_id))=$2)

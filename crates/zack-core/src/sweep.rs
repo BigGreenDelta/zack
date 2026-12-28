@@ -275,7 +275,8 @@ async fn backlog(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, Erro
     count(found)
 }
 
-/// A project nobody touched for two weeks steps aside. Work that is under way or due keeps it.
+/// A project nobody touched for two weeks steps aside. Work that is under way, asked about or due
+/// keeps it. What counts as a change here is what `projects::wake` looks for.
 async fn quiet(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorCode> {
     let due: Vec<(Id, i64, Id)> = sqlx::query_as(
         "UPDATE projects p SET archived_at=now(),quiet_at=now(),rev=rev+1,updated_at=now()
@@ -283,9 +284,11 @@ async fn quiet(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorC
            AND NOT EXISTS(SELECT FROM issues i WHERE i.workspace_id=$1 AND i.project_id=p.id AND NOT i.withdrawn AND (i.updated_at>$2
              OR i.archived_at IS NULL AND (i.status IN ('in_progress','in_review') OR i.due_on IS NOT NULL AND i.status NOT IN ('done','canceled'))
              OR EXISTS(SELECT FROM comments c WHERE c.workspace_id=$1 AND c.issue_id=i.id AND c.updated_at>$2)
-             OR EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.updated_at>$2)
+             OR EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND (r.updated_at>$2
+               OR r.state IN ('pending','open','pending_release','released')))
              OR EXISTS(SELECT FROM pr_links l WHERE l.workspace_id=$1 AND l.issue_id=i.id AND l.updated_at>$2)))
-           AND NOT EXISTS(SELECT FROM pages x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
+           AND NOT EXISTS(SELECT FROM pages x WHERE x.workspace_id=$1 AND x.project_id=p.id AND (x.updated_at>$2
+             OR EXISTS(SELECT FROM memory_facts f WHERE f.workspace_id=$1 AND f.page_id=x.id AND f.updated_at>$2)))
            AND NOT EXISTS(SELECT FROM milestones x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
            AND NOT EXISTS(SELECT FROM cycles x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
            AND NOT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.project_id=p.id AND (k.updated_at>$2
