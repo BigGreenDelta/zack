@@ -344,7 +344,7 @@ fn raw_cells(line: &str) -> Vec<String> {
 fn typing_in_a_cell_leaves_every_other_cell_alone() {
     const TEXT: &[&str] = &[
         "\\", "\\\\", "|", "\\|", "a", " ", "\n", "- x", "# ", "`|`", "1. ", "> ", "ä🙂", "<", "&",
-        "---", ":-", "\u{a0}",
+        "---", ":-", "\u{a0}", "<br>", "`",
     ];
     let typed = gens::vec(gens::usize_range(0..=TEXT.len() - 1), 0..=6);
     let n = || gens::usize_range(0..=9);
@@ -427,6 +427,41 @@ fn typing_in_a_cell_leaves_every_other_cell_alone() {
     )
     .runs(runs(1500))
     .check();
+}
+
+/// A cell goes into the page and comes back as it was, whatever stands in it.
+#[tear_pbt::test]
+fn a_cell_comes_back_as_it_was() {
+    const TEXT: &[&str] = &[
+        "\\", "<br>", "|", "\n", "`", "a", " ", "<", "br>", "\\<br>", "<br/>", "ä🙂",
+    ];
+    let words = gens::vec(gens::usize_range(0..=TEXT.len() - 1), 0..=8);
+    property(words, |_, words| {
+        let text: String = words.iter().map(|n| TEXT[*n]).collect();
+        let text = text.trim_matches(' ');
+        let mut b = Doc::parse("|x|y|\n|---|---|\n|left|right|")
+            .blocks
+            .remove(0);
+        for _ in 0..2 {
+            b.set_cell(1, 0, text);
+            let mut read = Doc::parse(&b.source()).blocks;
+            assert_eq!(read.len(), 1, "{:?}", b.source());
+            b = read.remove(0);
+            assert_eq!(b.cells()[1], [text, "right"], "{:?}", b.source());
+        }
+    })
+    .runs(runs(3000))
+    .check();
+}
+#[test]
+fn somebodys_own_br_is_no_line_break() {
+    let mut b = Doc::parse("|x|y|\n|---|---|\n|a<br>b|right|")
+        .blocks
+        .remove(0);
+    assert_eq!(b.cells()[1][0], "a\nb");
+    b.set_cell(1, 0, "left\\z<br>X");
+    assert_eq!(b.source(), "|x|y|\n|---|---|\n|left\\z\\<br>X|right|");
+    assert_eq!(b.cells()[1][0], "left\\z<br>X");
 }
 
 #[test]

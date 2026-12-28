@@ -36,6 +36,13 @@ pub enum News {
     },
     /// An edit of a page that waits for a person.
     Kept(Kept),
+    /// Nothing of this page waits for a person any more.
+    Settled(String),
+    /// Somebody changed a page that was to be archived. It stays, and this is what the person saw.
+    Archive {
+        page: String,
+        seen: Text,
+    },
     /// Versions of a page, newest first, as `page.history` returns them.
     History {
         page: String,
@@ -115,6 +122,8 @@ pub struct Handle {
     sent: u64,
     // The last replica actually delivered to this window.
     frame: Frame,
+    /// Something was handed over since the disk had everything.
+    open: bool,
     reported_stop: bool,
 }
 impl Handle {
@@ -123,6 +132,8 @@ impl Handle {
             &cmd,
             Cmd::Write(..) | Cmd::Retry(..) | Cmd::Undo(..) | Cmd::Page(..)
         );
+        // The question itself changes nothing.
+        self.open |= urgent && !matches!(&cmd, Cmd::Page(PageCmd::Stored(_)));
         if self.tx.send(cmd).is_ok() {
             self.sent += 1;
             if urgent {
@@ -212,13 +223,19 @@ impl Handle {
     /// Waits until every edit handed over is on this disk. Never waits for the network. Before a
     /// window goes: what only the memory of this process holds goes with it.
     pub fn settle(&mut self) -> Result<(), String> {
+        if !self.open {
+            return Ok(());
+        }
         let (answer, done) = mpsc::channel();
         self.page(PageCmd::Stored(answer));
         if self.gone() {
             return Err("Sync stopped. Your last change may not be saved.".into());
         }
-        done.recv_timeout(SETTLE)
-            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+        let stored = done
+            .recv_timeout(SETTLE)
+            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()));
+        self.open = stored.is_err();
+        stored
     }
     /// The worker ended, so waiting any longer saves nothing.
     pub fn gone(&self) -> bool {
@@ -577,6 +594,7 @@ pub fn start(
         rx,
         sent: 0,
         frame: Frame::default(),
+        open: false,
         reported_stop: false,
     })
 }
@@ -1104,9 +1122,11 @@ impl Worker {
         complete(p, rows);
         if pages::is_save(p) {
             pages::complete_base(p, &given, rows);
-            if self.join(p, replaces.as_deref()) {
-                return true;
+            let queued = self.queue_page(p, replaces.as_deref(), seen);
+            if let Err(e) = &queued {
+                tracing::warn!("local queue: {e}");
             }
+            return queued.is_ok();
         }
         if let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(id)
@@ -1245,7 +1265,6 @@ impl Worker {
 
     async fn flush(&mut self) -> Res<()> {
         let mut saved: HashMap<String, Value> = HashMap::new();
-        let mut kept: HashSet<String> = HashSet::new();
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
         let mut blocked = HashSet::new();
@@ -1260,10 +1279,10 @@ impl Worker {
             let page = pages::is_save(&p);
             let id = p.input["id"].as_str().unwrap_or_default().to_string();
             let id = id.as_str();
-            let new = self.unsent.remove(&p.key);
-            if page && kept.contains(id) && self.keep_more(&p)? {
+            if page && self.fold(id)? {
                 continue;
             }
+            let new = self.unsent.remove(&p.key);
             let fresh = self.uncertain.insert(p.key.clone());
             let response = if page {
                 let sent = pages::Attempt {
@@ -1368,7 +1387,6 @@ impl Worker {
                         }
                         store::Resolution::Compare if page && self.keep(&p, &e)? => {
                             self.uncertain.remove(&p.key);
-                            kept.insert(id.into());
                             continue;
                         }
                         store::Resolution::Compare => {}

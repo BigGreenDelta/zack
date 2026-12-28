@@ -1,6 +1,7 @@
 //! Words typed into a page, and everything that can happen before they are saved.
 use super::*;
 use crate::document::edit::{Caret, Spot};
+use crate::state::wiki::Do;
 
 /// Types at the start of the page, a moment before the window would save it.
 fn type_words(ui: &mut Window, text: &str) {
@@ -217,40 +218,23 @@ fn the_queue_lets_go_of_nothing_that_was_not_sent() {
     let open = || store::Store::open(Some(&path)).unwrap();
     let (mut first, mut second) = (open(), open());
     let sent = edit("a", "base", "base one");
-    let mut more = sent.clone();
-    more.input["markdown"] = json!("base one two");
     let was = sent.input["base"].clone();
     let row = row_of(&sent, "2", "theirs\n\nbase one");
-    for held in [false, true] {
-        first.push(&sent).unwrap();
-        assert!(second.amend(&sent, &more, None, None).unwrap());
-        // The old words do not take the place of the new ones.
-        assert_eq!(first.swap(&sent, &sent, true).unwrap(), None);
-        assert!(!first.amend(&sent, &sent, None, None).unwrap());
-        if held {
-            let kept = |input| {
-                (
-                    "a".to_string(),
-                    Some((json!({ "input": input }), json!({}))),
-                )
-            };
-            assert!(first.hold_back("a", kept).unwrap());
-            assert!(first.pending().unwrap().is_empty());
-            let all = first.conflicts().unwrap();
-            assert_eq!(all[0].1["input"]["markdown"], "base one two");
-        } else {
-            first
-                .settle_page(&sent, None, &was, Some(&row), &[])
-                .unwrap();
-            let left = first.pending().unwrap();
-            assert_eq!(left.len(), 1);
-            assert_ne!(left[0].key, "a", "the server knows that request");
-            assert_eq!(left[0].input["markdown"], "base one two");
-            assert_eq!(left[0].input["base"], was);
-            assert_eq!(first.rows().unwrap(), std::slice::from_ref(&row));
-            second.retire(&left[0]).unwrap();
-        }
-    }
+    first.push(&sent).unwrap();
+    second
+        .work(sent.subject(), |w| {
+            w.queue[0].write.input["markdown"] = json!("base one two");
+        })
+        .unwrap();
+    first
+        .settle_page(&sent, None, &was, Some(&row), |_| {})
+        .unwrap();
+    let left = first.pending().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0].key, "a", "the server knows that request");
+    assert_eq!(left[0].input["markdown"], "base one two");
+    assert_eq!(left[0].input["base"], was);
+    assert_eq!(first.rows().unwrap(), std::slice::from_ref(&row));
 }
 
 /// The program ends, or the disk is full, in the middle of a step: either all of it happened or
@@ -261,11 +245,9 @@ fn a_page_is_never_between_two_places() {
     let path = device.0.join("replica.sqlite3");
     let mut s = store::Store::open(Some(&path)).unwrap();
     let (first, next) = (edit("a", "base", "mine"), edit("b", "mine", "mine too"));
-    let mut back = edit("c", "mine", "mine");
-    back.input["archived"] = json!(false);
     let rows = [row_of(&first, "1", "base")];
     s.replace(store::MAIN, &rows, "1", "1").unwrap();
-    for p in [&first, &next, &back] {
+    for p in [&first, &next] {
         s.push(p).unwrap();
     }
     let look = |s: &store::Store| {
@@ -278,40 +260,195 @@ fn a_page_is_never_between_two_places() {
     let before = look(&s);
     let disk = rusqlite::Connection::open(&path).unwrap();
     let new = row_of(&first, "2", "mine");
-    let mut late = back.clone();
-    late.base_rev = "2".into();
-    late.input["expected"] = json!("2");
-    let follow = [(back.clone(), late)];
-    let keep = |input| {
-        (
-            "a".to_string(),
-            Some((json!({ "input": input }), json!({}))),
-        )
-    };
     for (step, on) in [
         ("keep", "INSERT ON conflicts"),
+        ("keep", "DELETE ON pending"),
         ("settle", "DELETE ON pending"),
         ("settle", "UPDATE ON pending"),
-        ("join", "DELETE ON pending"),
     ] {
         disk.execute_batch(&format!(
             "CREATE TRIGGER stop BEFORE {on} BEGIN SELECT RAISE(ABORT,'stop'); END"
         ))
         .unwrap();
-        let done = match step {
-            "keep" => s.hold_back("a", keep),
-            "join" => s.amend(&first, &next, None, Some(&next)),
-            _ => s.settle_page(
-                &first,
-                None,
-                &first.input["base"].clone(),
-                Some(&new),
-                &follow,
-            ),
+        let keep = |w: &mut store::Work| {
+            let q = w.queue.remove(0);
+            w.kept.push(store::Held {
+                key: q.write.key,
+                input: q.write.input,
+                remote: json!({}),
+            });
         };
-        assert!(done.is_err(), "{step} {on}");
+        let later = |w: &mut store::Work| w.queue[1].write.base_rev = "2".into();
+        let was = first.input["base"].clone();
+        let failed = match step {
+            "keep" => s.work(first.subject(), keep).is_err(),
+            _ => s
+                .settle_page(&first, None, &was, Some(&new), later)
+                .is_err(),
+        };
+        assert!(failed, "{step} {on}");
         assert_eq!(look(&s), before, "{step} {on}");
         disk.execute_batch("DROP TRIGGER stop").unwrap();
+    }
+}
+
+/// A kept edit and one that was written behind it, on the disk of a program that ended there. Whoever
+/// opens it again finds both as one, from the oldest base to the newest words, and nothing is sent.
+#[test]
+fn what_was_written_behind_a_kept_edit_belongs_to_it() {
+    for (one, two, all) in [
+        ("P0_A||P1_A||P2", "P0_A||P1_A||P2_B", "P0_A||P1_A||P2_B"),
+        ("P0_A||P1_A||P2", "P0_A||P1_AB||P2", "P0_A||P1_AB||P2"),
+    ] {
+        let [base, one, two, all] = ["P0||P1||P2", one, two, all].map(|s| s.replace("||", "\n\n"));
+        let (fake, device, ui) = open_window();
+        drop(ui);
+        let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+        let first = edit("a", &base, &one);
+        s.push(&edit("b", &one, &two)).unwrap();
+        s.work(first.subject(), |w| {
+            w.kept.push(store::Held {
+                key: "a".into(),
+                input: first.input.clone(),
+                remote: json!({"code": "stale_revision"}),
+            });
+        })
+        .unwrap();
+        drop(s);
+        let mut ui = window(&device);
+        wait(&mut ui, "the edit", |s| {
+            let own = s.wiki.kept.values().next();
+            s.queued == 0 && own.is_some_and(|k| k.mine.md == all && k.base.md == base)
+        });
+        assert_eq!(ui.state.wiki.kept.len(), 1);
+        let f = fake.lock().unwrap();
+        assert!(!f.seen.iter().any(|s| s.line.contains("page.save")));
+        drop(f);
+        assert_eq!(on_disk(&device), [all]);
+    }
+}
+/// Any number of edits, kept or waiting, in one window or two: together they have every word.
+#[test]
+fn work_on_a_page_becomes_one_edit_with_every_word() {
+    let held = |p: &Pending| store::Held {
+        key: p.key.clone(),
+        input: p.input.clone(),
+        remote: json!({"code": "stale_revision"}),
+    };
+    let md = |s: &str| s.replace("||", "\n\n");
+    for (kept, queue, mine) in [
+        // One after the other.
+        (&[("A", "A1")][..], &[("A1", "A12")][..], "A12"),
+        (&[("A", "A1"), ("A1", "A12")], &[], "A12"),
+        // Written by another window, which did not know of the first.
+        (
+            &[("A||B||C", "A1||B||C")],
+            &[("A||B||C", "A||B||C2")],
+            "A1||B||C2",
+        ),
+        (&[("A||B", "A1||B")], &[("A||B", "A2||B")], "A2||A1||B"),
+        // Typed back to what it was before the second edit.
+        (&[("A", "A1")], &[("A1", "A12"), ("A12", "A1")], "A1"),
+    ] {
+        let mut s = store::Store::open(None).unwrap();
+        let of = |(n, (from, to)): (usize, &(&str, &str))| edit(&n.to_string(), &md(from), &md(to));
+        for p in queue.iter().enumerate().map(of) {
+            s.push(&p).unwrap();
+        }
+        let list: Vec<_> = kept.iter().enumerate().map(of).collect();
+        let id = list[0].subject().to_string();
+        s.work(&id, |w| w.kept.extend(list.iter().map(held)))
+            .unwrap();
+        // A proof, a move and an archive are no words that could become part of another edit.
+        let mut others = [
+            edit("p", "A", "A!"),
+            edit("m", "A", "A"),
+            edit("x", "A", "A"),
+        ];
+        others[0].input["evidence"] = json!({"source_ref": "Z-1", "note": ""});
+        others[1].input["slug"] = json!("elsewhere");
+        others[2].input["archived"] = json!(true);
+        for p in &others {
+            s.push(p).unwrap();
+        }
+        s.work(&id, |w| w.fold(|_| false)).unwrap();
+        let all = s.conflicts().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1["input"]["markdown"], md(mine));
+        assert_eq!(all[0].1["input"]["base"]["markdown"], md(kept[0].0));
+        let left = s.pending().unwrap();
+        let left: Vec<_> = left.iter().map(|p| &*p.key).collect();
+        assert_eq!(left, ["p", "m", "x"]);
+        // Typed back to the beginning: nothing waits any more.
+        s.push(&edit("back", &md(mine), &md(kept[0].0))).unwrap();
+        assert!(s.work(&id, |w| w.fold(|_| false)).unwrap());
+        assert!(s.conflicts().unwrap().is_empty());
+    }
+}
+
+/// Words of a page that is gone become a new one. Until the server has that, the kept edit is the one
+/// place where they are, whether the program ends in between or the server refuses the page.
+#[test]
+fn rescued_words_are_neither_lost_nor_there_twice() {
+    for refused in [false, true] {
+        let (fake, device, ui) = open_window();
+        drop(ui);
+        let mut lost = edit("a", "old", "500 rescued words");
+        lost.input["id"] = json!(uuid::Uuid::from_u128(77));
+        let page = lost.subject().to_string();
+        let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+        s.work(&page, |w| {
+            w.kept.push(store::Held {
+                key: "a".into(),
+                input: lost.input.clone(),
+                remote: json!({"code": "not_found"}),
+            });
+        })
+        .unwrap();
+        drop(s);
+        let mut ui = window(&device);
+        wait(&mut ui, "the edit", |s| {
+            s.wiki.kept.contains_key(&page) && s.queued == 0 && !s.offline
+        });
+        fake.lock().unwrap().down = true;
+        ui.update(|s, tx| s.run(Act::Wiki(Do::SaveLost(page.clone())), tx));
+        ui.update(|s, _| s.wiki_keep().unwrap());
+        // Written on in the new page before it is anywhere.
+        ui.update(|s, tx| {
+            let spot = Spot::from(s.wiki.ed.doc.blocks[0].id);
+            s.wiki.ed.place(Caret::at(spot.block, usize::MAX));
+            s.wiki.ed.field(spot).unwrap().insert(" extra");
+            s.wiki_typed(spot, tx);
+            s.wiki_keep().unwrap();
+        });
+        drop(ui);
+        let mut ui = window(&device);
+        let saving = |s: &State| s.wiki.kept.get(&page).is_some_and(|k| k.saving);
+        wait(&mut ui, "both", |s| {
+            saving(s) && s.db.pages.iter().any(|p| p.md.contains("extra"))
+        });
+        if refused {
+            deny(&fake, "page.save", 400, "invalid_state");
+        }
+        fake.lock().unwrap().down = false;
+        round_now(&mut ui);
+        let all = "500 rescued words extra";
+        if refused {
+            wait(&mut ui, "the refusal", |s| !saving(s) && s.queued == 0);
+            assert_eq!(ui.state.wiki.kept.len(), 1);
+            assert_eq!(ui.state.wiki.kept[&page].mine.md, all);
+            assert_eq!(on_disk(&device), [all]);
+        } else {
+            wait(&mut ui, "the page", |s| {
+                s.wiki.kept.is_empty() && s.queued == 0
+            });
+            assert!(on_disk(&device).is_empty());
+            let f = fake.lock().unwrap();
+            let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
+            let last = sent.last().unwrap();
+            assert_eq!(last.body["markdown"], all);
+            assert!(last.body.get("from").is_none() && last.body.get("base").is_none());
+        }
     }
 }
 

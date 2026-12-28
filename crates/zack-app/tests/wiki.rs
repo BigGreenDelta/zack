@@ -656,15 +656,73 @@ fn words_of_a_page_that_is_gone_are_found_again() {
     let board = ui.board();
     ui.press_button("Copy");
     let copied = board.text().unwrap().to_string();
-    // Only what this person wrote. The rest of the page may not be for them any more.
-    assert_eq!(copied.trim(), "and mine");
+    assert_eq!(copied, "base and mine\n\nsecret of theirs\n");
+    // Shown is what this person wrote, each block of it whole.
+    ui.words("base and mine");
+    assert!(!ui.shows("secret of theirs"));
     ui.press_button("Discard");
     assert!(ui.0.find("not-saved").is_none());
     ui.0.state.undo(true);
     ui.frames();
     ui.press_button("Save as a new page");
-    assert!(ui.0.find("not-saved").is_none());
-    assert_eq!(ui.md().trim_end(), "and mine");
+    assert_eq!(ui.md(), "base and mine\n\nsecret of theirs\n");
+    // The server has not said yet that it has it. Until then it stands here too, and only once.
+    let page = ui.0.state.not_saved()[0].page.clone();
+    ui.click(&format!("not-saved-{page}"));
+    ui.words("Not saved. This page is no longer there. Your version is on its way as a new page.");
+    let has = |ui: &Ui, label: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.label.as_deref() == Some(label))
+    };
+    for button in ["Save as a new page", "Copy", "Discard"] {
+        assert!(!has(&ui, button), "{button}");
+    }
+}
+
+/// Words that also stood in the old text, a block that stands there twice, only the title, or only
+/// something taken out: whatever the edit was, all of it can be copied and saved.
+#[test]
+fn every_edit_of_a_lost_page_can_be_copied_and_saved() {
+    let old = "The deploy is not ready to ship today.\n\nSecond\n";
+    for (title, md, shown) in [
+        ("Payments", "ship today\n\nSecond\n", "ship today"),
+        ("Payments", "Second\n\nSecond\n", "Second"),
+        (
+            "New name",
+            old,
+            "The title was Payments, now it is New name.",
+        ),
+        (
+            "Payments",
+            "Second\n",
+            "Not saved. This page is no longer there. You only took text out of it.",
+        ),
+    ] {
+        let mut ui = Ui::live(old);
+        ui.0.state.db.page_mut("payments").unwrap().name = "Payments".into();
+        ui.open("import");
+        ui.open("payments");
+        ui.0.state.wiki.ed = Editor::open(md);
+        ui.0.state.wiki.title = rune::TextEdit::new(title.to_string());
+        let id = ui.block(0);
+        ui.0.update(|s, tx| s.wiki_typed(id.into(), tx));
+        ui.change(|db| db.pages.retain(|p| p.id != "payments"));
+        let page = ui.0.state.not_saved()[0].page.clone();
+        ui.click(&format!("not-saved-{page}"));
+        ui.words(shown);
+        let board = ui.board();
+        ui.press_button("Copy");
+        let want = if title == "Payments" {
+            md.to_string()
+        } else {
+            format!("# {title}\n\n{md}")
+        };
+        assert_eq!(board.text().unwrap().to_string(), want);
+        ui.press_button("Save as a new page");
+        assert_eq!(ui.md(), md);
+        let new = ui.0.state.db.page(&ui.0.state.page).unwrap();
+        assert_eq!(new.name, title);
+    }
 }
 
 #[test]

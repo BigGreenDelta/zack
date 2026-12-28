@@ -2693,6 +2693,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         rx,
         sent: 0,
         frame: Frame::default(),
+        open: false,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
@@ -2714,6 +2715,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         rx,
         sent: 0,
         frame: Frame::default(),
+        open: false,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };

@@ -213,7 +213,19 @@ async fn schedule(stack: &Stack, seed: u64) -> Result<(), String> {
         let at = w.d.ui.state.db.page_by(&page).map(|p| p.id.clone());
         let what = dice.roll(28);
         let word = format!("w{n}");
+        let asked = there && w.d.ui.state.changed_page().is_some();
         let did = match what {
+            0..=15 if asked => {
+                let anyway = what % 2 == 0;
+                let act = if anyway {
+                    Do::ArchiveAnyway
+                } else {
+                    Do::KeepPage
+                };
+                w.d.act(act(page.clone()));
+                format!("is asked, archive anyway: {anyway}")
+            }
+            _ if asked => "looks at what is new".into(),
             0..=8 if there => {
                 if !w.type_word(&mut dice, &word) {
                     continue;

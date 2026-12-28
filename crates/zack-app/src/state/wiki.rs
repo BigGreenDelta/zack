@@ -30,6 +30,10 @@ pub enum Do {
     /// Show, copy, save elsewhere or drop own words whose page is gone, by the key of that page.
     Lost(String),
     CopyLost(String),
+    /// Archive this page although somebody changed it, by its key.
+    ArchiveAnyway(String),
+    /// Leave it where it is.
+    KeepPage(String),
     SaveLost(String),
     DropLost(String),
     Settle(usize, Pick),
@@ -144,6 +148,8 @@ pub struct Wiki {
     pub kept: HashMap<String, Kept>,
     /// Kept edits nobody was told about yet, because the pages are not here yet.
     untold: Vec<String>,
+    /// Pages that were to be archived when somebody else changed them, and what the person saw.
+    changed: HashMap<String, Text>,
     /// The page whose kept edit is on screen because the page itself is gone.
     pub lost: Option<String>,
     /// Pages written in before, with their undo, for as long as the app runs.
@@ -152,6 +158,8 @@ pub struct Wiki {
     clip: Option<String>,
     /// Key of the kept edit that the next save stands for.
     pub(super) replaces: Option<String>,
+    /// The kept edit a new page is made from.
+    from: Option<Kept>,
     pub popup: Option<Popup>,
     pub history: Option<History>,
     /// Diagrams shown as source.
@@ -167,6 +175,8 @@ pub struct Wiki {
     /// The field that was asked for last, and until when. A block that turns into another kind may
     /// build its field anew, and the caret has to survive that.
     asked: Option<(String, f64)>,
+    /// The field that lost the focus right after it was asked for, and gets it back.
+    back: Option<String>,
 }
 
 pub fn field_key(s: Spot) -> String {
@@ -286,6 +296,7 @@ impl State {
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
         let (closing, untold) = (old.closing.take(), std::mem::take(&mut old.untold));
+        let changed = std::mem::take(&mut old.changed);
         if !old.page.is_empty() && (old.ed.has_steps() || old.seen.is_some()) {
             old.ed.rest();
             let old = Wiki {
@@ -322,6 +333,7 @@ impl State {
             clip,
             closing,
             untold,
+            changed,
             ..new
         };
     }
@@ -358,6 +370,7 @@ impl State {
             base: self.wiki.base.clone(),
             mine,
             why: Some(GONE.into()),
+            saving: false,
         };
         self.keep(k.clone());
         self.wiki_kept(k);
@@ -473,6 +486,7 @@ impl State {
             base: self.wiki.base.clone(),
             mine: text.clone(),
             why,
+            saving: false,
         };
         if kept.is_none() && self.needs_proof() {
             // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
@@ -489,10 +503,7 @@ impl State {
         if let Some(k) = kept {
             self.wiki.kept.remove(&k.page);
             if text == self.wiki.base {
-                if let Some(live) = &mut self.live {
-                    live.page(PageCmd::Settle(k.key));
-                }
-                return;
+                return self.settle_kept(&k);
             }
             // The disk lets go of it in the moment it has the new save.
             self.wiki.replaces = Some(k.key);
@@ -576,6 +587,9 @@ impl State {
             input["purpose"] = json!("knowledge");
             input["scope"] = json!("workspace");
         }
+        if let Some(k) = self.wiki.from.take() {
+            input["from"] = json!({"page": k.page, "key": k.key});
+        }
         if to != page {
             self.readdress(page, &to);
         }
@@ -657,7 +671,34 @@ impl State {
         format!("{full}-{n}")
     }
 
-    pub(super) fn wiki_kept(&mut self, k: Kept) {
+    fn settle_kept(&mut self, k: &Kept) {
+        if let Some(live) = &mut self.live {
+            let (page, key) = (k.page.clone(), k.key.clone());
+            live.page(PageCmd::Settle { page, key });
+        }
+    }
+    /// The disk has nothing of this page any more that waits for a person.
+    pub(super) fn wiki_done_with(&mut self, page: &str) {
+        self.wiki.kept.remove(page);
+        self.wiki.lost.take_if(|p| p == page);
+    }
+    /// The page was to be archived, but not like this. It is back, and somebody has to say.
+    pub(super) fn wiki_changed_page(&mut self, page: String, seen: Text) {
+        self.undo
+            .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
+        let text = format!("{} is not archived. Somebody changed it", seen.title);
+        self.wiki.changed.insert(page.clone(), seen);
+        self.say(text, ToastAct::Lost(page));
+    }
+    /// What the person saw when they wanted to archive the open page, which is another one now.
+    pub fn changed_page(&self) -> Option<&Text> {
+        self.wiki.changed.get(self.db.page(&self.page)?.key())
+    }
+    pub(super) fn wiki_kept(&mut self, mut k: Kept) {
+        // The key is another one as soon as the disk knows more than we do.
+        if let Some(own) = self.wiki.kept.get(&k.page).filter(|own| own.key == k.key) {
+            (k.base, k.mine) = (own.base.clone(), own.mine.clone());
+        }
         let slug = self.db.page_by(&k.page).map(|p| p.id.clone());
         if let Some(p) = slug.as_ref().and_then(|p| self.db.page_mut(p)) {
             // The server never had our text, and what it has comes with the next pull.
@@ -931,7 +972,10 @@ impl State {
             title: title.into(),
             md,
         };
-        self.write_page(&slug, None, &text, None);
+        // Nothing of it stood anywhere before.
+        let empty = text.title == "Untitled" && text.md.is_empty();
+        let base = (!empty).then(Text::default);
+        self.write_page(&slug, base.as_ref(), &text, None);
         slug
     }
 
@@ -1065,18 +1109,29 @@ impl State {
             }
             Do::CopyLost(key) => {
                 let k = self.wiki.kept.get(&key);
-                self.wiki.clip = k.map(|k| document::own_words(&k.base.md, &k.mine.md));
+                self.wiki.clip = k.map(|k| {
+                    let (title, md) = (&k.mine.title, &k.mine.md);
+                    if *title == k.base.title {
+                        md.clone()
+                    } else {
+                        format!("# {title}\n\n{md}")
+                    }
+                });
                 self.say("Your text is copied", ToastAct::None);
             }
             Do::SaveLost(key) => {
-                let Some(k) = self.wiki.kept.remove(&key) else {
+                let Some(k) = self.wiki.kept.get_mut(&key).filter(|k| !k.saving) else {
                     return;
                 };
-                let md = document::own_words(&k.base.md, &k.mine.md);
-                // The disk lets go of it in the moment it has the new page.
-                self.wiki.replaces = Some(k.key);
-                let slug = self.new_page(None, &k.mine.title, md);
+                // It is done with when the server has the new page, and not before.
+                k.saving = self.live.is_some();
+                let k = k.clone();
+                self.wiki.from = Some(k.clone());
+                let slug = self.new_page(None, &k.mine.title, k.mine.md);
                 self.wiki.lost = None;
+                if !k.saving {
+                    self.wiki.kept.remove(&key);
+                }
                 self.apply(Act::OpenPage(slug));
                 self.say(
                     format!("{} is a new page now", k.mine.title),
@@ -1088,12 +1143,17 @@ impl State {
                     return;
                 };
                 self.wiki.lost = None;
-                if let Some(live) = &mut self.live {
-                    live.page(PageCmd::Settle(k.key.clone()));
-                }
+                self.settle_kept(&k);
                 let text = format!("Your text for {} is discarded", k.mine.title);
                 self.page_step(Did::Dropped(k), text);
             }
+            Do::ArchiveAnyway(key) => {
+                self.wiki.changed.remove(&key);
+                if let Some(p) = self.db.page_by(&key) {
+                    self.wiki_do(Do::Archive(p.id.clone()));
+                }
+            }
+            Do::KeepPage(key) => _ = self.wiki.changed.remove(&key),
             Do::Again => {
                 let Some(mut k) = self.kept().cloned() else {
                     return;
@@ -1400,7 +1460,9 @@ impl State {
     }
     pub fn wiki_focused(&mut self, spot: Spot, on: bool, tx: &mut Tx) {
         let again = self.wiki.asked.take_if(|_| !on);
+        let back = self.wiki.back.take();
         if let Some((k, _)) = again.filter(|a| a.1 > tx.clock()) {
+            self.wiki.back = Some(k.clone());
             if k == field_key(spot) {
                 self.wiki.ed.pause();
                 return tx.focus_when_shown(k, false);
@@ -1408,6 +1470,11 @@ impl State {
             tx.focus_when_shown(k, false);
         }
         if on {
+            let here = field_key(spot);
+            if back.is_some_and(|k| k != here) {
+                // The person clicked into another field, and that one keeps the caret.
+                tx.focus_when_shown(here, false);
+            }
             self.wiki.ed.focus = Some(spot);
             self.wiki.ed.picked = None;
         } else {

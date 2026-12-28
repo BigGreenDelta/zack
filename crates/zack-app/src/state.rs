@@ -1477,6 +1477,8 @@ impl State {
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
                 sync::News::Kept(k) => self.wiki_kept(k),
+                sync::News::Settled(page) => self.wiki_done_with(&page),
+                sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
                 sync::News::History { page, found } => self.wiki_history(&page, found),
             }
         }

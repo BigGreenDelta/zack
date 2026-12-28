@@ -260,6 +260,108 @@ async fn a_page_comes_back_although_the_reply_to_its_archive_was_lost() {
     }
 }
 
+/// To archive is no edit: it is about the page as the person saw it. When it is another one by now they
+/// are asked, and see what is new. The same goes for taking back a page that somebody has filled.
+#[tokio::test]
+async fn nobody_archives_words_they_have_not_seen() {
+    let stack = Stack::new().await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    let gone = async |page: &Value| -> bool {
+        sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM pages WHERE workspace_id=$1 AND id=$2::uuid",
+        )
+        .bind(stack.ws)
+        .bind(text(&page["id"]))
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap()
+    };
+    let read = async |slug: &str| {
+        let page = json!({"ref": format!("wiki:{slug}")});
+        stack.op("page.get", page).await
+    };
+    for (n, made) in [false, false, true].into_iter().enumerate() {
+        a.act(Do::New(None));
+        if !made {
+            a.title(&format!("Seen {n}"));
+            a.write(0, "eins");
+        }
+        a.saved().await;
+        let slug = a.ui.state.page.clone();
+        let page = read(&slug).await;
+        a.cut().await;
+        a.until("offline", |s| s.offline).await;
+        let new = "eins\n\nImportant brand new text";
+        overwrite(&stack, &page, new).await;
+        if made {
+            a.ui.state.undo(true);
+        } else {
+            a.act(Do::Archive(slug.clone()));
+        }
+        a.until("away here", |s| s.db.page(&slug).is_none()).await;
+        a.plug(&stack).await;
+        a.saved().await;
+        a.until("it is back", |s| {
+            s.db.page(&slug).is_some_and(|p| p.md == new)
+        })
+        .await;
+        a.open(&slug).await;
+        assert!(a.ui.state.changed_page().is_some());
+        a.ui.frame(0.0);
+        let shown = |a: &Device, words: &str| {
+            let all = a.ui.elements();
+            all.iter().any(|e| e.text.as_deref() == Some(words))
+        };
+        assert!(shown(&a, "Important brand new text"));
+        assert!(!gone(&page).await);
+        a.ui.click_by_role("button", ["Archive anyway", "Keep the page"][n % 2]);
+        a.saved().await;
+        assert!(a.ui.state.changed_page().is_none());
+        assert_eq!(gone(&page).await, n % 2 == 0);
+    }
+    // What the window wrote itself a moment ago is nothing new, whatever it has heard of that.
+    a.act(Do::New(None));
+    a.title("Own");
+    a.write(0, "eins");
+    a.saved().await;
+    let page = read("own").await;
+    a.write(0, " zwei");
+    a.act(Do::Archive("own".into()));
+    a.saved().await;
+    assert!(gone(&page).await);
+}
+/// Put away and taken back before anybody heard of it: nothing happened to the page.
+#[tokio::test]
+async fn an_archive_that_never_left_changes_nothing() {
+    let stack = Stack::new().await;
+    let mut a = Box::pin(Device::new(&stack)).await;
+    a.act(Do::New(None));
+    a.title("Still here");
+    a.write(0, "eins");
+    a.saved().await;
+    let read = || stack.op("page.get", json!({"ref": "wiki:still-here"}));
+    a.cut().await;
+    a.until("offline", |s| s.offline).await;
+    a.act(Do::Archive("still-here".into()));
+    a.queue();
+    overwrite(&stack, &read().await, "eins\n\nzwei\n\ndrei").await;
+    a.ui.state.undo(true);
+    a.open("still-here").await;
+    a.write(0, " mine");
+    a.queue();
+    a.plug(&stack).await;
+    a.saved().await;
+    assert!(a.ui.state.changed_page().is_none());
+    // One wrote right beside the other, so both versions are there.
+    a.until("a question", |s| s.disputed()).await;
+    a.act(Do::Settle(0, Pick::Both));
+    a.saved().await;
+    let all = read().await;
+    for words in ["eins mine", "zwei", "drei"] {
+        assert_eq!(text(&all["markdown"]).matches(words).count(), 1, "{all}");
+    }
+}
+
 /// My first save hangs without an answer, somebody else adds a paragraph, and I write on without
 /// having seen it.
 #[tokio::test]
@@ -271,16 +373,20 @@ async fn a_page_edited_twice_over_a_hidden_change_keeps_it() {
     a.write(0, "First line");
     a.saved().await;
     let read = || stack.op("page.get", json!({"ref": "wiki:hidden"}));
+    let start = "First line\n\nMiddle\n\nEnd";
+    overwrite(&stack, &read().await, start).await;
+    a.until("all of it", |s| s.wiki.ed.doc.markdown() == start)
+        .await;
     a.cut().await;
     a.write(0, " mine");
     a.queue();
     a.until("offline", |s| s.offline && s.queued == 1).await;
-    let theirs = "First line\n\nTheir long paragraph";
+    let theirs = "First line\n\nMiddle\n\nEnd\n\nTheir long paragraph";
     overwrite(&stack, &read().await, theirs).await;
     a.write(0, " and more");
     a.plug(&stack).await;
     a.saved().await;
-    let all = "First line mine and more\n\nTheir long paragraph";
+    let all = "First line mine and more\n\nMiddle\n\nEnd\n\nTheir long paragraph";
     assert_eq!(text(&read().await["markdown"]).trim_end(), all);
 }
 
@@ -296,28 +402,19 @@ async fn a_page_that_comes_back_has_the_newest_text() {
         stack.op("page.save", page).await
     };
     let new = "eins\n\nzwei NEW\n";
-    for (n, typed) in [false, true, false].into_iter().enumerate() {
+    for (n, typed) in [false, true].into_iter().enumerate() {
         let (id, slug) = (Id::new_v4(), format!("back-{n}"));
         save(id, "0", &slug, "Old", "eins\n\nzwei\n", false).await;
         a.open(&slug).await;
-        if n < 2 {
-            // Put away and brought back without a connection, while somebody else puts it away.
-            a.cut().await;
-            a.until("offline", |s| s.offline).await;
-            a.act(Do::Archive(slug.clone()));
-            a.queue();
-            save(id, "1", &slug, "Updated", new, true).await;
-            a.ui.state.undo(true);
-        } else {
-            // Put away, and somebody else had it back and wrote in it.
-            a.act(Do::Archive(slug.clone()));
-            a.saved().await;
-            save(id, "2", &slug, "Old", "", false).await;
-            save(id, "3", &slug, "Updated", new, false).await;
-            save(id, "4", &slug, "Updated", new, true).await;
-            a.until("gone", |s| s.db.page(&slug).is_none()).await;
-            a.ui.state.undo(true);
-        }
+        // Put away, and somebody else had it back, wrote in it and put it away again.
+        a.act(Do::Archive(slug.clone()));
+        a.saved().await;
+        save(id, "2", &slug, "Old", "", false).await;
+        save(id, "3", &slug, "Updated", new, false).await;
+        save(id, "4", &slug, "Updated", new, true).await;
+        a.until("gone", |s| s.db.page(&slug).is_none()).await;
+        a.cut().await;
+        a.ui.state.undo(true);
         if typed {
             a.open(&slug).await;
             a.write(0, " mine");

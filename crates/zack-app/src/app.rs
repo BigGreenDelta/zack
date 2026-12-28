@@ -477,8 +477,14 @@ mod tests {
         // Words of a page that waits for a decision, or is no longer there.
         let page = serde_json::json!({"op": "page.save", "input": {"markdown": "My words"}});
         let why = serde_json::json!({"code": "not_found"});
-        cache.hold("p", &page, &why).unwrap();
         drop(cache);
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute(
+                "INSERT INTO conflicts(key,local,remote) VALUES('p',?1,?2)",
+                [page.to_string(), why.to_string()],
+            )
+            .unwrap();
         let flags = ["--unsent".into(), file.display().to_string()];
         let asked = Args::parse(flags).unwrap().unsent.unwrap();
         let text = export(&asked).unwrap();

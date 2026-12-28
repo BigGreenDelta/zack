@@ -5,7 +5,7 @@ use crate::icons;
 use crate::model::*;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
-use crate::sync::Kept;
+use crate::sync::{Kept, Text};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 
@@ -168,7 +168,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     if version.is_some() || !fit.one {
         let page = match version {
             Some(_) => version_page(s, fit),
-            None => page(s, p),
+            None => match s.changed_page() {
+                Some(seen) => changed(s, p, seen),
+                None => page(s, p),
+            },
         };
         body = body.child(page.grow(1.0).min_w(0.0));
     }
@@ -187,19 +190,22 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
 /// Own words whose page is gone, and what can be done with them.
 fn lost(s: &State, k: &Kept) -> El {
     let t = &s.t;
-    let words = document::own_words(&k.base.md, &k.mine.md);
-    let none = words.trim().is_empty();
+    let blocks = |md: &str| document::Doc::parse(md).blocks;
+    let own = document::added(&blocks(&k.base.md), &blocks(&k.mine.md));
+    let renamed = k.base.title != k.mine.title;
     let why = k.why.as_deref().unwrap_or("This page is no longer there");
     let why = why.trim_end_matches('.');
     let mut say = format!("Not saved. {why}. ");
-    say += if none {
+    say += if k.saving {
+        "Your version is on its way as a new page."
+    } else if own.is_empty() && !renamed {
         "You only took text out of it."
     } else {
         "This is what you wrote in it. Nobody else has it."
     };
     let mut keys = row().flex_wrap().gap(6.0).mt(16.0);
     let page = k.page.clone();
-    if !none {
+    if !k.saving {
         // An agent has to say what supports a page, and there is no field for it here.
         if !s.needs_proof() {
             let save = act(Do::SaveLost(page.clone()));
@@ -214,26 +220,79 @@ fn lost(s: &State, k: &Kept) -> El {
         }
         let copy = act(Do::CopyLost(page.clone()));
         keys = keys.child(button(t, Kind::Secondary, None, "Copy", "", copy));
+        let drop = act(Do::DropLost(page));
+        keys = keys.child(button(t, Kind::Quiet, None, "Discard", "", drop));
     }
-    let drop = act(Do::DropLost(page));
-    keys = keys.child(button(t, Kind::Quiet, None, "Discard", "", drop));
     let mut e = col()
         .pt(36.0)
         .pb(80.0)
         .child(flow(&k.mine.title, PAGE, t.ink))
         .child(para(say, BODY, t.ink2).mt(8.0).role("status"))
         .child(keys);
-    if !none {
-        let doc = document::Doc::parse(&words);
-        let blocks = doc.blocks.iter().enumerate().map(|(n, b)| {
-            let prev = n.checked_sub(1).and_then(|n| doc.blocks.get(n));
-            block::words(s, b, prev)
-        });
-        e = e.child(col().key("lost-words").mt(24.0).children(blocks));
+    if renamed {
+        e = e.child(titles(s, &k.base.title, &k.mine.title));
+    }
+    if !own.is_empty() {
+        e = e.child(passage(s, &own).key("lost-words").mt(24.0));
     }
     pane("lost")
         .role("document")
         .label("Not saved")
+        .child(column(e))
+}
+/// Blocks one below the other, to read.
+fn passage(s: &State, blocks: &[document::Block]) -> El {
+    col().children(blocks.iter().enumerate().map(|(n, b)| {
+        let prev = n.checked_sub(1).and_then(|n| blocks.get(n));
+        block::words(s, b, prev)
+    }))
+}
+fn titles(s: &State, old: &str, new: &str) -> El {
+    let t = &s.t;
+    para(
+        format!("The title was {old}, now it is {new}."),
+        BODY,
+        t.ink2,
+    )
+    .key("titles")
+    .mt(24.0)
+}
+
+/// A page that was to be archived, when somebody had changed it: what is new in it, and what is gone.
+fn changed(s: &State, p: &Page, seen: &Text) -> El {
+    let t = &s.t;
+    let blocks = |md: &str| document::Doc::parse(md).blocks;
+    let (old, now) = (blocks(&seen.md), blocks(&p.md));
+    let key = p.key().to_string();
+    let anyway = act(Do::ArchiveAnyway(key.clone()));
+    let keep = act(Do::KeepPage(key));
+    let keys = row()
+        .flex_wrap()
+        .gap(6.0)
+        .mt(16.0)
+        .child(button(t, Kind::Primary, None, "Archive anyway", "", anyway))
+        .child(button(t, Kind::Secondary, None, "Keep the page", "", keep));
+    let say = "Somebody changed this page since you opened it. Archive anyway?";
+    let mut e = col()
+        .pt(36.0)
+        .pb(80.0)
+        .child(flow(&p.name, PAGE, t.ink))
+        .child(para(say, BODY, t.ink2).mt(8.0).role("status"))
+        .child(keys);
+    if seen.title != p.name {
+        e = e.child(titles(s, &seen.title, &p.name));
+    }
+    let parts = [
+        ("New in it", document::added(&old, &now)),
+        ("No longer in it", document::added(&now, &old)),
+    ];
+    for (name, blocks) in parts.iter().filter(|x| !x.1.is_empty()) {
+        let head = txt(*name, META_M, t.ink3).role("heading").mt(24.0).mb(4.0);
+        e = e.child(head).child(passage(s, blocks));
+    }
+    pane("changed")
+        .role("document")
+        .label("Archive this page?")
         .child(column(e))
 }
 

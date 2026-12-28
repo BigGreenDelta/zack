@@ -293,16 +293,114 @@ fn all_of(md: &str, clashes: &[Clash]) -> String {
     format!("{md}\n{theirs}")
 }
 
+/// A page of blocks with names, and what somebody does to it by name.
+#[derive(Clone)]
+struct Named(Vec<(usize, String)>);
+impl Named {
+    /// False when the block is no longer there.
+    fn act(&mut self, (what, at, to): (usize, usize, usize), n: usize, who: &str) -> bool {
+        let find = |s: &Self, id: usize| s.0.iter().position(|b| b.0 == id);
+        let new = 100 * (n + 1) + usize::from(who == "mein") * 1000;
+        if what == 0 {
+            // Below everything when nothing is asked for.
+            let place = find(self, at).map_or(self.0.len(), |n| n + 1);
+            self.0.insert(place, (new, "- box".into()));
+            return true;
+        }
+        let Some(place) = find(self, at) else {
+            return false;
+        };
+        match what {
+            1 => _ = self.0.remove(place),
+            2 => {
+                let b = self.0.remove(place);
+                let place = find(self, to).map_or(self.0.len(), |n| n + 1);
+                self.0.insert(place, b);
+            }
+            3 => {
+                let text = &mut self.0[place].1;
+                *text = match text.strip_prefix("- ") {
+                    Some(words) => words.into(),
+                    None => format!("- {text}"),
+                };
+            }
+            _ => self.0[place].1 += who,
+        }
+        true
+    }
+    fn md(&self) -> String {
+        let all: Vec<&str> = self.0.iter().map(|b| &*b.1).collect();
+        all.join("\n\n")
+    }
+}
+/// The one thing a merge without a question has to be: what comes out when one of them does everything
+/// first and the other one after that, whoever is first.
 #[tear_pbt::test]
-fn edits_of_different_blocks_both_survive() {
+fn a_merge_is_one_after_the_other_or_a_question() {
+    const WORDS: &[&str] = &[
+        "A",
+        "B",
+        "- A",
+        "- one",
+        "C\n\n    D",
+        "# E",
+        "    code",
+        "[r]: /x",
+    ];
+    let n = |max| gens::usize_range(0..=max);
+    let act = move || gens::tuple((n(9), n(8), n(8)));
+    let side = move || gens::vec(act(), 1..=3);
+    let page = gens::vec(n(WORDS.len() - 1), 1..=7);
+    property(gens::tuple((page, side(), side())), |_, (page, a, b)| {
+        let words = page.iter().map(|n| WORDS[*n].to_string());
+        let base = Named(words.enumerate().collect());
+        let run = |from: &Named, acts: &[(usize, usize, usize)], who: &str| {
+            let mut page = from.clone();
+            let mut whole = true;
+            for (n, act) in acts.iter().enumerate() {
+                whole &= page.act(*act, n, who);
+            }
+            (page, whole)
+        };
+        let ((mine, x), (theirs, y)) = (run(&base, &a, " mein"), run(&base, &b, " dein"));
+        assume!(x && y);
+        let (md, clashes) = merge(&base.md(), &mine.md(), &theirs.md());
+        if !clashes.is_empty() {
+            return;
+        }
+        let ((one, x), (two, y)) = (run(&mine, &b, " dein"), run(&theirs, &a, " mein"));
+        let read = |s: &str| shape(s.trim_end());
+        assert!(
+            x && y,
+            "{:?} {:?} {:?}: {md:?}",
+            base.md(),
+            mine.md(),
+            theirs.md()
+        );
+        for want in [one, two] {
+            let (base, mine, theirs) = (base.md(), mine.md(), theirs.md());
+            assert_eq!(read(&md), read(&want.md()), "{base:?} {mine:?} {theirs:?}");
+        }
+    })
+    .runs(runs(4000))
+    .check();
+}
+
+/// Two people who write in different paragraphs, and only write, are never asked.
+#[tear_pbt::test]
+fn words_in_different_blocks_need_no_question() {
     let pick = || gens::usize_range(0..=30);
     property(gens::tuple((page(), pick(), pick())), |_, (src, a, b)| {
         let doc = Doc::parse(&src);
         let (a, b) = (a % doc.blocks.len(), b % doc.blocks.len());
         assume!(a != b);
-        // Two blocks in one line, as in `- # Title`, are one place. Those two edits are shown.
+        let plain = |n: usize| {
+            let b = &doc.blocks[n];
+            (b.kind == Kind::Text || b.kind.is_item()) && !b.text.trim().is_empty()
+        };
+        assume!(plain(a) && plain(b));
+        // Two blocks in one line, as in `- # Title`, are one place.
         assume!(doc.blocks.windows(2).all(|w| w[0].source().ends_with('\n')));
-        assume!(![a, b].iter().any(|n| doc.blocks[*n].kind == Kind::Rule));
         let edit = |list: &[(usize, &str)]| {
             let mut d = doc.clone();
             for (n, x) in list {
@@ -311,27 +409,14 @@ fn edits_of_different_blocks_both_survive() {
             d.markdown()
         };
         let (mine, theirs) = (edit(&[(a, "Mein")]), edit(&[(b, "Dein")]));
-        let shape = |s: &str| Doc::parse(s).blocks.len();
-        // An edit that turns its block into something else is not an edit of one block.
-        assume!(shape(&mine) == doc.blocks.len() && shape(&theirs) == doc.blocks.len());
-        let (md, clashes) = merge(&src, &mine, &theirs);
+        let kinds = |s: &str| -> Vec<(Kind, usize, String)> {
+            let all = Doc::parse(s).blocks.into_iter();
+            all.map(|b| (b.kind, b.depth, b.lead)).collect()
+        };
+        // An edit that turns a block into something else is not an edit of its words.
+        assume!(kinds(&mine) == kinds(&src) && kinds(&theirs) == kinds(&src));
         let both = edit(&[(a, "Mein"), (b, "Dein")]);
-        // Behind a fence nobody closed, the merge leaves a blank line. So does an edit above an
-        // empty item, which could not stand there without one until the other edit filled it.
-        let open = |n: usize| {
-            let x = &doc.blocks[n];
-            matches!(x.kind, Kind::Code(_)) && !x.tail.contains(['`', '~'])
-                || x.kind.is_item() && x.text.is_empty()
-        };
-        let open = open(a) || open(b);
-        let lines = |s: &str| -> Vec<String> {
-            let all = s.split_inclusive('\n');
-            all.filter(|l| !open || !l.trim().is_empty())
-                .map(|l| l.trim_end().into())
-                .collect()
-        };
-        assert_eq!((clashes, lines(&md)), (vec![], lines(&both)));
-        assert!(open || md == both, "{md:?} is not {both:?}");
+        assert_eq!(merge(&src, &mine, &theirs), (both, vec![]));
     })
     .runs(runs(1000))
     .check();
@@ -450,66 +535,92 @@ fn an_open_choice_is_the_same_every_time() {
     .check();
 }
 
-/// Nothing either of them left alone may go because of a line that looks like another one.
-#[test]
-fn what_could_be_two_places_is_shown() {
-    let show = |base: &str, mine: &str, theirs: &str| {
-        let (md, c) = merge(base, mine, theirs);
-        (md, c.into_iter().map(|c| c.theirs).collect::<Vec<_>>())
-    };
-    // One edits the first of two equal lines, the other one deletes one of them.
-    let (md, theirs) = show("A\n\nA", "X\n\nA", "A");
-    assert_eq!((md.as_str(), theirs), ("X\n\nA", vec!["A".to_string()]));
-    // Both add the same line, one of them changes the next one too.
-    let (md, theirs) = show("A\n\nB", "A\n\nX\n\nB", "A\n\nX\n\nBB");
-    assert_eq!(md, "A\n\nX\n\nB");
-    assert_eq!(theirs, ["X\n\nBB"]);
-    // Also when one of them only added that line. One choice too many loses nothing.
-    let (md, theirs) = show("A\n\nB", "A\n\nX\n\nB!", "A\n\nX\n\nB");
-    assert_eq!(
-        (md.as_str(), theirs),
-        ("A\n\nX\n\nB!", vec!["X\n\nB".to_string()])
-    );
-    // Only the line under a heading changed, while the other renamed it.
-    let (md, theirs) = show("One\n===\n\nTwo", "One\n---\n\nTwo", "New\n===\n\nTwo");
-    assert_eq!(md, "One\n---\n\nTwo");
-    assert_eq!(theirs, ["New\n===\n\n"]);
-    // Equal lines far away from every change are no reason to ask.
-    assert_eq!(
-        show(
-            "---\n\nA\n\n---\n\nB",
-            "---\n\nA!\n\n---\n\nB",
-            "---\n\nA\n\n---\n\nB!"
-        ),
-        ("---\n\nA!\n\n---\n\nB!".into(), vec![])
-    );
+/// `|` stands for a blank line. What is asked about comes out as the version of the others.
+fn merged(base: &str, mine: &str, theirs: &str) -> (String, Vec<String>) {
+    let [base, mine, theirs] = [base, mine, theirs].map(|s| s.replace('|', "\n\n"));
+    let (md, c) = merge(&base, &mine, &theirs);
+    let theirs = c.iter().map(|c| c.theirs.trim_end().replace("\n\n", "|"));
+    (md.replace("\n\n", "|"), theirs.collect())
 }
 
-/// Both took the same paragraph somewhere else. It is one question, and it stands on the page once.
 #[test]
-fn a_paragraph_both_moved_stands_once() {
-    for (base, mine, theirs) in [
-        ("A|B|C|D", "B|C|A|D", "B|C|D|A"),
-        ("A|B|C|D|E", "D|A|B|C|E", "A|B|C|E|D"),
-        ("A|B|C|D|E", "B|C|A|D|E!", "B|C|D|E|A"),
+fn what_nobody_can_decide_is_asked() {
+    for (base, mine, theirs, asked) in [
+        // One edits the first of two equal lines, the other one deletes one of them.
+        ("A|A", "X|A", "A", "A"),
+        // One deleted what the other one moved.
+        ("A|B|C", "B|C|A", "B|C", "B|C"),
+        // Both moved it somewhere else.
+        ("A|B|C|D", "B|C|A|D", "B|C|D|A", "B|C|D|A"),
+        ("A|B|C|D|E", "D|A|B|C|E", "A|B|C|E|D", "A|B|C|E|D"),
+        // Moved by one, rewritten by the other.
+        ("A|B|C|D", "B|C|A|D", "A!|B|C|D", "A!|B|C"),
+        // Two people add the same line: it can be meant once or twice.
+        ("A|B|C", "A|- 1 box|B|C", "A|- 1 box|B|CC", "- 1 box"),
+        ("A|B", "A|X|B", "A|X|BB", "X|BB"),
+        ("A|B", "A|X|B!", "A|X|B", "X|B"),
+        // Both add something, wherever that is.
+        ("A|B|C", "X|A|B|C", "A|B|C|Y", "A|B|C|Y"),
+        // One writes beside what the other one changes or takes out.
+        ("A|B|C", "A|New|B|C", "A!|B|C", "A!"),
+        ("A|B|C", "A|C", "A|B|C!", "B|C!"),
+        // The line that made it a list line is gone.
+        (
+            "10. parent|    nested",
+            "10. parent|    nested edited",
+            "parent|    nested",
+            "parent|    nested",
+        ),
+        (
+            "10. parent|    one|    two",
+            "10. parent|    one|    two edited",
+            "parent|    one|    two",
+            "parent|    one|    two",
+        ),
+        // Only the line under a heading changed, while the other renamed it.
+        ("One\n===|Two", "One\n---|Two", "New\n===|Two", "New\n==="),
+        // A definition other lines may hang on.
+        (
+            "See [s].|B|[s]: /a",
+            "See the [s].|B|[s]: /a",
+            "See [s].|B",
+            "See [s].|B",
+        ),
+        ("A|<b>|C|D", "A|<i>|C|D", "A|<b>|C|D!", "<b>|C|D!"),
     ] {
-        let [base, mine, theirs] = [base, mine, theirs].map(|s| s.replace('|', "\n\n"));
-        let (md, clashes) = merge(&base, &mine, &theirs);
-        assert_eq!((&md, clashes.len()), (&mine, 1), "{base:?} {theirs:?}");
-        let mut taken = md.clone();
-        taken.replace_range(clashes[0].at.clone(), clashes[0].theirs.trim_end());
-        for word in ["A", "B", "C", "D", "E"]
-            .iter()
-            .filter(|w| base.contains(**w))
-        {
-            assert_eq!(taken.matches(word).count(), 1, "{word}: {taken:?}");
-        }
+        let (md, theirs) = merged(base, mine, theirs);
+        assert_eq!((&*md, theirs), (mine, vec![asked.to_string()]), "{base:?}");
     }
-    // Only one of them moved it, or both to the same place: nobody is asked.
-    let same = merge("A\n\nB\n\nC", "B\n\nC\n\nA", "B\n\nC\n\nA\n\nD");
-    assert_eq!(same, ("B\n\nC\n\nA\n\nD".into(), vec![]));
-    let one = merge("A\n\nB\n\nC\n\nD", "B\n\nC\n\nA\n\nD", "A\n\nB\n\nC\n\nD!");
-    assert_eq!(one, ("B\n\nC\n\nA\n\nD!".into(), vec![]));
+}
+#[test]
+fn what_only_one_of_them_touched_is_merged() {
+    for (base, mine, theirs, want) in [
+        ("A|B|C", "A!|B|C", "A|B!|C", "A!|B!|C"),
+        ("A|B|C|D", "B|C|A|D", "A|B|C|D!", "B|C|A|D!"),
+        ("A|B|C|D", "A|C|D", "A|B|C|D!", "A|C|D!"),
+        ("A|B|C|D", "A!|B|C|D", "A|B|C|New|D", "A!|B|C|New|D"),
+        // The same change by both, and nothing in it that could be meant twice.
+        ("A|B|C", "A|C", "A|C!", "A|C!"),
+        ("A|B|C|D", "A!|B|C|D", "A!|B|C|D!", "A!|B|C|D!"),
+        ("A|B|C|D", "B|C|D", "B|C|D!", "B|C|D!"),
+        // Equal lines far away from every change are no reason to ask.
+        (
+            "---|A|---|B",
+            "---|A!|---|B",
+            "---|A|---|B!",
+            "---|A!|---|B!",
+        ),
+        // Two people tick two lines of a list.
+        (
+            "- [ ] a\n- [ ] b\n- [ ] c",
+            "- [x] a\n- [ ] b\n- [ ] c",
+            "- [ ] a\n- [x] b\n- [ ] c",
+            "- [x] a\n- [x] b\n- [ ] c",
+        ),
+    ] {
+        let got = merged(base, mine, theirs);
+        assert_eq!(got, (want.to_string(), vec![]), "{base:?}");
+    }
 }
 
 /// Two people move, edit and delete paragraphs. None of them ever stands twice, and none is gone that
@@ -601,62 +712,20 @@ fn a_merge_drops_only_what_somebody_deleted() {
 }
 
 #[test]
-fn only_the_words_somebody_wrote_come_back() {
-    let base = "# Pay\n\nThe code is 1234 today\n\n- one\n- two";
-    let mine =
-        "# Pay\n\nThe code is never 1234 on Mondays today\n\n- one\n- mine\n- two\n\nNew part\n";
-    assert_eq!(
-        own_words(base, mine),
-        "never … on Mondays\n\n- mine\n\nNew part"
-    );
-    assert_eq!(own_words(base, base), "");
-    // A block that only moved is not written.
-    assert_eq!(own_words(base, "- one\n- two\n\n# Pay"), "");
-}
-
-#[test]
-fn merging_by_block() {
-    let base = "# T\n\nOne\n\nTwo\n\n- a\n- b\n";
-    let case = |mine: &str, theirs: &str| {
-        let (md, c) = merge(base, mine, theirs);
-        (md, c.into_iter().map(|c| c.theirs).collect::<Vec<_>>())
+fn every_block_somebody_wrote_is_shown_whole() {
+    let own = |base: &str, mine: &str| -> Vec<String> {
+        let [base, mine] = [base, mine].map(|s| Doc::parse(s).blocks);
+        let own = added(&base, &mine).into_iter();
+        own.map(|b| b.source().trim().to_string()).collect()
     };
-    let clean = |md: &str| (md.to_string(), vec![]);
-    // Neighbours.
-    assert_eq!(
-        case(
-            "# T\n\nOne!\n\nTwo\n\n- a\n- b\n",
-            "# T\n\nOne\n\nTwo!\n\n- a\n- b\n"
-        ),
-        clean("# T\n\nOne!\n\nTwo!\n\n- a\n- b\n")
-    );
-    // One writes below a paragraph that the other rewrites.
-    assert_eq!(
-        case(
-            "# T\n\nOne\n\nNew\n\nTwo\n\n- a\n- b\n",
-            "# T\n\nOne!\n\nTwo\n\n- a\n- b\n"
-        ),
-        clean("# T\n\nOne!\n\nNew\n\nTwo\n\n- a\n- b\n")
-    );
-    // Both add to the end of a list, one of them without a line end.
-    assert_eq!(
-        case(&format!("{base}- mine"), &format!("{base}- theirs")),
-        clean(&format!("{base}- theirs\n\n- mine"))
-    );
-    // Both rewrite the same paragraph.
-    let (md, theirs) = case(
-        "# T\n\nMine\n\nTwo\n\n- a\n- b\n",
-        "# T\n\nTheirs\n\nTwo\n\n- a\n- b\n",
-    );
-    assert_eq!(md, "# T\n\nMine\n\nTwo\n\n- a\n- b\n");
-    assert_eq!(theirs, ["Theirs\n\n"]);
-    // One deletes what the other rewrites.
-    let (md, theirs) = case(
-        "# T\n\nTwo\n\n- a\n- b\n",
-        "# T\n\nOne!\n\nTwo\n\n- a\n- b\n",
-    );
-    assert_eq!(md, "# T\n\nTwo\n\n- a\n- b\n");
-    assert_eq!(theirs, ["One!\n\n"]);
+    let base = "# Pay\n\nThe deploy is not ready to ship today.\n\n- one\n- two";
+    let none: [&str; 0] = [];
+    // Also when every word of it stood there before.
+    let mine = "# Pay\n\nship today\n\n- one\n- two\n\n- one\n";
+    assert_eq!(own(base, mine), ["ship today", "- one"]);
+    assert_eq!(own(base, "- one\n- two\n\n# Pay"), none);
+    assert_eq!(own(base, base), none);
+    assert_eq!(own("", "A\n\nB"), ["A", "B"]);
 }
 
 #[test]
