@@ -118,6 +118,7 @@ pub const LAST_NUMBER: u32 = 62;
 pub fn db() -> Db {
     let mut db = Db {
         me: s("leo"),
+        owner: true,
         who: people(),
         projects: projects(),
         agents: agents(),
