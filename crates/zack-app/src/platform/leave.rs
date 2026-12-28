@@ -159,13 +159,14 @@ fn take(lock: &File, patience: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Every typed word on this disk, or why not.
+/// Every typed word on this disk, or what to tell the person.
 pub(super) fn save(s: &mut State) -> Result<(), String> {
     s.hear();
     let done = s.keep_text();
     // What the store or the server refused is typed text again, and may still fit on the disk.
     let done = if s.hear() { s.keep_text() } else { done };
-    // An undo is no text and does not come back. So whoever leaves right after it hears that.
+    // An undo is no text and does not come back, so nothing is promised about it.
+    let done = done.map_err(|e| format!("{e} The window stays open until it is saved."));
     s.refused.take().map_or(done, Err)
 }
 
@@ -213,11 +214,7 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
         // The disk may have room in a moment. Only when nothing works on it any more is staying
         // pointless, and then the text in the dialogs decides.
         if !s.live.as_ref().is_some_and(|l| l.gone()) {
-            stay(
-                s,
-                format!("{e} The window stays open until it is saved."),
-                tx,
-            );
+            stay(s, e, tx);
             return QuitResponse::Defer;
         }
     }
@@ -244,11 +241,7 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
 pub(super) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
     match save(s) {
         Err(e) if !s.live.as_ref().is_some_and(|l| l.gone()) => {
-            stay(
-                s,
-                format!("{e} The window stays open until it is saved."),
-                tx,
-            );
+            stay(s, e, tx);
             CloseResponse::Defer
         }
         _ => CloseResponse::Close,
