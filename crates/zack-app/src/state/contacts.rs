@@ -54,6 +54,8 @@ pub struct Contacts {
     note_seen: Option<sync::Seen>,
     pub step: TextEdit,
     pub note: TextEdit,
+    /// How high the field for a note and its buttons are drawn. A message stands above them.
+    pub foot: f32,
     pub meeting: bool,
     pub with: TextEdit,
     /// Days since the meeting.
@@ -87,6 +89,7 @@ impl Default for Contacts {
             note_seen: None,
             step: TextEdit::default(),
             note: TextEdit::default(),
+            foot: 98.0,
             meeting: false,
             with: TextEdit::default(),
             day: 0,

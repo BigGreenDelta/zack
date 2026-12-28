@@ -1283,6 +1283,8 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         || (row.get::<&str, _>("state") == "pending"
             && row.get::<Option<bool>, _>("expired") == Some(true))
         || digest != sha256(card.to_string().as_bytes())
+        // A message from before may still have the buttons.
+        || crate::hides(&card)
     {
         settle(&mut tx, ws, delivery, "ignored").await?;
         tx.commit().await.map_err(db)?;

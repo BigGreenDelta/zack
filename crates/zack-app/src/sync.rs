@@ -17,11 +17,12 @@ use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
-use zack_proto::{Id, Seq};
+use zack_proto::{ErrorCode, Id, Seq};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
     "This changed before your decision arrived. Check it and decide again if needed.";
+const CHANGED_PROPOSAL: &str = "This proposal changed. Read it again before you decide.";
 
 /// Worker to UI.
 pub enum News {
@@ -716,8 +717,6 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
-    /// Events that were answers. The server takes none of them back.
-    answers: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -813,7 +812,6 @@ impl Worker {
             told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
-            answers: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -1604,9 +1602,6 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        if p.op == "request.answer" {
-                            self.answers.insert(e.into());
-                        }
                         self.done.insert(
                             p.key.clone(),
                             store::UndoReceipt {
@@ -1696,13 +1691,6 @@ impl Worker {
                         store::Resolution::Compare => {}
                     }
                     let why = match e["code"].as_str() {
-                        _ if p.op == "event.undo"
-                            && p.input["event_id"]
-                                .as_str()
-                                .is_some_and(|e| self.answers.contains(e)) =>
-                        {
-                            "An answer is final, because the agent may already work with it. Write a comment if something has changed.".to_string()
-                        }
                         // The server knows what still works instead.
                         Some("invalid_transition") if p.op == "event.undo" => e["message"]
                             .as_str()
@@ -1710,6 +1698,13 @@ impl Worker {
                             .to_string(),
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
+                        }
+                        // Only the suggestion itself moved on. The server says that for a program.
+                        Some("stale_revision")
+                            if p.op == "proposal.resolve"
+                                && e["next_step"] == ErrorCode::StaleRevision.next_step() =>
+                        {
+                            CHANGED_PROPOSAL.into()
                         }
                         // It names the next step for this suggestion.
                         _ if p.op == "proposal.resolve" => {
@@ -2594,6 +2589,11 @@ fn handled<'a>(
 fn waits_for_a_person(receipt: &Value) -> bool {
     receipt["state"] == "open_session" && !receipt["working_at"].is_string()
 }
+/// A time that is still to come, for a person.
+pub(crate) fn ahead(at: &Value) -> Option<String> {
+    let time = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    clock(at).filter(|_| time > Utc::now())
+}
 fn clock(at: &Value) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
     let at = at.with_timezone(&Local);
@@ -3217,10 +3217,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 (s(&b["question"]), note, o, vec![])
             }
         };
-        let snoozed = d["snoozed_until"]
-            .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| t > Utc::now());
+        let snoozed = ahead(&d["snoozed_until"]).is_some();
         let ask = Ask {
             id: r.id.clone(),
             issue: number(&d["issue"]),

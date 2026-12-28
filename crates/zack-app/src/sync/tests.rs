@@ -788,6 +788,33 @@ fn an_option_does_what_it_is_for_whatever_it_says() {
     }
 }
 
+/// The server says it for a program. A person reads what to do.
+#[test]
+fn a_proposal_that_changed_says_so_in_plain_words() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let me = U1.parse::<uuid::Uuid>().unwrap().as_u128();
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        let input = json!({"id": I1, "expected": "4", "status": "canceled"});
+        f.more = vec![suggested("issue.transition", input)];
+        f.refuse = true;
+    }
+    let env = rune::Env::new(true, 1.0);
+    let mut ui = rune::Runtime::new(device.open(), crate::views::view, (1440.0, 900.0), env);
+    wait(&mut ui, "the proposal", |s| s.ask(R1).is_some());
+    ui.state.apply(Act::Choose(R1.into(), 0));
+    assert_eq!(ui.state.toast.as_ref().unwrap().text, "Approved");
+    wait(&mut ui, "the refusal", |s| s.ov.is_some());
+    assert!(ui.state.toast.is_none());
+    let words = words(&mut ui);
+    let said = "This proposal changed. Read it again before you decide.";
+    assert!(words.iter().any(|w| w == said), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("rebase")), "{words:?}");
+}
+
 /// What the app has no words for is one press away on the server's own page.
 #[test]
 fn a_newer_change_opens_in_the_browser() {
@@ -1202,7 +1229,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.refuse = false;
         (
             409,
-            json!({"error": {"code": "stale_revision", "message": "stale","next_step":"Refresh", "current_rev": f.rev.to_string()}}),
+            json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();

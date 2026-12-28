@@ -209,6 +209,12 @@ impl Conflict {
             _ => false,
         }
     }
+    /// Until when somebody put the question away in the meantime. It cannot be read again before that.
+    pub(crate) fn snoozed(&self, s: &State) -> Option<String> {
+        let row = s.live.as_ref()?.current(self)?;
+        let until = sync::ahead(&row["snoozed_until"])?;
+        self.agrees().then_some(until)
+    }
     pub(crate) fn copy_text(&self, s: &State) -> Option<String> {
         if let Some(fields) = self.remaining(s) {
             let mut draft = self.write.clone();
@@ -381,6 +387,16 @@ pub struct Toast {
     pub id: u64,
     pub text: String,
     pub act: ToastAct,
+    /// The decision that it says is made. It goes if that one does not count.
+    pub of: Option<String>,
+}
+
+/// What the newest change was, if it has no undo. The first Z after it was meant for it, so that one
+/// says so instead of taking back something older.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Final {
+    Key,
+    Decision,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -572,7 +588,7 @@ pub struct State {
     /// Handled cards that were put away. Their receipts still arrive.
     dismissed: HashSet<String>,
     /// The newest change was a key change, which has no undo.
-    guard: bool,
+    guard: Option<Final>,
     seq: u32,
     ids: u64,
     pending: Vec<(f64, Timer)>,
@@ -712,7 +728,7 @@ impl State {
             shell: Default::default(),
             undo: vec![],
             dismissed: HashSet::new(),
-            guard: false,
+            guard: None,
             seq: demo::LAST_NUMBER,
             ids: 0,
             pending: vec![],
@@ -875,6 +891,7 @@ impl State {
             id,
             text: text.into(),
             act,
+            of: None,
         });
         self.pending.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
         self.timers.retain(|(_, t)| !matches!(t, Timer::Toast(_)));
@@ -888,7 +905,7 @@ impl State {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.guard = false;
+        self.guard = None;
         f(&mut self.db);
         self.db.derive();
         let msg = msg.into();
@@ -899,8 +916,15 @@ impl State {
     /// Security effects are no undo steps.
     fn secure(&mut self, f: impl Fn(&mut Db)) {
         self.finally(f);
-        self.guard = true;
+        self.guard = Some(Final::Key);
         self.sure = None;
+    }
+    /// An answer or another decision. An agent may already work with it, so the server takes none back
+    /// and no undo is offered. Sample data promises nothing else.
+    fn settled(&mut self, msg: impl Into<String>, f: impl Fn(&mut Db)) {
+        self.finally(f);
+        self.guard = Some(Final::Decision);
+        self.say(msg, ToastAct::None);
     }
     /// A change that cannot be undone. It is written into every older undo state too, so undoing
     /// something else can never bring a grant back or take a revocation away.
@@ -978,10 +1002,16 @@ impl State {
         } else {
             live.send_seen(op, base, input, None, seen)
         };
-        // Pages have an undo of their own, and the answer to a suggestion belongs to no step.
-        if !self.guard
-            && !page
-            && op != "proposal.resolve"
+        // What was just said is about this decision.
+        if matches!(op, "proposal.resolve" | "request.answer" | "key.grant")
+            && let Some(toast) = &mut self.toast
+        {
+            toast.of = Some(key.clone());
+        }
+        // Pages have an undo of their own, and what is final belongs to no step.
+        let last = ["request.", "key.", "proposal."];
+        if !page
+            && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
             step.2.push(key);
@@ -1085,7 +1115,7 @@ impl State {
             });
             self.say(msg, ToastAct::Vault);
         } else {
-            self.change(msg, |db| {
+            self.settled(msg, |db| {
                 effects(db);
             });
         }
@@ -1097,8 +1127,7 @@ impl State {
         self.reply.remove(id);
     }
 
-    /// Answers a suggestion by what the pressed option does. The server keeps no undo for either
-    /// answer, so none is offered.
+    /// Answers a suggestion by what the pressed option does.
     fn resolve(&mut self, ask: &Ask, choice: usize) {
         let (told, did, decision) = match ask.opts.get(choice).map(|o| o.does) {
             Some(Does::Approve) => ("Approved", "You approved it.", "approve"),
@@ -1110,13 +1139,11 @@ impl State {
             Some(Does::Open | Does::Answer) | None => return,
         };
         let next = self.next_item(&ask.id);
-        self.kept = None;
         // The record itself changes only once the server has accepted the answer.
-        self.finally(|db| {
+        self.settled(told, |db| {
             db.issues.retain(|i| i.id != format!("draft-{}", ask.id));
             settle(db, ask, did.into(), Receipt::None);
         });
-        self.say(told, ToastAct::None);
         self.send(
             "proposal.resolve",
             ask.remote.clone(),
@@ -1490,6 +1517,20 @@ impl State {
         });
     }
 
+    /// A decision that did not count is not said to be made, neither in the message nor under Handled.
+    fn take_back(&mut self, write: &Pending) {
+        if self.toast.as_ref().and_then(|t| t.of.as_ref()) == Some(&write.key) {
+            self.toast = None;
+        }
+        if write.decision_kind().is_none() {
+            return;
+        }
+        let card = format!("d-{}", write.input["id"].as_str().unwrap_or_default());
+        let old = self.undo.iter_mut().filter_map(|step| step.0.as_mut());
+        for db in old.chain([&mut self.db]) {
+            db.quiet.retain(|q| q.id != card || q.made.is_none());
+        }
+    }
     /// The store says it again whenever the workspace opens.
     fn keep_conflict(&mut self, write: Conflict) {
         if !matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == write.key)
@@ -1664,14 +1705,15 @@ impl State {
             self.toast = None;
             return;
         }
-        if self.guard && !sure {
-            self.guard = false;
-            return self.say(
-                "Key changes have no undo. The Vault shows who has access.",
-                ToastAct::Vault,
-            );
+        if let Some(last) = self.guard.take().filter(|_| !sure) {
+            return match last {
+                Final::Key => self.say(
+                    "Key changes have no undo. The Vault shows who has access.",
+                    ToastAct::Vault,
+                ),
+                Final::Decision => self.say("This is final and has no undo.", ToastAct::None),
+            };
         }
-        self.guard = false;
         let Some((db, item, keys, pages)) = self.undo.pop() else {
             return;
         };
@@ -2025,6 +2067,7 @@ impl State {
                     original,
                 } => {
                     self.forget_write(&write.key);
+                    self.take_back(&write);
                     let question = if undo {
                         DeliveryQuestion::CheckUndo
                     } else {
@@ -2046,6 +2089,7 @@ impl State {
                     restored,
                 } => {
                     self.forget_write(&write.key);
+                    self.take_back(&write);
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
@@ -2122,7 +2166,9 @@ impl State {
                             );
                         }
                     } else {
-                        self.say(text, ToastAct::Retry(write.key));
+                        // An undo that was refused is refused again.
+                        let retry = (write.op != "event.undo").then_some(write.key);
+                        self.say(text, retry.map_or(ToastAct::None, ToastAct::Retry));
                     }
                 }
                 sync::News::Unreadable(file) => {
@@ -2554,7 +2600,7 @@ impl State {
                     Snooze::Tomorrow => "Snoozed until tomorrow",
                     Snooze::Monday => "Snoozed until Monday",
                 };
-                self.change(msg, |db| {
+                self.settled(msg, |db| {
                     if let Some(n) = db.inbox.iter().position(|a| a.id == id) {
                         let a = db.inbox.remove(n);
                         db.snoozed.push(a);
@@ -2570,12 +2616,12 @@ impl State {
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
                 if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
-                    self.change("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                    self.settled("Dismissed", |db| db.inbox.retain(|x| x.id != id));
                     self.send("request.stop", a.remote, json!({"reason":"Seen"}));
                     self.item = next;
                 } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
-                    self.change(
+                    self.settled(
                         format!(
                             "Closed without an answer. {} is blocked.",
                             self.db.called(&a.issue)
@@ -2606,7 +2652,7 @@ impl State {
                     self.item = next;
                 } else {
                     self.dismissed.insert(id.clone());
-                    self.change("Dismissed", |db| db.quiet.retain(|x| x.id != id));
+                    self.settled("Dismissed", |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
             }
@@ -2804,11 +2850,11 @@ impl State {
                 };
                 self.question.clear();
                 let to = self.person_id(&me);
-                self.change(format!("{name} waits for your answer"), |db| {
+                self.settled(format!("{name} waits for your answer"), |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         log(i, &me, &format!("asked: {text}"));
                     }
-                    db.inbox.insert(0, ask);
+                    db.inbox.insert(0, ask.clone());
                 });
                 self.item = self.db.inbox.first().map(|a| a.id.clone());
                 let input = json!({"id": new.id, "to": to, "question": text, "issue": issue,
@@ -2819,18 +2865,10 @@ impl State {
             Act::Discard(id) => {
                 let remote = self.remote(&id);
                 self.open = None;
-                let drop = |db: &mut Db| {
+                self.settled("Draft discarded", |db| {
                     db.inbox.retain(|a| format!("draft-{}", a.id) != id);
                     db.issues.retain(|i| i.id != id);
-                };
-                if self.live.is_some() {
-                    // The server keeps no undo for a rejection.
-                    self.kept = None;
-                    self.finally(drop);
-                    self.say("Draft discarded", ToastAct::None);
-                } else {
-                    self.change("Draft discarded", drop);
-                }
+                });
                 self.repair();
                 self.send("proposal.resolve", remote, json!({"decision": "reject"}));
             }
@@ -3427,7 +3465,7 @@ impl State {
         self.seq += 1;
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
-        self.change(format!("Approved as {new}"), |db| {
+        self.settled(format!("Approved as {new}"), |db| {
             db.inbox.retain(|a| format!("draft-{}", a.id) != id);
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
@@ -4082,7 +4120,7 @@ fn answer(
         }
         log(i, me, &note);
     }
-    let receipt = if grant { Receipt::Key } else { Receipt::Undo };
+    let receipt = if grant { Receipt::Key } else { Receipt::None };
     settle(db, a, result, receipt);
     msg
 }
@@ -4116,14 +4154,8 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
-            // Undo takes back the newest change, which by now can be another one.
-            let receipt = match card.receipt {
-                Receipt::Undo => Receipt::None,
-                other => other,
-            };
             new.quiet.push(Quiet {
                 at: String::new(),
-                receipt,
                 ..card.clone()
             });
         }

@@ -363,16 +363,15 @@ async fn desktop_writes() {
     let card = format!("d-{q}");
     let card = ui.state.db.quiet.iter().find(|c| c.id == card).unwrap();
     assert!(card.text.contains("July"));
-    assert!(
-        card.receipt == zack_app::model::Receipt::None,
-        "no undo of a later change"
-    );
-    ui.state.apply(Act::Undo { sure: true });
-    until(&mut ui, "the refusal", |s| {
-        let said = s.toast.as_ref().map_or("", |t| &t.text);
-        said.contains("An answer is final") && s.ask(&q).is_none()
-    })
-    .await;
+    assert!(card.receipt == zack_app::model::Receipt::None);
+    // The server would refuse it, so the app does not even ask.
+    let undone = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='event.undo'";
+    let before = stack.count(undone).await;
+    ui.state.apply(Act::Undo { sure: false });
+    let said = ui.state.toast.as_ref().unwrap();
+    assert_eq!(said.text, "This is final and has no undo.");
+    until(&mut ui, "nothing to send", |s| s.queued == 0).await;
+    assert_eq!(stack.count(undone).await, before);
     let input = json!({"id":q,"expected":"2","reason":"Changed my mind"});
     let request = stack
         .browser(Method::POST, "/api/v1/op/request.stop")
