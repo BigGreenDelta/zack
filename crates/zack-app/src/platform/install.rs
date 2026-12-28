@@ -43,7 +43,14 @@ pub(super) fn boot() {
 fn before_the_swap(args: &[OsString]) -> Result<(), String> {
     use rune_update::apply;
     let dir = crate::app::data_dir().ok_or("there is no data folder")?;
-    super::leave::hold(&dir)?;
+    #[cfg(target_os = "macos")]
+    let news = apply::parse_macos_apply_argv(args).map(|a| {
+        let note = rune_update::macos::receipt::APPLY_ERROR_RECEIPT;
+        [a.dest.join(a.exe_rel), a.updates.join(note)]
+    });
+    #[cfg(not(target_os = "macos"))]
+    let news = None;
+    super::leave::hold(&dir, news)?;
     #[cfg(target_os = "linux")]
     if let Some(a) = apply::parse_linux_apply_argv(args).filter(|a| a.unpacked) {
         return owned::hand_over(&a.dest, &a.ready_dir.join(&a.staged_name), &a.version);
