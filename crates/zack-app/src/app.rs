@@ -452,10 +452,13 @@ mod tests {
             input: serde_json::json!({"id": "i1", "patch": {"title": "Kept"}}),
             base_rev: "4".into(),
         };
-        store::Store::open(Some(&file))
-            .unwrap()
-            .push(&write)
-            .unwrap();
+        let mut cache = store::Store::open(Some(&file)).unwrap();
+        cache.push(&write).unwrap();
+        // Words of a page that waits for a decision, or is no longer there.
+        let page = serde_json::json!({"op": "page.save", "input": {"markdown": "My words"}});
+        let why = serde_json::json!({"code": "not_found"});
+        cache.hold("p", &page, &why).unwrap();
+        drop(cache);
         let flags = ["--unsent".into(), file.display().to_string()];
         let asked = Args::parse(flags).unwrap().unsent.unwrap();
         let text = export(&asked).unwrap();
@@ -463,6 +466,10 @@ mod tests {
         assert_eq!(
             (&edits[0]["op"], &edits[0]["input"]),
             (&"issue.update".into(), &write.input)
+        );
+        assert_eq!(
+            (&edits[1]["op"], &edits[1]["input"], &edits[1]["refused"]),
+            (&page["op"], &page["input"], &why)
         );
         // A wrong name is an error, not a new empty file.
         let missing = home.0.join("missing.sqlite3");
