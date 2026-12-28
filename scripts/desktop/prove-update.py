@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """An installed Zack updates itself from a signed feed, and refuses a feed somebody else signed. A copy
-with a file in it that Zack did not bring stays as it is and offers the download instead. On Linux such
-files also survive a second install and the uninstall.
+with a file in it that Zack did not bring stays as it is and offers the download instead, and so does one
+with something foreign where the updater would clean up. On Linux such files, and a link somebody made
+to Zack, also survive a second install and the uninstall.
 
   scripts/desktop/prove-update.py keys <dir>              two throwaway keys; prints the public one
   scripts/desktop/prove-update.py run <dir> <old> <new>   packages: .tar.zst on Linux, .zip on macOS
@@ -62,10 +63,18 @@ def write(files):
     return files
 
 
-def around(program):
-    """What a person has near Zack. It is none of Zack's business and no reason not to update."""
+def updates(home):
+    data = home / ("Library/Application Support" if MAC else ".local/share") / "zack-app"
+    return data / "updates" / KEY
+
+
+def around(program, home):
+    """What a person has near Zack. It is none of Zack's business and no reason not to update. Neither is
+    a download that was cut off, nor words in a file that is only there to be locked."""
     root = program.parents[2] if MAC else program.parents[1]
-    files = write({root.parent / "notes.txt": "mine", root.parent / "tools/run.sh": "mine too"})
+    files = write({root.parent / "notes.txt": "mine", root.parent / "tools/run.sh": "mine too",
+                   updates(home) / "store.lock": "mine", updates(home) / "work-1.lock": "mine",
+                   updates(home) / "work-1/stage-99999999-1/half": "half"})
     if not MAC:
         icon = root.parents[2] / "share/icons/hicolor/64x64/apps/zack-app.png"
         assert icon.exists(), icon
@@ -81,6 +90,13 @@ def inside(program):
     return write({root / "a note.txt": "mine", root / "bin/my tools/run.sh": "mine too"})
 
 
+def beside(program):
+    """A folder that has a name the updater clears away as soon as it starts."""
+    root = program.parents[2] if MAC else program.parents[1]
+    at = root.parent / f".zack.updates-{os.getuid()}"
+    return write({at / "stage-notes/mine.txt": "mine", at / "ready-photos/mine.txt": "mine"})
+
+
 def lost(files):
     return [str(p) for p, text in files.items() if not p.exists() or p.read_text() != text]
 
@@ -90,7 +106,7 @@ def running(binary):
     return [int(line.split()[0]) for line in lines if str(binary) in line and "--mock" in line]
 
 
-def attempt(at, old, new, signer, wait, foreign=False):
+def attempt(at, old, new, signer, wait, foreign=None):
     """Whether exactly the new version runs after `wait` seconds at most, whether exactly the old one
     still does, what the feed was asked for, and what the app said."""
     with tempfile.TemporaryDirectory(prefix="zack-update-") as home:
@@ -99,11 +115,16 @@ def attempt(at, old, new, signer, wait, foreign=False):
         for name in [n for n in env if n.startswith("XDG_") and n != "XDG_RUNTIME_DIR"]:
             del env[name]
         (home / "Applications").mkdir()
+        # Exactly the link Zack would make, but made by somebody.
+        link = home / ".local/bin/zack-app"
+        if foreign and not MAC:
+            link.parent.mkdir(parents=True)
+            link.symlink_to(home / ".local/lib/zack-app/app/bin/zack-app")
         program = install(old, home, env)
         before = version(program, env)
-        mine = around(program)
+        mine = around(program, home)
         if foreign:
-            mine |= inside(program)
+            mine |= foreign(program)
         served = home / "served"
         served.mkdir()
         file = served / new.name
@@ -121,7 +142,7 @@ def attempt(at, old, new, signer, wait, foreign=False):
 
         feed = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), functools.partial(Feed, directory=served))
         threading.Thread(target=feed.serve_forever, daemon=True).start()
-        said = at / f"app-{signer}{'-foreign' if foreign else ''}.log"
+        said = at / f"app-{signer}{'-' + foreign.__name__ if foreign else ''}.log"
         log = open(said, "w")
         first = subprocess.Popen([program, "--mock"], env=env, stdout=log, stderr=log)
         end = time.time() + wait
@@ -141,7 +162,7 @@ def attempt(at, old, new, signer, wait, foreign=False):
         feed.shutdown()
         feed.server_close()
         time.sleep(1)
-        print(f"signed by {signer}{', a foreign file' if foreign else ''}: {before} -> {now}, asked for {asked}, "
+        print(f"signed by {signer}{', foreign files ' + foreign.__name__ if foreign else ''}: {before} -> {now}, asked for {asked}, "
               f"first process {'gone' if first_gone else 'still there'}, running {len(alive)}")
         done = done and first_gone and len(alive) == 1 and alive != [first.pid]
         same = now == before and alive == [first.pid]
@@ -154,6 +175,8 @@ def attempt(at, old, new, signer, wait, foreign=False):
             gone += lost(mine)
             if program.exists():
                 raise SystemExit("the program is still there after the uninstall")
+            if link.is_symlink() != bool(foreign):
+                raise SystemExit("a link Zack made is still there, or one it did not make is gone")
         if gone:
             raise SystemExit(f"lost: {gone}")
         return done, same, asked, said.read_text()
@@ -163,11 +186,12 @@ def run(at, old, new):
     ok, *_ = attempt(at, old, new, "ours", 60)
     if not ok:
         raise SystemExit("the update did not arrive, or did not leave exactly the new version running")
-    _, same, _, said = attempt(at, old, new, "ours", 25, foreign=True)
-    offers = [line for line in said.splitlines() if line.startswith("offer: ")]
-    print(*offers, sep="\n")
-    if not same or not offers or "Download(" not in offers[-1] or "a note.txt" not in offers[-1]:
-        raise SystemExit("a copy with a foreign file in it did not stay as it is and offer the download")
+    for foreign, named in ((inside, "a note.txt"), (beside, ".zack.updates-")):
+        _, same, _, said = attempt(at, old, new, "ours", 25, foreign)
+        offers = [line for line in said.splitlines() if line.startswith("offer: ")]
+        print(*offers, sep="\n")
+        if not same or not offers or "Download(" not in offers[-1] or named not in offers[-1]:
+            raise SystemExit(f"with foreign files {foreign.__name__} it did not stay as it is and offer the download")
     _, same, asked, _ = attempt(at, old, new, "theirs", 12)
     if not same or not asked or any(a != "/latest.json" for a in asked):
         raise SystemExit("a feed with a foreign signature got further than its first file")

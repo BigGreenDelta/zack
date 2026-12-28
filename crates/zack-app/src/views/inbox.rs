@@ -329,7 +329,7 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
     let who = if issue.is_empty() {
         s.db.name(from).to_string()
     } else {
-        format!("{issue}, {}", s.db.name(from))
+        format!("{}, {}", s.db.called(issue), s.db.name(from))
     };
     let e = e
         .child(badge(s, from))
@@ -457,7 +457,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         );
     // In a narrow card the title of the issue would push everything aside.
     let head = if tight {
-        head.child(txt(&a.issue, num(META), t.ink3))
+        head.child(txt(s.db.called(&a.issue), num(META), t.ink3))
     } else {
         head.child(issue_chip(s, &a.issue, false))
     };
@@ -875,7 +875,7 @@ fn answers(s: &State, a: &Ask) -> Vec<Answer> {
                 (0, 0) => ("Select a key".into(), String::new()),
                 (0, 1) => (format!("Approve 1 key for {time}"), starts),
                 (0, k) => (format!("Approve {k} keys for {time}"), starts),
-                _ => (o.label, format!("{} stays blocked", a.issue)),
+                _ => (o.label, format!("{} stays blocked", s.db.called(&a.issue))),
             }
         } else if first && a.kind == AskKind::Handoff && !a.key.is_empty() {
             // The recommended answer repeats the time picked above, so Enter holds no surprise.

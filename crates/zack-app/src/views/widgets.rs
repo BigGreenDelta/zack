@@ -291,7 +291,7 @@ pub fn number(t: &Tokens, i: &Issue, style: TextStyle, c: Color) -> El {
     if i.draft {
         draft_badge(t)
     } else {
-        txt(&i.id, num(style), c)
+        txt(i.number(), num(style), c)
     }
 }
 

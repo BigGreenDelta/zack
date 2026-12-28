@@ -2,7 +2,7 @@
 //! an update, the system. Nobody waits for the network.
 use crate::state::{State, ToastAct, Unsent};
 use rune::{AppHandle, CloseResponse, QuitReason, QuitResponse, Tx};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -35,9 +35,7 @@ struct Warning {
 const TURN: &str = "open.turn";
 fn open(dir: &Path, name: &str) -> io::Result<Arc<Held>> {
     std::fs::create_dir_all(dir)?;
-    let mut how = OpenOptions::new();
-    how.read(true).write(true).create(true).truncate(false);
-    how.open(dir.join(name)).map(|f| Arc::new(Held::new(f)))
+    super::owned::lock_file(&dir.join(name)).map(|f| Arc::new(Held::new(f)))
 }
 impl Leave {
     /// Waits until no update runs. `handed` is the new version, which the updater itself started and
@@ -350,10 +348,14 @@ mod tests {
         let (mut s, mut tx) = (State::mock(), Tx::default());
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
-        s.run(Act::CloseOverlay, &mut tx);
+        s.run(Act::DropDraft, &mut tx);
         s.poll(0.0, &mut tx);
         super::super::poll(&mut s, 0.0, &mut tx);
-        assert!(s.toast.is_none(), "it still offers to discard something");
+        let said = &s.toast.as_ref().unwrap().text;
+        assert_eq!(
+            said, "Draft discarded",
+            "it still offers to quit without it"
+        );
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
     }

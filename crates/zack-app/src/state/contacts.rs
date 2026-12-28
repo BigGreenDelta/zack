@@ -886,7 +886,7 @@ impl State {
         // Only a product tells sales work from product work. Everywhere else the server wants no side.
         let sales = self.db.project(&c.project).is_some_and(|p| p.product);
         self.seq += 1;
-        let id = format!("Z-{}", self.seq);
+        let (id, known) = self.new_issue_id();
         let issue = Issue {
             project: c.project.clone(),
             who: who.clone(),
@@ -897,9 +897,11 @@ impl State {
                 label: self.day_label(d),
                 day: self.db.timeline.today + (d - self.today()).num_days() as i32,
             }),
+            remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
-        let remote = uuid::Uuid::new_v4();
+        let name = issue.called();
+        let remote = known.map(|r| r.id);
         let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
         if sales {
@@ -915,7 +917,7 @@ impl State {
             o.retain(|_, v| !v.is_null());
         }
         let on = c.id.clone();
-        self.change(format!("{id} created"), |db| {
+        self.change(format!("{name} created"), |db| {
             db.issues.insert(0, issue);
             if let Some(c) = db.contact_mut(&on) {
                 c.next = id;

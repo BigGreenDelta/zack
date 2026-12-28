@@ -461,6 +461,11 @@ fn combine(into: &mut Value, other: &Value, seen: &Value) {
             *a = json!({});
             combine(a, other, seen);
         }
+        // This window has none left. What it knew of the others it sent or threw away.
+        (a @ Value::Null, Value::Array(_)) => {
+            *a = json!([]);
+            combine(a, other, seen);
+        }
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in b {
                 if seen[k] != *v {
@@ -522,6 +527,24 @@ fn merge_editors(next: &Value, other: &mut Value, seen: &Value, previous: &Value
     joins
 }
 
+// What another window sent or threw away is gone from the disk. It goes here too, unless
+// somebody changed it in this window since.
+fn forget(next: &mut Value, other: &Value, seen: &Value) {
+    for (kind, group) in next.as_object_mut().into_iter().flatten() {
+        let (other, seen) = (&other[kind], &seen[kind]);
+        match group {
+            Value::Object(map) => {
+                map.retain(|id, v| seen.get(id) != Some(v) || other.get(id).is_some());
+            }
+            Value::Array(list) => {
+                let has = |all: &Value, v: &Value| all.as_array().is_some_and(|l| l.contains(v));
+                list.retain(|v| !has(seen, v) || has(other, v));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Store {
     pub(crate) fn save_drafts(
         &mut self,
@@ -547,8 +570,15 @@ impl Store {
         let previous = saved["joins"].take();
         let other = &mut saved["input"];
         let joins = merge_editors(&next, other, seen, &previous);
+        forget(&mut next, other, seen);
         combine(&mut next, other, seen);
-        Self::write_drafts(&tx, (!next.is_null()).then_some(&next), joins)?;
+        let empty = |v: &Value| match v {
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+            _ => true,
+        };
+        let any = next.as_object().is_some_and(|o| !o.values().all(empty));
+        Self::write_drafts(&tx, any.then_some(&next), joins)?;
         tx.commit()
     }
 
@@ -1216,6 +1246,32 @@ mod tests {
         }
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_sent_in_one_window_does_not_come_back_from_the_other() -> Result<()> {
+        let mut s = Store::open(None)?;
+        let both = json!({"dialogs":["a","b"],"comments":{"i":"one"}});
+        s.save_drafts(Some(&both), None)?;
+        // One window sends "a" and the comment. The other one still remembers both.
+        s.save_drafts(Some(&json!({"dialogs":["b"],"comments":{}})), Some(&both))?;
+        let more = json!({"dialogs":["a","b","c"],"comments":{"i":"one"}});
+        s.save_drafts(Some(&more), Some(&both))?;
+        assert_eq!(
+            s.drafts()?,
+            Some(json!({"dialogs":["b","c"],"comments":{}}))
+        );
+        // Typed on since then, it is a text of its own.
+        let on = json!({"dialogs":["b","c"],"comments":{"i":"one, two"}});
+        s.save_drafts(Some(&on), Some(&more))?;
+        assert_eq!(s.drafts()?, Some(on.clone()));
+        // A window that sends its last one leaves those of the others.
+        let mine = json!({"dialogs":["c"],"comments":{"i":"one, two"}});
+        s.save_drafts(None, Some(&mine))?;
+        assert_eq!(s.drafts()?, Some(json!({"dialogs":["b"]})));
+        s.save_drafts(None, Some(&on))?;
+        assert_eq!(s.drafts()?, None);
         Ok(())
     }
 
