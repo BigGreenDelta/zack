@@ -330,8 +330,7 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
             let _ = write!(body, " · {count} waiting");
         }
         let name = short(&crate::spelled(first.get("requester")), 80);
-        let path = format!("/approve/{}", first.get::<Id, _>("id"));
-        (format!("{name} needs you"), body, path)
+        (format!("{name} needs you"), body, place(first))
     };
     let who = identity(app, workspace).await?;
     let sent = send(app, &who, &to, (&title, &body), &path).await;

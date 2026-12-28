@@ -139,6 +139,25 @@ pub enum Proof {
     Unknown,
 }
 impl Seat {
+    pub fn claude(
+        session: String,
+        dir: PathBuf,
+        config: Option<PathBuf>,
+        path: Option<String>,
+    ) -> Self {
+        Self {
+            host: Host::Claude,
+            session,
+            dir,
+            config,
+            path,
+            hosted: false,
+            machine: machine().into(),
+            server: None,
+            service: false,
+            terms: None,
+        }
+    }
     /// The id under which the server knows this session.
     pub fn id(&self) -> Id {
         known_as(self.host, &self.session)
@@ -680,18 +699,9 @@ fn var(name: &str) -> Option<OsString> {
 /// The session that the Claude Code above this process shows at this moment.
 pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
     let config = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    let mut seat = Seat {
-        host: Host::Claude,
-        session: String::new(),
-        dir: PathBuf::new(),
-        config,
-        path: var("PATH").and_then(|p| p.into_string().ok()),
-        hosted: hosted(Host::Claude),
-        machine: machine().into(),
-        server: None,
-        service: false,
-        terms: None,
-    };
+    let path = var("PATH").and_then(|p| p.into_string().ok());
+    let mut seat = Seat::claude(String::new(), PathBuf::new(), config, path);
+    seat.hosted = hosted(Host::Claude);
     let above = ancestors();
     let mine = |entries: Vec<Entry>| {
         above

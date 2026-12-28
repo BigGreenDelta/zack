@@ -331,6 +331,17 @@ pub(crate) async fn failure(
             _ => format!("Ask a person to do it in the browser: {page}"),
         };
     }
+    let p = caller.principal;
+    // The blocker may be hidden from this caller, so it stays unnamed.
+    if code == ErrorCode::InvalidTransition
+        && op.name == "issue.transition"
+        && let Some(id) = id
+        && let Ok(mut tx) = app.scoped(p.workspace, p.actor).await
+        && zack_core::ready::blocked(&mut tx, p.workspace, id).await == Ok(true)
+    {
+        error.message = "Another open issue blocks this one.".into();
+        error.next_step = "Take other work. This can start once its blocker is done.".into();
+    }
     if code == ErrorCode::InvalidTransition && op.name == "event.undo" {
         error.message = stuck(app, caller, id).await.into();
     }

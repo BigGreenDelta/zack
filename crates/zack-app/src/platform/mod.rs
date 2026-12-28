@@ -3,6 +3,7 @@
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
 mod alone;
+pub mod anywhere;
 mod bench;
 pub mod context;
 mod desk;
@@ -46,6 +47,8 @@ pub struct Shell {
     pub(crate) window: Option<WindowHandle>,
     /// The window has the keyboard, so the person is looking at it.
     pub focused: bool,
+    /// Zack has the key of [`anywhere`], so it may be shown.
+    pub anywhere: bool,
     /// A link that arrived before the workspace did.
     pub(crate) link: Option<links::Link>,
     pub(crate) leave: leave::Leave,
@@ -130,6 +133,10 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     if still() {
         return app;
     }
+    let key = anywhere::key();
+    if let Some(key) = &key {
+        app = anywhere::add(app, key);
+    }
     let place = window::Place::load(dir.clone());
     if let Some(p) = place.placement() {
         app = app.window_placement(p);
@@ -150,7 +157,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     notify::on_click(handle.clone());
     alone::listen(&handle);
     leave::on_signal(handle.clone());
-    let here = leave::entered();
+    let (here, mut has) = (leave::entered(), key.is_some());
     let shell = handle.clone();
     app.on_window(move |w| {
         let w = w.clone();
@@ -160,13 +167,18 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             w.set_position(at);
         }
         let (place, updates, here) = (place.clone(), shell.clone(), here.clone());
-        shell.update(move |s: &mut State, _: &mut Tx| {
+        // Rune has asked for the key before the window opens.
+        let refused = shell.take_shortcut_errors();
+        has &= refused.is_empty();
+        shell.update(move |s: &mut State, tx: &mut Tx| {
             s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
             moving::look(s);
             s.shell.update.start(updates);
+            s.shell.anywhere = has;
+            anywhere::refused(s, &refused, tx);
         });
     })
     .on_ready(|_| rune::handoff::signal_ready())

@@ -25,6 +25,7 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod runner;
 pub mod seat;
 pub mod setup;
 pub mod terms;
@@ -117,6 +118,11 @@ pub enum Command {
         /// Install and start the listener as a service of this user.
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
+    },
+    /// Let issues that you give to the agent start by themselves on this computer.
+    Runner {
+        #[command(subcommand)]
+        action: RunnerAction,
     },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
@@ -286,6 +292,20 @@ impl From<OpKind> for Kind {
             OpKind::Destructive => Self::Destructive,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum RunnerAction {
+    /// Ask to start work in this git repository. You allow it in the browser.
+    On {
+        /// Its name, short name or id.
+        #[arg(long)]
+        project: String,
+    },
+    /// End what runs and switch this computer off, for every profile.
+    Stop,
+    /// What runs and what may start next.
+    Status,
 }
 
 /// The installation that gets access. Default: this one.
@@ -569,6 +589,17 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 commands::print_line(&status.to_string())?;
                 daemon::lasting(&status)?;
             }
+        }
+        Command::Runner { .. } if cfg!(windows) => {
+            return Err(Error::invalid("The runner works on Mac and Linux for now."));
+        }
+        Command::Runner { action } => {
+            let runner = || runner::Runner::open(open()?);
+            commands::print_line(&match action {
+                RunnerAction::On { project } => runner()?.on(&project).await?,
+                RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
+                RunnerAction::Status => runner()?.status().await?,
+            })?;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
