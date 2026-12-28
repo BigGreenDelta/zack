@@ -153,7 +153,7 @@ impl Look {
         }
     }
     pub fn text(&self) -> String {
-        let id = self.file.as_ref().map_or(self.theme.id(), |e| &e.id);
+        let id = self.file.as_ref().map_or(self.theme.id(), |e| &*e.id);
         format!("{id} {} {}\n", self.accent_name.text(), self.glass)
     }
 }

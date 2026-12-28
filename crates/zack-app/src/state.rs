@@ -1,6 +1,6 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
-use crate::look::{Look, file::Sheet};
+use crate::look::{Look, file};
 use crate::model::*;
 use crate::signin::{self, Step};
 use crate::store::{Legacy, Pending};
@@ -1847,7 +1847,7 @@ impl State {
     }
     fn paste_look(&mut self, text: &str) {
         let Some(dir) = self.look_dir() else { return };
-        match Sheet::read(text).and_then(|sheet| sheet.add(&dir)) {
+        match file::Sheet::read(text).and_then(|sheet| sheet.add(&dir)) {
             Ok(id) => {
                 self.t = self.t.read(&dir);
                 self.apply(Act::Look(id));
