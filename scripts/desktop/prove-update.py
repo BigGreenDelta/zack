@@ -217,44 +217,65 @@ def attempt(at, old, new, signer, wait, foreign=None):
 
 
 def broken(at, old, bad, new):
-    """A version that does not start: the old one comes back and does not try it again, also not after the
-    next start. A newer one arrives all the same."""
+    """A version that does not start: the old one comes back and does not try it again, not when somebody
+    asks and not after the next start. A newer one arrives all the same."""
     with tempfile.TemporaryDirectory(prefix="zack-update-") as home:
         home = pathlib.Path(home).resolve()
         env = person(home)
         program = install(old, home, env)
         before, after = version(program, env), (at / "new-version").read_text().strip()
-        served, said = home / "served", at / "app-broken.log"
+        served = home / "served"
         publish(served, at, "ours", bad, (at / "bad-version").read_text().strip(), 2)
         feed, asked = listen(served)
+        log = open(at / "app-broken.log", "w")
+        want = ["/latest.json", f"/{bad.name}", "/latest.json"]
 
-        def start(what, seconds):
-            """Starts Zack, waits for `what`, and ends it after a moment in which more could happen."""
-            with open(said, "a") as log:
-                first = subprocess.Popen([program, "--mock"], env=env, stdout=log, stderr=log)
-            until = time.time() + seconds
-            while not what(first) and time.time() < until:
-                time.sleep(0.5)
-            time.sleep(8)
-            came, now = what(first), version(program, env)
+        def start():
+            return subprocess.Popen([program, "--mock"], env=env, stdout=log, stderr=log)
+
+        def stop():
             for pid in running(program):
                 subprocess.run(["kill", str(pid)])
-            first.wait()
-            print(f"broken: {before} -> {now}, asked for {asked}")
-            return came and now
+            time.sleep(1)
 
-        def replaced(first):
-            return first.poll() is not None and len(running(program)) == 1
+        def ask():
+            """Check for updates, in the window that is open. Only Linux has the tool for it here."""
+            window = sh("xdotool", "search", "--onlyvisible", "--pid", running(program)[0]).split()[-1]
+            for keys in ("windowfocus", window), ("key", "ctrl+k"), ("type", "Check for updates"), ("key", "Return"):
+                sh("xdotool", *keys)
+                time.sleep(1)
 
-        feeds = lambda n: asked.count("/latest.json") == n
-        once = ["/latest.json", f"/{bad.name}", "/latest.json"]
-        if start(lambda first: replaced(first) and feeds(2), 120) != before or asked != once:
-            raise SystemExit("a version that does not start did not go back")
-        if start(lambda _: feeds(3), 60) != before or asked != once + ["/latest.json"]:
-            raise SystemExit("a version that did not start was tried again")
+        def stays(number, why):
+            """Waits for that version and everything it should ask for, and whether it asks for more."""
+            until = time.time() + 120
+            while (asked[:len(want)] != want or version(program, env) != number) and time.time() < until:
+                first.poll()
+                time.sleep(0.5)
+            time.sleep(8)
+            now, alive = version(program, env), running(program)
+            print(f"broken: {before} -> {now}, asked for {asked}, running {len(alive)}")
+            if now != number or asked != want or len(alive) != 1:
+                raise SystemExit(why)
+
+        first = start()
+        stays(before, "a version that does not start did not go back")
+        if not MAC:
+            ask()
+            want.append("/latest.json")
+            stays(before, "a version that did not start was tried again when somebody asked")
+        stop()
+        first = start()
+        want.append("/latest.json")
+        stays(before, "a version that did not start was tried again after the next start")
         publish(served, at, "ours", new, after, 3)
-        if start(lambda first: replaced(first) and version(program, env) == after, 120) != after:
-            raise SystemExit("after a version that did not start, a newer one does not arrive")
+        if MAC:
+            stop()
+            first = start()
+        else:
+            ask()
+        want += ["/latest.json", f"/{new.name}", "/latest.json"]
+        stays(after, "after a version that did not start, a newer one does not arrive")
+        stop()
         feed.shutdown()
         feed.server_close()
 
