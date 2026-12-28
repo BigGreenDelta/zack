@@ -1220,11 +1220,23 @@ impl SyncPage {
         let list = |v: &Value, k: &str| v.get(k)?.as_array().cloned();
         let given = |k: &str| v.get(k).filter(|x| !x.is_null());
         let (through, high_water) = (seq(v, "through")?, seq(v, "high_water")?);
+        // Future kinds need not use our ID or revision format. A missing or
+        // empty discriminator is still a broken page, never a future kind.
+        let unknown = |row: &Value| {
+            row["kind"]
+                .as_str()
+                .is_some_and(|k| !k.is_empty() && !store::known_kind(k))
+        };
         let body = match v.get("mode")?.as_str()? {
             // A page with the content of both modes would lose one of them.
             "snapshot" if given("frames").is_none() => {
                 let rows = list(v, "objects")?;
-                Body::Snapshot(rows.iter().map(Row::parse).collect::<Option<_>>()?)
+                Body::Snapshot(
+                    rows.iter()
+                        .filter(|row| !unknown(row))
+                        .map(Row::parse)
+                        .collect::<Option<_>>()?,
+                )
             }
             "delta" if given("objects").is_none() => {
                 let mut deltas = vec![];
@@ -1237,7 +1249,15 @@ impl SyncPage {
                     }
                     last = at;
                     for change in list(&frame, "changes")? {
-                        deltas.push(Delta::parse(&change)?);
+                        let row = match change["type"].as_str()? {
+                            "upsert" => change.get("row")?,
+                            "remove" => &change,
+                            "" => return None,
+                            _ => continue,
+                        };
+                        if !unknown(row) {
+                            deltas.push(Delta::parse(&change)?);
+                        }
                     }
                 }
                 Body::Delta(deltas)

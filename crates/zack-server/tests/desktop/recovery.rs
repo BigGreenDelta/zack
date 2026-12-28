@@ -54,17 +54,19 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 if path.ends_with("/sync") && status.is_success() {
                     // Verify our server before exercising a newer server's additions.
                     serde_json::from_value::<zack_proto::SyncPage>(value.clone()).unwrap();
-                    let row = json!({"kind":"future_object","id":Id::new_v4(),"rev":"1","data":{}});
+                    let row =
+                        json!({"kind":"future_object","id":"other-format","rev":"1","data":{}});
                     if let Some(rows) = value["objects"].as_array_mut() {
                         rows[0]["data"]["extra"] = json!(true);
                         rows.push(row);
                     } else if let Some(frame) =
                         value["frames"].as_array_mut().and_then(|f| f.first_mut())
                     {
-                        frame["changes"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!({"type":"upsert","row":row}));
+                        frame["changes"].as_array_mut().unwrap().extend([
+                            json!({"type":"upsert","row":row}),
+                            json!({"type":"touch"}),
+                            json!({"type":"remove","kind":"future_object","id":"other-format"}),
+                        ]);
                     }
                 }
                 if let Some(name) = path.strip_prefix("/api/v1/op/")

@@ -621,8 +621,11 @@ impl Store {
 fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
 }
+pub(crate) fn known_kind(kind: &str) -> bool {
+    REPLICA_KINDS.split_ascii_whitespace().any(|k| k == kind)
+}
 fn put(tx: &Connection, r: &Row) -> Result<()> {
-    if !REPLICA_KINDS.split_ascii_whitespace().any(|k| k == r.kind) {
+    if !known_kind(&r.kind) {
         return Ok(());
     }
     tx.prepare_cached("INSERT OR REPLACE INTO replica(kind,id,rev,json) VALUES(?1,?2,?3,?4)")?
