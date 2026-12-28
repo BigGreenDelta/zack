@@ -150,8 +150,16 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
         // The same form sent twice stores one version.
         let once = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
         let deadline = Deadline::now() + DEADLINE;
-        let (status, text) = match api::run(&app, &caller, op, input, Some(once), deadline, false)
-            .await
+        let (status, text) = match api::run(
+            &app,
+            &caller,
+            op,
+            input,
+            Some(once),
+            deadline,
+            api::Source::Rest(None),
+        )
+        .await
         {
             Ok(_) => {
                 let body = format!(
