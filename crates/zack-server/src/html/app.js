@@ -49,4 +49,50 @@
     for (const form of document.querySelectorAll("form[data-busy]")) delete form.dataset.busy;
     for (const e of document.querySelectorAll("[aria-busy]")) e.removeAttribute("aria-busy");
   });
+
+  // Notifications. Only the browser can ask for them, and only in answer to a tap.
+  const push = document.querySelector("form[data-push]");
+  if (push) {
+    const say = what => {
+      push.hidden = what === "home" || what === "none" || what === "blocked";
+      for (const e of document.querySelectorAll("[data-when]")) e.hidden = e.dataset.when !== what;
+    };
+    const state = () => {
+      const able = "Notification" in window && (window.pushManager || ("PushManager" in window && navigator.serviceWorker));
+      const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      if (!able) return apple && !navigator.standalone ? "home" : "none";
+      return Notification.permission === "denied" ? "blocked" : "";
+    };
+    // Safari subscribes without a worker. The others need one to show the message.
+    const manager = async () => {
+      if (window.pushManager) return window.pushManager;
+      await navigator.serviceWorker.register("/sw.js");
+      return (await navigator.serviceWorker.ready).pushManager;
+    };
+    say(state());
+    push.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = push.querySelector("button");
+      try {
+        if (await Notification.requestPermission() !== "granted") return say(state());
+        const pushes = await manager();
+        // An older subscription may belong to another key.
+        await (await pushes.getSubscription())?.unsubscribe();
+        const text = atob(push.dataset.push.replace(/-/g, "+").replace(/_/g, "/"));
+        const { endpoint, keys } = (await pushes.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: Uint8Array.from(text, c => c.charCodeAt(0)),
+        })).toJSON();
+        push.elements.endpoint.value = endpoint;
+        push.elements.key.value = keys.p256dh;
+        push.elements.secret.value = keys.auth;
+        push.submit();
+      } catch {
+        say("failed");
+      } finally {
+        delete push.dataset.busy;
+        button.removeAttribute("aria-busy");
+      }
+    });
+  }
 })();

@@ -5,6 +5,7 @@ mod decide;
 mod home;
 mod lists;
 mod long;
+pub(crate) mod push;
 mod wiki;
 mod write;
 
@@ -127,6 +128,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(lists::routes())
         .merge(write::routes())
         .merge(wiki::routes())
+        .merge(push::routes())
         .route("/connect", routing::get(connect_front))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))

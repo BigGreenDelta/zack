@@ -200,6 +200,7 @@ impl Lab {
             taps: Default::default(),
             core,
             slack: Api { base, ..Api::new() },
+            push: crate::webpush::Post::new(),
             config: ServerConfig {
                 workspace: Some(ws),
                 slack_signing_secret: Some("local".into()),

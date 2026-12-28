@@ -323,7 +323,7 @@ async fn overview(app: &App, caller: &Caller, look: &Look) -> Result<Response, E
     );
     if needs.rows.is_empty() {
         main.push_str(match after {
-            None => "<p>All clear. Nothing waiting on you.</p>",
+            None => "<p>All clear. Nothing waiting on you.</p><p class=\"next\"><a href=\"/notifications\">Get told when something does</a></p>",
             Some(_) => "<p>That was the last one.</p>",
         });
     } else {
@@ -365,7 +365,7 @@ async fn overview(app: &App, caller: &Caller, look: &Look) -> Result<Response, E
     drop(tx);
     let _ = write!(
         main,
-        "<div class=\"bar foot\"><p>Signed in as <b>{}</b></p><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{GET_ZACK}",
+        "<div class=\"bar foot\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>{GET_ZACK}",
         fit(&caller.name, 160),
         csrf(app, &holder(caller), "/logout")
     );
@@ -402,7 +402,7 @@ pub(super) fn words(code: &str) -> String {
 /// `decision` and of the inbox in Core. A request on an issue that is hidden from them
 /// cannot be decided there, so it is left out. Whoever approves keys still sees those,
 /// without the issue.
-async fn find_needs(
+pub(super) async fn find_needs(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     after: Option<(i64, Id)>,
@@ -459,7 +459,8 @@ async fn find_needs(
     let total = rows.first().map_or(0, |r| r.get("total"));
     Ok(Found { rows, total })
 }
-fn need_item(row: &PgRow) -> Item {
+/// What kind of decision it is, the question, and who asks about what.
+pub(super) fn need_words(row: &PgRow) -> (&'static str, String, String) {
     let text = |name: &str| row.get::<Option<String>, _>(name);
     let receiver = text("receiver").unwrap_or_default();
     let title = text("title").unwrap_or_default();
@@ -473,17 +474,19 @@ fn need_item(row: &PgRow) -> Item {
         op => ("Proposal", proposal_question(op, &title)),
     };
     let number = row.get::<Option<i64>, _>("number");
+    let detail = joined(&[
+        text("requester").map(|name| format!("From {name}")),
+        number.map(|n| format!("Z-{n}")),
+        text("detail"),
+    ]);
+    (chip, title, detail)
+}
+fn need_item(row: &PgRow) -> Item {
+    let (chip, title, detail) = need_words(row);
     Item {
         href: format!("/approve/{}", row.get::<Id, _>("id")),
         title: fit(&title, 400),
-        detail: fit(
-            &joined(&[
-                text("requester").map(|name| format!("From {name}")),
-                number.map(|n| format!("Z-{n}")),
-                text("detail"),
-            ]),
-            240,
-        ),
+        detail: fit(&detail, 240),
         chip: chip.into(),
     }
 }
