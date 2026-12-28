@@ -4202,8 +4202,14 @@ fn a_full_disk_never_leaves_the_move_alone() {
         say_what_is_missing(&mut ui);
         write_to(&mut ui);
         // The edit gets through, or the sentence is asked for again and again, or it came back.
+        // A move only the memory holds says so at once. What counts is after the server's no.
+        let back = if full.contains("transition") {
+            "Not saved: "
+        } else {
+            "Not saved"
+        };
         wait(&mut ui, "the next round", |s| {
-            toasted(s, "Not saved")
+            toasted(s, back)
                 || wrote(&fake).len() > 1
                 || wrote(&fake).iter().any(|w| w.0 == "issue.update")
         });
