@@ -361,7 +361,7 @@ def run(at, old, new):
                 sh(old / SETUP, "--uninstall-cleanup", "--quiet", "--anyway", "--root", case.root, env=case.env)
                 if case.program.exists() or lost(case.mine):
                     raise SystemExit(f"{name}: not removed all the same, or lost {lost(case.mine)}")
-            else:
+            elif proof is not again:
                 case.uninstall()
         shutil.rmtree(pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs/Zack", ignore_errors=True)
     print("ok")

@@ -19,6 +19,21 @@ using System; using System.Runtime.InteropServices;
 public static class Desk {
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+  // The window a person sees. The toolkit has a second one that is there for messages only, has no size,
+  // and may be what Windows calls the main window.
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static IntPtr Of(int process) {
+    var found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint pid; Rect r; GetWindowThreadProcessId(h, out pid); GetWindowRect(h, out r);
+      if (pid != process || !IsWindowVisible(h) || r.R - r.L < 200) return true;
+      found = h; return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool paint);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -83,7 +98,7 @@ function Soon($what, $seconds = 15) {
 }
 function Zacks { @(Get-Process zack-app -ErrorAction SilentlyContinue) }
 function Window($process) {
-  $h = Soon { $process.Refresh(); if ($process.MainWindowHandle -ne 0) { $process.MainWindowHandle } } 20
+  $h = Soon { $found = [Desk]::Of($process.Id); if ($found -ne 0) { $found } } 20
   Start-Sleep 1 # It takes its place before it shows anything.
   $h
 }
