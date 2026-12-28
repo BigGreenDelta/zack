@@ -587,7 +587,7 @@ fn take_viewer(
     if !out.status.success() {
         return Err(match said(&out.stderr) {
             why if why.is_empty() => format!("it ended with {}", out.status),
-            why => why,
+            why => why.trim_start_matches("zack-app: ").into(),
         });
     }
     let text = said(&out.stdout);
