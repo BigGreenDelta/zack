@@ -3685,7 +3685,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
     for (path, bytes) in &left {
         let name = path.to_string_lossy();
         assert!(
-            before.contains_key(path) || name.starts_with(".config/zack"),
+            before.contains_key(path) || name.starts_with("z/"),
             "{name}"
         );
         assert!(!name.ends_with(".zack.bak"), "{name}");
