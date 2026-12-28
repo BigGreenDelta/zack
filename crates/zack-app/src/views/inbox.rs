@@ -22,7 +22,7 @@ const BAR: f32 = 36.0;
 struct Fit {
     /// Notes go below their labels.
     tight: bool,
-    /// So low that an answer gets one line of 32 points.
+    /// So low that an answer gets one line of 32 points and the question comes before who asks it.
     short: bool,
     /// In a low window: how much height is left above the answers.
     above: Option<f32>,
@@ -42,24 +42,27 @@ impl Fit {
         let card = (room.width - list - 2.0 * margin).min(592.0) - 50.0;
         let tight = card < TIGHT;
         let ask = s.item.as_ref().and_then(|id| s.ask(id));
-        // The answers never scroll away, so whatever is above them gets what they leave.
-        let short = room.height < 420.0;
-        let each = match (short, tight) {
-            (true, _) => 36.0,
-            (_, true) => 60.0,
-            _ => 46.0,
-        };
         let more = match ask.map(|a| a.kind) {
             Some(AskKind::Multi) => 48.0,
             _ => 0.0,
         };
-        let answers = 22.0 + ask.map_or(0, |a| a.opts.len()) as f32 * each + more;
+        // The field for an answer in own words has its place as well, until the text is so large that
+        // the question or an answer would have to go for it.
+        let reply = if s.shell.zoom() < 1.3 { 48.0 } else { 0.0 };
         let bar = if one { BAR } else { 0.0 };
-        let above = (room.height - bar - 2.0 * margin - answers).max(72.0);
+        // The answers never scroll away, so whatever is above them gets what they leave.
+        let above = |each: f32| {
+            let answers = 22.0 + ask.map_or(0, |a| a.opts.len()) as f32 * each + more;
+            room.height - bar - 2.0 * margin - answers - reply
+        };
+        let high = above(if tight { 60.0 } else { 46.0 });
+        // Who asks, and a question of two lines, with the space around them.
+        let short = low && high < 118.0;
+        let above = if short { above(36.0) } else { high };
         Self {
             tight,
             short,
-            above: low.then_some(above),
+            above: low.then_some(above.max(66.0)),
             margin,
         }
     }
@@ -120,6 +123,7 @@ pub fn view(s: &State, room: Room) -> El {
         .px(fit.margin)
         .pt(fit.margin)
         .pb(fit.margin.min(24.0))
+        .scroll_edge_fade(fit.margin.min(16.0))
         .items_center()
         .child(body);
     if !one {
@@ -309,20 +313,22 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .child(cut(s.db.name(&a.from), MEDIUM, t.ink))
         .child(txt(ago, num(BODY), t.ink3))
         .child(gap());
-    let mut top = col()
-        // In a narrow card the title of the issue would push everything aside.
-        .child(if tight {
-            head.child(txt(&a.issue, num(META), t.ink3))
-        } else {
-            head.child(issue_chip(s, &a.issue, false))
-        })
-        .child(
-            para(whole(s, &a.q), QUESTION, t.ink)
-                .mt(14.0)
-                .mb(6.0)
-                .role("heading"),
-        )
-        .child(para(whole(s, &a.cx), CONTEXT, t.ink2));
+    // In a narrow card the title of the issue would push everything aside.
+    let head = if tight {
+        head.child(txt(&a.issue, num(META), t.ink3))
+    } else {
+        head.child(issue_chip(s, &a.issue, false))
+    };
+    let question = para(whole(s, &a.q), QUESTION, t.ink)
+        .key("asked")
+        .mb(6.0)
+        .role("heading");
+    let mut top = if fit.short {
+        col().child(question).child(head.mb(4.0))
+    } else {
+        col().child(head).child(question.mt(14.0))
+    }
+    .child(para(whole(s, &a.cx), CONTEXT, t.ink2));
     let low = fit.above.is_some();
     top = match a.kind {
         AskKind::Handoff => top
@@ -336,13 +342,18 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             .key(format!("question-{}", a.id))
             .max_h(h)
             .min_h(0.0)
-            .scroll(ScrollSpec::default());
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0);
     }
     let mut body = col()
         .px(24.0)
         .pt(if low { 0.0 } else { 20.0 })
         .pb(24.0)
-        .child(if low { top.pt(16.0) } else { top });
+        .child(match (low, fit.short) {
+            (_, true) => top.pt(8.0),
+            (true, _) => top.pt(16.0),
+            _ => top,
+        });
     body = match a.kind {
         AskKind::Multi => body.child(ticks(s, a, fit)).child(confirm(s, a)),
         _ => body.child(options(s, a, fit)),

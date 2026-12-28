@@ -102,7 +102,9 @@ fn within(e: [f32; 4], [x, y, w, h]: [f32; 4]) -> bool {
         && ey + eh <= y + h + 0.5
 }
 
-/// Nobody scrolls to find the answers or the update, at any size, zoom and platform.
+/// Nobody scrolls to find the question, an answer, the confirm step or the update, at any size, zoom
+/// and platform. Up to 130 % that is true for the field for an own answer as well. What an agent did
+/// and does next may scroll, and then something at the edge shows that there is more.
 #[test]
 fn answers_and_the_update_are_always_in_sight() {
     let asks: Vec<String> = State::mock()
@@ -157,11 +159,15 @@ fn answers_and_the_update_are_always_in_sight() {
                             note(e.label.as_deref().unwrap_or("answer"), e.rect);
                         }
                     }
-                    // What the agent asks keeps a few lines, or there is nothing to answer.
-                    if let Some(q) = all.iter().find(|e| starts(&e.key, "question-"))
-                        && q.rect[3] < 60.0
-                    {
-                        note("question", q.rect);
+                    // The whole question, also where the part around it scrolls.
+                    let asked = rect(&rt, "asked");
+                    let part = all.iter().find(|e| starts(&e.key, "question-"));
+                    let part = part.map_or(panel, |e| e.rect);
+                    if !within(asked, panel) || !within(asked, part) {
+                        note("question", asked);
+                    }
+                    if k <= 1.3 && !within(rect(&rt, "reply"), panel) {
+                        note("reply", rect(&rt, "reply"));
                     }
                 }
             }
