@@ -270,6 +270,10 @@ impl Wiki {
     pub(super) fn has_kept(&self, page: &str) -> bool {
         self.kept.contains_key(page)
     }
+    /// Evidence that waits with the text of the page.
+    pub(super) fn proof_for(&self, page: &str) -> Option<&[String; 2]> {
+        self.kept.get(page)?.proof.as_ref()
+    }
     /// What this window has of a page, on screen or put aside.
     fn editor_of(&mut self, page: &str) -> Option<&mut Self> {
         if self.page == page {
@@ -417,6 +421,7 @@ impl State {
             base: self.wiki.base.clone(),
             mine,
             why: Some(GONE.into()),
+            proof: old.and_then(|k| k.proof.clone()),
             saving: false,
         };
         self.keep(k.clone());
@@ -434,6 +439,15 @@ impl State {
     fn keep(&mut self, k: Kept) {
         if let Some(live) = &mut self.live {
             live.page(PageCmd::Keep(k));
+        }
+    }
+    /// Somebody threw the evidence away. The text of the page stays.
+    pub(super) fn drop_proof(&mut self, page: &str) {
+        if let Some(k) = self.wiki.kept.get_mut(page)
+            && k.proof.take().is_some()
+        {
+            let k = k.clone();
+            self.keep(k);
         }
     }
     /// Changes of an agent go out with evidence.
@@ -532,17 +546,25 @@ impl State {
             return self.keep_lost();
         };
         let new = || uuid::Uuid::new_v4().to_string();
+        let proof = kept.as_ref().and_then(|k| k.proof.clone());
         let kept_now = |key, why| Kept {
             key,
             page: p.key().to_string(),
             base: self.wiki.base.clone(),
             mine: text.clone(),
             why,
+            proof: proof.clone(),
             saving: false,
         };
-        if kept.is_none() && self.needs_proof() {
+        // Once nothing is disputed any more, an agent still has to say what supports it.
+        let settled = |k: &Kept| k.why.is_none() && !self.disputed();
+        let asks = kept
+            .as_ref()
+            .is_none_or(|k| settled(k) && text != self.wiki.base);
+        if asks && self.needs_proof() {
             // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
-            kept = Some(kept_now(new(), Some(PROVE.into())));
+            let key = kept.map_or_else(new, |k| k.key);
+            kept = Some(kept_now(key, Some(PROVE.into())));
         }
         if self.disputed() || kept.as_ref().is_some_and(|k| k.why.is_some()) {
             // It waits for a decision. Remember the letters and send nothing.
@@ -554,7 +576,12 @@ impl State {
         if let Some(k) = kept {
             self.wiki.kept.remove(&k.page);
             if text == self.wiki.base {
-                return self.settle_kept(&k);
+                self.settle_kept(&k);
+                if k.proof.is_some() {
+                    let text = format!("Your evidence for {} is discarded", k.mine.title);
+                    self.page_step(Did::Dropped(k), text);
+                }
+                return;
             }
             // The disk lets go of it in the moment it has the new save.
             self.wiki.replaces = Some(k.key);
@@ -699,7 +726,10 @@ impl State {
     pub(super) fn wiki_kept(&mut self, mut k: Kept) {
         // The key is another one as soon as the disk knows more than we do.
         let own = self.wiki.kept.get(&k.page).filter(|own| own.key == k.key);
-        let own = own.map(|own| (k.base, k.mine) = (own.base.clone(), own.mine.clone()));
+        let own = own.map(|own| {
+            (k.base, k.mine) = (own.base.clone(), own.mine.clone());
+            k.proof.clone_from(&own.proof);
+        });
         let slug = self.db.page_by(&k.page).map(|p| p.id.clone());
         if let Some(p) = slug.as_ref().and_then(|p| self.db.page_mut(p)) {
             // The server never had our text, and what it has comes with the next pull.
@@ -721,9 +751,6 @@ impl State {
             self.wiki_dirty();
         }
         let page = k.page.clone();
-        if let Some((_, _, refused)) = self.page_proof.as_mut().filter(|p| p.0 == page) {
-            *refused |= k.why.as_deref() != Some(PROVE);
-        }
         if self.wiki.kept.insert(page.clone(), k).is_some() {
             return;
         }
@@ -844,9 +871,13 @@ impl State {
                 }
             }
             Did::Dropped(k) => {
-                self.wiki.lost = Some(k.page.clone());
-                self.wiki.kept.insert(k.page.clone(), k.clone());
-                self.keep(k);
+                self.keep(k.clone());
+                if self.db.page_by(&k.page).is_some() {
+                    self.wiki_kept(k);
+                } else {
+                    self.wiki.lost = Some(k.page.clone());
+                    self.wiki.kept.insert(k.page.clone(), k);
+                }
             }
         }
         Ok(())
@@ -2337,6 +2368,7 @@ mod tests {
                 md: md.into(),
             },
             why: Some("Z-999 was not found".into()),
+            proof: None,
             saving: false,
         }
     }

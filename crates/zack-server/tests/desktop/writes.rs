@@ -554,6 +554,20 @@ async fn desktop_writes() {
         on_disk["markdown"],
         written.replacen("Invoices", "Invoices!", 1)
     );
+    // What was typed as evidence stays with the edit. After a start it says what was wrong with it.
+    drop(agent);
+    agent = window(
+        &sync::Login::from_profile(&a.profile_path()).unwrap(),
+        &home.0.join("agent"),
+    );
+    until(&mut agent, "page", |s| s.db.page("notes").is_some()).await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    until(&mut agent, "words", |s| s.kept().is_some()).await;
+    assert_eq!(why(&agent.state), reason);
+    agent.state.apply(Act::Wiki(Do::Again));
+    assert_eq!(agent.state.source_ref.text, "Z-999");
+    assert_eq!(agent.state.evidence.text, "Check invoice details");
+    agent.state.apply(Act::CloseOverlay);
     let first = agent.state.wiki.ed.doc.blocks[0].id;
     agent.update(|s, tx| {
         s.wiki.ed.field(first.into()).unwrap().text.pop();

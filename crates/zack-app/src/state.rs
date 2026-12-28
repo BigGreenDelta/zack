@@ -524,8 +524,6 @@ pub struct State {
     pub source_ref: TextEdit,
     pub evidence: TextEdit,
     awaiting_proof: Vec<(String, String, Value, Option<sync::Seen>)>,
-    /// The evidence sent last for a page, which page, and whether it was refused.
-    page_proof: Option<(String, [String; 2], bool)>,
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
@@ -687,7 +685,6 @@ impl State {
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
-            page_proof: None,
             refused_proof: None,
             proof: None,
             draft: draft(),
@@ -3111,11 +3108,6 @@ impl State {
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
                         input["evidence"] = proof.clone();
-                        if op == "page.save" {
-                            let note = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
-                            let id = input["id"].as_str().unwrap_or_default();
-                            self.page_proof = Some((id.into(), note, false));
-                        }
                         let kept = (op == "page.save").then(|| self.wiki.sent(&input));
                         let kept = kept.flatten().or_else(|| self.refused_proof.take());
                         live.send_seen(&op, base, input, kept, seen);
