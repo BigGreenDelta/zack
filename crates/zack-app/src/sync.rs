@@ -1100,9 +1100,7 @@ impl Worker {
             Err(_) => self.tell(News::Say(
                 "Not saved. Check disk space and try again.".into(),
             )),
-            Ok(false) => self.tell(News::Say(
-                "That edit is no longer waiting for retry.".into(),
-            )),
+            Ok(false) => self.tell(News::Say("That edit is no longer waiting for retry".into())),
             Ok(true) => {}
         }
     }

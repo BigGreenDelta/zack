@@ -801,7 +801,7 @@ impl State {
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
         {
-            return self.say("Choose a decision on this request.", ToastAct::None);
+            return self.say("Choose a decision on this request", ToastAct::None);
         }
         let min = self.access_of(&ask);
         let ticked = ask.keys.iter().any(|k| k.on);
@@ -820,10 +820,10 @@ impl State {
             return self.say("Release it in your browser", ToastAct::None);
         }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.say("Pick at least one answer first.", ToastAct::None);
+            return self.say("Pick at least one answer first", ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return self.say("Select a key first.", ToastAct::None);
+            return self.say("Select a key first", ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
             return;
@@ -2335,7 +2335,7 @@ impl State {
                     .and_then(|i| i.act.get(n))
                     .and_then(|a| a.event.clone());
                 if self.live.is_some() && event.is_none() {
-                    return self.say("This change has no undo event.", ToastAct::None);
+                    return self.say("This change has no undo event", ToastAct::None);
                 }
                 self.change(
                     if self.live.is_some() {
@@ -2453,7 +2453,7 @@ impl State {
             Act::SaveView => {
                 if !self.can_save_view() {
                     return self.say(
-                        "Remove the unsupported filter to save this view.",
+                        "Remove the unsupported filter to save this view",
                         ToastAct::None,
                     );
                 }
@@ -2621,7 +2621,7 @@ impl State {
                 if self.evidence.text.trim().is_empty()
                     || serde_json::from_value::<zack_proto::Proof>(proof.clone()).is_err()
                 {
-                    return self.say("Enter a source like Z-1 and a short note.", ToastAct::None);
+                    return self.say("Enter a source like Z-1 and a short note", ToastAct::None);
                 }
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
@@ -3253,7 +3253,7 @@ impl State {
         if q.is_empty() {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
             group(
-                "Waiting for you",
+                "Needs you",
                 waiting.map(|i| row(i, Act::Answer(i.id.clone()))).collect(),
             );
             group("Commands", cmds.take(8).collect());

@@ -247,13 +247,9 @@ fn doc(s: &State, p: &Page) -> El {
     } else if facts.is_empty() {
         txt("No facts recorded yet", META, t.ink3)
     } else {
-        txt(
-            format!("Based on {valid} current {one} · Linked to timeline"),
-            META,
-            t.ink3,
-        )
-        .cursor(rune::Cursor::Pointer)
-        .on_press(on(Act::Jump("facts")))
+        txt(format!("{valid} {one}"), META, t.ink3)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(on(Act::Jump("facts")))
     };
     let mut e = col()
         .w_full()

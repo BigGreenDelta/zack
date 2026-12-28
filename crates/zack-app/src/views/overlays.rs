@@ -1082,7 +1082,7 @@ pub fn team(s: &State) -> El {
     );
     let mut held = col();
     for (title, rows) in [
-        ("Waiting for you", agents(AgentState::Waiting)),
+        ("Needs you", agents(AgentState::Waiting)),
         ("Working", working),
         ("Handing off", agents(AgentState::HandingOff)),
         ("Idle", agents(AgentState::Idle)),
