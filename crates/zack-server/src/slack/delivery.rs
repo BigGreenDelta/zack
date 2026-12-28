@@ -974,7 +974,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         {
             if let (Some(name), Some(at)) = (
                 r.get::<Option<&str>, _>("answered_by"),
-                r.get::<Option<&str, _>>("local_answer"),
+                r.get::<Option<&str>, _>("local_answer"),
             ) {
                 context = Some(format!(
                     "Answered by {name} at {} · {}",

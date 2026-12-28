@@ -179,7 +179,7 @@ async fn recover_before_recipient_checks_and_keep_private_link() {
 }
 
 impl Lab {
-    async fn answer(&self, id: Id) {
+    pub(super) async fn answer(&self, id: Id) {
         self.op(
             self.a,
             "request.answer",
