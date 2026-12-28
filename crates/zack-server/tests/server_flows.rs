@@ -673,6 +673,11 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "cycle.save",
     "label.save",
     "view.save",
+    // A person outside of the workspace. No field of a contact or its notes names a key, and
+    // `contacts.rs` writes to no table of keys, collections or access.
+    "contact.list",
+    "contact.save",
+    "note.save",
     "issue.list",
     "issue.get",
     "issue.create",
