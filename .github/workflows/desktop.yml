@@ -30,7 +30,7 @@ env:
 jobs:
   mac-desktop:
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -73,7 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
-    runs-on: ${{ matrix.system == 'macos' && 'macos-latest' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       ZACK_UPDATE_FEED: http://127.0.0.1:47811/latest.json
