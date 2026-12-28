@@ -21,14 +21,14 @@ use zack_proto::{ErrorCode, Hint, Input, Kind, Secret, SecretMap};
 use zack_vault::VaultRoot;
 
 // Only sibling reads of a single MCP execute share this gate. They can
-// wait for hints concurrently, but borrow at most one connection at a time.
+// wait for hints concurrently without reserving any database slots.
 tokio::task_local! {
-    pub static READ_BATCH: std::sync::Arc<tokio::sync::Mutex<()>>;
+    pub static READ_BATCH: std::sync::Arc<tokio::sync::Semaphore>;
 }
 
-pub async fn read_slot() -> Option<tokio::sync::OwnedMutexGuard<()>> {
+pub async fn read_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
     let gate = READ_BATCH.try_with(std::sync::Arc::clone).ok()?;
-    Some(gate.lock_owned().await)
+    Some(gate.acquire_owned().await.expect("batch gate stays open"))
 }
 
 pub type Deadline = tokio::time::Instant;

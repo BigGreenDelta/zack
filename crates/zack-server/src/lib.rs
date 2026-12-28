@@ -91,6 +91,7 @@ pub struct App {
     pub(crate) keys: keys::KeyRing,
     pub(crate) limiter: private::Limiter,
     pub(crate) mcp: mcp::Hub,
+    health_pool: sqlx::PgPool,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -333,6 +334,15 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         mcp: mcp::Hub::default(),
+        // The probe must still check the real runtime role and schema when
+        // every request connection is in use. Share one slot across probes.
+        health_pool: core
+            .pool
+            .options()
+            .clone()
+            .min_connections(0)
+            .max_connections(1)
+            .connect_lazy_with((*core.pool.connect_options()).clone()),
         home: OnceLock::new(),
         core,
         config,
@@ -346,11 +356,48 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(mcp::routes())
         .merge(stream::routes())
         .merge(sync::routes())
-        .merge(webhooks::routes())
+        .merge(
+            webhooks::routes()
+                .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
+        )
         .fallback(async || Problem::new(ErrorCode::NotFound, "No such route."))
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)
+}
+
+/// GitHub records a failure after ten seconds and does not redeliver it.
+/// Finish even if the sender disconnects. Retry transient intake failures
+/// with the same signed bytes and delivery ID, which the handler deduplicates.
+async fn retry_github(
+    State(app): AppRef,
+    request: Request,
+    next: Next,
+) -> Result<Response, Problem> {
+    if request.uri().path() != "/api/github/webhook" || app.config.github_webhook_secret.is_none() {
+        return Ok(next.run(request).await);
+    }
+    let (parts, bytes) = read(request).await?;
+    tokio::spawn(async move {
+        let deliver = || {
+            next.clone().run(Request::from_parts(
+                parts.clone(),
+                Body::from(bytes.clone()),
+            ))
+        };
+        let mut response = deliver().await;
+        for delay in [1, 4] {
+            if response.status() != axum::http::StatusCode::SERVICE_UNAVAILABLE {
+                break;
+            }
+            tracing::warn!(delay, "GitHub intake unavailable, retrying");
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            response = deliver().await;
+        }
+        response
+    })
+    .await
+    .map_err(|_| ErrorCode::Unavailable.into())
 }
 
 /// Logs the route template, never the path, query, headers or body.

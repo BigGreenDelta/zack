@@ -496,14 +496,26 @@ async fn health_tells_the_truth() {
     let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
-    // Shadow the migrated table on one connection without disturbing other tests.
+    // A queued write can occupy every request slot. Readiness still checks the database.
+    let mut held = Vec::new();
+    for _ in 0..lab.core.pool.options().get_max_connections() {
+        held.push(lab.core.pool.acquire().await.unwrap());
+    }
+    lab.get("/api/health", "").await.is(200);
+    drop(held);
+
+    // Shadow the migrated table on every probe connection without disturbing other tests.
     let old = PgPoolOptions::new()
         .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&std::env::var("DATABASE_URL").unwrap())
-        .await
-        .unwrap();
-    sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
-        .execute(&old)
         .await
         .unwrap();
     lab.restarted(Core::new(old, None), ServerConfig::default())
@@ -1092,6 +1104,53 @@ async fn mcp_grouped_checks_group_and_privacy() {
     for name in ["key.set", "key.redeem", "key.receive"] {
         assert!(!all.contains(name), "{name}");
     }
+}
+
+#[tokio::test]
+async fn execute_shares_slots_without_serializing_its_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Codex", "zack-cli").await;
+
+    // Hold each checkout briefly, including the head lookup of each read.
+    // The pool itself has room for all eight reads at once.
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let observed = peak.clone();
+    let pool = PgPoolOptions::new()
+        .min_connections(8)
+        .max_connections(8)
+        .before_acquire(move |_, _| {
+            let (active, peak) = (active.clone(), observed.clone());
+            Box::pin(async move {
+                peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                active.fetch_sub(1, SeqCst);
+                Ok(true)
+            })
+        })
+        .connect_with((*lab.core.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut core = Core::new(pool, Some(root()));
+    core.public_origin = ORIGIN.into();
+    core.dev_mode = true;
+    let lab = lab.restarted(core, ServerConfig::default());
+    let reads = vec![json!({"op":"ops","input":{"name":"issue.get"}}); 8];
+    let (out, error) = device
+        .tool_full(&lab, "/mcp/code", "execute", json!({"reads":reads}))
+        .await;
+    assert!(!error, "{out}");
+    assert!(
+        out["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v.get("data").is_some()),
+        "{out}"
+    );
+    assert_eq!(peak.load(SeqCst), 4);
 }
 
 #[tokio::test]
@@ -3563,8 +3622,34 @@ async fn github_deliveries_are_signed_and_counted_once() {
     let seq = lab
         .count("SELECT sync_seq FROM workspaces WHERE id=$1")
         .await;
+    // Lose the first database lookup. No second delivery from GitHub is needed.
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let flaky = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let fail = first.swap(false, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if fail {
+                    sqlx::query("SET search_path=nowhere").execute(conn).await?;
+                }
+                Ok(())
+            })
+        })
+        .after_release(|_, _| Box::pin(async { Ok(false) }))
+        .connect_lazy_with((*lab.core.pool.connect_options()).clone());
+    let retry = lab.restarted(
+        Core::new(flaky, Some(root())),
+        ServerConfig {
+            github_webhook_secret: Some(GITHUB.into()),
+            ..ServerConfig::default()
+        },
+    );
     assert_eq!(
-        lab.github("d-1", &body, &sign(&body)).await.is(200).json()["status"],
+        retry
+            .github("d-1", &body, &sign(&body))
+            .await
+            .is(200)
+            .json()["status"],
         "accepted"
     );
     assert_eq!(

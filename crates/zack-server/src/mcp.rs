@@ -954,7 +954,7 @@ async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Ans
     let ops = parsed.iter().map(|(op, _)| op.name).collect();
     // Dropping the set aborts every read that is still running.
     let mut running = JoinSet::new();
-    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    let gate = Arc::new(tokio::sync::Semaphore::new(4));
     for (n, (op, input)) in parsed.into_iter().enumerate() {
         let (app, caller) = (app.clone(), caller.clone());
         running.spawn(zack_core::READ_BATCH.scope(gate.clone(), async move {

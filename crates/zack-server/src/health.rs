@@ -37,11 +37,12 @@ const READY: &str = "SELECT (SELECT count(*) FROM workspaces WHERE false)=0
 async fn health(State(app): AppRef) -> Response {
     let probe = sqlx::query_scalar::<_, bool>(READY)
         .bind(TABLES.as_slice())
-        .fetch_one(&app.core.pool);
-    let ready = matches!(
-        tokio::time::timeout(Duration::from_secs(3), probe).await,
-        Ok(Ok(true))
-    );
+        .fetch_one(&app.health_pool);
+    let ready = !app.core.pool.is_closed()
+        && matches!(
+            tokio::time::timeout(Duration::from_secs(3), probe).await,
+            Ok(Ok(true))
+        );
     let body = serde_json::json!({
         "status": if ready { "ok" } else { "unavailable" },
         "meta": {

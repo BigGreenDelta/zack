@@ -80,6 +80,8 @@ Sign-ins depend on the same keys. After step 3, browsers and agents that still h
 
 The server expires due proposals, backlog entries, requests and leases on startup and then every hour. It also finishes GitHub transitions that were postponed. `SIGTERM` ends the current run before the database connections close.
 
+Transient sweep failures and HTTP 503 responses during GitHub intake get two more attempts, after one and four seconds. The server continues a delivery if the sender hangs up. The retry lives in memory until the delivery commits. After an outage or restart, check the repository's webhook delivery history and redeliver any failures. [GitHub does not retry automatically](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries). Zack deduplicates by delivery ID and compares the body digest.
+
 `railway variable list` prints raw values. To compare names only:
 
 ```sh

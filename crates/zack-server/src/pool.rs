@@ -5,14 +5,14 @@ use std::time::Duration;
 pub fn runtime() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(24)
-        .acquire_timeout(Duration::from_secs(3))
+        .acquire_timeout(Duration::from_secs(14))
         .after_connect(|conn, _| {
             Box::pin(async move {
-                // Bound even the first statement. A lock convoy must clear before the
-                // health deadline. Sync and export can run many statements per call.
+                // Let a write wait its turn until just before the operation deadline.
+                // Sync and export can run many statements per call.
                 sqlx::query(
                     "SELECT set_config('statement_timeout','14s',false),
-                           set_config('lock_timeout','2s',false),
+                           set_config('lock_timeout','14s',false),
                            set_config('client_connection_check_interval','100ms',false)",
                 )
                 .execute(conn)
