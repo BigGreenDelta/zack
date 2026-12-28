@@ -251,22 +251,10 @@ fn a_private_issue_has_its_lock_in_the_list_and_on_its_card() {
     for board in [false, true] {
         ui.act(Act::Board(board));
         let before = locks(&ui);
-        ui.0.update(|s, _| {
-            s.db.issues
-                .iter_mut()
-                .find(|i| i.id == "Z-38")
-                .unwrap()
-                .private = true
-        });
+        ui.0.update(|s, _| s.db.issue_mut("Z-38").unwrap().private = true);
         ui.0.frame(0.5);
         assert_eq!(locks(&ui), before + 1, "board: {board}");
-        ui.0.update(|s, _| {
-            s.db.issues
-                .iter_mut()
-                .find(|i| i.id == "Z-38")
-                .unwrap()
-                .private = false
-        });
+        ui.0.update(|s, _| s.db.issue_mut("Z-38").unwrap().private = false);
         ui.0.frame(0.5);
     }
 }

@@ -130,7 +130,6 @@ async fn play(trace: Vec<u8>) {
         for ui in [&mut offline, &mut online] {
             check(&stack, ui, "converged with fresh snapshot").await;
         }
-        online.state.db.clock = offline.state.db.clock;
         assert_eq!(offline.state.db, online.state.db);
     }
     relay_task.abort();
