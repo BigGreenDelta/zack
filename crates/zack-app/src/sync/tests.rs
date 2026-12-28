@@ -448,14 +448,6 @@ impl Device {
     fn open(&self) -> State {
         State::live(self.start().unwrap())
     }
-    /// Everything SQLite wrote, its log included.
-    fn on_disk(&self) -> Vec<u8> {
-        let files = std::fs::read_dir(&self.0).unwrap().flatten();
-        files
-            .filter(|f| f.path().to_string_lossy().contains("replica"))
-            .flat_map(|f| std::fs::read(f.path()).unwrap())
-            .collect()
-    }
 }
 impl Drop for Device {
     fn drop(&mut self) {

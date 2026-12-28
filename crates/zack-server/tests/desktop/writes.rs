@@ -480,6 +480,17 @@ async fn desktop_writes() {
     assert_eq!(ui.state.access_of(ask), 30);
     release(&stack, &mut ui, &batch, "approve").await;
     check(&stack, &mut ui, "released").await;
+    // Everything the app wrote, SQLite's log included, while the key is in use: its name is there,
+    // the value typed in the browser and the sign-in are not.
+    let disk: Vec<u8> = fs::read_dir(&home.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|path| path.is_file())
+        .flat_map(|path| fs::read(path).unwrap())
+        .collect();
+    let on_disk = |text: &str| disk.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(on_disk("BUILD"));
+    assert!(!on_disk(CANARY) && !on_disk(&login.token));
     let root = ui.state.db.leases[0].id.clone();
     let runner = ui
         .state
