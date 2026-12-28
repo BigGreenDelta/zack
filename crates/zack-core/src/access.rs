@@ -623,14 +623,15 @@ pub(crate) async fn concealed_among(
     Ok(closed)
 }
 
-/// Whether an issue is not for this viewer. What was written for it, a request or the reason for a
-/// key, is no part of it, so it stays when the issue is only archived.
+/// Whether a record is not for this viewer, where one that is only archived still counts: for what a
+/// commit left of it, and for what was written for an issue, a request or the reason for a key.
 pub(crate) async fn withheld(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    issue: Id,
+    kind: &str,
+    id: Id,
 ) -> Result<bool, ErrorCode> {
-    Ok(standing(tx, viewer, "issue", issue).await? == Standing::Hidden)
+    Ok(standing(tx, viewer, kind, id).await? == Standing::Hidden)
 }
 
 /// Whether a text somewhere rests on this record, on what belongs to it or on a fact taken from it.

@@ -63,7 +63,7 @@ impl Side {
     async fn save(&self, lab: &Lab, op: &str, input: Value) -> Value {
         let key = Id::new_v4().to_string();
         let res = self.app.op(lab, op, input.clone(), &key).await;
-        assert_eq!(res.status, 200, "{op} {input}: {}", res.body);
+        assert_eq!(res.status, 200, "{op}: {} for {input}", res.body);
         res.json()
     }
 }
@@ -177,8 +177,6 @@ impl Cell {
             .unwrap()
             .to_owned();
 
-        // The answers with this in them are too large to be sent at once.
-        let filler = "Nothing of interest here. ".repeat(400);
         let mut cell = Self {
             kind,
             fate,
@@ -203,7 +201,7 @@ impl Cell {
             ada.save(
                 lab,
                 "issue.create",
-                issue(board, project, "Board", &filler, scope),
+                issue(board, project, "Board", "", scope),
             )
             .await;
             ada.save(lab, "issue.comment", said).await;
@@ -212,9 +210,15 @@ impl Cell {
         bob.save(
             lab,
             "issue.create",
-            issue(board, project, "Board", &filler, scope),
+            issue(board, project, "Board", "", scope),
         )
         .await;
+        // With these in it an answer is too large to be sent at once.
+        for _ in 0..3 {
+            let filler = "Nothing of interest here. ".repeat(140);
+            let input = json!({"id":Id::new_v4(),"issue":board,"body":filler});
+            bob.save(lab, "issue.comment", input).await;
+        }
         cell.writes
             .push(("issue.comment", said, Id::new_v4().to_string()));
         // Only what the graph knows can be the source of a fact or of an edge.

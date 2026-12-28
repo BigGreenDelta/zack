@@ -5,7 +5,7 @@
 
 use crate::access::{
     Cursor, Viewer, accountable, canonical, concealed, concealed_among, db, json, now, object,
-    provenance, redact, resolve, unjson, visible, visible_facts,
+    provenance, redact, resolve, unjson, visible, visible_facts, withheld,
 };
 use crate::backlinks::{self, Around};
 use crate::{Call, Output, Tx, human_of, issue_visible};
@@ -1880,29 +1880,21 @@ async fn versioned(
         return Ok(None);
     }
     for source in &version.rests_on {
-        if concealed(tx, viewer, source).await? {
+        let closed = match source {
+            // The record itself or what it belongs to. Archived is a state that its reader has to hear
+            // of. A fact and an edge are taken from other texts, and those have to be open.
+            Ref::Object { kind: of, id } if !matches!(&*kind, "fact" | "memory_edge") => {
+                withheld(tx, viewer, of, *id).await?
+            }
+            _ => concealed(tx, viewer, source).await?,
+        };
+        if closed {
             return Ok(None);
         }
     }
     let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
-        PublicDto::View(_) => {
-            let withdrawn: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM saved_views WHERE workspace_id=$1 AND id=$2
-                   AND NOT (visibility='workspace' OR owner_id=$3 OR ($5 AND owner_id=$4)))",
-            )
-            .bind(viewer.workspace)
-            .bind(id)
-            .bind(viewer.actor)
-            .bind(viewer.owner)
-            .bind(viewer.delegated)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
-            if withdrawn {
-                return Ok(None);
-            }
-        }
+        PublicDto::View(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         // These are never archived, and who takes part in them changes.
         PublicDto::Collection(_) | PublicDto::Proposal(_) | PublicDto::Request(_)
             if !visible(tx, viewer, &kind, id).await? =>
