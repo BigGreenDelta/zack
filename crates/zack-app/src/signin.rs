@@ -125,16 +125,14 @@ pub fn cli() -> Option<PathBuf> {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
+    let linked = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/zack"));
+    cli_beside(&exe).or_else(|| linked().filter(|p| p.is_file()))
+}
+/// The command in the same package. Another one belongs to another Zack.
+pub fn cli_beside(exe: &Path) -> Option<PathBuf> {
     let here = exe.parent()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    [
-        Some(here.join("zack")),
-        Some(here.join("../Resources/bin/zack")),
-        home.map(|h| h.join(".local/bin/zack")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.is_file())
+    let beside = [here.join("zack"), here.join("../Resources/bin/zack")];
+    beside.into_iter().find(|path| path.is_file())
 }
 /// The command that the agents get. An AppImage takes its own along when its window closes, so a copy
 /// goes where the install line puts it, and on the same list. One that is as new stays, and one that

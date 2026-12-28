@@ -9,6 +9,8 @@
 //! 2. `own`: the state in Zack's private folder, which it rewrites all the time, and the
 //!    unfinished folder of `zack export`.
 //! 3. `export`: the files of `zack skill export`, in the folder that the person names.
+//!
+//! Old copies of Zack itself leave through `trash`, whole and only to where the person finds them.
 #![allow(clippy::disallowed_methods)]
 use crate::{
     adapters::Outcome,
@@ -29,6 +31,22 @@ use std::{
 
 #[cfg_attr(windows, path = "door/dir_windows.rs")]
 pub mod dir;
+#[cfg(unix)]
+pub mod trash;
+/// No older Zack was ever made for Windows, so nothing there goes to the trash.
+#[cfg(windows)]
+pub mod trash {
+    use std::{io, path::Path, path::PathBuf};
+    pub fn inode(_: &Path) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn give(_: &Path, _: &Path, _: u64, _: &str) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn back(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
 
 /// Files that only Zack has, below its private folder.
 pub mod own {
