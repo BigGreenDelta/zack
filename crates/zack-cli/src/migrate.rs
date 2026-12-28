@@ -97,9 +97,12 @@ pub async fn migrate_v1_rest(
         .map_err(|why| Error::Network(format!("The run stopped and wrote nothing: {why}.")))?;
     commands::print_line(&json!(report).to_string())?;
     if let Some(target) = &report.target {
+        let workspace = report.workspace.map(|w| w.to_string());
         eprintln!(
             "Database {} on {}, workspace {}.",
-            target.database, target.server, report.workspace
+            target.database,
+            target.server,
+            workspace.as_deref().unwrap_or("unknown")
         );
     }
     if !report.blockers.is_empty() {

@@ -212,6 +212,7 @@ rest() {     # rest <name of the database> [options]
   docker run --rm --network host --user "$(id -u)" -v "$HOME/.pgpass:/pgpass:ro" -e PGPASSFILE=/pgpass -e DATABASE_URL \
     zack-release zack migrate-v1-rest --from "$V2_COPY" --target "$@"
 }
+same() { [ -s "$1" ] && diff "$1" "$2" || { echo "STOP: $1 and $2 are not the same"; false; }; }
 clean() { jq -e '.blockers == []' "$1" > /dev/null || { echo "STOP: $1 is empty or has blockers"; false; }; }
 numbers() { jq -S '{workspace,copy,kinds,archive,held_back,not_possible,removed_secrets}' "$1"; }
 ```
@@ -222,22 +223,24 @@ numbers() { jq -S '{workspace,copy,kinds,archive,held_back,not_possible,removed_
 
    ```sh
    SCRATCH_DB=$(name_of "$SCRATCH"); LIVE_DB=$(name_of "$LIVE"); echo "scratch $SCRATCH_DB, live $LIVE_DB"
-   [ -n "$SCRATCH_DB" ] && [ -n "$LIVE_DB" ] && [ "$SCRATCH_DB" != "$LIVE_DB" ] && echo GO || echo "STOP: one is missing or both are the same"
+   [ -n "$SCRATCH_DB" ] && [ -n "$LIVE_DB" ] && [ "$SCRATCH_DB" != "$LIVE_DB" ] && echo GO || { echo "STOP: one is missing or both are the same"; false; }
    ```
 
 1. Stop writes, count, back up, and save the numbers that the later steps are compared with. For that, restore this backup into the scratch database:
 
    ```sh
-   counts "$LIVE" > before.txt && counts "$SCRATCH" | diff before.txt - && [ -s before.txt ] && echo GO || echo "STOP: this is not the backup of now"
    export DATABASE_URL="$SCRATCH"       # never the live database, this locks everything until it is done
-   rest "$SCRATCH_DB" --before-deploy > rest-before.json && clean rest-before.json && echo GO
+   counts "$LIVE" > before.txt && counts "$SCRATCH" > scratch.txt && same before.txt scratch.txt &&
+     rest "$SCRATCH_DB" --before-deploy > rest-before.json && clean rest-before.json && echo GO
    ```
 
    This runs the migrations the command needs and the whole work in one transaction and takes everything back. `newly_held_back` is what `0009` takes from other people, `kinds` and `archive` are what the command adds, `not_possible` is what reaches nobody. Read them, and keep `rest-before.json`. Without `GO`, do not deploy: nothing has happened yet. You can try this days before with an older backup, but only the numbers from after the write stop can be the same later.
 2. Deploy, then count again. The rows have to be the same:
 
    ```sh
-   counts "$LIVE" > after.txt && [ -s before.txt ] && diff before.txt after.txt && echo GO || echo "STOP: the tables differ"
+   archived() { psql -qXAt "$LIVE" -c "SET row_security=off" -c "SELECT count(*) FROM legacy_records"; }
+   counts "$LIVE" > after.txt && same before.txt after.txt &&
+     { [ "$(archived)" = 0 ] || { echo "STOP: there is no empty legacy_records, so this is not the new release"; false; }; } && echo GO
    ```
 
    A line in the `diff` means that somebody wrote after the backup, or that a migration did something it should not. Do not go on before you know which.
@@ -288,7 +291,7 @@ Three comparisons stand before the first write, and each stops the run:
 | Contact and what was said | A contact of the project with its notes. A next step that is still a draft is not linked |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
-`legacy_records` is an archive with row security. It says no by default. A row is for all owners of the workspace only if everything it names is proven to be shared, and for one person if everything private in it belongs to them: the owner of a private page, draft or meeting, the person asked, the people a list of readers names. What concerns a page itself always goes to the owner of the page. A row that names private things of two people, that does not say whose it is, or whose person left v1 or v2, is left out and counted under `not_possible`. Nobody stands in. A private page without a known owner stops the preview with a blocker. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
+`legacy_records` is an archive with row security. It says no by default. A row is for all owners of the workspace only if everything it names is proven to be shared in v1 and not private in v2 today, and for one person if everything private in it belongs to them: the owner of a private page, draft or meeting, the person asked, the people a list of readers names. What concerns a page itself always goes to the owner of the page. A row that names private things of two people, that does not say whose it is, that tells of a kind of thing the importer does not know, or whose person left v1 or v2, is left out and counted under `not_possible`. Nobody stands in. A private page without a known owner stops the preview with a blocker. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
 
 | Field | Meaning |
 |---|---|
