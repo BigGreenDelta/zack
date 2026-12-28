@@ -859,4 +859,44 @@ mod tests {
         );
         assert_eq!(Tokens::new(Theme::Black, Accent::Steel).canvas, c(0x000000));
     }
+
+    /// Every colour a drawing names. Anything this cannot read fails, so none goes unmeasured.
+    fn colours(svg: &str) -> Vec<u32> {
+        ["fill=\"", "stroke=\"", "stop-color=\"", "flood-color=\""]
+            .iter()
+            .flat_map(|key| svg.split(key).skip(1))
+            .filter_map(|rest| {
+                let value = rest.split('"').next().unwrap_or_default();
+                if matches!(value, "none" | "currentColor") || value.starts_with("url(") {
+                    return None;
+                }
+                let hex = value.strip_prefix('#').filter(|h| h.len() == 6);
+                let hex = hex.and_then(|h| u32::from_str_radix(h, 16).ok());
+                Some(hex.unwrap_or_else(|| panic!("cannot measure the colour {value}")))
+            })
+            .collect()
+    }
+
+    /// A coloured logo is drawn as published, so it is used only where all of it can be seen: on
+    /// the surfaces of all four looks. The server pages' cards lie between those.
+    #[test]
+    fn every_coloured_logo_stands_out_on_all_four_looks() {
+        let mut measured = 0;
+        for mark in &zack_proto::mark::MARKS {
+            let Some(svg) = mark.color else {
+                continue;
+            };
+            for rgb in colours(svg) {
+                for theme in Theme::ALL {
+                    let t = Tokens::new(theme, Accent::Steel);
+                    for bg in [t.panel_solid, t.elevated_solid] {
+                        let found = contrast(c(rgb), bg);
+                        assert!(found >= 3.0, "{} #{rgb:06x} {theme:?}: {found}", mark.id);
+                        measured += 1;
+                    }
+                }
+            }
+        }
+        assert!(measured > 0);
+    }
 }

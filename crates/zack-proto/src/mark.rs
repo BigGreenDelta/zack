@@ -10,7 +10,7 @@ pub struct Mark {
     words: &'static [&'static str],
     /// One colour: every part takes the colour of the text around it.
     pub one: &'static str,
-    /// The published colours, where there are any.
+    /// The published colours, only where all of them stand out on every look.
     pub color: Option<&'static str>,
 }
 
@@ -37,35 +37,40 @@ macro_rules! mark {
 pub static NEUTRAL: Mark = mark!("agent", ["agent"]);
 
 /// In order: "GitHub Copilot" is Copilot, so it stands before GitHub.
-pub static MARKS: [Mark; 15] = [
+pub static MARKS: [Mark; 14] = [
     mark!("claudecode", ["claude", "claudecode"], color),
-    mark!("codex", ["codex"], color),
+    mark!("codex", ["codex"]),
     mark!("cursor", ["cursor"]),
     mark!("opencode", ["opencode"]),
-    mark!("antigravity", ["antigravity"], color),
-    mark!("gemini", ["gemini"], color),
+    mark!("antigravity", ["antigravity"]),
+    mark!("gemini", ["gemini"]),
     mark!("grok", ["grok"]),
-    mark!("kimi", ["kimi"], color),
-    mark!("qwen", ["qwen"], color),
+    mark!("kimi", ["kimi"]),
+    mark!("qwen", ["qwen"]),
     mark!("githubcopilot", ["copilot", "githubcopilot"]),
     mark!("windsurf", ["windsurf"]),
     mark!("zed", ["zed"]),
-    mark!("hermesagent", ["hermes"]),
     mark!("github", ["github"]),
-    mark!("slack", ["slack"], color),
+    mark!("slack", ["slack"]),
 ];
 
 /// The tool a client name talks about: `codex-hetzner`, `Claude Code`, `opencode@studio`.
-/// Only whole words count, a trailing number aside, so `amazed` is not Zed.
+/// Only whole words count, a trailing number aside, so `amazed` is not Zed. Two neighbouring words
+/// count as one as well: `Open Code`.
 pub fn of(client: &str) -> Option<&'static Mark> {
     let name = client.to_ascii_lowercase();
     let words: Vec<&str> = name
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        // A letter of any alphabet belongs to its word: `Müclaude` is not Claude.
+        .split(|c: char| !c.is_alphanumeric())
         .map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .filter(|w| !w.is_empty())
         .collect();
-    MARKS
-        .iter()
-        .find(|m| m.words.iter().any(|w| words.contains(w)))
+    let joined: Vec<String> = words.windows(2).map(<[&str]>::concat).collect();
+    MARKS.iter().find(|m| {
+        m.words
+            .iter()
+            .any(|w| words.contains(w) || joined.iter().any(|j| j == w))
+    })
 }
 
 /// The mark of an agent, the neutral one if its name says nothing.
@@ -96,6 +101,8 @@ mod tests {
             ("codex-hetzner", "codex"),
             ("Cursor", "cursor"),
             ("opencode@studio", "opencode"),
+            ("Open Code", "opencode"),
+            ("open-code", "opencode"),
             ("OpenCode", "opencode"),
             ("antigravity", "antigravity"),
             ("gemini_cli", "gemini"),
@@ -106,7 +113,6 @@ mod tests {
             ("GitHubCopilot", "githubcopilot"),
             ("windsurf-1", "windsurf"),
             ("zed", "zed"),
-            ("hermes-fra", "hermesagent"),
             ("GitHub", "github"),
             ("zack-github", "github"),
             ("Slack", "slack"),
@@ -118,7 +124,21 @@ mod tests {
     #[test]
     fn a_name_that_says_nothing_gets_the_neutral_mark() {
         for name in [
-            "", "macbook", "build-01", "amazed", "cursory", "codexa", "Mara", "ägent",
+            "",
+            "macbook",
+            "build-01",
+            "amazed",
+            "cursory",
+            "codexa",
+            "Mara",
+            "ägent",
+            "Müclaude",
+            "claudeü",
+            "Fäzed",
+            "grokß",
+            "Räcodex",
+            // No drawing of it is readable at 16 px.
+            "hermes-fra",
         ] {
             assert!(of(name).is_none(), "{name}");
             assert_eq!(agent(name).id, "agent", "{name}");
@@ -154,10 +174,16 @@ mod tests {
             for own in ["fill=\"#", "stroke=\"#", "stop-color="] {
                 assert!(!m.one.contains(own), "{} is not one colour", m.id);
             }
+            // The pages draw colours as a picture of their own, which inherits no text colour.
+            assert!(
+                !m.color.is_some_and(|c| c.contains("currentColor")),
+                "{}",
+                m.id
+            );
             assert_eq!(file(m.id), Some(m.one), "{}", m.id);
         }
-        assert!(file("codex-color").is_some());
-        assert!(file("cursor-color").is_none());
+        assert!(file("claudecode-color").is_some());
+        assert!(file("codex-color").is_none());
         assert!(file("../codex").is_none());
     }
 }
