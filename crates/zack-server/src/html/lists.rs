@@ -416,7 +416,7 @@ async fn search(State(app): AppRef, request: Request) -> Response {
     signed(&app, request, "/search", async |caller, look| {
         let words = look.q.trim();
         let field = format!(
-            "<form class=\"find\" method=\"get\" action=\"/search\" role=\"search\"><input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" aria-label=\"Search issues and wiki\" placeholder=\"Words, or a number like Z-12\" autocapitalize=\"off\" enterkeyhint=\"search\" maxlength=\"200\" required{}><button class=\"p\">Search</button></form>",
+            "<form class=\"find\" method=\"get\" action=\"/search\" role=\"search\"><input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" aria-label=\"Search issues and wiki\" placeholder=\"Words or Z-12\" autocapitalize=\"off\" enterkeyhint=\"search\" maxlength=\"200\" required{}><button class=\"p\">Search</button></form>",
             exact(&words.chars().take(200).collect::<String>()),
             if words.is_empty() { " autofocus" } else { "" }
         );
