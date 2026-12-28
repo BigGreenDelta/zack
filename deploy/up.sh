@@ -101,7 +101,7 @@ EOF
   rm -f "$new"
   new=
 else
-  [ -f .env ] && [ -r .env ] || stop "$here/.env is not a file that can be read."
+  if [ ! -f .env ] || [ ! -r .env ]; then stop "$here/.env is not a file that can be read."; fi
   bad=$(broken .env)
   [ -z "$bad" ] || stop "$bad is missing or incomplete in $here/.env" \
     "Put the line back from your backup. Nothing was changed."
