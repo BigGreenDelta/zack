@@ -871,13 +871,25 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
 pub fn of_shell() -> Option<Seat> {
     if let Some(thread) = var("CODEX_THREAD_ID").and_then(|t| t.into_string().ok()) {
         let mut seat = from_meta(Host::Codex, &serde_json::json!({"threadId":thread}))?;
-        // The program above is a shell. What runs the thread is not known from here.
-        seat.hosted = hosted_codex(&ancestors());
+        // The program above is a shell. Who runs the thread can be gone when the answer comes.
+        let client = codex(&ancestors()).filter(|client| hosted_codex(&[*client]));
+        seat.hosted = client.is_some();
+        seat.t3 = client.and_then(|client| Thread::here(Host::Codex, client));
         return Some(seat);
     }
     // Claude Code sets it for every command it runs, so a person's own shell costs nothing.
     var("CLAUDECODE")?;
     claude_now(true).map(|(seat, _)| seat)
+}
+/// The next Codex above. A second one can run in the shell of the first.
+fn codex(above: &[u32]) -> Option<u32> {
+    let is = |pid: &&u32| {
+        let args = arguments(**pid);
+        let program = args.len().checked_sub(terms::own_args(&args).len() + 1);
+        let name = program.and_then(|n| Path::new(&args[n]).file_stem());
+        name.is_some_and(|name| name == "codex") || args.iter().any(|a| a == "app-server")
+    };
+    above.iter().find(is).copied()
 }
 pub(crate) fn hosted_codex(above: &[u32]) -> bool {
     above.iter().any(|pid| {

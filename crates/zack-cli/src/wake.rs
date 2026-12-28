@@ -27,7 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, T3, Time, WaitPage};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
@@ -43,6 +43,8 @@ const LOST: i64 = 10;
 /// A client that did not take the text gets it this many times.
 const TRIES: u32 = 2;
 const COMMAND: Duration = Duration::from_secs(60);
+/// A message that T3 Code took is in its thread within this time.
+const SHOWN: Duration = Duration::from_secs(15);
 /// Without a proof the card says so after this long.
 const LIMIT: Duration = Duration::from_secs(100);
 /// When a text that did not arrive in an open window is sent again, counted from the first time.
@@ -108,6 +110,14 @@ impl Wake {
             stand: false,
             from,
         }
+    }
+    /// For a thread. T3 Code gives its messages no id that this side knows, so the text has one.
+    /// Two deliveries can have the same words otherwise.
+    fn for_thread(requests: Vec<Id>) -> Self {
+        let mut wake = Self::new(text(&requests), requests, Route::Thread, None);
+        let id = wake.id.simple().to_string();
+        wake.text += &format!(" (Delivery {})", &id[..12]);
+        wake
     }
 }
 /// Everything about one session, in one private file.
@@ -240,12 +250,48 @@ pub struct Waker {
     later: Mutex<HashMap<Id, Instant>>,
     /// What T3 Code said about a thread, and when.
     places: Mutex<HashMap<Thread, (Instant, Option<T3>)>>,
+    /// What T3 Code is asked or told right now.
+    errands: Errands,
     /// This server is from before threads.
     no_threads: AtomicBool,
     /// There may be something to deliver.
     nudge: Arc<Notify>,
     /// Who is open changed.
     moved: Notify,
+}
+/// Everything that needs the command of T3 Code, which can take its whole time to answer. So no round
+/// waits for it. One at a time for each thread, which keeps its messages in order, and a few beside
+/// each other.
+struct Errands {
+    all: Arc<Mutex<HashMap<Thread, Errand>>>,
+    free: Arc<Semaphore>,
+}
+impl Default for Errands {
+    fn default() -> Self {
+        Self {
+            all: Arc::default(),
+            free: Arc::new(Semaphore::new(8)),
+        }
+    }
+}
+struct Errand {
+    /// For which session or wake-up.
+    id: Id,
+    what: Job,
+    came: Option<(Instant, Came)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Stand,
+    Find,
+    Send,
+}
+enum Came {
+    Stand(Option<Stand>),
+    /// Whether the text is in the thread.
+    Found(Option<bool>),
+    /// See `Thread::send`.
+    Sent(std::io::Result<bool>),
 }
 struct Watched {
     /// Since when this process knows it, and how old it was then.
@@ -276,6 +322,7 @@ impl Waker {
             warned: Default::default(),
             later: Default::default(),
             places: Default::default(),
+            errands: Errands::default(),
             no_threads: Default::default(),
             nudge: Default::default(),
             moved: Default::default(),
@@ -1005,42 +1052,113 @@ impl Waker {
         }
         Ok(None)
     }
-    /// T3 Code has the message, or nobody knows because its command ended in the middle.
+    /// T3 Code has the message, or nobody knows because its command ended in the middle. It is only
+    /// said again when it surely did not go out: a thread that does not show it may show it later.
     async fn follow_thread(&self, desk: &mut Desk, wake: Wake) -> Result<Option<Duration>> {
         let mut unread = vec![];
         let read = self.asks.have_read()?;
         for id in wake.requests.iter().filter(|id| !read.contains(id)) {
             unread.extend(self.asks.get(*id)?);
         }
-        if wake.sent || unread.is_empty() {
+        if unread.is_empty() {
             self.finish(desk, &wake)?;
             return Ok(None);
+        }
+        let Some(thread) = desk.seat.t3.clone() else {
+            return self.unproven(desk, &wake, &unread).map(|()| None);
+        };
+        if self.sends(&thread, wake.id) {
+            match self.errand(&desk.seat, &thread, wake.id, Job::Send, &wake.text) {
+                Some(Came::Sent(Ok(true))) => {
+                    self.finish(desk, &wake)?;
+                    return Ok(None);
+                }
+                Some(Came::Sent(Err(e))) => {
+                    eprintln!("{} was not reached: {e}", t3::NAME);
+                    desk.wake = None;
+                    desk.failed += 1;
+                    held(&self.watched).remove(&wake.id);
+                    self.save(desk)?;
+                    return Ok(None);
+                }
+                // The time to look for it begins now.
+                Some(_) => {
+                    let since = Instant::now();
+                    if let Some(watched) = held(&self.watched).get_mut(&wake.id) {
+                        (watched.since, watched.before) = (since, Duration::ZERO);
+                    }
+                }
+                None => return Ok(Some(BEAT)),
+            }
         }
         if let Some(wait) = self.not_yet(&desk.seat) {
             return Ok(Some(wait));
         }
-        let has = match &desk.seat.t3 {
-            Some(thread) => thread.has(&desk.seat, &wake.text).await,
-            None => None,
+        let found = self.errand(&desk.seat, &thread, wake.id, Job::Find, &wake.text);
+        let Some(Came::Found(found)) = found else {
+            return Ok(Some(BEAT));
         };
-        match has {
-            Some(true) => self.finish(desk, &wake)?,
-            Some(false) => {
-                desk.wake = None;
-                desk.failed += 1;
-                held(&self.watched).remove(&wake.id);
-                self.save(desk)?;
+        let wait = match found {
+            Some(true) => {
+                self.finish(desk, &wake)?;
+                return Ok(None);
             }
-            None => {
-                if let Some(wait) = t3::again(wake.at) {
-                    return Ok(Some(self.put_off(&desk.seat, wait)));
-                }
-                desk.wake = None;
-                held(&self.watched).remove(&wake.id);
-                self.leave(desk, &unread, None)?;
+            Some(false) => (self.age(&wake) < SHOWN).then_some(5 * CHECK),
+            None => t3::again(wake.at),
+        };
+        if let Some(wait) = wait {
+            return Ok(Some(self.put_off(&desk.seat, wait)));
+        }
+        self.unproven(desk, &wake, &unread).map(|()| None)
+    }
+    /// Nobody can say whether it arrived, so a person looks.
+    fn unproven(&self, desk: &mut Desk, wake: &Wake, unread: &[Ask]) -> Result<()> {
+        desk.wake = None;
+        held(&self.watched).remove(&wake.id);
+        self.leave(desk, unread, Some(NotStarted::Unclear))
+            .map(drop)
+    }
+    /// Runs an errand to T3 Code, and returns what came of it once it is over. Until then `None`, and
+    /// another round follows as soon as it is.
+    fn errand(&self, seat: &Seat, thread: &Thread, id: Id, what: Job, text: &str) -> Option<Came> {
+        let mut all = held(&self.errands.all);
+        if let Some(errand) = all.get(thread) {
+            let (at, _) = errand.came.as_ref()?;
+            // A stand from a while ago says nothing about now. What nobody fetches any more goes.
+            let fresh = what == Job::Send || at.elapsed() < 5 * CHECK;
+            if (errand.id, errand.what) == (id, what) && fresh {
+                // Another session can wait for its turn in this thread.
+                self.nudge.notify_one();
+                return all.remove(thread)?.came.map(|(_, came)| came);
+            }
+            if (errand.id, errand.what) != (id, what) && at.elapsed() < 5 * CHECK {
+                return None;
             }
         }
-        Ok(None)
+        let came = None;
+        all.insert(thread.clone(), Errand { id, what, came });
+        let (seat, thread, text) = (seat.clone(), thread.clone(), text.to_owned());
+        let (all, free) = (self.errands.all.clone(), self.errands.free.clone());
+        let nudge = self.nudge.clone();
+        tokio::spawn(async move {
+            let _turn = free.acquire_owned().await;
+            let came = match what {
+                Job::Stand => Came::Stand(thread.stand(&seat).await),
+                Job::Find => Came::Found(thread.has(&seat, &text).await),
+                Job::Send => Came::Sent(thread.send(&seat, &text).await),
+            };
+            if let Some(errand) = held(&all).get_mut(&thread) {
+                errand.came = Some((Instant::now(), came));
+            }
+            nudge.notify_one();
+        });
+        None
+    }
+    /// Whether this process is still at it, or knows how it ended.
+    fn sends(&self, thread: &Thread, wake: Id) -> bool {
+        let all = held(&self.errands.all);
+        let mine = |errand: &Errand| (errand.id, errand.what) == (wake, Job::Send);
+        all.get(thread).is_some_and(mine)
     }
     /// How long T3 Code is left alone for this session. A round can come at any moment, and each
     /// question is a process.
@@ -1066,7 +1184,11 @@ impl Waker {
         if !thread.reachable(&desk.seat) {
             return self.leave(desk, asks, Some(NotStarted::Hosted)).map(Err);
         }
-        match thread.stand(&desk.seat).await {
+        let id = desk.seat.id();
+        let Some(Came::Stand(stand)) = self.errand(&desk.seat, thread, id, Job::Stand, "") else {
+            return Ok(Err(BEAT));
+        };
+        match stand {
             Some(Stand::Takes) => {
                 held(&self.later).remove(&desk.seat.id());
                 Ok(Ok(()))
@@ -1343,7 +1465,10 @@ impl Waker {
         if route == Route::Resume && !runner::wakes(&self.client, &desk.seat).await? {
             return Ok(5 * CHECK);
         }
-        let wake = Wake::new(text(&requests), requests, route, mark);
+        let wake = match route {
+            Route::Thread => Wake::for_thread(requests),
+            _ => Wake::new(text(&requests), requests, route, mark),
+        };
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
         desk.log.drain(..excess);
@@ -1360,12 +1485,15 @@ impl Waker {
         self.age(&wake);
         let sent = match wake.route {
             Route::Inbox => self.post(&desk.seat, &wake).await,
+            // `follow_thread` hears how it ended.
             Route::Thread => match &desk.seat.t3 {
-                Some(thread) => match thread.send(&desk.seat, &wake.text).await {
-                    Ok(true) => Ok(Posted::Done),
-                    Ok(false) => Ok(Posted::Failed),
-                    Err(e) => Err(Error::invalid(e.to_string())),
-                },
+                Some(thread) => {
+                    self.errand(&desk.seat, thread, wake.id, Job::Send, &wake.text);
+                    Ok(match self.sends(thread, wake.id) {
+                        true => Posted::Failed,
+                        false => Posted::Gone,
+                    })
+                }
                 None => Ok(Posted::Gone),
             },
             _ => match Allowed::of(&desk.seat).await.map_err(Error::invalid) {

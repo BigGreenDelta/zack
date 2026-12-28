@@ -114,7 +114,9 @@ impl Thread {
     /// The thread of the client above this process. T3 Code tells it to the client, and whatever
     /// the client starts inherits the word. So only the client that T3 Code itself runs counts.
     pub fn here(host: Host, client: u32) -> Option<Self> {
-        let id = std::env::var(THREAD).ok().filter(|id| is_id(id))?;
+        let id = std::env::var(THREAD).ok();
+        let id = id.or_else(|| seat::variable(client, THREAD)?.into_string().ok());
+        let id = id.filter(|id| is_id(id))?;
         let own = match host {
             // A terminal in T3 Code has the word too, and so has a second one in the thread's shell.
             Host::Claude => {
@@ -184,8 +186,8 @@ impl Thread {
         let mut all = shown["messages"].as_array()?.iter();
         Some(all.any(|m| m["role"] == "user" && m["text"].as_str().is_some_and(|t| t == text)))
     }
-    /// The thread gets it as its next message. `true` once T3 Code has it. Otherwise it may have
-    /// arrived all the same.
+    /// The thread gets it as its next message. `true` once T3 Code has it, `false` if it may have
+    /// arrived all the same. On an error it did not even begin.
     pub async fn send(&self, seat: &Seat, text: &str) -> std::io::Result<bool> {
         let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
         let mut command = self.command(seat).ok_or_else(missing)?;
