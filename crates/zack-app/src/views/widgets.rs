@@ -450,8 +450,14 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 }
 /// 28 high segmented control. The active part is a raised thumb on a recessed track, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts).h(28.0)
+}
+/// The same where it may have less room than its parts need. They go on in a second line.
+pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts).py(2.0).max_w_full().flex_wrap()
+}
+fn parts_of(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
     row()
-        .h(28.0)
         .px(2.0)
         .gap(2.0)
         .items_center()
@@ -592,6 +598,12 @@ pub fn overlay(t: &Tokens, e: El) -> El {
         e = e.box_shadow(s);
     }
     e
+}
+/// A surface that floats above others without being a dialog: a press, a wheel turn or the pointer
+/// on it reaches nothing below. Only its own buttons act.
+pub fn solid(e: El) -> El {
+    // With `hit` alone Rune still lets a press through.
+    e.hit().on_hover(|_: &mut State| {})
 }
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {

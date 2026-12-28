@@ -19,6 +19,7 @@ pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 use zack_proto::{Id, Seq};
 
+mod suggestion;
 const CHANGED_DECISION: &str =
     "This changed before your decision arrived. Check it and decide again if needed.";
 
@@ -60,6 +61,8 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// What stands behind the issue with this id. None if it could not be asked for.
+    Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -73,6 +76,8 @@ enum Cmd {
     Retry(String, String, Option<Value>),
     Keep(String, bool),
     Undo(Vec<String>),
+    /// The proof of an issue is not part of the replica.
+    Look(String),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -294,6 +299,10 @@ impl Handle {
     }
     pub fn vault(&mut self, open: bool) {
         self.submit(Cmd::Vault(open));
+    }
+    /// Answered by [`News::Proof`].
+    pub fn look(&mut self, issue: String) {
+        self.submit(Cmd::Look(issue));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -673,6 +682,8 @@ struct Worker {
     seen: u64,
     cmds: chan::UnboundedReceiver<Cmd>,
     hurry: Arc<Notify>,
+    /// Issues whose proof the window waits for. A round asks for them at its end.
+    looks: Vec<String>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -775,6 +786,7 @@ impl Worker {
             unsaved: None,
             seen: 0,
             cmds,
+            looks: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1153,6 +1165,11 @@ impl Worker {
                 }
             }
             self.link();
+            // After the link: that lets the window ask again for what could not be loaded.
+            for issue in std::mem::take(&mut self.looks) {
+                let found = if ok { self.proof(&issue).await } else { None };
+                self.tell(News::Proof(issue, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1401,6 +1418,8 @@ impl Worker {
                 self.store_rest();
                 return false;
             }
+            // That asks the server, and the end of the round does.
+            Cmd::Look(issue) => self.looks.push(issue),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1591,9 +1610,7 @@ impl Worker {
                             "No undo available. Check the original change.".into(),
                         ));
                     }
-                    if matches!(p.op.as_str(), "issue.create" | "issue.update" | "page.save")
-                        && (v["data"]["type"] == "proposal" || v["data"].get("recipient").is_some())
-                    {
+                    if staged(&p.op, &v["data"]) {
                         self.tell(News::Say("Sent for review".into()));
                     } else if p.input.get("evidence").is_some() {
                         self.tell(News::Say("Saved".into()));
@@ -1654,8 +1671,18 @@ impl Worker {
                         {
                             "An answer is final, because the agent may already work with it. Write a comment if something has changed.".to_string()
                         }
+                        // The server knows what still works instead.
+                        Some("invalid_transition") if p.op == "event.undo" => e["message"]
+                            .as_str()
+                            .unwrap_or("Could not undo.")
+                            .to_string(),
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
+                        }
+                        // It names the next step for this suggestion.
+                        _ if p.op == "proposal.resolve" => {
+                            let part = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+                            format!("{} {}", part("message"), part("next_step"))
                         }
                         Some("cursor_expired") => {
                             "Workspace changed. Review your unsaved edit before retrying.".into()
@@ -1702,6 +1729,20 @@ impl Worker {
         } else {
             Err(Fail::Uncertain)
         }
+    }
+
+    async fn proof(&mut self, issue: &str) -> Option<Option<Proof>> {
+        let body = json!({"ref": format!("issue:{issue}"), "limit": 1});
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.post(&http, "issue.get", None, None, body));
+        let reply = reply.await;
+        // A command that came in meanwhile can have locked the window.
+        if !self.shown {
+            return None;
+        }
+        let rows = self.store.rows().ok()?;
+        Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
@@ -2198,6 +2239,11 @@ fn escape(s: &str) -> String {
         })
         .collect()
 }
+/// The write became a suggestion that somebody has to accept. Nothing is saved yet.
+fn staged(op: &str, data: &Value) -> bool {
+    serde_json::from_value::<zack_proto::ProposalOp>(json!(op)).is_ok()
+        && (data["type"] == "proposal" || data.get("recipient").is_some())
+}
 /// Only an exact successor can lend its revision to edits still based on
 /// our old screen. A merge, even a successful one, needs a fresh comparison.
 fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
@@ -2206,7 +2252,7 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let to = row["rev"].as_str()?;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
-        || data["type"] == "proposal"
+        || staged(&p.op, data)
         || [reply, data, row].iter().any(|v| v["merged"] == true)
         || p.patch()
             .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
@@ -3022,6 +3068,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             label,
             note: note.into(),
             on: false,
+            does: Does::Answer,
         };
         let access = card["changes"]
             .as_array()
@@ -3129,11 +3176,17 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .and_then(|n| u16::try_from(n).ok()),
             collection: s(&b["domain"]),
             opts,
+            suggested: None,
             keys,
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
         asks.push((s(&d["deadline"]), ask, snoozed));
+    }
+    for r in all("proposal") {
+        if let Some(ask) = suggestion::card(r, &by, actor, person) {
+            asks.push((s(&r.data["expires_at"]), ask, false));
+        }
     }
     // Nearest deadline first, open-ended questions last.
     asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));

@@ -200,37 +200,7 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     let line = headers.get_all(name).iter().next_back()?.to_str().ok()?;
     line.rsplit(',').next().map(str::trim)
 }
-/// Whether nobody sees this character, or it ends a line or turns the text around. With one of them
-/// a name can look like another. A joiner is fine inside an emoji and in scripts that need it.
-pub(crate) fn hidden(before: char, c: char) -> bool {
-    match c {
-        '\u{200C}' | '\u{200D}' => before.is_ascii(),
-        '\u{00AD}'
-        | '\u{034F}'
-        | '\u{061C}'
-        | '\u{115F}'
-        | '\u{1160}'
-        | '\u{180E}'
-        | '\u{200B}'
-        | '\u{200E}'
-        | '\u{200F}'
-        | '\u{2028}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}'
-        | '\u{2800}'
-        | '\u{3164}'
-        | '\u{FEFF}'
-        | '\u{FFA0}'
-        | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0000}'..='\u{E0FFF}' => true,
-        c => c.is_control(),
-    }
-}
-/// A new name with such a character is refused. Text that is there is shown without them.
-pub(crate) fn deceives(name: &str) -> bool {
-    let mut last = ' ';
-    name.chars()
-        .any(|c| hidden(std::mem::replace(&mut last, c), c))
-}
+pub(crate) use zack_proto::card::{deceives, hidden};
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
@@ -465,7 +435,7 @@ async fn access_log(request: Request, next: Next) -> Response {
     let started = std::time::Instant::now();
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().cloned();
-    let mut reply = next.run(request).await;
+    let mut reply = zack_core::access::explained(next.run(request)).await;
     let headers = reply.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

@@ -116,12 +116,15 @@ async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
 }
 async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
-    let fields = [
+    let mut fields = vec![
         ("csrf", csrf.as_str()),
         ("rev", &rev),
         ("action", action),
         ("minutes", "60"),
     ];
+    if page.body.contains("name=\"all\"") {
+        fields.push(("all", "1"));
+    }
     lab.submit(path, cookie, &fields).await
 }
 
@@ -501,19 +504,28 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
         .is(303);
     assert_eq!(lab.count(leases).await, 1);
 
-    // More text than the page can hold: it says so, and a press decides nothing.
+    // More text than the card can hold: it says so, and a press on it decides nothing.
     let path = wants(&lab, &agent, &asked[2]).await;
     let page = lab.get(&path, &mara.cookie).await.is(200);
     check_page("approve, too many keys", &page);
-    assert!(page.body.contains("cannot be approved"), "{}", page.body);
+    assert!(page.body.contains(CUT), "{}", page.body);
     assert!(!page.body.contains("value=\"approve\""));
     press(&lab, &path, &mara.cookie, &page, "approve")
         .await
         .is(413);
     assert_eq!(lab.count(leases).await, 1);
-    press(&lab, &path, &mara.cookie, &page, "reject")
+    // Behind "Show all" every name comes before the button.
+    let page = lab.get(&format!("{path}?all=1"), &mara.cookie).await;
+    let page = page.is(200);
+    let approve = page.body.find("value=\"approve\"").expect("a button");
+    for name in &long {
+        let at = page.body.find(&format!(">{name}<")).expect(name);
+        assert!(at < approve, "{name} comes after the button");
+    }
+    press(&lab, &path, &mara.cookie, &page, "approve")
         .await
         .is(303);
+    assert_eq!(lab.count(leases).await, 2);
 }
 
 // 3. The card says who gets it
@@ -1171,27 +1183,44 @@ async fn a_handoff_that_is_cut_is_not_released() {
         format!("/approve/{id}")
     };
     // Whatever is cut, a text or a name, nothing is released, with the keys or without them.
-    for (slug, names, text, says) in [
-        ("fits", &some, "&".repeat(3_900), "a shorter text"),
-        ("fits", &some, "\u{1f511}".repeat(3_900), "a shorter text"),
-        ("wide", &many, "'x".repeat(1_900), "fewer keys"),
+    for (slug, names, text, then) in [
+        ("fits", &some, "&".repeat(3_900), "reject"),
+        ("fits", &some, "\u{1f511}".repeat(3_900), "with_key"),
+        ("wide", &many, "'x".repeat(1_900), "without_key"),
+        ("wide", &many, "short".into(), "with_key"),
     ] {
         let path = ask(slug, names, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, the largest handoff", &page);
-        assert!(page.body.contains(CUT) && page.body.contains(says));
-        assert!(page.body.contains("NEED "));
-        let named = |name: &&String| page.body.contains(&format!(">{name}<"));
-        assert_eq!(names.iter().all(|n| named(&n)), slug == "fits");
+        assert!(page.body.contains(CUT) && page.body.contains("NEED "));
+        assert!(page.body.contains("value=\"reject\""));
+        let named = |page: &Res| {
+            let on = |name: &String| page.body.contains(&format!(">{name}<"));
+            names.iter().all(on)
+        };
+        assert_eq!(named(&page), slug == "fits");
         for action in ["with_key", "without_key"] {
             assert!(!page.body.contains(&format!("value=\"{action}\"")));
             press(&lab, &path, &mara.cookie, &page, action)
                 .await
                 .is(413);
         }
-        press(&lab, &path, &mara.cookie, &page, "reject")
-            .await
-            .is(303);
+        if then == "reject" {
+            press(&lab, &path, &mara.cookie, &page, then).await.is(303);
+            continue;
+        }
+        // All of it is one press away, and there both ways are open.
+        let all = format!("{path}?all=1");
+        assert!(page.body.contains(&format!("href=\"{all}\">Show all<")));
+        let full = lab.get(&all, &mara.cookie).await.is(200);
+        assert!(!full.body.contains(CUT) && full.body.contains("</html>"));
+        assert!(named(&full));
+        let drawn = text.replace('&', "&amp;").replace('\'', "&#39;");
+        assert_eq!(full.body.matches(&drawn).count(), 3);
+        for action in ["with_key", "without_key"] {
+            assert!(full.body.contains(&format!("value=\"{action}\"")));
+        }
+        press(&lab, &path, &mara.cookie, &full, then).await.is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
     for text in ["short".to_owned(), "x".repeat(1_500)] {
@@ -1206,7 +1235,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
     }
 }
 
-const CUT: &str = "The rest of this text is in the Zack app.";
+const CUT: &str = "Something here is cut.";
 
 /// The last word of every text stands on the card, or nothing on it can be agreed to.
 #[tokio::test]
@@ -1289,6 +1318,17 @@ async fn what_a_card_cuts_cannot_be_agreed_to_there() {
     let open =
         "SELECT count(*) FROM requests WHERE workspace_id=$1 AND kind='ask' AND state='pending'";
     assert_eq!(lab.count(open).await, 1);
+    // Behind "Show all" it can be answered, and both forms there say that all of it was shown.
+    let full = lab.get(&format!("{path}?all=1"), &mara.cookie).await;
+    let full = full.is(200);
+    for last in ["LASTQUESTION", "LASTOPTION", "LASTDONE", "LASTNEXT"] {
+        assert!(full.body.contains(last), "{last}");
+    }
+    assert_eq!(full.body.matches("name=\"all\"").count(), 2);
+    press(&lab, &path, &mara.cookie, &full, "option:1")
+        .await
+        .is(303);
+    assert_eq!(lab.count(open).await, 0);
 }
 
 #[tokio::test]

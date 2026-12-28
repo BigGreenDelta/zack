@@ -2,7 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use zack_app::model::*;
 use zack_app::signin::Step;
-use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
+use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
@@ -444,6 +444,166 @@ fn a_narrow_window_keeps_the_answer_whole() {
     }
 }
 
+impl Ui {
+    /// The card and what is seen of it: every text has its last character in sight, once scrolled
+    /// to, and nothing sticks out. Returns the texts.
+    fn read_card(&mut self, what: &str) -> Vec<String> {
+        for w in self.0.overflow_warnings() {
+            let w = format!("{w:?}");
+            assert!(!w.contains("decision"), "{what}: {w}");
+        }
+        let on_card = |ui: &Ui| {
+            let all = ui.0.elements();
+            let on = |e: &rune::ElementInfo| {
+                e.path.contains("decision")
+                    && e.key.as_ref().is_some_and(|k| k.starts_with("text-"))
+            };
+            all.into_iter().filter(on).collect::<Vec<_>>()
+        };
+        let texts = on_card(self);
+        assert!(texts.len() > 3, "{what}: {} texts", texts.len());
+        for (n, text) in texts.iter().enumerate() {
+            let key = text.key.clone().unwrap();
+            self.0.update(move |_, tx| tx.scroll_into_view(key));
+            self.0.frame(0.0);
+            self.0.frame(1.0);
+            self.0.frame(1.0);
+            let all = self.0.elements();
+            let pane = all
+                .iter()
+                .find(|e| e.key.as_ref().is_some_and(|k| k.starts_with("card-")));
+            let [left, _, w, _] = pane.unwrap().rect;
+            let e = &on_card(self)[n];
+            let text = e.text.as_deref().unwrap();
+            let start = text.char_indices().last().unwrap().0;
+            let [_, y, _, h] = e.rect;
+            // Down the last line, from edge to edge: both halves of the last character are there.
+            let (from, to) = (e.rect[0].max(left), (e.rect[0] + e.rect[2]).min(left + w));
+            let hit = |x: usize| {
+                let x = from + x as f32;
+                let hit = self.0.text_at_in("decision", x, y + h - 6.0, false)?;
+                (hit.path == e.path).then_some(hit.offset)
+            };
+            let seen: Vec<usize> = (0..=(to - from) as usize).filter_map(hit).collect();
+            assert!(
+                seen.contains(&start) && seen.contains(&text.len()),
+                "{what}: the end of “{text}” is not in sight, {:?} of {left} to {}",
+                e.rect,
+                left + w
+            );
+        }
+        texts.into_iter().filter_map(|e| e.text).collect()
+    }
+}
+
+/// Every card in a window of this size, on a screen of this scale.
+fn every_text_is_whole(w: f32, h: f32, scale: f32) {
+    use serde_json::{Value, json};
+    use zack_proto::card::{Base, suggestion};
+    let word = "deliveriesinternationalcommunications".repeat(3);
+    let suggest = |op: &str, now: Value, input: Value| {
+        let card = suggestion(op, &input, Some(&now), Base::Same, &[]);
+        let x = Suggested::new(card, "/approve/x".into());
+        let mut s = State::mock();
+        s.db.inbox.truncate(1);
+        let a = &mut s.db.inbox[0];
+        a.kind = AskKind::Proposal;
+        a.opts = x.options();
+        a.suggested = Some(x);
+        s
+    };
+    let of = |name: &str| {
+        let mut s = State::mock();
+        scenes::SCENES.iter().find(|s| s.0 == name).unwrap().1(&mut s);
+        s
+    };
+    let only = |n: usize, f: &dyn Fn(&mut Ask)| {
+        let mut s = State::mock();
+        s.db.inbox = vec![s.db.inbox.swap_remove(n)];
+        f(&mut s.db.inbox[0]);
+        s.item = Some(s.db.inbox[0].id.clone());
+        s
+    };
+    let project = |end: u8| {
+        let slug = format!("{word}{end}");
+        let now = json!({"id": "x", "slug": slug, "name": "Widgets", "health": "unknown"});
+        let input = json!({"id": "x", "expected": "1", "slug": slug, "name": "Widgets",
+            "health": "at_risk"});
+        (suggest("project.save", now, input), slug)
+    };
+    let a63 = "A".repeat(63);
+    let (one, two) = (format!("{a63}1"), format!("{a63}2"));
+    let show = |what: &str, s: State, expected: &[&str]| {
+        let what = format!("{what} at {w}x{h}, {scale}");
+        let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, scale));
+        rt.frame(0.0);
+        let mut ui = Ui(rt);
+        ui.rest();
+        let texts = ui.read_card(&what);
+        for x in expected {
+            assert!(
+                texts.iter().any(|t| t.contains(x)),
+                "{what}: no “{x}”: {texts:?}"
+            );
+        }
+        // What wraps always fits. The way out through the browser is for windows without room.
+        let a = &ui.s().db.inbox[0];
+        assert!(!ui.s().cut(a), "{what}");
+    };
+    let (from, to) = ("Approve payment EUR 1000", "Approve payment EUR 1999");
+    show("price", of("card-price"), &[from, to]);
+    let now = json!({"id": "x", "number": 42, "title": "Old", "body": one});
+    let input = json!({"id": "x", "expected": "1", "patch": {"body": two}});
+    show(
+        "long word",
+        suggest("issue.update", now, input),
+        &[&one, &two],
+    );
+    for end in [1, 2] {
+        let (s, slug) = project(end);
+        show("project", s, &[&slug]);
+    }
+    let names = ["DELIVERIES_1", "international deliveries"];
+    show("handoff", of("card-handoff"), &names);
+    show(
+        "answers",
+        of("card-answers"),
+        &["example.com/0", "example.com/2"],
+    );
+    let keys = only(2, &|a| {
+        for k in &mut a.keys {
+            k.right = format!("vault/{word}/{}", k.name);
+        }
+    });
+    show("keys", keys, &["/NEON_BRANCH_KEY", "/SENTRY_AUTH_TOKEN"]);
+    let single = only(1, &|a| {
+        a.q = format!("Is it {word}1?");
+        a.opts[0].label = format!("{word}1");
+        a.opts[1].label = format!("{word}2");
+    });
+    let ends = [format!("{word}1"), format!("{word}2")];
+    show("answer", single, &[&ends[0], &ends[1]]);
+    for n in 0..4 {
+        show("demo", only(n, &|_| {}), &[]);
+    }
+}
+#[test]
+fn a_small_window_shows_the_last_character_of_every_text() {
+    every_text_is_whole(960.0, 600.0, 1.0);
+}
+#[test]
+fn a_large_window_shows_the_last_character_of_every_text() {
+    every_text_is_whole(1440.0, 900.0, 1.0);
+}
+#[test]
+fn a_small_window_at_160_percent_shows_the_last_character_of_every_text() {
+    every_text_is_whole(960.0, 600.0, 1.6);
+}
+#[test]
+fn a_screen_of_1440_by_900_at_160_percent_shows_the_last_character_of_every_text() {
+    every_text_is_whole(900.0, 562.5, 1.6);
+}
+
 #[test]
 fn every_milestone_stands_on_its_date() {
     let ui = scene("projects-roadmap");
@@ -705,8 +865,15 @@ fn a_message_is_never_cut() {
             false,
         ),
     ] {
-        for act in [ToastAct::None, ToastAct::Undo] {
+        // It floats, except in the Inbox, where it has a place of its own.
+        for (act, screen) in [
+            (ToastAct::None, Screen::Issues),
+            (ToastAct::Undo, Screen::Issues),
+            (ToastAct::None, Screen::Inbox),
+            (ToastAct::Undo, Screen::Inbox),
+        ] {
             let mut ui = Ui::sized(w, h);
+            ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
             ui.0.update(|s, _| s.say(text, act.clone()));
             ui.rest();
             let all = ui.0.elements();
@@ -727,11 +894,139 @@ fn a_message_is_never_cut() {
                 toast[0] >= 0.0 && toast[1] + toast[3] <= h && toast[2] <= 520.5,
                 "{toast:?}"
             );
-            assert_eq!(toast[3] < 45.0, one_line, "{text}: {toast:?}");
+            if screen == Screen::Inbox {
+                let foot = all.iter().find(|e| e.key.as_deref() == Some("foot"));
+                let foot = foot.unwrap().rect;
+                assert!(toast[1] >= foot[1] && toast[1] + toast[3] <= foot[1] + foot[3]);
+            } else {
+                assert_eq!(toast[3] < 45.0, one_line, "{text}: {toast:?}");
+            }
         }
     }
 }
 
+/// Every surface that floats takes what happens on it. No press, wheel turn or pointer reaches the
+/// rows below.
+#[test]
+fn nothing_goes_through_what_floats() {
+    const CONTROLS: [&str; 10] = [
+        "button",
+        "tab",
+        "option",
+        "menuitem",
+        "menuitemradio",
+        "textbox",
+        "combobox",
+        "radio",
+        "checkbox",
+        "link",
+    ];
+    type Open = fn(&mut State, &mut rune::Tx);
+    let all: [(&str, Screen, &str, Open); 13] = [
+        ("message", Screen::Issues, "toast", |s, _| {
+            s.say("Link copied", ToastAct::Undo)
+        }),
+        ("message in the Inbox", Screen::Inbox, "toast", |s, _| {
+            s.say("Link copied", ToastAct::Undo)
+        }),
+        ("message over a dialog", Screen::Inbox, "toast", |s, _| {
+            s.ov = Some(Overlay::Keys);
+            s.say("Link copied", ToastAct::Undo);
+        }),
+        ("selection", Screen::Issues, "capsule", |s, _| {
+            s.sel = s.order().into_iter().take(2).collect();
+        }),
+        ("issue", Screen::Issues, "inspector", |s, _| {
+            s.open = Some("Z-42".into());
+        }),
+        ("team", Screen::Issues, "team", |s, _| s.team = true),
+        ("theme", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Theme)
+        }),
+        ("palette", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Palette {
+                pick: String::new(),
+            });
+        }),
+        ("peek", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Peek { id: "Z-42".into() });
+        }),
+        ("keys", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Keys)
+        }),
+        ("new issue", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::NewIssue)
+        }),
+        ("menu", Screen::Issues, "menu", |s, tx| {
+            s.sel = s.order().into_iter().take(2).collect();
+            s.run(Act::BulkMenu(Prop::Priority), tx);
+        }),
+        ("proof", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Evidence)
+        }),
+    ];
+    let mut through = vec![];
+    for (name, screen, surface, open) in all {
+        let mut ui = Ui::sized(960.0, 600.0);
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.rest();
+        ui.0.update(open);
+        ui.rest();
+        ui.rest();
+        let state = |ui: &Ui| {
+            let s = ui.s();
+            (
+                (s.open.clone(), s.cur.clone(), s.sel.clone(), s.team),
+                (s.item.clone(), s.screen, s.db.inbox.len()),
+                s.ov.as_ref().map(std::mem::discriminant),
+                s.toast.as_ref().map(|t| t.text.clone()),
+                ui.0.scroll_offset_f64("issues"),
+            )
+        };
+        let before = state(&ui);
+        let mut tried = 0;
+        for (nx, ny) in (0..12).flat_map(|x| (0..8).map(move |y| (x, y))) {
+            // What is on it can scroll, so its own controls are looked up each time.
+            let all = ui.0.elements();
+            let on =
+                |e: &&rune::ElementInfo| e.key.as_deref() == Some(surface) || e.role == surface;
+            let on = all.iter().find(on).unwrap_or_else(|| panic!("no {name}"));
+            // Not on the round corners.
+            let [left, top, w, h] = on.rect;
+            let x = left + 5.0 + (w - 10.0) * nx as f32 / 11.0;
+            let y = top + 5.0 + (h - 10.0) * ny as f32 / 7.0;
+            let own = |e: &rune::ElementInfo| {
+                let [l, t, w, h] = e.rect;
+                e.path != on.path
+                    && e.path.starts_with(&on.path)
+                    && (e.focusable || CONTROLS.contains(&e.role))
+                    && (l - 1.0..=l + w + 1.0).contains(&x)
+                    && (t - 1.0..=t + h + 1.0).contains(&y)
+            };
+            if all.iter().any(own) || !(0.0..600.0).contains(&y) {
+                continue;
+            }
+            tried += 1;
+            ui.0.pointer_move(x, y);
+            ui.0.frame(0.0);
+            ui.0.pointer_down(x, y);
+            ui.0.pointer_up(x, y);
+            ui.0.frame(1.0);
+            for way in [80.0, -80.0] {
+                ui.0.wheel(x, y, way);
+                // It glides.
+                ui.0.frame(1.0 / 60.0);
+                ui.0.frame(1.0);
+            }
+            if state(&ui) != before {
+                through.push(format!("{name} at {x}, {y}"));
+                break;
+            }
+        }
+        assert!(tried > 0 || !through.is_empty(), "{name}: {tried}");
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
 /// A build that knows no server asks for the address at once, and asks nobody before.
 #[test]
 fn without_a_known_server_the_first_screen_has_the_address_field() {
