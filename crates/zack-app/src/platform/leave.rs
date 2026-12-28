@@ -162,8 +162,10 @@ pub(super) fn entered() -> Leave {
     entered.take().unwrap_or_default()
 }
 /// In the updater's own process, which outlives the window that started it: from before the swap until
-/// the new version runs, nothing opens.
-pub(super) fn hold(dir: &Path) -> Result<(), String> {
+/// the new version runs, nothing opens. On a Mac the updater may wait until a Zack is open that waits for
+/// this lock itself. So there it goes back once one of `news` changed: the program, or the note about what
+/// went wrong.
+pub(super) fn hold(dir: &Path, news: Option<[PathBuf; 2]>) -> Result<(), String> {
     let lock = open(dir, "open").map_err(|e| format!("{}: {e}", dir.display()))?;
     // On Linux the old window waits until the new version is in place, and has the lock until then.
     // Everywhere else it is gone before the swap, so the lock has to be here first.
@@ -176,7 +178,18 @@ pub(super) fn hold(dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     take(&lock, 2 * PATIENCE)?;
-    std::mem::forget(lock);
+    let Some(news) = news else {
+        std::mem::forget(lock);
+        return Ok(());
+    };
+    let look = move || news.each_ref().map(|path| stamp(path));
+    let before = look();
+    std::thread::spawn(move || {
+        while look() == before {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(lock);
+    });
     Ok(())
 }
 fn take(lock: &File, patience: Duration) -> Result<(), String> {

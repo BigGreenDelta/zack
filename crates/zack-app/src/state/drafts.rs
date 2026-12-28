@@ -874,7 +874,7 @@ mod tests {
             Act::OpenProject("import".into()),
             Act::OpenPage("payments".into()),
             Act::OpenPage("import".into()),
-            Act::Wiki(Do::New(None)),
+            Act::Wiki(Do::New(None, false)),
             Act::Wiki(Do::Archive("import".into())),
             Act::Wiki(Do::History),
             Act::Wiki(Do::More),

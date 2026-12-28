@@ -366,7 +366,7 @@ pub struct Agent {
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {
-        let (then, since) = db.clock?;
+        let (then, since) = db.clock.0?;
         let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
         let min = (now - self.heard?).num_minutes();
         let time = match min {
@@ -591,10 +591,12 @@ pub struct Fact {
     pub superseded: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub id: String,
     pub name: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
     pub parent: Option<String>,
     pub editor: String,
     /// The exact Markdown. What nobody edits is saved back byte for byte.
@@ -779,8 +781,16 @@ pub struct Db {
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
-    /// What the server's clock said, and when. The one of this computer may be wrong.
-    pub clock: Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>,
+    pub clock: Clock,
+}
+/// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
+/// what the workspace says, so two workspaces never differ in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock(pub Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>);
+impl PartialEq for Clock {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 macro_rules! named {
@@ -857,7 +867,7 @@ impl Db {
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
-            clock: None,
+            clock: Clock::default(),
         }
     }
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the

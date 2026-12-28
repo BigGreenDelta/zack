@@ -231,7 +231,7 @@ async fn a_page_comes_back_although_the_reply_to_its_archive_was_lost() {
     let stack = Stack::new().await;
     for crash in [false, true] {
         let mut a = Box::pin(Device::new(&stack)).await;
-        a.act(Do::New(None));
+        a.act(Do::New(None, false));
         let title = format!("Lost {crash}");
         a.title(&title);
         a.write(0, "eins");
@@ -281,7 +281,7 @@ async fn nobody_archives_words_they_have_not_seen() {
         stack.op("page.get", page).await
     };
     for (n, made) in [false, false, true].into_iter().enumerate() {
-        a.act(Do::New(None));
+        a.act(Do::New(None, false));
         if !made {
             a.title(&format!("Seen {n}"));
             a.write(0, "eins");
@@ -319,7 +319,7 @@ async fn nobody_archives_words_they_have_not_seen() {
         assert_eq!(gone(&page).await, n % 2 == 0);
     }
     // What the window wrote itself a moment ago is nothing new, whatever it has heard of that.
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Own");
     a.write(0, "eins");
     a.saved().await;
@@ -334,7 +334,7 @@ async fn nobody_archives_words_they_have_not_seen() {
 async fn an_archive_that_never_left_changes_nothing() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Still here");
     a.write(0, "eins");
     a.saved().await;
@@ -365,7 +365,7 @@ async fn an_archive_that_never_left_changes_nothing() {
 async fn a_page_edited_twice_over_a_hidden_change_keeps_it() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Hidden");
     a.write(0, "First line");
     a.saved().await;
@@ -444,7 +444,7 @@ async fn a_page_that_comes_back_has_the_newest_text() {
 async fn an_old_version_goes_over_nothing_somebody_just_wrote() {
     let stack = Stack::new().await;
     let mut a = Box::pin(Device::new(&stack)).await;
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Versions");
     a.write(0, "eins");
     a.saved().await;
@@ -485,7 +485,7 @@ async fn the_wiki_never_loses_a_word() {
     };
 
     // A new page takes its address from its first title.
-    a.act(Do::New(None));
+    a.act(Do::New(None, false));
     a.title("Über Größe 🦀");
     a.write(0, "eins");
     a.saved().await;
@@ -602,7 +602,7 @@ async fn the_wiki_never_loses_a_word() {
     assert_eq!(page(slug).await["markdown"], settled);
 
     // Below another page and into the archive, both with undo.
-    b.act(Do::New(None));
+    b.act(Do::New(None, false));
     b.title("Team");
     b.saved().await;
     b.act(Do::Move(slug.into(), Some("team".into())));
@@ -627,7 +627,7 @@ async fn the_wiki_never_loses_a_word() {
     // The address of an archived page is taken, and nobody has to know that.
     b.act(Do::Archive("team".into()));
     b.saved().await;
-    b.act(Do::New(None));
+    b.act(Do::New(None, false));
     b.title("Team");
     b.write(0, "neu");
     b.saved().await;

@@ -1074,7 +1074,7 @@ impl Worker {
         let mut rows = overlay(rows, &pending);
         let today = Local::now().date_naive();
         let mut db = project_rows(&rows, today, self.actor, &mut self.built);
-        db.clock = self.clock;
+        db.clock = Clock(self.clock);
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         rows.retain(|r| {
@@ -3539,6 +3539,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .filter(|p| slugs.values().any(|x| x == p)),
             id: slug,
             name: s(&d["title"]),
+            private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),

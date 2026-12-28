@@ -1013,6 +1013,11 @@ impl Fake {
                 }
                 data
             }
+            "page.get" => {
+                let mut held = self.more.iter().rev();
+                let page = held.find(|r| input["ref"] == format!("page:{}", r.id));
+                page.unwrap().data.clone()
+            }
             _ => self.saved_object(op, input, actor),
         };
         let reply = json!({"data":data,"event_id":event,"seq":seq});
@@ -4336,7 +4341,7 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
         s.draft.title = TextEdit::new("Website");
         s.apply(Act::CreateProject);
     };
-    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None)));
+    let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None, false)));
     type Make<'a> = &'a dyn Fn(&mut State);
     let all: [(&str, Make); 4] = [
         ("Next step", &step),
@@ -4857,7 +4862,7 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
     let now = Utc::now();
     let quiet = |min: i64| {
         let mut db = project(silent(now - Duration::minutes(min)), today(), None);
-        db.clock = Some((now, Instant::now()));
+        db.clock = Clock(Some((now, Instant::now())));
         db.agents[0].quiet(&db)
     };
     assert_eq!(quiet(2), None);
@@ -4887,7 +4892,7 @@ fn quiet_goes_on_while_somebody_looks() {
     for team in [false, true] {
         let mut s = State::mock();
         s.db = project(silent(Utc::now() - Duration::minutes(4)), today(), None);
-        s.db.clock = Some((Utc::now(), Instant::now()));
+        s.db.clock = Clock(Some((Utc::now(), Instant::now())));
         let env = rune::Env::new(true, 1.0);
         let mut ui = rune::Runtime::new(s, crate::views::view, (1440.0, 900.0), env);
         ui.poll = Some(State::poll);
@@ -4900,7 +4905,7 @@ fn quiet_goes_on_while_somebody_looks() {
         let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
         assert!(!says(&mut ui, "Quiet for 5 min"));
         for min in 5..7 {
-            ui.state.db.clock.as_mut().unwrap().0 += Duration::seconds(61);
+            ui.state.db.clock.0.as_mut().unwrap().0 += Duration::seconds(61);
             ui.frame(61.0);
             assert!(
                 says(&mut ui, &format!("Quiet for {min} min")),
