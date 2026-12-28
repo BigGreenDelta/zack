@@ -138,6 +138,8 @@ pub struct Wiki {
     /// Another title somebody gave the page while we did.
     pub their_title: Option<String>,
     unsaved: bool,
+    /// Why the login ended, while the disk does not take what was typed.
+    pub(super) closing: Option<String>,
     /// Edits the server did not take, by page.
     pub kept: HashMap<String, Kept>,
     /// The page whose kept edit is on screen because the page itself is gone.
@@ -281,6 +283,7 @@ impl State {
         let kept = std::mem::take(&mut old.kept);
         let mut asleep = std::mem::take(&mut old.asleep);
         let (opened, replaces, clip) = (old.opened + 1, old.replaces.take(), old.clip.take());
+        let closing = old.closing.take();
         if !old.page.is_empty() && (old.ed.has_steps() || old.seen.is_some()) {
             old.ed.rest();
             let old = Wiki {
@@ -300,7 +303,7 @@ impl State {
                 let k = kept.get(&key);
                 let (base, text) = k.map_or((now, now), |k| (&k.base, &k.mine));
                 Wiki {
-                    ed: Editor::open(&text.md),
+                    ed: Editor::numbered(&text.md, opened),
                     title: TextEdit::new(text.title.clone()),
                     base: base.clone(),
                     ..Wiki::default()
@@ -315,6 +318,7 @@ impl State {
             asleep,
             replaces,
             clip,
+            closing,
             ..new
         };
     }
@@ -499,11 +503,41 @@ impl State {
         let base = std::mem::replace(&mut self.wiki.base, text.clone());
         self.write_page(&p.id, Some(&base), &text, rename.as_deref());
     }
+    /// Every word typed into a page is on this disk, or why it is not. Whoever clears the screen or
+    /// closes the window asks this first. It never waits for the network.
+    pub fn wiki_keep(&mut self) -> Result<(), String> {
+        let typed = self.wiki.unsaved;
+        self.wiki_save();
+        let kept = self.live.as_mut().map_or(Ok(()), |l| l.settle());
+        // Nobody took them, so the window is the only place that has them.
+        self.wiki.unsaved = typed && kept.is_err() && self.live.as_ref().is_some_and(|l| l.gone());
+        kept
+    }
+    /// The login ended. The screen is cleared once every word on it is on the disk of the person who
+    /// wrote it, and not before.
+    pub(super) fn wiki_close(&mut self, why: String) {
+        let news = self.wiki.closing.as_ref() != Some(&why) || self.toast.is_none();
+        match self.wiki_keep() {
+            Err(e) if self.wiki.unsaved || self.live.as_ref().is_some_and(|l| !l.gone()) => {
+                if news {
+                    self.say(format!("{why} {e}"), ToastAct::None);
+                }
+                self.wiki.closing = Some(why);
+                self.after(2.0, Timer::Close);
+            }
+            _ => self.lock(why),
+        }
+    }
+    /// Try again to clear the screen, unless the login came back.
+    pub(super) fn wiki_close_again(&mut self) {
+        if let Some(why) = self.wiki.closing.clone() {
+            self.wiki_close(why);
+        }
+    }
     /// The window closes: what was typed last has to reach the disk.
     pub fn quit(&mut self, _tx: &mut Tx) {
-        self.wiki_save();
-        if let Some(live) = &mut self.live {
-            live.settle();
+        if let Err(e) = self.wiki_keep() {
+            tracing::warn!("{e}");
         }
     }
     /// Change a page here and on the server.

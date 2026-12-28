@@ -464,10 +464,11 @@ fn what_could_be_two_places_is_shown() {
     let (md, theirs) = show("A\n\nB", "A\n\nX\n\nB", "A\n\nX\n\nBB");
     assert_eq!(md, "A\n\nX\n\nB");
     assert_eq!(theirs, ["X\n\nBB"]);
-    // Both add the same line and nothing else.
+    // Also when one of them only added that line. One choice too many loses nothing.
+    let (md, theirs) = show("A\n\nB", "A\n\nX\n\nB!", "A\n\nX\n\nB");
     assert_eq!(
-        show("A\n\nB", "A\n\nX\n\nB!", "A\n\nX\n\nB"),
-        ("A\n\nX\n\nB!".into(), vec![])
+        (md.as_str(), theirs),
+        ("A\n\nX\n\nB!", vec!["X\n\nB".to_string()])
     );
     // Only the line under a heading changed, while the other renamed it.
     let (md, theirs) = show("One\n===\n\nTwo", "One\n---\n\nTwo", "New\n===\n\nTwo");
@@ -496,7 +497,17 @@ fn a_merge_drops_only_what_somebody_deleted() {
             n
         };
         let (md, clashes) = merge(&base, &mine, &theirs);
-        let (b, m, t, out) = (count(&base), count(&mine), count(&theirs), count(&md));
+        let (b, out) = (count(&base), count(&md));
+        // How many of the old ones each of them left alone. Another one somewhere else is new.
+        let still = |side: &str| {
+            let [b, s] = [&*base, side].map(|s| Doc::parse(s).blocks);
+            let mut n: HashMap<String, usize> = HashMap::new();
+            for (x, _) in super::merge::matches(&b, &s) {
+                *n.entry(b[x].text.clone()).or_default() += 1;
+            }
+            n
+        };
+        let (m, t) = (still(&mine), still(&theirs));
         for (text, was) in b {
             let of = |x: &HashMap<String, usize>| x.get(&text).copied().unwrap_or(0);
             // Each of them can take out as many as are missing on that side.

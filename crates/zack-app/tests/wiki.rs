@@ -478,7 +478,7 @@ impl Ui {
         self.cmd('a');
     }
     fn open(&mut self, page: &str) {
-        self.0.state.apply(Act::OpenPage(page.into()));
+        self.0.update(|s, tx| s.run(Act::OpenPage(page.into()), tx));
         self.frames();
     }
     /// The page gets an id as on a real server, and a second page to go to.
@@ -519,8 +519,8 @@ fn cut_and_paste_of_a_whole_page_changes_nothing() {
     ui.click("new-page");
     ui.write("Copy\n");
     ui.cmd('v');
-    assert_eq!(ui.0.state.page, "copy");
     assert_eq!(ui.md().trim_end(), ALL);
+    assert_eq!(ui.0.state.page, "copy");
 }
 
 #[test]
@@ -563,12 +563,12 @@ fn the_clipboard_goes_into_code_and_cells_as_it_is() {
 fn undo_waits_until_somebody_comes_back_to_the_page() {
     let mut ui = Ui::live("base\n\nother\n");
     ui.enter(0);
-    ui.write(" word");
+    ui.write("word");
     ui.open("import");
     // Meanwhile somebody else writes in another part of it.
-    ui.change(|db| db.page_mut("payments").unwrap().md = "base word\n\nother, theirs\n".into());
+    ui.change(|db| db.page_mut("payments").unwrap().md = "baseword\n\nother, theirs\n".into());
     ui.open("payments");
-    assert_eq!(ui.md(), "base word\n\nother, theirs\n");
+    assert_eq!(ui.md(), "baseword\n\nother, theirs\n");
     ui.write("z");
     assert_eq!(ui.md(), "base\n\nother, theirs\n");
 }
@@ -577,7 +577,7 @@ fn undo_waits_until_somebody_comes_back_to_the_page() {
 fn z_takes_back_whatever_was_done_last() {
     let mut ui = Ui::live("base\n");
     ui.enter(0);
-    ui.write(" word");
+    ui.write("word");
     ui.key(Key::Escape);
     ui.key(Key::Escape);
     ui.md();
@@ -589,7 +589,7 @@ fn z_takes_back_whatever_was_done_last() {
     assert_eq!(ui.0.state.page, "import/payments");
     ui.write("z");
     assert_eq!(ui.0.state.page, "payments");
-    assert_eq!(ui.md(), "base word\n");
+    assert_eq!(ui.md(), "baseword\n");
     ui.write("z");
     assert_eq!(ui.md(), "base\n");
 }
@@ -619,6 +619,7 @@ fn an_open_choice_looks_the_same_every_time() {
             let kept = ui.0.state.wiki.kept.clone();
             let db = ui.0.state.db.clone();
             ui.0.state = State::new(db, Theme::Dark, Accent::Steel);
+            ui.open("import");
             ui.0.state.wiki.kept = kept;
         }
         ui.open("payments");
@@ -645,7 +646,8 @@ fn words_of_a_page_that_is_gone_are_found_again() {
         db.pages.retain(|p| p.id != "payments");
         ui.0.state.replace_db(db);
         ui.frames();
-        ui.click("not-saved-id-0");
+        let page = ui.0.state.not_saved()[0].page.clone();
+        ui.click(&format!("not-saved-{page}"));
         ui
     };
     let mut ui = lose();
@@ -766,6 +768,8 @@ impl Ui {
             .overflow_warnings()
             .into_iter()
             .map(|w| w.message)
+            // The handle of a block stands in the margin on purpose.
+            .filter(|w| !w.contains("/handle-"))
             .collect();
         assert_eq!(warnings, Vec::<String>::new(), "{what}");
         let (w, h) = self.0.viewport();

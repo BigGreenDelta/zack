@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod pages;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";
@@ -761,7 +762,14 @@ fn a_cleartext_server_gets_no_request_and_no_key_value() {
         base_rev: "4".into(),
     };
     store.push(&write).unwrap();
-    let mut w = Worker::new(login(&remote), client(), store, out, Box::new(|| {}));
+    let mut w = Worker::new(
+        login(&remote),
+        client(),
+        store,
+        out,
+        Box::new(|| {}),
+        Arc::default(),
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

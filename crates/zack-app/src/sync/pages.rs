@@ -45,8 +45,8 @@ pub enum PageCmd {
         page: String,
         cursor: Option<String>,
     },
-    /// Answer once every command before this one is in the store.
-    Stored(std::sync::mpsc::Sender<()>),
+    /// Answers once everything before it is in the store, or with the reason it is not.
+    Stored(std::sync::mpsc::Sender<Result<(), String>>),
 }
 
 pub(super) fn is_save(p: &Pending) -> bool {
@@ -340,43 +340,54 @@ impl Worker {
         }
     }
 
+    /// Put an edit that waits for a person on this disk, as it is by now.
+    pub(super) fn store_kept(&mut self, k: &Kept) -> rusqlite::Result<()> {
+        let old = self.store.conflicts()?.into_iter().find(|c| c.0 == k.key);
+        let (mut input, remote) = match old {
+            Some((_, mut local, remote)) => (local["input"].take(), remote),
+            // The window noticed before the server did.
+            None => {
+                let why = match &k.why {
+                    None => json!({"code": "stale_revision"}),
+                    Some(why) => json!({ "message": why }),
+                };
+                (json!({"id": k.page, "base": {}}), why)
+            }
+        };
+        for (at, text) in [(None, &k.mine), (Some("base"), &k.base)] {
+            let to = match at {
+                Some(at) => &mut input[at],
+                None => &mut input,
+            };
+            to["title"] = json!(text.title);
+            to["markdown"] = json!(text.md);
+        }
+        let p = Pending {
+            key: k.key.clone(),
+            op: "page.save".into(),
+            input,
+            base_rev: String::new(),
+        };
+        self.store.conflict(&p, &remote)
+    }
+
     pub(super) fn asked(&mut self, ask: PageCmd) {
         match ask {
             PageCmd::Stored(done) => {
-                let _ = done.send(());
+                let stored = self.store_rest();
+                let _ = done.send(stored.then_some(()).ok_or_else(|| super::UNSAVED.into()));
             }
             PageCmd::Settle(key) => {
+                self.unkept.retain(|k| k.key != key);
                 if let Err(e) = self.store.forget(&key) {
                     tracing::warn!("kept edit: {e}");
                 }
             }
             PageCmd::Keep(k) => {
-                let found = self.store.conflicts().unwrap_or_default();
-                let old = found.into_iter().find(|c| c.0 == k.key);
-                let (mut input, remote) = match old {
-                    Some((_, mut local, remote)) => (local["input"].take(), remote),
-                    // The window noticed before the server did.
-                    None => {
-                        let why = match &k.why {
-                            None => json!({"code": "stale_revision"}),
-                            Some(why) => json!({ "message": why }),
-                        };
-                        (json!({"id": k.page, "base": {}}), why)
-                    }
-                };
-                input["title"] = json!(k.mine.title);
-                input["markdown"] = json!(k.mine.md);
-                for (f, v) in [("title", k.base.title), ("markdown", k.base.md)] {
-                    input["base"][f] = json!(v);
-                }
-                let p = Pending {
-                    key: k.key,
-                    op: "page.save".into(),
-                    input,
-                    base_rev: String::new(),
-                };
-                if let Err(e) = self.store.conflict(&p, &remote) {
-                    self.tell(News::Say(format!("Not saved: {e}")));
+                self.unkept.retain(|old| old.key != k.key);
+                self.unkept.push(k);
+                if !self.store_rest() {
+                    self.tell(News::Say(super::UNSAVED.into()));
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),

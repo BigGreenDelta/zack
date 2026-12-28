@@ -220,6 +220,7 @@ enum Timer {
     AgentConnects,
     Lease,
     SavePage,
+    Close,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -1285,10 +1286,11 @@ impl State {
             match n {
                 sync::News::Db(db) => {
                     self.locked = None;
+                    self.wiki.closing = None;
                     self.replace_db(*db);
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => self.lock(text),
+                sync::News::Locked(text) => self.wiki_close(text),
                 sync::News::Link { offline, queued } => {
                     (self.offline, self.queued) = (offline, queued)
                 }
@@ -1392,6 +1394,10 @@ impl State {
             }
             Timer::SavePage => {
                 self.wiki_save();
+                true
+            }
+            Timer::Close => {
+                self.wiki_close_again();
                 true
             }
             Timer::LiveEvents => {

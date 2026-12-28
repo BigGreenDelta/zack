@@ -383,7 +383,7 @@ async fn a_page_whose_reply_is_lost_keeps_what_is_typed_meanwhile() {
     type_page(&mut ui, " B");
     ui.state.apply(Act::Go(Screen::Wiki));
     let all = "eins A B\n\nzwei\n";
-    assert!(ui.state.live.as_mut().unwrap().settle());
+    ui.state.live.as_mut().unwrap().settle().unwrap();
     let cache = Store::open(Some(&file)).unwrap();
     until(&mut ui, "both", |s| {
         cache.pending().unwrap().is_empty()

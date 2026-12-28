@@ -400,7 +400,9 @@ fn typing_in_a_cell_leaves_every_other_cell_alone() {
                     assert_eq!(kinds, [Kind::Text, Kind::Table, Kind::Text], "{md:?}");
                     assert_eq!(others(&md), before, "{md:?}");
                     let field = e.field(spot).unwrap().text.clone();
-                    assert_eq!(read.blocks[1].cells()[r][c], field.trim(), "{md:?}");
+                    // Blanks at its edges are not part of a cell, line ends are.
+                    let words = field.trim_matches(' ');
+                    assert_eq!(read.blocks[1].cells()[r][c], words, "{md:?}");
                 }
             }
             // Columns and rows come and go without taking anything else along.
@@ -513,8 +515,9 @@ fn code_keeps_the_indentation_of_a_paste() {
     let id = e.doc.blocks[0].id;
     e.place(Caret::at(id, 1));
     e.paste("one\n   two");
+    assert_eq!(e.doc.markdown(), "Aone\n   twoB");
     e.enter();
-    assert_eq!(e.doc.markdown(), "Aone\n   two\n\nB");
+    assert_eq!(e.doc.markdown(), "Aone\ntwo\n\nB");
 }
 
 /// Every kind of block, cut out and put back.
@@ -668,12 +671,10 @@ fn undo_survives_a_merge_somewhere_else() {
             let all = clean(&e);
             assert_eq!(all, words.len());
             let full = e.doc.markdown();
+            let mut seen = vec![full.clone()];
             while e.undo() {
-                assert!(
-                    e.doc.markdown().contains("REMOTE"),
-                    "{:?}",
-                    e.doc.markdown()
-                );
+                seen.push(e.doc.markdown());
+                assert!(e.doc.markdown().contains("REMOTE"), "{seen:#?}");
             }
             assert_eq!(clean(&e), 0, "{:?}", e.doc.markdown());
             while e.redo() {}

@@ -18,8 +18,10 @@ pub struct Clash {
 
 /// What makes a block the same block. Blank lines behind it do not count, so a page that only got
 /// longer keeps its last block. The line under a heading does.
-fn face(b: &Block) -> (&str, &str, &str) {
-    (&b.lead, &b.text, b.tail.trim())
+fn face(b: &Block) -> String {
+    let mut s = b.source();
+    s.truncate(s.trim_end().len());
+    s
 }
 
 /// Longest common subsequence of two lists. Rewriting thousands of blocks at once is one change.
@@ -54,16 +56,16 @@ fn common<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
 }
 
 /// Pairs of equal blocks in `a` and `b`, in order, as many as there are.
-pub(super) fn matches<'a>(a: &'a [Block], b: &'a [Block]) -> Vec<(usize, usize)> {
-    let same = |x: usize, y: usize| face(&a[x]) == face(&b[y]);
+pub(super) fn matches(a: &[Block], b: &[Block]) -> Vec<(usize, usize)> {
+    let [a, b] = [a, b].map(|x| x.iter().map(face).collect::<Vec<_>>());
+    let same = |x: usize, y: usize| a[x] == b[y];
     let short = a.len().min(b.len());
     let head = (0..short).take_while(|n| same(*n, *n)).count();
     let tail = (0..short - head)
         .take_while(|n| same(a.len() - 1 - n, b.len() - 1 - n))
         .count();
-    let faces = |x: &'a [Block]| -> Vec<_> { x[head..x.len() - tail].iter().map(face).collect() };
     let mut out: Vec<_> = (0..head).map(|n| (n, n)).collect();
-    let middle = common(&faces(a), &faces(b));
+    let middle = common(&a[head..a.len() - tail], &b[head..b.len() - tail]);
     out.extend(middle.into_iter().map(|(y, x)| (head + y, head + x)));
     out.extend((0..tail).rev().map(|n| (a.len() - 1 - n, b.len() - 1 - n)));
     out
@@ -76,10 +78,7 @@ fn certain(a: &[Block], b: &[Block]) -> Vec<(usize, usize)> {
     let mut names = HashMap::new();
     let mut name = |x: &Block| {
         let next = names.len();
-        let (l, t, e) = face(x);
-        *names
-            .entry((l.to_string(), t.to_string(), e.to_string()))
-            .or_insert(next)
+        *names.entry(face(x)).or_insert(next)
     };
     let a: Vec<usize> = a.iter().map(&mut name).collect();
     let b: Vec<usize> = b.iter().map(&mut name).collect();
@@ -216,6 +215,25 @@ fn changes(side: usize, pairs: &[(usize, usize)], old: usize, new: usize) -> Vec
 
 /// The page with what both sides changed since `base`.
 pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
+    let (mut md, mut open) = once(base, mine, theirs);
+    // Next to a place that waits for a choice everything is settled, and that can tell more about the
+    // place itself. Go on until nothing changes, or it would look different the next time.
+    for _ in 0..8 {
+        if open.is_empty() {
+            break;
+        }
+        let from = resolved(theirs, open.iter().map(|c| (&c.there, &*c.base)));
+        let (again, more) = once(&from, &md, theirs);
+        let places = |c: &[Clash]| c.iter().map(|c| c.there.clone()).collect::<Vec<_>>();
+        let still = again == md && places(&more) == places(&open);
+        (md, open) = (again, more);
+        if still {
+            break;
+        }
+    }
+    (md, open)
+}
+fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     if let Some(same) = field(&base, &mine, &theirs) {
         return (same.into(), vec![]);
     }

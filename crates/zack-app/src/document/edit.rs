@@ -255,6 +255,14 @@ pub fn shortcut(text: &str) -> Option<(Kind, usize)> {
 }
 
 impl Editor {
+    /// With ids of its own, so the caret of one page never ends up in another one.
+    pub fn numbered(md: &str, page: u64) -> Self {
+        let mut e = Self::open(md);
+        let from = page << 32;
+        e.doc.next += from;
+        e.doc.blocks.iter_mut().for_each(|b| b.id += from);
+        e
+    }
     pub fn open(md: &str) -> Self {
         Self {
             doc: Doc::parse(md),
@@ -465,12 +473,18 @@ impl Editor {
         let next = self.doc.blocks.get(end).map(|b| b.id);
         for d in &mut self.disputes {
             let gone = |id: &u64| was.contains(id) && !now.contains(id);
+            // The first block behind `id` that is still there.
+            let behind = |id: &dyn Fn(&u64) -> bool| {
+                let at = old.iter().rposition(|b| id(&b.id));
+                let rest = old[at.map_or(old.len(), |n| n + 1)..].iter();
+                rest.map(|b| b.id).find(|id| now.contains(id)).or(next)
+            };
             if d.mine.iter().any(gone) && !d.mine.iter().any(|id| now.contains(id)) {
                 // What was put in its place is my version now.
+                d.before = behind(&|id| d.mine.contains(id));
                 d.mine.extend(&new);
-                d.before = next;
-            } else if d.before.as_ref().is_some_and(gone) {
-                d.before = new.first().copied().or(next);
+            } else if let Some(b) = d.before.filter(|b| gone(b)) {
+                d.before = new.first().copied().or_else(|| behind(&|id| *id == b));
             }
         }
     }
@@ -1567,6 +1581,14 @@ impl Editor {
             }
             if let (Some(o), Some(n)) = (old.blocks.get(a), self.doc.blocks.get_mut(b)) {
                 n.id = o.id;
+                // A blank just typed at the end of a line stays part of the text.
+                let own = o.lead.clone() + &o.text;
+                if (&n.kind, n.depth) == (&o.kind, o.depth)
+                    && let Some(tail) = n.source().strip_prefix(&own)
+                {
+                    n.tail = tail.into();
+                    (n.lead, n.text) = (o.lead.clone(), o.text.clone());
+                }
                 if n.tail != o.tail {
                     tails.insert(o.id, (o.tail.clone(), n.tail.clone()));
                 }
@@ -1725,6 +1747,12 @@ fn carry(
         };
         let (from, to) = (s.at, s.at + here);
         let by = there as isize - here as isize;
+        // How far the merge moved this place.
+        let shift: isize = moved
+            .iter()
+            .filter(|m| m.at + m.was <= from)
+            .map(|m| m.now as isize - m.was as isize)
+            .sum();
         let before = |m: &Moved| m.at + m.was <= from;
         let behind = |m: &Moved| !before(m) && m.at >= to;
         let hit: Vec<Moved> = moved
@@ -1749,11 +1777,6 @@ fn carry(
             let n = moved.iter().take_while(|m| before(m)).count();
             moved.splice(n..n + hit.len(), [whole]);
         } else if here + there > 0 {
-            let shift: isize = moved
-                .iter()
-                .filter(|m| before(m))
-                .map(|m| m.now as isize - m.was as isize)
-                .sum();
             s.at = s.at.saturating_add_signed(shift);
             out.push(s);
         }
@@ -1763,6 +1786,9 @@ fn carry(
 }
 
 // ── Tables ─────────────────────────────────────────────────────────────────
+
+/// What Markdown drops around the text of a cell. Any other white space is part of it.
+const BLANK: [char; 3] = [' ', '\t', '\r'];
 
 /// The cells of one line of a table, without the white space around them.
 fn cells(line: &str) -> Vec<Range<usize>> {
@@ -1774,8 +1800,8 @@ fn cells(line: &str) -> Vec<Range<usize>> {
         }
         escaped = c == '\\' && !escaped;
     }
-    let body = line.len() - line.trim_start().len();
-    let end = line.trim_end().len();
+    let body = line.len() - line.trim_start_matches(BLANK).len();
+    let end = line.trim_end_matches(BLANK).len();
     let mut edges = vec![];
     if bars.first() != Some(&body) {
         edges.push(body);
@@ -1788,8 +1814,8 @@ fn cells(line: &str) -> Vec<Range<usize>> {
         .windows(2)
         .map(|w| {
             let cell = &line[w[0]..(w[1] - 1).max(w[0])];
-            let from = w[0] + (cell.len() - cell.trim_start().len());
-            from..from + cell.trim().len()
+            let from = w[0] + (cell.len() - cell.trim_start_matches(BLANK).len());
+            from..from + cell.trim_matches(BLANK).len()
         })
         .collect()
 }
@@ -1799,7 +1825,8 @@ fn cells(line: &str) -> Vec<Range<usize>> {
 pub(super) fn cell_source(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut run = 0;
-    for c in text.chars().filter(|c| *c != '\r').map(Some).chain([None]) {
+    let body = text.trim_end_matches(BLANK);
+    for c in body.chars().filter(|c| *c != '\r').map(Some).chain([None]) {
         if matches!(c, None | Some('|' | '\n')) {
             out.extend(std::iter::repeat_n('\\', run));
         }
@@ -1811,7 +1838,7 @@ pub(super) fn cell_source(text: &str) -> String {
             None => {}
         }
     }
-    out
+    out + &text[body.len()..]
 }
 /// The opposite of [`cell_source`].
 fn cell_text(source: &str) -> String {
@@ -1822,9 +1849,9 @@ fn cell_text(source: &str) -> String {
         let next = &rest[run..];
         let (keep, put, skip) = if let Some(r) = next.strip_prefix('|') {
             (run / 2, "|", rest.len() - r.len())
-        } else if next.starts_with("<br>") && run % 2 == 0 {
+        } else if next.starts_with("<br>") && run.is_multiple_of(2) {
             (run / 2, "\n", run + 4)
-        } else if next.is_empty() && run % 2 == 0 {
+        } else if next.is_empty() && run.is_multiple_of(2) {
             (run / 2, "", run)
         } else {
             let len = next.chars().next().map_or(0, char::len_utf8);
@@ -1900,7 +1927,7 @@ impl Block {
             }
             let old: Vec<String> = cells(&l).into_iter().map(|r| l[r].to_string()).collect();
             let mut row = old.clone();
-            row[col] = new.trim().into();
+            row[col] = new.trim_matches(BLANK).into();
             let r = cells(&l).swap_remove(col);
             if r.is_empty() && !new.is_empty() {
                 // `||` and `|  |` both end up as `| new |`.

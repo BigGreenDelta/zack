@@ -89,7 +89,7 @@ impl Device {
         self.ui.state.wiki_save();
         // The server runs on this thread, so a request on its way gets no answer meanwhile.
         let stored = self.ui.state.live.as_mut().unwrap().settle();
-        assert!(stored, "the queue does not answer");
+        stored.expect("the queue does not answer");
     }
     async fn saved(&mut self) {
         self.queue();
