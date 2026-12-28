@@ -255,6 +255,7 @@ fn a_new_agent_and_a_refusal_are_heard() {
             write,
             text,
             stale: false,
+            restored: false,
         }],
         41.0,
     );
