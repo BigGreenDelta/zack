@@ -128,6 +128,8 @@ impl Res {
 struct Stack {
     server: Child,
     log: Log,
+    /// The proxy in the environment of the server. Nothing may go through it.
+    proxy: std::net::TcpListener,
     origin: String,
     ws: Id,
     /// Privileged. Prepares the workspace and looks behind the server.
@@ -155,8 +157,14 @@ impl Stack {
         before(&pool, ws).await;
         let mark = if admin.contains('?') { '&' } else { '?' };
         let runtime = format!("{admin}{mark}options[role]=zack_runtime");
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
             .env_clear()
+            .env(
+                "HTTPS_PROXY",
+                format!("http://{}", proxy.local_addr().unwrap()),
+            )
             .env("DATABASE_URL", &runtime)
             .env("MIGRATION_DATABASE_URL", &admin)
             .env("MIGRATIONS_DIR", &migrations)
@@ -181,6 +189,7 @@ impl Stack {
         let mut stack = Self {
             server,
             log,
+            proxy,
             origin: format!("http://{address}"),
             ws,
             pool,
@@ -687,6 +696,9 @@ async fn a_key_with_a_host_stays_on_the_server() {
         "{}",
         show(&failed.stderr)
     );
+    // A proxy would connect to addresses that nobody checked.
+    let asked = stack.proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
     let again = agent.run(&call, "").await;
     assert!(
         show(&again.stderr).contains("already made once"),
