@@ -156,6 +156,10 @@ pub static SCENES: &[Scene] = &[
     ("card-price", |s| card(s, "i2", price)),
     ("card-handoff", |s| card(s, "i1", long_names)),
     ("card-read-on", |s| card(s, "i2", read_on)),
+    ("card-refused", |s| {
+        card(s, "i2", read_on);
+        s.say(REST, ToastAct::None);
+    }),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("issues-dark", issues),
     ("issues-cursor-dark", |s| {

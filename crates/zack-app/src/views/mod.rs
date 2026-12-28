@@ -136,7 +136,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
-        _ if s.live.is_some() && s.db.who.is_empty() => {
+        _ if s.connecting() => {
             let title = if s.offline {
                 "No connection yet"
             } else {

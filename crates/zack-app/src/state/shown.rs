@@ -19,7 +19,7 @@ const COVERED: &str = "Not counted. Something covers the question.";
 const UNREAD: &str = "Not counted. The question is out of sight. Scroll up to read it.";
 const BROKEN: &str = "Not counted. Your reply was interrupted. Press Esc to go on.";
 const CUT: &str = "Not counted. This window is too small to show all of the question.";
-const REST: &str = "Not counted. You have not seen all of the question. Read on first.";
+pub const REST: &str = "Not counted. You have not seen all of the question. Read on first.";
 const END: &str = "Not counted. The end of the question has only just come into sight.";
 const DRAFT: &str = "This question may have changed. Read it, then press Enter to send.";
 
@@ -97,6 +97,9 @@ pub(super) struct Sight {
     part: Option<[f32; 4]>,
     /// The whole card, also what of it is beyond the edges of the pane.
     whole: Option<[f32; 4]>,
+    /// A message. It has a place of its own, but if it ever lies on the card, nobody reads what is
+    /// below it.
+    over: Option<[f32; 4]>,
     /// Some text is cut off.
     cut: bool,
     /// Some text has not been in sight yet.
@@ -130,6 +133,7 @@ impl Default for Sight {
             pane: None,
             part: None,
             whole: None,
+            over: None,
             cut: false,
             unread: false,
             done: HashMap::new(),
@@ -236,6 +240,27 @@ impl State {
             || self.team
             || self.open.is_some()
     }
+    /// Every workspace has at least you in it. Until then the server has not answered yet.
+    pub fn connecting(&self) -> bool {
+        self.live.is_some() && self.db.who.is_empty()
+    }
+    /// The Inbox is in front, so messages stand in its own place for them.
+    pub fn has_foot(&self) -> bool {
+        !self.covered() && !self.connecting()
+    }
+    /// Something that may come to lie on the card.
+    pub fn lies_over(&self, e: El) -> El {
+        e.on_layout_tx(|s: &mut State, rect, tx: &mut Tx| {
+            if s.sight.over.is_none_or(|r| moved(r, rect)) {
+                s.measure(tx);
+            }
+            tx.live_only();
+        })
+        .on_unmount(|s: &mut State, tx: &mut Tx| {
+            s.measure(tx);
+            tx.live_only();
+        })
+    }
     /// Watches the words of a question. They mount and unmount in the very frame that draws the card
     /// or covers it, and they report when they come into sight inside their scroll pane. Every version
     /// has its own key, so each has to be seen anew.
@@ -320,6 +345,10 @@ impl State {
             s.sight.whole = rect;
             tx.live_only();
         });
+        tx.read_layout("toast", |s: &mut State, rect, tx| {
+            s.sight.over = rect;
+            tx.live_only();
+        });
         // Where a layout is read there is no clock, and it does not say whether the window is hidden.
         let (now, visible) = (tx.clock(), tx.window_visible());
         tx.read_layout(self.pane(), move |s: &mut State, pane, tx| {
@@ -341,8 +370,8 @@ impl State {
         if (self.sight.cut, self.sight.unread) == was {
             return tx.live_only();
         }
-        // The line below the card comes or goes. If the card glided there, its text would lie under
-        // an edge that layout no longer has.
+        // What stands on the card may change with it. If the card glided there, its text would lie
+        // under an edge that layout no longer has.
         tx.instant();
         if self.sight.cut != was.0 {
             self.sight.swapped(now);
@@ -796,7 +825,15 @@ impl Sight {
             [x, y + up, w, h - up - (end - y - h).clamp(0.0, FADE)]
         };
         let [_, y, _, h] = self.whole?;
-        let pane = clear(self.pane?, y, y + h);
+        let mut pane = clear(self.pane?, y, y + h);
+        if let Some([left, top, w, h]) = self.over
+            && left < pane[0] + pane[2]
+            && left + w > pane[0]
+            && top < pane[1] + pane[3]
+            && top + h > pane[1]
+        {
+            pane[3] = (top - pane[1]).max(0.0);
+        }
         if !part {
             return Some(pane);
         }
@@ -873,5 +910,39 @@ impl Sight {
         if let Some(s) = self.seen.take() {
             self.last = Some(s.card);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Messages have a place of their own. This holds should one ever lie on the card after all.
+    #[test]
+    fn what_a_message_covers_is_not_in_sight() {
+        let card = [100.0, 0.0, 500.0, 400.0];
+        let mut s = Sight {
+            pane: Some(card),
+            whole: Some(card),
+            part: Some([120.0, 20.0, 460.0, 360.0]),
+            ..Sight::default()
+        };
+        let mut ends = |over| {
+            s.over = over;
+            [false, true].map(|part| {
+                let [_, y, _, h] = s.view(part).unwrap();
+                y + h
+            })
+        };
+        // Beside it, below it, and gone again.
+        for free in [
+            None,
+            Some([600.0, 350.0, 200.0, 44.0]),
+            Some([100.0, 400.0, 500.0, 44.0]),
+        ] {
+            assert_eq!(ends(free)[0], 400.0, "{free:?}");
+        }
+        assert_eq!(ends(Some([500.0, 350.0, 200.0, 44.0])), [350.0, 350.0]);
+        assert_eq!(ends(Some([0.0, -10.0, 900.0, 900.0]))[0], 0.0);
     }
 }

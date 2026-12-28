@@ -599,6 +599,12 @@ pub fn overlay(t: &Tokens, e: El) -> El {
     }
     e
 }
+/// A surface that floats above others without being a dialog: a press, a wheel turn or the pointer
+/// on it reaches nothing below. Only its own buttons act.
+pub fn solid(e: El) -> El {
+    // With `hit` alone Rune still lets a press through.
+    e.hit().on_hover(|_: &mut State| {})
+}
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {
     let mut e = head(t).child(txt(title, BOLD, t.ink).role("heading"));

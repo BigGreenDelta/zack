@@ -19,8 +19,11 @@ const TWO: f32 = 785.0;
 const LOW: f32 = 790.0;
 /// The bar that leads back to the list where there is one pane.
 const BAR: f32 = 36.0;
-/// The line that says what Enter does while there is more to read.
-const READ_ON: f32 = 40.0;
+/// Below the card or the list, always: for what Enter does while there is more to read, and for what
+/// Zack has to say. So a message covers nothing, and nothing moves when it comes or goes.
+const FOOT: f32 = 48.0;
+/// In a low window the card ends this far above it.
+const END: f32 = 4.0;
 /// What an answer needs beside its text: the edges, the number, a mark. With a box to tick likewise.
 const OPTION: f32 = 84.0;
 const TICKS: f32 = 80.0;
@@ -81,11 +84,10 @@ impl Fit {
         };
         let bar = if one { BAR } else { 0.0 };
         // The answers never scroll away, so whatever is above them gets what they leave.
-        let above = |fit: Fit| room.height - bar - 2.0 * margin - below(s, a, fit) - reply;
+        let above = |fit: Fit| room.height - bar - margin - END - FOOT - below(s, a, fit) - reply;
         // Who asks, and a question of two lines, with the space around them.
         fit.short = above(fit) < 118.0;
-        let more = if s.unread() { READ_ON } else { 0.0 };
-        fit.above = Some((above(fit) - more).max(66.0));
+        fit.above = Some(above(fit).max(66.0));
         fit
     }
 }
@@ -172,28 +174,31 @@ pub fn view(s: &State, room: Room) -> El {
     };
     let page = row().grow(1.0).min_h(0.0);
     if one && s.listing {
-        return page.child(list);
+        let list = col().grow(1.0).min_w(0.0).min_h(0.0).child(list);
+        return page.child(list.child(foot(s, fit, false)));
     }
     let pane = scroll(&s.pane())
         .fill(t.recess)
         .px(fit.margin)
         .pt(fit.margin)
-        .pb(fit.margin.min(24.0))
+        .pb(if fit.above.is_some() {
+            END
+        } else {
+            fit.margin.min(24.0)
+        })
         .scroll_edge_fade(fit.margin.min(FADE))
         .items_center()
         .child(body);
     // Always the same place in the tree, so nothing on the card starts anew when the line goes.
     // Named, or the drawer of the next page would pass for it and slide in from here.
-    let mut side = col()
+    let side = col()
         .key("beside-list")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .children(one.then(|| back(s, d.inbox.len())))
-        .child(s.frame(pane, false));
-    if ask.is_some() && s.unread() {
-        side = side.child(read_on(t));
-    }
+        .child(s.frame(pane, false))
+        .child(foot(s, fit, ask.is_some() && s.unread()).fill(t.recess));
     if one {
         return page.child(side);
     }
@@ -229,17 +234,36 @@ fn back(s: &State, n: usize) -> El {
         .child(focusable(all, t))
 }
 
+/// As wide as the card: what Enter does on the left, what Zack says on the right.
+fn foot(s: &State, fit: Fit, more: bool) -> El {
+    let line = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .max_w(CARD)
+        .gap(8.0)
+        .items_center()
+        .children(more.then(|| read_on(&s.t)))
+        .child(gap())
+        .children(super::overlays::seated(s));
+    row()
+        .key("foot")
+        .h(FOOT)
+        .px(fit.margin)
+        .items_center()
+        .justify_center()
+        .child(line)
+}
 /// What Enter does while some of the question has not been in sight. The answers may be out of sight
 /// themselves, so it stands below the pane.
 fn read_on(t: &Tokens) -> El {
     let line = row()
         .key("read-on")
-        .h(READ_ON)
+        .h(32.0)
+        .px(10.0)
         .gap(8.0)
         .items_center()
-        .justify_center()
-        .fill(t.recess)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .radius(8.0)
+        .border(1.0, t.line2)
         .hover_fill(t.hover)
         .child(cap(t, Cap::T("Enter"), false))
         .child(txt("Read on", MEDIUM, t.ink));
@@ -999,7 +1023,8 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
         Kind::Primary,
         None,
         &label,
-        "ret",
+        // Until all of it was in sight, Enter reads on.
+        if s.unread() { "" } else { "ret" },
         Act::Choose(a.id.clone(), 0),
     )
     .h(36.0)

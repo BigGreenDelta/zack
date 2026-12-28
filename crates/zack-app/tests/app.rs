@@ -2,7 +2,7 @@
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use zack_app::model::*;
 use zack_app::signin::Step;
-use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
+use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
@@ -860,8 +860,15 @@ fn a_message_is_never_cut() {
             false,
         ),
     ] {
-        for act in [ToastAct::None, ToastAct::Undo] {
+        // It floats, except in the Inbox, where it has a place of its own.
+        for (act, screen) in [
+            (ToastAct::None, Screen::Issues),
+            (ToastAct::Undo, Screen::Issues),
+            (ToastAct::None, Screen::Inbox),
+            (ToastAct::Undo, Screen::Inbox),
+        ] {
             let mut ui = Ui::sized(w, h);
+            ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
             ui.0.update(|s, _| s.say(text, act.clone()));
             ui.rest();
             let all = ui.0.elements();
@@ -882,11 +889,137 @@ fn a_message_is_never_cut() {
                 toast[0] >= 0.0 && toast[1] + toast[3] <= h && toast[2] <= 520.5,
                 "{toast:?}"
             );
-            assert_eq!(toast[3] < 45.0, one_line, "{text}: {toast:?}");
+            if screen == Screen::Inbox {
+                let foot = all.iter().find(|e| e.key.as_deref() == Some("foot"));
+                let foot = foot.unwrap().rect;
+                assert!(toast[1] >= foot[1] && toast[1] + toast[3] <= foot[1] + foot[3]);
+            } else {
+                assert_eq!(toast[3] < 45.0, one_line, "{text}: {toast:?}");
+            }
         }
     }
 }
 
+/// Every surface that floats takes what happens on it. No press, wheel turn or pointer reaches the
+/// rows below.
+#[test]
+fn nothing_goes_through_what_floats() {
+    const CONTROLS: [&str; 10] = [
+        "button",
+        "tab",
+        "option",
+        "menuitem",
+        "menuitemradio",
+        "textbox",
+        "combobox",
+        "radio",
+        "checkbox",
+        "link",
+    ];
+    type Open = fn(&mut State, &mut rune::Tx);
+    let all: [(&str, Screen, &str, Open); 13] = [
+        ("message", Screen::Issues, "toast", |s, _| {
+            s.say("Link copied", ToastAct::Undo)
+        }),
+        ("message in the Inbox", Screen::Inbox, "toast", |s, _| {
+            s.say("Link copied", ToastAct::Undo)
+        }),
+        ("message over a dialog", Screen::Inbox, "toast", |s, _| {
+            s.ov = Some(Overlay::Keys);
+            s.say("Link copied", ToastAct::Undo);
+        }),
+        ("selection", Screen::Issues, "capsule", |s, _| {
+            s.sel = s.order().into_iter().take(2).collect();
+        }),
+        ("issue", Screen::Issues, "inspector", |s, _| {
+            s.open = Some("Z-42".into());
+        }),
+        ("team", Screen::Issues, "team", |s, _| s.team = true),
+        ("theme", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Theme)
+        }),
+        ("palette", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Palette { sel: 0 });
+        }),
+        ("peek", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Peek { id: "Z-42".into() });
+        }),
+        ("keys", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Keys)
+        }),
+        ("new issue", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::NewIssue)
+        }),
+        ("menu", Screen::Issues, "menu", |s, tx| {
+            s.sel = s.order().into_iter().take(2).collect();
+            s.run(Act::BulkMenu(Prop::Priority), tx);
+        }),
+        ("proof", Screen::Issues, "dialog", |s, _| {
+            s.ov = Some(Overlay::Evidence)
+        }),
+    ];
+    let mut through = vec![];
+    for (name, screen, surface, open) in all {
+        let mut ui = Ui::sized(960.0, 600.0);
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.rest();
+        ui.0.update(open);
+        ui.rest();
+        ui.rest();
+        let state = |ui: &Ui| {
+            let s = ui.s();
+            (
+                (s.open.clone(), s.cur.clone(), s.sel.clone(), s.team),
+                (s.item.clone(), s.screen, s.db.inbox.len()),
+                s.ov.as_ref().map(std::mem::discriminant),
+                s.toast.as_ref().map(|t| t.text.clone()),
+                ui.0.scroll_offset_f64("issues"),
+            )
+        };
+        let before = state(&ui);
+        let mut tried = 0;
+        for (nx, ny) in (0..12).flat_map(|x| (0..8).map(move |y| (x, y))) {
+            // What is on it can scroll, so its own controls are looked up each time.
+            let all = ui.0.elements();
+            let on =
+                |e: &&rune::ElementInfo| e.key.as_deref() == Some(surface) || e.role == surface;
+            let on = all.iter().find(on).unwrap_or_else(|| panic!("no {name}"));
+            // Not on the round corners.
+            let [left, top, w, h] = on.rect;
+            let x = left + 5.0 + (w - 10.0) * nx as f32 / 11.0;
+            let y = top + 5.0 + (h - 10.0) * ny as f32 / 7.0;
+            let own = |e: &rune::ElementInfo| {
+                let [l, t, w, h] = e.rect;
+                e.path != on.path
+                    && e.path.starts_with(&on.path)
+                    && (e.focusable || CONTROLS.contains(&e.role))
+                    && (l - 1.0..=l + w + 1.0).contains(&x)
+                    && (t - 1.0..=t + h + 1.0).contains(&y)
+            };
+            if all.iter().any(own) || !(0.0..600.0).contains(&y) {
+                continue;
+            }
+            tried += 1;
+            ui.0.pointer_move(x, y);
+            ui.0.frame(0.0);
+            ui.0.pointer_down(x, y);
+            ui.0.pointer_up(x, y);
+            ui.0.frame(1.0);
+            for way in [80.0, -80.0] {
+                ui.0.wheel(x, y, way);
+                // It glides.
+                ui.0.frame(1.0 / 60.0);
+                ui.0.frame(1.0);
+            }
+            if state(&ui) != before {
+                through.push(format!("{name} at {x}, {y}"));
+                break;
+            }
+        }
+        assert!(tried > 0 || !through.is_empty(), "{name}: {tried}");
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
 /// A build that knows no server asks for the address at once, and asks nobody before.
 #[test]
 fn without_a_known_server_the_first_screen_has_the_address_field() {

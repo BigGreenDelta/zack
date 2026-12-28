@@ -1244,6 +1244,128 @@ fn narrower_and_higher(from: (f32, f32), to: (f32, f32), before: &str, text: &st
     assert_eq!(d.answered("i2")["decision"], "approve");
 }
 
+impl Desk {
+    fn rect(&self, key: &str) -> Option<[f32; 4]> {
+        let all = self.ui.elements();
+        let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+        e.map(|e| e.rect)
+    }
+    /// Where the question, its answers and the way on stand.
+    fn places(&self) -> Vec<(String, [f32; 4])> {
+        let all = self.ui.elements();
+        let on = |k: &str| {
+            let parts = ["card-", "question-", "text-", "option-"];
+            parts.iter().any(|p| k.starts_with(p)) || ["decision", "reply", "read-on"].contains(&k)
+        };
+        let found = all.iter().filter(|e| !e.exiting);
+        let found = found.filter_map(|e| Some((e.key.clone()?, e.rect)));
+        found.filter(|(k, _)| on(k)).collect()
+    }
+    /// Presses all over the message, except on its own button, and turns the wheel there.
+    fn poke(&mut self, what: &str) {
+        let (at, said) = (self.rect("toast").unwrap(), self.toast().to_owned());
+        let all = self.ui.elements();
+        let own = all.iter().filter(|e| e.role == "button");
+        let own: Vec<_> = own.filter(|e| e.path.contains("toast")).collect();
+        let (item, before) = (self.ui.state.item.clone(), self.places());
+        for n in 1..20 {
+            for up in [0.2, 0.5, 0.8] {
+                let (x, y) = (at[0] + at[2] * n as f32 / 20.0, at[1] + at[3] * up);
+                let hit = |[l, t, w, h]: [f32; 4]| x >= l && x <= l + w && y >= t && y <= t + h;
+                if own.iter().any(|e| hit(e.rect)) {
+                    continue;
+                }
+                self.click_at(x, y);
+                self.ui.wheel(x, y, 60.0);
+                self.next(1.0 / 60.0);
+                let s = &self.ui.state;
+                assert!(s.ov.is_none() && s.item == item, "{what} at {x}, {y}");
+                assert_eq!(self.sent(), [], "{what} at {x}, {y}");
+                assert_eq!(self.toast(), said, "{what} at {x}, {y}");
+            }
+        }
+        assert_eq!(self.places(), before, "{what}");
+    }
+}
+/// What was said about one question never lies on the next one, wherever a press on it lands. Nothing
+/// moves when it comes or goes, and nobody waits for it.
+#[test]
+fn a_message_has_a_place_of_its_own() {
+    // Everything on the card is inside its pane.
+    let apart = |d: &Desk, what: &str| {
+        let [x, y, w, h] = d.rect("toast").unwrap();
+        let around = |k: &str| k.starts_with("card-") || k == "read-on";
+        for (key, [l, t, r, b]) in d.places().into_iter().filter(|(k, _)| around(k)) {
+            let beside = x >= l + r || l >= x + w || y >= t + b || t >= y + h;
+            assert!(beside, "{what}: {key} at {:?}", [l, t, r, b]);
+        }
+    };
+    for (w, h) in [(1440.0, 900.0), (1280.0, 640.0), (960.0, 600.0)] {
+        for long in [false, true] {
+            let what = format!("{w}x{h}, long {long}");
+            let desk = |first| {
+                let mut d = Desk::new(first);
+                d.ui.set_viewport((w, h), 1.0);
+                if long {
+                    let cx = "The contacts came from three exports. ".repeat(120);
+                    d.sync(|d| {
+                        let a = d.inbox.iter_mut().find(|a| a.id == "i2");
+                        a.unwrap().cx = cx;
+                    });
+                }
+                d.wait(0.5);
+                d.wait(0.5);
+                d
+            };
+            // How the second card stands without any message.
+            let still = desk("i2").places();
+
+            let mut d = desk("i1");
+            d.keys("1");
+            d.answered("i1");
+            d.wait(0.5);
+            assert!(!d.toast().is_empty(), "{what}");
+            assert_eq!(d.ui.state.item.as_deref(), Some("i2"));
+            assert_eq!(d.places(), still, "{what}: the message moved the card");
+            apart(&d, &what);
+            d.poke(&what);
+
+            // The number counts for what is in sight. The rest is still to be read, and that is said
+            // in the same place.
+            assert_eq!(d.ui.state.unread(), long, "{what}");
+            if long {
+                d.keys("1");
+                d.ignored(REST);
+                d.next(0.0);
+                d.next(0.5);
+                assert_eq!(d.places(), still, "{what}: the refusal moved the card");
+                apart(&d, &what);
+                d.poke(&what);
+                // The way on works beside it.
+                d.click("read-on");
+                d.wait(0.0);
+                assert_ne!(d.places(), still, "{what}: it did not read on");
+                assert_eq!(d.sent(), []);
+            } else {
+                assert!(d.rect("toast").is_some(), "{what}");
+                d.enter();
+                d.answered("i2");
+            }
+
+            // It goes by itself, and that moves nothing either.
+            let mut d = desk("i1");
+            d.keys("1");
+            d.answered("i1");
+            d.wait(0.5);
+            d.wait(8.0);
+            d.sync(|_| {});
+            d.wait(0.5);
+            assert_eq!(d.rect("toast"), None, "{what}");
+            assert_eq!(d.places(), still, "{what}: the card moved back");
+        }
+    }
+}
+
 #[test]
 fn a_card_in_sight_takes_one_enter() {
     let mut d = Desk::new("i2");

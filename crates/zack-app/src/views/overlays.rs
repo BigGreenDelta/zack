@@ -1159,61 +1159,59 @@ pub fn team(s: &State) -> El {
     grow(s, e.pin(Some(8.0), None, None, Some(58.0)))
 }
 
-pub fn toast(s: &State) -> Option<El> {
+/// What Zack has to say, and the button that belongs to it.
+fn message(s: &State, x: &Toast, words: El) -> El {
     let t = &s.t;
-    let x = s.toast.as_ref()?;
-    let mut e = row()
-        .min_h(44.0)
-        .max_w(520.0)
-        .py(6.0)
-        .pl(14.0)
-        .pr(6.0)
-        .gap(10.0)
-        .items_center();
-    // What it says is said once, so it wraps and is never cut.
-    e = e.child(para(&*x.text, MEDIUM, t.ink).min_w(0.0).shrink().py(6.0));
-    e = match &x.act {
+    let e = row().gap(10.0).items_center();
+    let e = e.child(words.min_w(0.0).shrink());
+    let quiet = |label, keys, act| button(t, Kind::Quiet, None, label, keys, act);
+    let e = match &x.act {
         ToastAct::None => e.pr(14.0),
-        ToastAct::Undo => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Undo",
-            "Z",
-            Act::Undo { sure: true },
-        )),
+        ToastAct::Undo => e
+            .pr(6.0)
+            .child(quiet("Undo", "Z", Act::Undo { sure: true })),
         ToastAct::Vault => {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
             e.pr(11.0).gap(12.0).child(open)
         }
-        ToastAct::Comment(id) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Edit",
-            "",
-            Act::EditComment(id.clone()),
-        )),
-        ToastAct::Retry(k) => e.child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Retry",
-            "",
-            Act::Retry(k.clone()),
-        )),
+        ToastAct::Comment(id) => e
+            .pr(6.0)
+            .child(quiet("Edit", "", Act::EditComment(id.clone()))),
+        ToastAct::Retry(k) => e.pr(6.0).child(quiet("Retry", "", Act::Retry(k.clone()))),
     };
+    let e = e.pl(14.0).key("toast").role("status").label(&*x.text);
+    s.lies_over(solid(e))
+}
+/// The message where it floats above everything.
+pub fn toast(s: &State) -> Option<El> {
+    let t = &s.t;
+    let x = s.toast.as_ref().filter(|_| !s.has_foot())?;
+    // What it says is said once, so it wraps and is never cut.
+    let words = para(&*x.text, MEDIUM, t.ink).py(6.0);
+    let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
     // Above the comment field and the selection bar.
     let lift = s.open.is_some() || (!s.sel.is_empty() && s.is_list() && !s.is_board());
-    let e = overlay(t, e)
-        .key("toast")
-        .role("status")
-        .label(&*x.text)
-        .paint_order(40);
+    // A press on it is none outside the dialog below, so it closes nothing.
+    let e = overlay(t, e).paint_order(40).modal_exempt(true);
     let e = e.pin(None, None, Some(20.0), Some(if lift { 84.0 } else { 20.0 }));
-    let rise = Transition::asymmetric(
+    Some(e.transition(rise(s)))
+}
+/// The message in the place that the Inbox keeps for it.
+pub fn seated(s: &State) -> Option<El> {
+    let t = &s.t;
+    let x = s.toast.as_ref().filter(|_| s.has_foot())?;
+    // Two lines hold every reason. What a person chose can be longer, and it stands under Handled.
+    let words = para(&*x.text, MEDIUM, t.ink).max_lines(2).elide_middle();
+    let e = message(s, x, words).min_h(32.0).max_h(44.0);
+    let e = e.fill(t.panel).border(1.0, t.line2).radius(8.0);
+    Some(e.min_w(0.0).shrink().transition(rise(s)))
+}
+fn rise(s: &State) -> Transition {
+    if !s.pointer {
+        return Transition::none();
+    }
+    Transition::asymmetric(
         Transition::offset(0.0, 8.0).combined(Transition::opacity()),
         Transition::none(),
-    );
-    Some(e.transition(if s.pointer { rise } else { Transition::none() }))
+    )
 }

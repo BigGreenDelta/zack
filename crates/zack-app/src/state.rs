@@ -15,7 +15,7 @@ mod drafts;
 mod shown;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
-pub use shown::{FADE, Sheet};
+pub use shown::{FADE, REST, Sheet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {

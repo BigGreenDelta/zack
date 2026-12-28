@@ -536,5 +536,5 @@ fn capsule(s: &State) -> El {
         .pin(Some(0.0), None, Some(0.0), Some(16.0))
         .justify_center()
         .raise()
-        .child(sheen(t, overlay(t, bar)))
+        .child(sheen(t, solid(overlay(t, bar))))
 }

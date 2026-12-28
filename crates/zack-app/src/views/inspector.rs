@@ -180,7 +180,7 @@ pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]
     } else {
         e = e.transition(Transition::none());
     }
-    sheen(t, e)
+    sheen(t, solid(e))
 }
 
 pub(super) fn section(s: &State, title: &str, note: &str) -> El {
