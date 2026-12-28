@@ -416,10 +416,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         std::thread::sleep(Wait::from_secs(20));
         return;
     }
+    if f.hold.is_some_and(|part| line.contains(part)) {
+        f.hung.push(line.clone());
+    }
     while f.hold.is_some_and(|part| line.contains(part)) {
-        if !f.hung.contains(&line) {
-            f.hung.push(line.clone());
-        }
         drop(f);
         std::thread::sleep(Wait::from_millis(5));
         f = fake.lock().unwrap();
@@ -2566,6 +2566,55 @@ fn what_is_done_during_a_failing_pull_is_on_screen() {
         let now = if undone { "Verify webhooks" } else { "Mine" };
         wait(&mut ui, now, |s| titled(s, now));
     }
+}
+
+/// Two windows of one person share the disk, and the server knows nothing of what waits there.
+#[test]
+fn another_window_shows_an_edit_and_that_it_was_taken_back() {
+    let titled = |s: &State, t: &str| s.db.issue("Z-42").is_some_and(|i| i.title == t);
+    let (fake, device, mut one) = open_window();
+    let mut two = window(&device);
+    wait(&mut two, "rows", |s| titled(s, "Verify webhooks"));
+    deny(&fake, SYNC, 503, "unavailable");
+    deny(&fake, UPDATE, 429, "rate_limited");
+    let mut key = String::new();
+    one.update(|s, _| {
+        let live = s.live.as_mut().unwrap();
+        key = live.send("issue.update", "4".into(), edit("Mine"));
+    });
+    wait(&mut one, "the edit", |s| titled(s, "Mine"));
+    wait(&mut two, "the edit in the other window", |s| {
+        titled(s, "Mine")
+    });
+    // Both wait for a pull, so neither is sending the edit.
+    fake.lock().unwrap().hold = Some(SYNC);
+    round_now(&mut one);
+    round_now(&mut two);
+    wait(&mut one, "both pulls", |_| {
+        fake.lock().unwrap().hung.len() == 2
+    });
+    one.update(|s, _| s.live.as_mut().unwrap().undo(vec![key]));
+    wait(&mut one, "the disk", |_| kept(&device) == (0, 0));
+    fake.lock().unwrap().hold = None;
+    wait(&mut one, "the old title", |s| titled(s, "Verify webhooks"));
+    wait(&mut two, "the old title in the other window", |s| {
+        titled(s, "Verify webhooks") && s.queued == 0
+    });
+}
+
+/// Whichever window pulls first moves the place both pull from. The other one gets nothing new.
+#[test]
+fn another_window_shows_what_the_first_one_pulled() {
+    let (_fake, device, mut ui) = open_window();
+    let other = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    other.busy_timeout(Wait::from_secs(5)).unwrap();
+    // The round of the first hint is over.
+    std::thread::sleep(Wait::from_millis(500));
+    let sql = "UPDATE replica SET json=json_set(json,'$.title','Theirs') WHERE id=?1";
+    assert_eq!(other.execute(sql, [I1]).unwrap(), 1);
+    wait(&mut ui, "what is on the disk", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Theirs")
+    });
 }
 
 #[test]
