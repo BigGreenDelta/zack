@@ -164,6 +164,7 @@ pub(super) fn drawer(s: &State, key: &'static str, label: String, parts: [El; 3]
         .border_sides([0.0, 0.0, 0.0, 1.0], t.line2)
         .role("complementary")
         .label(label)
+        .focus_return(s.list_key())
         .children(parts);
     for x in t.overlay_shadow() {
         e = e.box_shadow(x);

@@ -162,11 +162,18 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5]) -> El {
         Some(g)
     });
     let groups: Vec<El> = groups.collect();
-    scroll("contacts")
+    list_stop(scroll("contacts"), cursor(s))
         .role("listbox")
         .label("Contacts")
         .pb(72.0)
         .children(groups)
+}
+
+/// The key of the row under the cursor.
+fn cursor(s: &State) -> String {
+    let cur = &s.contacts.cur;
+    let there = !cur.is_empty();
+    there.then(|| format!("contact-{cur}")).unwrap_or_default()
 }
 
 /// Ring, words and day of the next step. Only a day that has passed is colored.
@@ -194,7 +201,13 @@ fn due(s: &State, d: &Due, style: TextStyle) -> El {
 fn interactive(e: El, s: &State, c: &Contact) -> El {
     let (over, open) = (c.id.clone(), c.id.clone());
     let company = if c.company.is_empty() { "" } else { ", " };
-    e.key(format!("contact-{}", c.id))
+    let list = if s.contacts.board {
+        "contact-board"
+    } else {
+        "contacts"
+    };
+    cursor_ring(e, &s.t, s.contacts.cur == c.id, list)
+        .key(format!("contact-{}", c.id))
         .role("option")
         .label(format!(
             "{}{company}{}, {}",
@@ -262,43 +275,49 @@ fn board(s: &State, width: f32, lists: [Rows; 5]) -> El {
     let t = &s.t;
     let rail = s.contacts.fold.contains(&Stage::Lost);
     let line = title_width(s, width, Stage::ALL.len(), rail);
-    columns("contact-board").children(Stage::ALL.into_iter().zip(lists).map(|(stage, l)| {
-        let mut e = col().key(format!("stage-col-{stage:?}")).radius(8.0);
-        if s.contacts.drop_on == Some(stage) {
-            e = e.fill(t.hover);
-        }
-        let e = e
-            .on_payload_hover(move |s: &mut State, h, tx| {
-                tx.instant();
-                if !h.left() {
-                    s.contacts.drop_on = Some(stage);
-                } else if s.contacts.drop_on == Some(stage) {
+    list_stop(columns("contact-board"), cursor(s))
+        .role("listbox")
+        .label("Contacts")
+        .children(Stage::ALL.into_iter().zip(lists).map(|(stage, l)| {
+            let mut e = col().key(format!("stage-col-{stage:?}")).radius(8.0);
+            if s.contacts.drop_on == Some(stage) {
+                e = e.fill(t.hover);
+            }
+            let e = e
+                .on_payload_hover(move |s: &mut State, h, tx| {
+                    tx.instant();
+                    if !h.left() {
+                        s.contacts.drop_on = Some(stage);
+                    } else if s.contacts.drop_on == Some(stage) {
+                        s.contacts.drop_on = None;
+                    }
+                })
+                .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
                     s.contacts.drop_on = None;
-                }
-            })
-            .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
-                s.contacts.drop_on = None;
-                s.pointer = true;
-                tx.instant();
-                if s.db.contact(id).is_some_and(|c| c.stage != stage) {
-                    s.sound(Sound::Drop);
-                }
-                s.run(act(ContactAct::ToStage(id.clone(), stage)), tx);
-                // It lands where you see it, also in a column that is scrolled.
-                let deck = format!("stage-cards-{stage:?}");
-                tx.scroll_into_view_in(deck, format!("contact-{id}"));
-            });
-        let head = stage_head(t, stage, l.len());
-        if stage == Stage::Lost && rail {
-            return head.rail(t, e);
-        }
-        let cards =
-            scroll(&format!("stage-cards-{stage:?}")).child(rows(l, 66.0, move |s, c, next| {
-                // The card's own margin becomes part of the row.
-                col().child(card(s, c, next, line))
-            }));
-        head.column(t, e, stage == Stage::Lost, cards)
-    }))
+                    s.pointer = true;
+                    tx.instant();
+                    if s.db.contact(id).is_some_and(|c| c.stage != stage) {
+                        s.sound(Sound::Drop);
+                    }
+                    s.run(act(ContactAct::ToStage(id.clone(), stage)), tx);
+                    // It lands where you see it, also in a column that is scrolled.
+                    let deck = format!("stage-cards-{stage:?}");
+                    tx.scroll_into_view_in(deck, format!("contact-{id}"));
+                });
+            let head = stage_head(t, stage, l.len());
+            if stage == Stage::Lost && rail {
+                return head.rail(t, e);
+            }
+            let cards = scroll(&format!("stage-cards-{stage:?}")).child(rows(
+                l,
+                66.0,
+                move |s, c, next| {
+                    // The card's own margin becomes part of the row.
+                    col().child(card(s, c, next, line))
+                },
+            ));
+            head.column(t, e, stage == Stage::Lost, cards)
+        }))
 }
 
 fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {

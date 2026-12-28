@@ -200,6 +200,26 @@ pub enum Act {
     Contact(ContactAct),
 }
 
+impl Act {
+    /// Works in a closed workspace too: how the window looks, and the way back in.
+    fn works_closed(&self) -> bool {
+        matches!(
+            self,
+            Act::Mini
+                | Act::ThemePicker
+                | Act::Theme(_)
+                | Act::Accent(_)
+                | Act::Sounds
+                | Act::Shortcuts
+                | Act::HideLegacy(_)
+                | Act::Connect
+                | Act::CopyConnect
+                | Act::OpenUrl(_)
+                | Act::CloseOverlay
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToastAct {
     None,
@@ -577,6 +597,16 @@ impl State {
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
     }
+    /// The list on this screen that Tab stops at, see `widgets::list_stop`.
+    pub fn list_key(&self) -> &'static str {
+        match self.screen {
+            Screen::Inbox => "inbox-list",
+            _ if self.is_board() => "board",
+            _ if self.on_contacts() && self.contacts.board => "contact-board",
+            _ if self.on_contacts() => "contacts",
+            _ => "groups",
+        }
+    }
     pub fn ask(&self, id: &str) -> Option<&Ask> {
         self.db.inbox.iter().find(|a| a.id == id)
     }
@@ -639,6 +669,8 @@ impl State {
         for old in self.undo.iter_mut().filter_map(|u| u.0.as_mut()) {
             f(&mut old.rows);
         }
+        f(&mut self.db);
+        self.db.derive();
         self.guard = true;
         self.sure = None;
     }
@@ -669,8 +701,6 @@ impl State {
             self.toast = None;
             return;
         }
-        f(&mut self.db);
-        self.db.derive();
         let key = if op == "issue.comment" {
             live.send_replacing(op, base, input, self.editing_comment.clone())
         } else {
@@ -1247,9 +1277,22 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        if self.locked.is_some() && !act.works_closed() {
+            self.say("Reconnect this workspace first", ToastAct::None);
+            return self.arm(tx);
+        }
         if self.stops(&act, tx) {
             return;
         }
+        let before = (
+            self.screen,
+            self.open.clone(),
+            self.page.clone(),
+            self.field(),
+        );
+        let from_menu = matches!(&self.ov, Some(Overlay::Menu(m)) if m.back.is_some());
+        let (asked, project) = (self.sure.clone(), self.proj.clone());
+        let (act, below) = self.picked(act);
         if let Act::CopyLink(id) = &act {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
@@ -1271,12 +1314,6 @@ impl State {
         {
             tracing::warn!("link not opened: {e:?}");
         }
-        let before = (
-            self.screen,
-            self.open.clone(),
-            self.page.clone(),
-            self.field(),
-        );
         self.newcomer = None;
         self.stepping = None;
         let edit = matches!(act, Act::Edit(_));
@@ -1287,6 +1324,12 @@ impl State {
             _ => None,
         };
         self.apply(act);
+        if self.ov.is_none() {
+            self.ov = below;
+        }
+        if let Some(p) = self.proj.as_ref().filter(|p| project.as_ref() != Some(p)) {
+            tx.scroll_into_view(format!("nav-project-{p}"));
+        }
         // Only rows in sight are built, and a menu needs its row to stand beside.
         if let Some(Overlay::Menu(m)) = &self.ov
             && m.anchor.starts_with("row-")
@@ -1302,17 +1345,38 @@ impl State {
             tx.focus_when_shown("comment", false);
         } else if edit {
             tx.focus_when_shown("block-edit", false);
-        } else if field.is_some() && field != before.3 {
-            tx.focus_when_shown(field.unwrap_or_default(), false);
-        } else if (before.0, &before.1, &before.2) != (self.screen, &self.open, &self.page)
-            || (before.3.is_some() && field.is_none())
+        } else if let Some(field) = field.filter(|f| Some(*f) != before.3 && !from_menu) {
+            tx.focus_when_shown(field, false);
+        } else if tx.text_focused()
+            && (before.0, &before.1, &before.2) != (self.screen, &self.open, &self.page)
         {
+            // Another page: nobody types into what was left. Every other way back is Rune's: a layer
+            // that closes gives focus to what had it before.
             tx.blur();
+        } else if let (Some(id), None) = (asked, &self.sure) {
+            tx.return_focus(format!("revoke-{id}"), tx.by_keys());
         }
         if let Some(k) = jump {
             tx.scroll_key_to(k, 20.0);
         }
         self.arm(tx);
+    }
+    /// What a row of the palette or a menu stands for. Whoever picks it gets all of it: what goes to
+    /// the clipboard, to the browser and into focus. A menu hands back the dialog it was opened from.
+    fn picked(&mut self, act: Act) -> (Act, Option<Overlay>) {
+        let (picked, below) = match (act, &self.ov) {
+            (Act::PaletteRun(n), _) => {
+                let mut rows = self.results().into_iter().flatten();
+                (rows.nth(n).map(|i| i.act), None)
+            }
+            (Act::MenuRun(n), Some(Overlay::Menu(m))) => {
+                let act = m.items.get(n).map(|i| i.act.clone());
+                (act, m.back.as_deref().cloned())
+            }
+            (act, _) => return (act, None),
+        };
+        self.ov = None;
+        (picked.unwrap_or(Act::CloseOverlay), below)
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -1322,7 +1386,7 @@ impl State {
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::AddKey { .. }) if self.bound => Some("key-name"),
-            Some(Overlay::Connect) => Some("server"),
+            Some(Overlay::Connect) if self.live.is_none() => Some("server"),
             Some(Overlay::Question { .. }) => Some("question-input"),
             _ => None,
         }
@@ -1592,7 +1656,10 @@ impl State {
     pub fn connect_command(&self) -> String {
         let typed = self.server.text.trim().trim_end_matches('/');
         let url = match typed {
-            "" => SERVER.to_string(),
+            "" => match &self.live {
+                Some(l) => l.origin.clone(),
+                None => SERVER.to_string(),
+            },
             u if u.contains("://") => u.into(),
             u => format!("https://{u}"),
         };
@@ -2131,6 +2198,10 @@ impl State {
                 self.view = name;
             }
             Act::ProjectTab(t) => {
+                // Also asked for from another screen, or from inside a project.
+                if self.screen != Screen::Projects || self.proj.is_some() {
+                    self.apply(Act::Go(Screen::Projects));
+                }
                 self.ptab = t;
                 self.cur = self.first();
             }
@@ -2239,46 +2310,57 @@ impl State {
                         ToastAct::None,
                     );
                 }
-                if self.live.is_some() {
-                    let items = self
-                        .db
-                        .agents
-                        .iter()
-                        .filter(|a| a.id != l.who && a.target.is_some())
-                        .map(|a| MenuItem {
-                            glyph: Glyph::Badge(a.id.clone()),
-                            text: format!("{} on {}", a.id, a.machine),
-                            on: false,
-                            act: Act::ExtendTo(id.clone(), a.id.clone()),
-                        })
-                        .collect();
-                    return self.menu("Extend to", &format!("extend-{id}"), items);
+                // One named agent at a time. The server takes only a connection it has verified.
+                let db = &self.db;
+                let has = |who: &str| db.leases.iter().any(|x| x.key == l.key && x.who == who);
+                let items: Vec<_> = db
+                    .agents
+                    .iter()
+                    .filter(|a| (self.live.is_none() || a.target.is_some()) && !has(&a.id))
+                    .map(|a| MenuItem {
+                        glyph: Glyph::Badge(a.id.clone()),
+                        text: format!("{} on {}", a.id, a.machine),
+                        on: false,
+                        act: Act::ExtendTo(id.clone(), a.id.clone()),
+                    })
+                    .collect();
+                if items.is_empty() {
+                    return self.say("No other verified agent to share with", ToastAct::None);
                 }
-                self.secure(|db| {
-                    db.leases
-                        .iter_mut()
-                        .filter(|x| x.id == id)
-                        .for_each(|x| x.all = true)
-                });
-                self.say(
-                    format!("Every agent on {} can use {}", l.machine, l.key),
-                    ToastAct::None,
-                );
+                self.menu("Share with", &format!("extend-{id}"), items);
             }
             Act::ExtendTo(id, agent) => {
                 let lease = self.db.leases.iter().find(|l| l.id == id).cloned();
-                let to = self.db.agent(&agent).and_then(|a| a.target.clone());
-                if let (Some(l), Some(target)) = (lease, to) {
-                    self.guard = true;
-                    self.say(format!("{agent} can use {}", l.key), ToastAct::None);
-                    self.send("key.extend", l.remote, json!({ "target": target }));
+                let to = self.db.agent(&agent).cloned();
+                let (Some(l), Some(to)) = (lease, to) else {
+                    return;
+                };
+                if self.live.is_none() {
+                    let passed = Lease {
+                        id: format!("{id}-{agent}"),
+                        who: agent.clone(),
+                        machine: to.machine,
+                        shared: true,
+                        ..l.clone()
+                    };
+                    self.secure(|db| db.leases.push(passed.clone()));
+                } else if to.target.is_none() {
+                    return;
                 }
+                self.guard = true;
+                self.say(format!("{agent} can use {}", l.key), ToastAct::None);
+                self.send("key.extend", l.remote, json!({ "target": to.target }));
             }
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
                     return;
                 };
-                self.secure(|db| db.leases.retain(|x| x.id != id));
+                // What was passed on ends with it.
+                let passed = format!("{id}-");
+                self.secure(|db| {
+                    db.leases
+                        .retain(|x| x.id != id && !x.id.starts_with(&passed))
+                });
                 self.say(format!("{} revoked for {}", l.key, l.who), ToastAct::None);
                 self.send("key.revoke", l.remote, json!({}));
             }
@@ -2352,24 +2434,8 @@ impl State {
                 self.team = false;
                 self.ov = Some(Overlay::Palette { sel: 0 });
             }
-            Act::PaletteRun(n) => {
-                let act = self.results().into_iter().flatten().nth(n).map(|i| i.act);
-                self.ov = None;
-                if let Some(a) = act {
-                    self.apply(a);
-                }
-            }
-            Act::MenuRun(n) => {
-                let Some(Overlay::Menu(m)) = self.ov.take() else {
-                    return;
-                };
-                if let Some(i) = m.items.get(n) {
-                    self.apply(i.act.clone());
-                }
-                if self.ov.is_none() {
-                    self.ov = m.back.map(|b| *b);
-                }
-            }
+            // `run` has put in their place what they stand for.
+            Act::PaletteRun(_) | Act::MenuRun(_) => {}
             Act::SubmitEvidence => {
                 let proof = json!({"note": self.evidence.text.trim(), "source_ref": self.source_ref.text.trim()});
                 if self.evidence.text.trim().is_empty()
@@ -3131,7 +3197,7 @@ fn answer(
         who: who.into(),
         machine,
         min: i64::from(min),
-        all: false,
+        shared: false,
         remote: None,
     };
     let machine = |db: &Db, who: &str| db.agent(who).map(|x| x.machine.clone()).unwrap_or_default();

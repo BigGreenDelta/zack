@@ -46,6 +46,22 @@ fn digit(k: &K) -> Option<usize> {
 
 /// Fields in which Enter starts a new line.
 const LINES: [&str; 3] = ["new-details", "issue-desc", "block-edit"];
+/// Lists and layers have focus as a whole. Their keys are ours, see below.
+const WHOLE: [&str; 9] = [
+    "inbox-list",
+    "groups",
+    "board",
+    "contacts",
+    "contact-board",
+    "dialog",
+    "menu",
+    "team",
+    "theme-popover",
+];
+/// Tab has reached a single control. Return, Space and the arrows are for it and its group.
+fn on_control(tx: &Tx) -> bool {
+    !tx.text_focused() && tx.focused().is_some_and(|f| !WHOLE.contains(&f))
+}
 /// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
 /// Enter would answer one question after the other.
 fn commands(s: &State, k: &K, e: &KeyEvent, tx: &Tx) -> bool {
@@ -126,8 +142,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
             tx.blur();
             s.done_typing();
-            if s.editing.is_some() {
+            if let Some(n) = s.editing {
                 s.run(Act::EndEdit, tx);
+                tx.focus(format!("block-{}-{n}", s.page), true);
             } else {
                 s.commit_inspector();
             }
@@ -138,10 +155,16 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
     }
-    // A focused button keeps its own Enter and Space.
-    let on_button = tx.focused().is_some() && matches!(k, K::Enter | K::Char(" "));
-    if on_button {
+    let own = matches!(
+        k,
+        K::Enter | K::Char(" ") | K::Up | K::Down | K::Left | K::Right
+    );
+    if own && on_control(tx) {
         return false;
+    }
+    // J and K take the keyboard back to the list.
+    if step(&k) != 0 && on_control(tx) {
+        tx.blur();
     }
     // The team sheet is a layer like the others: what lies behind it takes no keys.
     if s.team && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
@@ -217,6 +240,15 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // Tab goes from control to control, and the one it reached has its own keys.
+    let ours = matches!(ov, Overlay::Palette { .. } | Overlay::Menu(_));
+    let own = matches!(
+        k,
+        K::Enter | K::Char(" ") | K::Up | K::Down | K::Left | K::Right
+    );
+    if !ours && (matches!(k, K::Tab) || (own && !e.mods.cmd && on_control(tx))) {
+        return false;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -487,6 +519,12 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // These are about the view, so they work without a row.
+    match k {
+        K::Char("f" | "F") if s.screen == Screen::Issues => return go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => return go(s, Act::Board(!s.board)),
+        _ => {}
+    }
     if s.db.issue(&s.cur).is_none() {
         return false;
     }
@@ -502,8 +540,6 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),
-        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
-        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
         _ => false,
     }
 }

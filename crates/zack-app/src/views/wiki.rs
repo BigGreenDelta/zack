@@ -88,8 +88,9 @@ fn tree(s: &State) -> El {
             .key(format!("page-{}", p.id))
             .role("treeitem")
             .label(&*p.name)
-            .checked(cur);
-        focusable(e.on_press(on(Act::OpenPage(p.id.clone()))), t)
+            .checked(cur)
+            .focus_selected(cur);
+        focusable_in(e.on_press(on(Act::OpenPage(p.id.clone()))), t)
     };
     let mut list = vec![];
     for p in s.db.pages.iter().filter(|p| p.parent.is_none()) {
@@ -117,6 +118,7 @@ fn tree(s: &State) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
         .label("Pages")
+        .focus_group()
         .children(list)
         .child(focusable(
             new.role("button")
@@ -218,7 +220,8 @@ fn editor(s: &State, style: TextStyle, multi: bool, label: &str) -> El {
 }
 /// Press a block to edit its source in place.
 fn editable(s: &State, e: El, n: usize, label: &str) -> El {
-    e.cursor(rune::Cursor::Text)
+    focusable(e, &s.t)
+        .cursor(rune::Cursor::Text)
         .radius(4.0)
         .role("button")
         .label(format!("Edit {label}"))
@@ -261,10 +264,11 @@ fn doc(s: &State, p: &Page) -> El {
         .child(title.mb(4.0))
         .child(row().mb(20.0).child(note));
     let mut above = 20.0;
+    let mut text = group(col(), "Text");
     for (n, b) in p.body.iter().enumerate() {
         // Headings stand 28 below whatever precedes them, its own margin included.
         let x = block(s, b, n);
-        e = e.child(if matches!(b, Block::H(_)) {
+        text = text.child(if matches!(b, Block::H(_)) {
             x.mt(28.0 - above)
         } else {
             x
@@ -276,6 +280,7 @@ fn doc(s: &State, p: &Page) -> El {
             _ => 12.0,
         };
     }
+    e = e.child(text);
     if !facts.is_empty() {
         let mut head = row()
             .py(8.0)

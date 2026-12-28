@@ -195,7 +195,7 @@ pub fn db() -> Db {
                 who: s("opencode-studio"),
                 machine: s("Mac Studio"),
                 min: 134,
-                all: false,
+                shared: false,
                 remote: None,
             },
             Lease {
@@ -204,7 +204,7 @@ pub fn db() -> Db {
                 who: s("claude-macbook"),
                 machine: s("MacBook Pro"),
                 min: 47,
-                all: false,
+                shared: false,
                 remote: None,
             },
         ]

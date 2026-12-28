@@ -81,6 +81,7 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
         .child(body.max_h((size.1 * 0.72).round()).clip_rounded(12.0))
         .role("dialog")
         .label(name.to_string())
+        .no_focus_ring()
         .modal_tx(true, close);
     let scrim = col()
         .absolute(0.0, 0.0)
@@ -92,8 +93,19 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     layer(size, scrim)
 }
 
-pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
-    Some(match s.ov.as_ref()? {
+/// The open layer. A menu that belongs to a dialog stands above it, beside the control that asked.
+pub fn view(s: &State, size: (f32, f32)) -> Vec<El> {
+    let Some(ov) = &s.ov else {
+        return vec![];
+    };
+    let below = match ov {
+        Overlay::Menu(m) => m.back.as_deref().and_then(|b| one(s, size, b)),
+        _ => None,
+    };
+    below.into_iter().chain(one(s, size, ov)).collect()
+}
+fn one(s: &State, size: (f32, f32), ov: &Overlay) -> Option<El> {
+    Some(match ov {
         Overlay::Palette { sel } => palette(s, size, *sel),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
@@ -329,11 +341,14 @@ fn menu(s: &State, m: &Menu) -> El {
             .label(&*i.text)
             .on_press(on(Act::MenuRun(n)))
     }));
-    let e = overlay(t, e).role("menu").label(if m.title.is_empty() {
-        "Menu".into()
-    } else {
-        m.title.clone()
-    });
+    let e = overlay(t, e)
+        .no_focus_ring()
+        .role("menu")
+        .label(if m.title.is_empty() {
+            "Menu".into()
+        } else {
+            m.title.clone()
+        });
     motion::pop(
         s.pointer,
         e.modal_tx(true, close)
@@ -411,6 +426,7 @@ fn theme(s: &State) -> El {
             .key(format!("theme-{}", th.id()))
             .role("radio")
             .checked(on_)
+            .focus_selected(on_)
             .label(th.name());
         focusable(e.on_press(on(Act::Theme(th))), t)
     };
@@ -442,6 +458,7 @@ fn theme(s: &State) -> El {
             .key(format!("accent-{}", a.name().to_lowercase()))
             .role("radio")
             .checked(on_)
+            .focus_selected(on_)
             .label(a.name())
             .on_hover_change(move |s: &mut State, over, tx| {
                 tx.instant();
@@ -461,7 +478,7 @@ fn theme(s: &State) -> El {
         .role("dialog")
         .label("Theme")
         .child(
-            col().gap(2.0).role("radiogroup").label("Theme").children(
+            group(col(), "Theme").gap(2.0).role("radiogroup").children(
                 Theme::ALL
                     .into_iter()
                     .enumerate()
@@ -478,9 +495,8 @@ fn theme(s: &State) -> El {
                 .child(txt(named.name(), META_M, t.ink)),
         )
         .child(
-            row()
+            group(row(), "Accent")
                 .role("radiogroup")
-                .label("Accent")
                 .children(Accent::ALL.map(swatch)),
         )
         .child(hair(t.line).my(7.0))
@@ -504,7 +520,10 @@ fn theme(s: &State) -> El {
                 .on_press(on(Act::Sounds)),
             t,
         ));
-    let e = sheen(t, overlay(t, e)).raise().modal_tx(true, close);
+    let e = sheen(t, overlay(t, e))
+        .raise()
+        .no_focus_ring()
+        .modal_tx(true, close);
     motion::pop(
         s.pointer,
         e.pin(Some(8.0), None, None, Some(90.0)),
@@ -528,7 +547,8 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
         .key(format!("new-{p:?}"))
         .role("button")
         .label(format!("{p:?}: {l}"));
-    focusable(e.on_press(on(Act::DraftMenu(p))), t)
+    // With the pointer the cursor stays in the title, so typing goes on after the choice.
+    focusable(e.on_press(on(Act::DraftMenu(p))), t).preserve_focus_on_press(true)
 }
 fn title_input(
     s: &State,
@@ -826,32 +846,33 @@ fn connect(s: &State, size: (f32, f32)) -> El {
         .autofocus()
         .on_edit(|s: &mut State| &mut s.server)
         .on_submit(on(Act::CopyConnect));
+    // The same way in again: the server is known, and the window is open already.
+    let (title, how, then) = if s.live.is_some() {
+        (
+            "Reconnect this workspace",
+            "Run this in a terminal and approve it in the browser.",
+            "Then this window opens your workspace again by itself.",
+        )
+    } else {
+        (
+            "Connect a workspace",
+            "This is sample data. To see your own workspace, run this in a terminal and approve it in the browser.",
+            "Then open Zack again. It finds your workspace by itself.",
+        )
+    };
+    let server = s.live.is_none().then(|| field(t, server, s.server.focused));
     let body = col()
         .px(20.0)
         .pt(18.0)
         .pb(16.0)
         .gap(8.0)
-        .child(txt("Connect a workspace", SECTION, t.ink).role("heading"))
-        .child(para(
-            "This is sample data. To see your own workspace, run this in a terminal and approve it in the browser.",
-            BODY,
-            t.ink2,
-        ))
-        .child(field(t, server, s.server.focused))
+        .child(txt(title, SECTION, t.ink).role("heading"))
+        .child(para(how, BODY, t.ink2))
+        .children(server)
         .child(command(t, s.connect_command(), Act::CopyConnect).key("connect-command"))
-        .child(para(
-            "Then open Zack again. It finds your workspace by itself.",
-            META,
-            t.ink3,
-        ));
+        .child(para(then, META, t.ink3));
     let bar = foot(s).child(button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay));
-    dialog(
-        s,
-        size,
-        "Connect a workspace",
-        520.0,
-        col().child(body).child(bar),
-    )
+    dialog(s, size, title, 520.0, col().child(body).child(bar))
 }
 
 /// The value goes from the field to the vault. It is never shown, logged or kept.
@@ -1009,7 +1030,7 @@ pub fn team(s: &State) -> El {
                     .hover_fill(t.hover)
                     .role("button")
                     .label(format!("{}, {what}", d.name(who)));
-                focusable(e.on_press(on(a)), t)
+                focusable_in(e.on_press(on(a)), t)
             }
             None => e,
         }
@@ -1048,7 +1069,9 @@ pub fn team(s: &State) -> El {
         .py(6.0)
         .scroll(ScrollSpec::default())
         .role("dialog")
-        .label("Team");
+        .label("Team")
+        .focus_group()
+        .no_focus_ring();
     for (title, rows) in [
         ("Waiting for you", agents(AgentState::Waiting)),
         ("Working", working),

@@ -114,7 +114,11 @@ fn overview(s: &State) -> El {
         )
     });
     let (outer, inner) = tables("projects");
-    outer.child(inner.child(table_head(t, &heads)).children(rows))
+    outer.child(
+        inner
+            .child(table_head(t, &heads))
+            .child(group(col(), "Projects").children(rows)),
+    )
 }
 
 // ── Roadmap ────────────────────────────────────────────────────────────────
@@ -164,38 +168,40 @@ fn roadmap(s: &State) -> El {
                 .child(title(HEALTH_W, "Health"))
                 .child(title(NEXT_W, "Next milestone")),
         )
-        .children(s.db.projects.iter().map(|p| {
-            let e = row()
-                .h(ROW_H)
-                .items_center()
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-                .hover_fill(t.hover)
-                .held(t.pressed)
-                .child(
-                    row()
-                        .w(PROJECT_W)
-                        .pr(12.0)
-                        .gap(8.0)
-                        .items_center()
-                        .child(bead(t, p.bead))
-                        .child(cut(&p.name, MEDIUM, t.ink)),
+        .child(
+            group(col(), "Projects").children(s.db.projects.iter().map(|p| {
+                let e = row()
+                    .h(ROW_H)
+                    .items_center()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                    .hover_fill(t.hover)
+                    .held(t.pressed)
+                    .child(
+                        row()
+                            .w(PROJECT_W)
+                            .pr(12.0)
+                            .gap(8.0)
+                            .items_center()
+                            .child(bead(t, p.bead))
+                            .child(cut(&p.name, MEDIUM, t.ink)),
+                    )
+                    .child(
+                        row()
+                            .w(HEALTH_W)
+                            .gap(8.0)
+                            .items_center()
+                            .child(health_dot(t, p.health))
+                            .child(txt(p.health.name(), BODY, t.ink)),
+                    )
+                    .child(next_milestone(s, p, p.ms.iter().find(|m| !hit(p, m))));
+                focusable(
+                    e.role("button")
+                        .label(format!("{}, {}", p.name, p.health.name()))
+                        .on_press(on(Act::OpenProject(p.id.clone()))),
+                    t,
                 )
-                .child(
-                    row()
-                        .w(HEALTH_W)
-                        .gap(8.0)
-                        .items_center()
-                        .child(health_dot(t, p.health))
-                        .child(txt(p.health.name(), BODY, t.ink)),
-                )
-                .child(next_milestone(s, p, p.ms.iter().find(|m| !hit(p, m))));
-            focusable(
-                e.role("button")
-                    .label(format!("{}, {}", p.name, p.health.name()))
-                    .on_press(on(Act::OpenProject(p.id.clone()))),
-                t,
-            )
-        }));
+            })),
+        );
 
     let mut chart = el()
         .key("chart")
@@ -250,10 +256,9 @@ fn roadmap(s: &State) -> El {
             let bar = bar
                 .role("button")
                 .label(format!("{}, {d} of {total} done", p.name));
-            chart = chart.child(focusable(
-                bar.on_press(on(Act::OpenProject(p.id.clone()))),
-                t,
-            ));
+            // For the pointer. The keyboard has the name on the left.
+            let bar = focusable(bar.on_press(on(Act::OpenProject(p.id.clone()))), t);
+            chart = chart.child(bar.tab_index(-1));
         }
         // Overdue is one calm line from the missed date to today. The words stand in the column.
         if p.health == Health::Off && p.to > 0 && p.to < tl.today {
@@ -371,7 +376,7 @@ fn cycles(s: &State, cx: &mut Cx<State>) -> El {
                         .map(|(v, c)| part(v, c)),
                 ),
         );
-    let mut e = scroll("cycles").pb(48.0).child(head).child(groups(s, cx));
+    let mut e = scroll("cycles").pb(72.0).child(head).child(groups(s, cx));
     if !s.db.earlier.is_empty() {
         e = e.child(
             row()
@@ -521,7 +526,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .max_w(824.0)
                     .px(16.0)
-                    .pb(64.0)
+                    .pb(72.0)
                     .child(groups(s, cx)),
             ),
     )
@@ -565,5 +570,12 @@ pub fn saved_views(s: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(header(t, "Views", vec![], vec![]))
-        .child(outer.child(inner.child(head).children(rows).child(hint)))
+        .child(
+            outer.child(
+                inner
+                    .child(head)
+                    .child(group(col(), "Views").children(rows))
+                    .child(hint),
+            ),
+        )
 }

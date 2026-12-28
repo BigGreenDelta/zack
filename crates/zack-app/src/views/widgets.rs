@@ -379,8 +379,29 @@ pub enum Kind {
     Quiet,
     Primary,
 }
+/// A stop for Tab, with our ring. Return and Space press it.
 pub fn focusable(e: El, t: &Tokens) -> El {
-    e.focus_ring(2.0, 1.0, t.accent.mark)
+    e.focusable(true).focus_ring(2.0, 1.0, t.accent.mark)
+}
+/// The same inside something that scrolls, where a ring around the outside would be cut off.
+pub fn focusable_in(e: El, t: &Tokens) -> El {
+    e.focusable(true).focus_ring(2.0, -2.0, t.accent.mark)
+}
+/// Several controls that are one stop for Tab. Arrows move inside.
+pub fn group(e: El, name: &str) -> El {
+    e.focus_group().label(name)
+}
+/// A list is one stop for Tab. Its keys move the cursor (`keys.rs`), and the row under the cursor
+/// carries the ring, see [`cursor_ring`]. `cur` is the key of that row.
+pub fn list_stop(e: El, cur: String) -> El {
+    e.focusable(true).no_focus_ring().active_descendant(cur)
+}
+pub fn cursor_ring(e: El, t: &Tokens, cur: bool, list: &'static str) -> El {
+    if cur {
+        e.focus_ring_for(list, 2.0, -2.0, t.accent.mark)
+    } else {
+        e
+    }
 }
 /// 28 high button with optional icon and key cap.
 pub fn button(
@@ -479,6 +500,7 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
         .border(1.0, t.line2)
         .role("radiogroup")
         .label(name)
+        .focus_group()
         .children(parts.into_iter().map(|(g, label, active, act)| {
             let mut e = row().h(22.0).px(9.0).gap(6.0).items_center().radius(3.0);
             e = if active {
@@ -494,6 +516,7 @@ pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act
                 e.child(txt(&label, num(MEDIUM), c))
                     .role("radio")
                     .checked(active)
+                    .focus_selected(active)
                     .label(label)
                     .on_press(on(act)),
                 t,
@@ -630,6 +653,8 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
             .shrink()
             .clip_x()
             .py(4.0)
+            .role("tablist")
+            .focus_group()
             .children(tabs.into_iter().map(|(l, active, act)| {
                 let x = row().h(26.0).px(9.0).items_center().radius(6.0);
                 let x = if active {
@@ -638,10 +663,11 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
                     x.hover_fill(t.hover).held(t.pressed)
                 };
                 let c = if active { t.ink } else { t.ink3 };
-                focusable(
+                focusable_in(
                     x.child(txt(&l, MEDIUM, c))
                         .role("tab")
                         .checked(active)
+                        .focus_selected(active)
                         .label(l)
                         .on_press(on(act)),
                     t,

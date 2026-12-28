@@ -103,6 +103,10 @@ impl Handle {
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
     }
+    /// The worker is gone. Only a restart brings it back.
+    pub fn stopped(&self) -> bool {
+        self.tx.is_closed()
+    }
     pub fn drain(&mut self) -> Vec<News> {
         if self.tx.is_closed() {
             if self.reported_stop {
@@ -2268,7 +2272,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                 who,
                 machine,
                 min,
-                all: l["root_id"] != l["id"],
+                shared: l["root_id"] != l["id"],
                 remote: Some(Remote {
                     id: s(&l["id"]),
                     rev: s(&l["rev"]),

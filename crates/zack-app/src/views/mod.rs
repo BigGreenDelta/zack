@@ -75,6 +75,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // No paragraph ends on a lone short word.
     rune::text::set_pretty_wrap(true);
     cx.help_look(help(t));
+    // Tab reaches every control, Return and Space press it. A click takes no focus, so the letters
+    // stay shortcuts, and what leaves the screen takes its focus with it.
+    cx.web_focus();
+    cx.press_on_return();
+    cx.keyboard_focus_only();
+    cx.no_focus_rescue();
+    cx.tab_into_view();
     let size = cx.window_size();
     let mut root = row().size(size.0, size.1).font(BODY).color(t.ink);
     root = match t.ground {
@@ -82,13 +89,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => root.fill(t.canvas),
     };
     let content = match s.screen {
-        _ if s.locked.is_some() => empty(
-            t,
-            "Workspace closed",
-            s.locked.as_deref().unwrap_or_default(),
-            None,
-        )
-        .role("status"),
+        _ if s.locked.is_some() => closed(s),
         // Every workspace has at least you in it. Until then nothing can be said about it.
         _ if s.live.is_some() && s.db.who.is_empty() => {
             let title = if s.offline {
@@ -118,7 +119,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.panel)
         .border(1.0, t.line)
         .clip_rounded(10.0)
-        .child(content);
+        .child(content)
+        .children(issues::capsule(s));
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
     }
@@ -136,13 +138,40 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.team {
         root = root.child(overlays::team(s));
     }
-    if let Some(o) = overlays::view(s, size) {
-        root = root.child(o);
-    }
+    root = root.children(overlays::view(s, size));
     if let Some(x) = overlays::toast(s) {
         root = root.child(x);
     }
     root
+}
+
+/// The workspace is closed. Says why, what waits for it, and how to get back in.
+fn closed(s: &State) -> El {
+    let t = &s.t;
+    let kept = match s.queued {
+        0 => None,
+        1 => Some("1 change is kept on this device".to_string()),
+        n => Some(format!("{n} changes are kept on this device")),
+    };
+    // A worker that stopped comes back with a restart, not with a new sign-in.
+    let again = !s.live.as_ref().is_some_and(|l| l.stopped());
+    let more = col()
+        .gap(14.0)
+        .items_center()
+        .children(kept.map(|k| txt(k, num(BODY), t.ink2)))
+        .children(again.then(|| {
+            button(
+                t,
+                Kind::Secondary,
+                Some(&icons::PLUG),
+                "Reconnect",
+                "",
+                Act::Connect,
+            )
+            .key("reconnect")
+        }));
+    let why = s.locked.as_deref().unwrap_or_default();
+    empty(t, "Workspace closed", why, Some(more)).role("status")
 }
 
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
@@ -178,6 +207,7 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         ))
 }
 
+/// A line of the sidebar.
 fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: Act) -> El {
     let t = &s.t;
     let mut e = row()
@@ -208,6 +238,7 @@ fn nav(s: &State, i: &'static Icon, name: &str, keys: &str, active: bool, act: A
             .role("button")
             .label(name)
             .checked(active)
+            .focus_selected(active)
             .on_press(on(act)),
         t,
     )
@@ -332,13 +363,20 @@ fn sidebar(s: &State) -> El {
                 .child(txt(n.to_string(), COUNT, t.on))
         });
     }
-    e = e
+    // The dock keeps its place at the foot, whatever stands above.
+    let mut places = group(col(), "Workspace")
+        .key("places")
+        .role("navigation")
+        .grow(1.0)
+        .min_h(0.0)
         .child(inbox)
         .child(go(&icons::USER, "My Issues", "G M", Screen::My))
         .child(go(&icons::ISSUES, "All Issues", "G A", Screen::Issues))
         .child(el().h(12.0))
         .child(go(&icons::PROJECT, "Projects", "G P", Screen::Projects));
     if !s.mini {
+        // Only the projects can be many. They scroll between what always stays in sight.
+        let mut list = pane("nav-projects").shrink();
         for p in &d.projects {
             let active = s.screen == Screen::Projects && s.proj.as_ref() == Some(&p.id);
             let mut k = row()
@@ -365,15 +403,18 @@ fn sidebar(s: &State) -> El {
                 .role("button")
                 .label(format!("{}, {}", p.name, p.health.name()))
                 .checked(active)
+                .focus_selected(active)
                 .on_press(on(Act::OpenProject(p.id.clone())));
-            e = e.child(focusable(k, t));
+            list = list.child(focusable_in(k, t));
         }
+        places = places.child(list);
     }
-    e = e
-        .child(el().h(12.0))
-        .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
-        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki))
-        .child(el().grow(1.0));
+    e = e.child(
+        places
+            .child(el().h(12.0))
+            .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
+            .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki)),
+    );
     // Dock.
     if s.demo {
         let mut o = row()

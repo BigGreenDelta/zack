@@ -95,15 +95,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     e = e.child(if s.board {
         board(s, cx.window_size().0)
     } else {
-        scroll("issues")
-            .role("listbox")
-            .label("Issues")
-            .pb(72.0)
-            .child(groups(s, cx))
+        scroll("issues").pb(72.0).child(groups(s, cx))
     });
-    if !s.sel.is_empty() {
-        e = e.child(capsule(s));
-    }
     e
 }
 
@@ -143,7 +136,7 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     let tall: Rc<[f32]> = lines.iter().map(Line::height).collect();
-    rows(
+    let list = rows(
         "groups".into(),
         lines,
         of,
@@ -158,7 +151,13 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
         },
     )
     .virtual_row_heights(move |_: &State, n| tall[n])
-    .virtual_sticky_headers(heads)
+    .virtual_sticky_headers(heads);
+    list_stop(list, cursor(s)).role("listbox").label("Issues")
+}
+/// The key of the row under the cursor.
+fn cursor(s: &State) -> String {
+    let there = !s.cur.is_empty();
+    there.then(|| format!("row-{}", s.cur)).unwrap_or_default()
 }
 
 fn head_key(st: St) -> String {
@@ -284,7 +283,7 @@ impl Head {
             let [top, bottom] = t.sticky(bar, HEAD, height);
             head = head.gradient(top, bottom);
         }
-        focusable(
+        focusable_in(
             head.key(self.key)
                 .sticky_top(0.0)
                 .role("button")
@@ -326,10 +325,13 @@ impl Head {
             .child(txt(self.count.to_string(), num(BODY), t.ink3));
         if folds {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
-            head = head
-                .role("button")
-                .label(format!("Hide {}", self.name.to_lowercase()))
-                .on_press(on(self.fold));
+            head = focusable(
+                head.radius(6.0)
+                    .role("button")
+                    .label(format!("Hide {}", self.name.to_lowercase()))
+                    .on_press(on(self.fold)),
+                t,
+            );
         }
         // Equal shares of the panel, never narrower than 216.
         e.w(0.0)
@@ -390,7 +392,9 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
                 .label(format!("Select {}", i.number()))
                 .on_press(on(Act::Pick(i.id.clone()))),
             t,
-        );
+        )
+        // The list is one stop, and X picks the row under the cursor.
+        .tab_index(-1);
     }
     let (style, ink) = if done {
         (BODY, t.ink3)
@@ -447,7 +451,8 @@ pub fn issue_row(s: &State, i: &Issue) -> El {
         // rest of the row keeps its place and its identity.
         e = e.child(tick(t).key("tick"));
     }
-    e.key(format!("row-{}", i.id))
+    cursor_ring(e, t, cur, "groups")
+        .key(format!("row-{}", i.id))
         .role("option")
         .held(t.pressed)
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
@@ -466,6 +471,8 @@ fn approve(s: &State, i: &Issue) -> El {
         Act::Approve(i.id.clone()),
     )
     .key(format!("approve-{}", i.id))
+    // The list is one stop. The opened issue has the same button for the keyboard.
+    .tab_index(-1)
 }
 
 // ── Board ──────────────────────────────────────────────────────────────────
@@ -496,47 +503,50 @@ pub(super) fn columns(key: &str) -> El {
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
     let line = title_width(s, width, St::ORDER.len(), s.fold.contains(&St::Done));
-    columns("board").children(St::ORDER.into_iter().zip(by_state(s)).map(|(st, list)| {
-        let over = s.drop_on == Some(st);
-        let head = state_head(t, st, list.len());
-        let mut e = col().key(format!("col-{st:?}")).radius(8.0);
-        if over {
-            e = e.fill(t.hover);
-        }
-        e = e
-            .on_payload_hover(move |s: &mut State, h, tx| {
-                tx.instant();
-                let inside = !h.left();
-                if inside {
-                    s.drop_on = Some(st);
-                } else if s.drop_on == Some(st) {
+    list_stop(columns("board"), cursor(s))
+        .role("listbox")
+        .label("Board")
+        .children(St::ORDER.into_iter().zip(by_state(s)).map(|(st, list)| {
+            let over = s.drop_on == Some(st);
+            let head = state_head(t, st, list.len());
+            let mut e = col().key(format!("col-{st:?}")).radius(8.0);
+            if over {
+                e = e.fill(t.hover);
+            }
+            e = e
+                .on_payload_hover(move |s: &mut State, h, tx| {
+                    tx.instant();
+                    let inside = !h.left();
+                    if inside {
+                        s.drop_on = Some(st);
+                    } else if s.drop_on == Some(st) {
+                        s.drop_on = None;
+                    }
+                })
+                .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
                     s.drop_on = None;
-                }
-            })
-            .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
-                s.drop_on = None;
-                s.pointer = true;
-                tx.instant();
-                if s.db.issue(id).is_some_and(|i| i.st != st) {
-                    s.sound(Sound::Drop);
-                    s.run(Act::Status(vec![id.clone()], st), tx);
-                    // It lands where you see it, also in a column that is scrolled.
-                    tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
-                }
+                    s.pointer = true;
+                    tx.instant();
+                    if s.db.issue(id).is_some_and(|i| i.st != st) {
+                        s.sound(Sound::Drop);
+                        s.run(Act::Status(vec![id.clone()], st), tx);
+                        // It lands where you see it, also in a column that is scrolled.
+                        tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
+                    }
+                });
+            if st == St::Done && s.fold.contains(&st) {
+                return head.rail(t, e);
+            }
+            let of = list.len();
+            let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
+            let deck = format!("deck-{st:?}");
+            let cards = rows(deck, cards.collect(), of, 120.0, move |s, l| match l {
+                Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
+                _ => el(),
             });
-        if st == St::Done && s.fold.contains(&st) {
-            return head.rail(t, e);
-        }
-        let of = list.len();
-        let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
-        let deck = format!("deck-{st:?}");
-        let cards = rows(deck, cards.collect(), of, 120.0, move |s, l| match l {
-            Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
-            _ => el(),
-        });
-        let cards = scroll(&format!("cards-{st:?}")).child(cards);
-        head.column(t, e, st == St::Done, cards)
-    }))
+            let cards = scroll(&format!("cards-{st:?}")).child(cards);
+            head.column(t, e, st == St::Done, cards)
+        }))
 }
 
 /// At most `lines` lines, ending on a whole word. Rune's own line clamp cuts inside words.
@@ -622,15 +632,19 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
             e = e.opacity(0.4);
         }
     }
-    e.key(format!("row-{}", i.id))
+    cursor_ring(e, t, s.cur == i.id, "board")
+        .key(format!("row-{}", i.id))
         .role("option")
         .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
         .on_hover_change(hover_cursor(i.id.clone()))
         .on_press(open(i.id.clone()))
 }
 
-/// Floating bar for the selection.
-fn capsule(s: &State) -> El {
+/// What can be done with the picked issues. The frame puts it over every list that picks.
+pub fn capsule(s: &State) -> Option<El> {
+    if s.sel.is_empty() || !s.is_list() {
+        return None;
+    }
     let t = &s.t;
     let b = |l: &str, p: Prop| {
         button(t, Kind::Quiet, None, l, "", Act::BulkMenu(p)).key(format!("bulk-{p:?}"))
@@ -644,6 +658,7 @@ fn capsule(s: &State) -> El {
         .items_center()
         .role("toolbar")
         .label("Selection")
+        .focus_group()
         .child(txt(format!("{} selected", s.sel.len()), num(BOLD), t.ink).mr(6.0))
         .child(b("Status", Prop::Status))
         .child(b("Assign", Prop::Who))
@@ -655,9 +670,10 @@ fn capsule(s: &State) -> El {
             "Clear selection, Esc",
             Act::Unselect,
         ));
-    row()
+    let bar = row()
         .pin(Some(0.0), None, Some(0.0), Some(16.0))
         .justify_center()
         .raise()
-        .child(sheen(t, overlay(t, bar)))
+        .child(sheen(t, overlay(t, bar)));
+    Some(bar)
 }

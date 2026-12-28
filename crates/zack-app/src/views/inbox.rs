@@ -17,7 +17,8 @@ pub fn view(s: &State, width: f32) -> El {
     let title = head(t)
         .child(txt("Inbox", BOLD, t.ink).role("heading"))
         .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3));
-    let mut list = scroll("inbox-list")
+    let cur = s.item.as_ref().map(|i| format!("item-{i}"));
+    let mut list = list_stop(scroll("inbox-list"), cur.unwrap_or_default())
         .pt(8.0)
         .pb(8.0)
         .role("listbox")
@@ -91,7 +92,7 @@ fn handled(s: &State) -> El {
         .child(txt(n.to_string(), num(BODY), t.ink3))
         .child(gap())
         .child(motion::turn(open, ic(&icons::CHEV, 14.0, t.ink3)));
-    focusable(
+    focusable_in(
         e.key("handled")
             .role("button")
             .label(format!("Handled, {n}"))
@@ -148,7 +149,8 @@ fn entry(s: &State, id: &str, from: &str, q: &str, issue: &str, at: &str, quiet:
         .child(low20(txt(at, num(META).lh(20.0), t.ink3)));
     // Last and with a key, so the rest of the row keeps its place and its identity.
     let e = if cur { e.child(tick(t).key("tick")) } else { e };
-    e.key(format!("item-{id}"))
+    cursor_ring(e, t, cur, "inbox-list")
+        .key(format!("item-{id}"))
         .role("option")
         .label(q)
         .checked(cur)
@@ -509,7 +511,7 @@ fn option(
 fn options(s: &State, a: &Ask, tight: bool) -> El {
     let picked = a.keys.iter().filter(|k| k.on).count();
     let time = access_label(s.access_of(a));
-    col()
+    group(col(), "Answers")
         .mt(18.0)
         .gap(6.0)
         .children(a.opts.iter().enumerate().map(|(n, o)| {
@@ -554,7 +556,7 @@ fn options(s: &State, a: &Ask, tight: bool) -> El {
 
 fn keys(s: &State, a: &Ask) -> El {
     let t = &s.t;
-    col()
+    group(col(), "Keys")
         .mt(18.0)
         .radius(8.0)
         .border(1.0, t.line)
@@ -574,7 +576,7 @@ fn keys(s: &State, a: &Ask) -> El {
                 .child(cut(&k.name, MONO, t.ink))
                 .child(gap())
                 .child(txt(&k.right, META, t.ink3));
-            focusable(
+            focusable_in(
                 e.role("checkbox")
                     .checked(k.on)
                     .label(format!("{}, {}", k.name, k.right))
@@ -586,7 +588,7 @@ fn keys(s: &State, a: &Ask) -> El {
 
 fn ticks(s: &State, a: &Ask, tight: bool) -> El {
     let t = &s.t;
-    col()
+    group(col(), "Answers")
         .mt(18.0)
         .gap(6.0)
         .children(a.opts.iter().enumerate().map(|(n, o)| {

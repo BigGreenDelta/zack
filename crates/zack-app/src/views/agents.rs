@@ -130,13 +130,9 @@ fn agents(s: &State) -> El {
     let mut inner = inner
         .child(connect)
         .child(table_head(t, &heads))
-        .children(rows);
+        .child(group(col(), "Agents").children(rows));
     if s.db.agents.is_empty() {
-        inner = inner.child(
-            txt("No agent is connected yet.", BODY, t.ink3)
-                .px(8.0)
-                .py(12.0),
-        );
+        inner = inner.child(txt("No active sessions", BODY, t.ink3).px(8.0).py(12.0));
     }
     outer.child(inner)
 }
@@ -183,18 +179,13 @@ fn vault(s: &State) -> El {
     ];
     let rows = s.db.leases.iter().map(|l| {
         let id = format!("l:{}", l.id);
-        let place = if l.all {
-            format!("{}, all agents", l.machine)
-        } else {
-            l.machine.clone()
-        };
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
         let mut acts = hang(ACTS_W);
-        if !l.all && s.sure.as_ref() != Some(&id) {
-            let e = ghost(t, "Grant machine access", t.ink2, Act::Extend(l.id.clone()));
+        if !l.shared && s.sure.as_ref() != Some(&id) {
+            let e = ghost(t, "Share with agent", t.ink2, Act::Extend(l.id.clone()));
             acts = acts
                 .child(
-                    e.label(format!("Grant {} to every agent on {}", l.key, l.machine))
+                    e.label(format!("Share {} of {} with another agent", l.key, l.who))
                         .key(format!("extend-{}", l.id)),
                 )
                 .child(el().size(1.0, 14.0).mx(2.0).fill(t.line2));
@@ -208,7 +199,7 @@ fn vault(s: &State) -> El {
                     .child(badge(s, &l.who))
                     .child(cut(&l.who, BODY, t.ink)),
             ))
-            .child(cell(WHERE_W, row().child(cut(place, BODY, t.ink2))))
+            .child(cell(WHERE_W, row().child(cut(&l.machine, BODY, t.ink2))))
             .child(cell(ENDS_W, row().child(txt(left(l.min), num(BODY), ends))))
             .child(acts.children(revoke(
                 s,
@@ -220,7 +211,7 @@ fn vault(s: &State) -> El {
     let mut access = col()
         .child(table_title(t, "Active access"))
         .child(table_head(t, &heads))
-        .children(rows);
+        .child(group(col(), "Active access").children(rows));
     if s.db.leases.is_empty() {
         access = access.child(table_row(t).child(txt(
             if s.vault_unavailable {
@@ -312,7 +303,7 @@ fn vault(s: &State) -> El {
             ),
         )
         .child(
-            col()
+            group(col(), "Collections")
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
                 .children(cols),
         );
