@@ -24,7 +24,6 @@ impl Desk {
             rx,
             sent: 0,
             frame: Frame::default(),
-            open: false,
             hurry: Arc::new(Notify::new()),
             reported_stop: false,
         });

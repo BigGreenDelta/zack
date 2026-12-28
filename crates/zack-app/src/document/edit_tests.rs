@@ -1,5 +1,5 @@
 use super::edit::*;
-use super::tests::{page, runs, soup};
+use super::tests::{page, runs, seed, soup};
 use super::*;
 use tear_pbt::prelude::*;
 

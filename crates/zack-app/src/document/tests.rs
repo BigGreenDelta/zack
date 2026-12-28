@@ -369,6 +369,7 @@ fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool 
     };
     let ((mine, x), (theirs, y)) = (run(&base, a, " mein", true), run(&base, b, " dein", true));
     assume!(x && y);
+    // Both put the same new line in the place of the same old one: that is one line, reworded alike.
     let (ours, others) = (rewritten(&base, &mine), rewritten(&base, &theirs));
     assume!(!ours.iter().any(|id| others.contains(id)));
     // Nor that something went away and came back.
@@ -463,6 +464,7 @@ fn a_merge_is_one_after_the_other_or_a_question() {
             });
             let done = near.filter(|act| {
                 let mut next = now.clone();
+                // Code moved right below other code is one block with it, and nobody sees that it moved.
                 let done = next.act(*act, 0, "", true) && !one(&next);
                 if done {
                     now = next;
