@@ -280,7 +280,7 @@ async fn same_person(
 }
 
 /// Where a new installation signs in: the server it was installed from, else the one that a
-/// release was built for. A build from source has none.
+/// release was built for. The public release and a build from source have none.
 pub fn home_server(store: &Store) -> Option<String> {
     let named = store.home().read_private(SERVER_FILE).ok();
     let named = named.and_then(|bytes| normalize_origin(std::str::from_utf8(&bytes).ok()?).ok());

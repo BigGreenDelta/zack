@@ -108,8 +108,8 @@ pub struct Options {
     pub second: Wait,
 }
 
-/// The server that `install.sh` came from, else the one that a release was built for. A build from
-/// source has none. The CLI reads the same.
+/// The server that `install.sh` came from, else the one that a release was built for. The public
+/// release and a build from source have none. The CLI reads the same.
 pub fn server(root: &Path) -> Option<String> {
     let named = std::fs::read_to_string(root.join("server")).ok();
     let named = named.and_then(|text| canonical_origin(&text).ok());

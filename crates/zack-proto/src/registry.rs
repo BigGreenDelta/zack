@@ -11,6 +11,8 @@ pub struct Operation {
     input: fn() -> Map<String, Value>,
     output: fn() -> Map<String, Value>,
     decode: fn(&[u8]) -> Result<Input, ErrorCode>,
+    /// Checks a successful, non-staged response against this operation's output.
+    pub accepts_reply: fn(&Value) -> bool,
 }
 
 fn schema<T: JsonSchema>() -> Map<String, Value> {
@@ -87,6 +89,7 @@ macro_rules! registry{
  pub static OPERATIONS:&[Operation]=&[$(Operation{
  name:$name,kind:Kind::$kind,channel:OpChannel::$channel,group:$group,code_tool:$tool,
  input:schema::<$input>,output:schema::<$output>,
+ accepts_reply:|value| matches!(<ApiReply<$output> as serde::Deserialize>::deserialize(value),Ok(ApiReply::Success{..})),
  decode:|bytes|serde_json::from_slice(bytes).map(Input::$variant).map_err(|_|ErrorCode::InvalidInput)
  },)+];
  impl Input{

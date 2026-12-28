@@ -1068,7 +1068,10 @@ async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
     // Nobody had agents here, so there is nobody else to name.
     let (_, _, note) = app_sign_in_by(&stack, &home, Some("exit 1")).await;
     let text = "The agents on this computer are not connected yet.";
-    assert_eq!((note.as_deref(), still_open(&own).as_deref()), (Some(text), Some(text)));
+    assert_eq!(
+        (note.as_deref(), still_open(&own).as_deref()),
+        (Some(text), Some(text))
+    );
     let (_, _, note) = app_sign_in(&stack, &home).await;
     assert_eq!((note, still_open(&own)), (None, None));
 
@@ -1089,7 +1092,10 @@ async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
     let (_, agents, note) = app_sign_in(&stack, &home).await;
     assert!(agents.iter().all(|a| a.ok), "{agents:?}");
     let note = note.unwrap();
-    assert!(note.starts_with("Your agents act for you now, no longer for "), "{note}");
+    assert!(
+        note.starts_with("Your agents act for you now, no longer for "),
+        "{note}"
+    );
     assert_eq!(still_open(&own), None);
 }
 /// Whatever the command could not do reaches the person, and stays until it is done.
@@ -1102,19 +1108,28 @@ async fn problems_of_the_command_stay_in_the_app_until_they_are_solved() {
     fs::create_dir_all(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     // Where the old file should go is something else.
-    let (place, old) = (root.join("v1-backup"), root.join("ops-0123456789abcdef01234567.json"));
+    let (place, old) = (
+        root.join("v1-backup"),
+        root.join("ops-0123456789abcdef01234567.json"),
+    );
     fs::write(&place, "not a folder").unwrap();
     fs::write(&old, "old").unwrap();
     let (login, agents, note) = app_sign_in(&stack, &home).await;
     assert!(agents.iter().all(|a| a.ok), "{agents:?}");
     let note = note.unwrap();
-    assert!(note.starts_with("Old files of version 1 were not moved."), "{note}");
+    assert!(
+        note.starts_with("Old files of version 1 were not moved."),
+        "{note}"
+    );
     let handle = zack_app::sync::start(login, None, || {}).unwrap();
     assert_eq!(handle.agents, Some(note));
 
     fs::remove_file(&place).unwrap();
     let (_, _, note) = app_sign_in(&stack, &home).await;
-    assert_eq!((note, still_open(&root.join("app/profile.json"))), (None, None));
+    assert_eq!(
+        (note, still_open(&root.join("app/profile.json"))),
+        (None, None)
+    );
     assert!(!old.exists());
 }
 
@@ -1254,3 +1269,6 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     let ended = ended.expect("the sweep must not hold the process").unwrap();
     assert!(ended.success(), "{}", stack.log.lock().unwrap());
 }
+
+#[path = "desktop/writes.rs"]
+mod writes;
