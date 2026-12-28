@@ -3187,8 +3187,14 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // Undo takes back the newest change, which by now can be another one.
+            let receipt = match card.receipt {
+                Receipt::Undo => Receipt::None,
+                other => other,
+            };
             new.quiet.push(Quiet {
                 at: String::new(),
+                receipt,
                 ..card.clone()
             });
         }

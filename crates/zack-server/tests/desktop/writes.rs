@@ -362,6 +362,13 @@ async fn desktop_writes() {
         .insert(q.clone(), rune::TextEdit::new("July"));
     act!(Act::Reply(q.clone()));
     assert!(ui.state.ask(&q).is_none());
+    let card = format!("d-{q}");
+    let card = ui.state.db.quiet.iter().find(|c| c.id == card).unwrap();
+    assert!(card.text.contains("July"));
+    assert!(
+        card.receipt == zack_app::model::Receipt::None,
+        "no undo of a later change"
+    );
     ui.state.question.text = "Still needed?".into();
     act!(Act::Ask(id.clone()));
     let q = ui.state.db.inbox[0].id.clone();
@@ -623,7 +630,13 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         chrono::Local::now().date_naive(),
         Some(text(&actor["actor"]).parse().unwrap()),
     );
-    until(ui, what, |s| s.db == expected).await;
+    // An answered card stays until its receipt arrives. Only the app knows it that long.
+    until(ui, what, |s| {
+        let mut db = s.db.clone();
+        db.quiet.retain(|q| expected.quiet.contains(q));
+        db == expected
+    })
+    .await;
 }
 
 /// Only forwards bytes. Dropping this task cuts existing TCP connections too.
