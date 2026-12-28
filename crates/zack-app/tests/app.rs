@@ -258,7 +258,7 @@ fn shift_v_changes_theme_and_accent_live() {
 #[test]
 fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
-    let mut ui = Ui::of(State::mock().with_prefs(dir.join("theme")), 1440.0, 900.0);
+    let mut ui = Ui::of(State::mock().with_prefs(dir.join("theme")), 960.0, 600.0);
     let clip = rune::clipboard::memory();
     ui.0.use_clipboard(&clip);
     ui.keys("V");
@@ -294,6 +294,21 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     ui.keys("V");
     assert_eq!(ui.s().t.text(), saved());
     assert_eq!(ui.s().t.shelf.broken.len(), 1);
+    // All of it fits into the smallest window, with the slider too.
+    for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
+        ui.0.set_window_backdrop_supported(kind, true);
+    }
+    ui.0.frame(0.0);
+    assert!(ui.has("glass"));
+    let all = ui.0.elements();
+    let popover = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("theme-popover"));
+    assert!(
+        popover.unwrap().rect[1] >= 0.0,
+        "{:?}",
+        popover.unwrap().rect
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
