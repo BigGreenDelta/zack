@@ -302,7 +302,7 @@ impl State {
                 _ => {}
             }
             // The keyboard is held back before it gets here, so this was a click.
-            self.sight.broken = None;
+            self.go_on();
             return false;
         };
         match act {
@@ -345,11 +345,16 @@ impl State {
         let id = id.filter(|id| self.reply.get(*id).is_some_and(|t| t.focused));
         (id.cloned(), self.sight.broken.take())
     }
-    /// After news: whether they broke a reply off.
-    pub(crate) fn after_news(&mut self, (was, before): (Option<String>, Option<Broken>)) {
+    /// After news: whether they broke a reply off. `closed`: the workspace closed, even if it is open
+    /// again and shows the same question.
+    pub(crate) fn after_news(
+        &mut self,
+        (was, before): (Option<String>, Option<Broken>),
+        closed: bool,
+    ) {
         self.sight.broken = before;
         if let Some(id) = was
-            && (self.item.as_ref() != Some(&id) || self.locked.is_some())
+            && (closed || self.item.as_ref() != Some(&id))
         {
             let edit = self.reply.get_mut(&id);
             let text = edit.map(|t| {
@@ -359,9 +364,7 @@ impl State {
             let text = text.unwrap_or_default();
             self.sight.broken = Some(Broken { id, text });
         }
-        if self.locked.is_some()
-            && let Some(b) = &mut self.sight.broken
-        {
+        if closed && let Some(b) = &mut self.sight.broken {
             b.text.clear();
         }
     }

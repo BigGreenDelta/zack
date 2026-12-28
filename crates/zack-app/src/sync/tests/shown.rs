@@ -7,7 +7,7 @@ use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
 
 struct Desk {
     ui: Window,
-    news: mpsc::Sender<(u64, News)>,
+    news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
     db: Db,
 }
@@ -23,6 +23,8 @@ impl Desk {
             tx,
             rx,
             sent: 0,
+            frame: Frame::default(),
+            hurry: Arc::new(Notify::new()),
             reported_stop: false,
         });
         let env = rune::Env::new(true, 1.0);
@@ -48,7 +50,7 @@ impl Desk {
     fn sync(&mut self, f: impl FnOnce(&mut Db)) {
         f(&mut self.db);
         let news = News::Db(Box::new(self.db.clone()));
-        self.news.send((u64::MAX, news)).unwrap();
+        self.news.send((u64::MAX, news, Frame::default())).unwrap();
         self.ui.update(|s, tx| {
             s.poll(tx.clock(), tx);
         });
@@ -133,7 +135,7 @@ impl Desk {
     fn sent(&mut self) -> Vec<(String, Value)> {
         std::iter::from_fn(|| self.cmds.try_recv().ok())
             .filter_map(|c| match c {
-                Cmd::Write(p, _) => Some((p.op, p.input)),
+                Cmd::Write(p, ..) => Some((p.op, p.input)),
                 _ => None,
             })
             .collect()
@@ -746,9 +748,46 @@ fn a_broken_off_reply_keeps_the_keyboard() {
     }
 }
 
+/// The app hangs while the workspace closes and opens again, so both arrive in one poll.
+#[test]
+fn a_workspace_that_closes_and_opens_at_once_breaks_a_reply_off() {
+    let mut typing = Desk::new("i2");
+    typing.keys("ryes");
+    let mut withdrawn = Desk::broken_off();
+    withdrawn.wait(1.0);
+    for (what, mut d) in [("typing", typing), ("withdrawn", withdrawn)] {
+        let closed = News::Locked("Signed out".into());
+        d.news.send((u64::MAX, closed, Frame::default())).unwrap();
+        d.sync(|_| {});
+        assert!(d.ui.state.locked.is_none(), "{what}");
+        assert_eq!(d.ui.state.item.as_deref(), Some("i2"), "{what}");
+        d.wait(1.0);
+
+        // What was written belonged to the workspace that closed.
+        let clip = rune::clipboard::memory();
+        d.ui.use_clipboard(&clip);
+        let cmd = Mods {
+            cmd: true,
+            ..Default::default()
+        };
+        d.press(Key::Command('c'), cmd);
+        d.wait(0.0);
+        assert!(clip.text().is_none(), "{what}");
+        assert!(d.ui.find("copy-reply").is_none(), "{what}");
+
+        d.keys("1ja");
+        d.enter();
+        d.ignored(BROKEN);
+        assert_eq!(d.ui.state.item.as_deref(), Some("i2"), "{what}");
+        d.key(Key::Escape);
+        d.enter();
+        d.answered("i2");
+    }
+}
+
 #[test]
 fn a_broken_off_reply_ends_with_esc_or_a_click() {
-    let line = "The question you were on is closed. Your text is kept.";
+    let line = "The question you were on is closed. Copy your text before you go on.";
     // Esc goes on and does nothing else. The question then takes its answer.
     let mut d = Desk::broken_off();
     d.wait(5.0);
@@ -786,7 +825,9 @@ fn a_broken_off_reply_ends_with_esc_or_a_click() {
     let mut d = Desk::broken_off();
     d.wait(1.0);
     d.keys("j");
+    d.ignored(BROKEN);
     d.click("item-i3");
+    assert_eq!(d.toast(), "");
     d.enter();
     d.answered("i3");
 
@@ -816,6 +857,20 @@ fn a_broken_off_reply_ends_with_esc_or_a_click() {
     d.keys("ja");
     d.untouched("J A after copying");
 
+    // So does a click on Copy. It does not go on.
+    let mut d = Desk::broken_off();
+    d.wait(1.0);
+    let clip = rune::clipboard::memory();
+    d.ui.use_clipboard(&clip);
+    d.click("copy-reply");
+    d.wait(0.0);
+    assert_eq!(clip.text().unwrap().as_str(), "yes");
+    d.ignored("Text copied");
+    d.keys("ja");
+    d.enter();
+    d.untouched("J A Enter after a click on Copy");
+    d.ignored(BROKEN);
+
     // It was the last question. The line stands where the next one would be.
     let mut d = Desk::new("i4");
     d.keys("ryes");
@@ -836,7 +891,7 @@ fn a_broken_off_reply_ends_with_esc_or_a_click() {
     let mut d = Desk::new("i2");
     d.keys("ryes");
     let closed = News::Locked("Signed out".into());
-    d.news.send((u64::MAX, closed)).unwrap();
+    d.news.send((u64::MAX, closed, Frame::default())).unwrap();
     d.ui.update(|s, tx| {
         s.poll(tx.clock(), tx);
     });

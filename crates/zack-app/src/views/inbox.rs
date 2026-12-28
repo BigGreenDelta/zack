@@ -317,12 +317,20 @@ fn interrupted(s: &State, tight: bool) -> Option<El> {
     let mut keys = row().gap(12.0).pr(4.0).child(hint("Esc", "Go on"));
     let mut words = what.to_string();
     if !b.text.is_empty() {
-        words += " Your text is kept.";
-        keys = keys.child(hint("copy", "Copy"));
+        words += if gone {
+            " Copy your text before you go on."
+        } else {
+            " Your text is kept."
+        };
+        let copy = hint("copy", "Copy").key("copy-reply").role("button");
+        keys = keys.child(
+            copy.label("Copy")
+                .on_press(|s: &mut State, tx: &mut Tx| s.held_back(true, tx)),
+        );
     }
     let label = words.clone();
     let words = para(words, BODY, t.ink);
-    let e = if tight {
+    let e = if tight || !b.text.is_empty() {
         field(t, col().gap(6.0).child(words).child(keys), true).py(8.0)
     } else {
         field(t, words, true).child(keys)

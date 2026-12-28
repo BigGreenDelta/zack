@@ -40,7 +40,7 @@ fn interrupted(s: &mut State, t: Theme) {
     let mut db = s.db.clone();
     db.inbox.retain(|a| a.id != "i1");
     s.replace_db(db);
-    s.after_news(before);
+    s.after_news(before, false);
 }
 fn projects(s: &mut State, t: PTab) {
     at(s, [Act::Go(Screen::Projects), Act::ProjectTab(t)]);

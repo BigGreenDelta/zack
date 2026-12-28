@@ -1392,6 +1392,7 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         let before = self.before_news();
+        let mut closed = false;
         let mut news = vec![];
         if let Some(live) = &mut self.live {
             news = live.drain();
@@ -1404,7 +1405,10 @@ impl State {
                     self.replace_db(*db);
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => self.lock(text),
+                sync::News::Locked(text) => {
+                    closed = true;
+                    self.lock(text);
+                }
                 sync::News::Link {
                     offline,
                     queued,
@@ -1509,7 +1513,7 @@ impl State {
                 sync::News::Say(text) => self.say(text, ToastAct::None),
             }
         }
-        self.after_news(before);
+        self.after_news(before, closed);
         self.offer_conflict();
         self.close_stale_menu(tx);
         self.arm(tx);
