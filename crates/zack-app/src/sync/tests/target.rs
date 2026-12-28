@@ -1163,9 +1163,12 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
         }
         d.keys("p1");
         d.wrote("issue.update", &["Z-203"]);
+        // It moved up in the list. Down goes to what is below it now.
+        let order = d.ui.state.order();
+        let at = order.iter().position(|i| i == "Z-203").unwrap();
         passes_over(&mut d, "row-Z-205");
         d.key(Key::Down);
-        assert_eq!(d.ui.state.open.as_deref(), Some("Z-204"));
+        assert_eq!(d.ui.state.open.as_ref(), Some(&order[at + 1]));
     }
     // An issue opened from the search lies over any other screen.
     for (screen, row) in [
