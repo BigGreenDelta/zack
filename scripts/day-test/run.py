@@ -525,6 +525,8 @@ def main():
     skip = set(filter(None, os.environ.get("DAY_TEST_SKIP", "").split(",")))
     folder = pathlib.Path(tempfile.mkdtemp(prefix="zack-day-"))
     day, failed = None, []
+    # Whoever stops this early leaves nothing running either.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         day = Day(folder)
         day.start()
