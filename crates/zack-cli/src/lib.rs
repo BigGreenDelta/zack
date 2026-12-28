@@ -163,6 +163,9 @@ pub enum Command {
         /// Write everything in one transaction, unless something blocks it.
         #[arg(long)]
         apply: bool,
+        /// Only contacts and their notes, into a workspace that was imported before.
+        #[arg(long)]
+        contacts: bool,
     },
     /// Add what an earlier import left behind to the workspace in DATABASE_URL.
     ///
@@ -174,7 +177,12 @@ pub enum Command {
         /// Connection string of the v1 copy the workspace was imported from.
         #[arg(long)]
         from: String,
-        /// Keep the result. Takes the digest of the v1 copy from the dry run before.
+        /// The database that is meant. Nothing happens in another one.
+        ///
+        /// SELECT current_database()||'@'||system_identifier FROM pg_control_system()
+        #[arg(long, value_name = "NAME@NUMBER")]
+        target: String,
+        /// Keep the result. Takes `apply_with` from the dry run on the same database.
         #[arg(long, value_name = "DIGEST")]
         apply: Option<String>,
         /// Dry run on a copy of a v2 database that does not have the migrations yet. Locks it.
@@ -482,12 +490,18 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 .await
                 .at("MCP transport")?;
         }
-        Command::MigrateV1 { from, apply, .. } => return migrate_v1(&from, apply).await,
-        Command::MigrateV1Rest {
+        Command::MigrateV1 {
             from,
             apply,
+            contacts,
+            ..
+        } => return migrate_v1(&from, apply, contacts).await,
+        Command::MigrateV1Rest {
+            from,
+            target,
+            apply,
             before_deploy,
-        } => return migrate_v1_rest(&from, apply.as_deref(), before_deploy).await,
+        } => return migrate_v1_rest(&from, &target, apply.as_deref(), before_deploy).await,
         Command::Op {
             name,
             idempotency_key,
@@ -590,11 +604,16 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 #[cfg(feature = "migration")]
 use migrate::{migrate_v1, migrate_v1_rest};
 #[cfg(not(feature = "migration"))]
-async fn migrate_v1_rest(from: &str, apply: Option<&str>, _before_deploy: bool) -> Result<u8> {
-    migrate_v1(from, apply.is_some()).await
+async fn migrate_v1_rest(
+    from: &str,
+    _target: &str,
+    apply: Option<&str>,
+    _before_deploy: bool,
+) -> Result<u8> {
+    migrate_v1(from, apply.is_some(), false).await
 }
 #[cfg(not(feature = "migration"))]
-async fn migrate_v1(_from: &str, _apply: bool) -> Result<u8> {
+async fn migrate_v1(_from: &str, _apply: bool, _contacts: bool) -> Result<u8> {
     Err(Error::invalid(
         "This build has no database access. Build the importer with:\ncargo run -p zack-cli --features migration -- migrate-v1 --from <dsn> --dry-run",
     ))

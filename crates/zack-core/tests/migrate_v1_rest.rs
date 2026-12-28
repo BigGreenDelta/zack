@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
 use zack_core::migrate_v1::rest::{Kind, RestReport, Run, migrate_v1_rest};
-use zack_core::{Core, Envelope, Output, Principal, migrate_v1::migrate_v1};
+use zack_core::migrate_v1::{migrate_v1, migrate_v1_contacts};
+use zack_core::{Core, Envelope, Output, Principal};
 use zack_proto::{Id, operation};
 
 const KEK: [u8; 32] = [1; 32];
@@ -53,12 +54,21 @@ fn migrations() -> PathBuf {
 }
 /// Look first, and apply what was looked at.
 async fn repair(source: &str, v2: &PgPool, dry: bool) -> Result<RestReport, String> {
-    let preview = migrate_v1_rest(source, v2, Run::Preview).await?;
-    let copy = preview.copy.clone().unwrap();
+    let preview = rest_run(source, v2, Run::Preview).await?;
     if dry {
         return Ok(preview);
     }
-    migrate_v1_rest(source, v2, Run::Apply(&copy.digest)).await
+    let go = preview.apply_with.unwrap_or_default();
+    rest_run(source, v2, Run::Apply(&go)).await
+}
+/// In the database that is meant.
+async fn rest_run(source: &str, v2: &PgPool, run: Run<'_>) -> Result<RestReport, String> {
+    migrate_v1_rest(source, v2, &name_of(v2).await, run).await
+}
+/// As a person asks for it, see docs/DEPLOY.md.
+async fn name_of(pool: &PgPool) -> String {
+    let sql = "SELECT current_database()||'@'||system_identifier FROM pg_control_system()";
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 struct World {
     v1: PgPool,
@@ -91,6 +101,18 @@ impl World {
         run(&self.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
         assert_eq!(self.rest(false).await["applied"], true);
         [fresh, self.shared().await]
+    }
+    /// Fill the archive, and tell what was left out.
+    async fn archive_only(&self, repaired: bool) -> Value {
+        let report = self.import().await;
+        if !repaired {
+            return report["rest"]["not_possible"].clone();
+        }
+        as_first_released(&self.v2).await;
+        run(&self.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+        let report = self.rest(false).await;
+        assert_eq!(report["applied"], true);
+        report["not_possible"].clone()
     }
     /// Texts, names and facts of the agent's page that other people read.
     async fn shared(&self) -> Vec<String> {
@@ -204,7 +226,6 @@ async fn readers(w: World, repaired: bool) {
             ('40000000-0000-4000-8000-000000000003','2025-01-02Z','note','Refused','chat','rejected','10000000-0000-4000-8000-000000000003')",
     )
     .await;
-    const QUIET: &str = "40000000-0000-4000-8000-000000000002";
     let shared = ["Agreed", "Rough idea", PUBLIC[4]];
     w.import().await;
     if repaired {
@@ -348,13 +369,12 @@ async fn only_the_copy_that_was_previewed_is_applied() {
 async fn previewed(w: World) {
     w.earlier().await;
     let before = everything(&w.v2).await;
-    let seen = w.rest(true).await["copy"].clone();
-    assert_eq!(w.rest(true).await["copy"], seen);
-    let seen = seen["digest"].as_str().unwrap().to_owned();
+    let looked = w.rest(true).await;
+    let copy = looked["copy"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(w.rest(true).await["apply_with"], looked["apply_with"]);
+    let seen = looked["apply_with"].as_str().unwrap().to_owned();
     let apply = async || {
-        let report = migrate_v1_rest(&w.source, &w.v2, Run::Apply(&seen))
-            .await
-            .unwrap();
+        let report = rest_run(&w.source, &w.v2, Run::Apply(&seen)).await.unwrap();
         (report.applied, report.blockers)
     };
     let refused = async |what: &str| {
@@ -389,7 +409,7 @@ async fn previewed(w: World) {
     let name = w.source.rsplit_once('/').unwrap().1;
     let other = format!("{name}_b");
     renamed(&w.v2, name, &other).await;
-    let moved = migrate_v1_rest(&w.source.replace(name, &other), &w.v2, Run::Apply(&seen))
+    let moved = rest_run(&w.source.replace(name, &other), &w.v2, Run::Apply(&seen))
         .await
         .unwrap();
     assert!(!moved.applied && moved.blockers[0].starts_with("this is not the copy"));
@@ -404,7 +424,7 @@ async fn previewed(w: World) {
     assert_eq!(later["applied"], false);
     let why = later["blockers"][0].as_str().unwrap();
     assert!(why.starts_with(&format!(
-        "this workspace was already repaired from copy {seen}"
+        "this workspace was already repaired from copy {copy}"
     )));
     assert_eq!(everything(&w.v2).await, done);
 }
@@ -446,6 +466,14 @@ const HELD: &[(&str, &str)] = &[
     (
         "doc_entry",
         "id created_at doc_id at kind text source source_ref quote said_by review_state actor_id",
+    ),
+    (
+        "crm_contact",
+        "id created_at updated_at archived_at project_id created_by owner_id next_task_id name company email phone stage notes",
+    ),
+    (
+        "crm_interaction",
+        "id created_at occurred_at contact_id actor_id kind title summary",
     ),
 ];
 /// Left in v1 on purpose, so the report has to name them.
@@ -841,8 +869,8 @@ async fn the_archive_keeps_to_the_readers_v1_named() {
         run(
             &w.v1,
             "INSERT INTO event(at,actor_id,op,entity,entity_id,summary,changes,audience)
-             SELECT '2025-02-07Z','10000000-0000-4000-8000-000000000001','meeting.process','source',id,'Heard '||name,
-                jsonb_build_array(jsonb_build_object('entity','source','id',id,'after',jsonb_build_object('text','Heard '||name))),audience
+             SELECT '2025-02-07Z','10000000-0000-4000-8000-000000000001','idea.note','idea',id,'Heard '||name,
+                jsonb_build_array(jsonb_build_object('entity','idea','id',id,'after',jsonb_build_object('text','Heard '||name))),audience
              FROM (VALUES
                 ('63000000-0000-4000-8000-000000000001'::uuid,'by nobody','[]'::jsonb),
                 ('63000000-0000-4000-8000-000000000002','by a stranger','[\"10000000-0000-4000-8000-0000000000ff\"]'),
@@ -978,11 +1006,11 @@ async fn before_the_release(w: &World) {
     call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
-        "DROP TABLE legacy_records,link_mentions,search_sources,search_postings;
-         DROP FUNCTION zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
+        "DROP TABLE legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;
+         DROP FUNCTION zack_index_contact,zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
          DROP FUNCTION zack_search_terms;
          DROP INDEX private_issues,private_pages,private_facts,facts_by_source,edges_by_source,entities_by_object;
-         DELETE FROM _sqlx_migrations WHERE version IN (9,20,21,22,23,25)",
+         DELETE FROM _sqlx_migrations WHERE version IN (9,15,20,21,22,23,25)",
     )
     .await;
 }
@@ -1009,18 +1037,14 @@ async fn numbers(w: World) {
         early["blockers"][0].as_str().unwrap().contains("0009"),
         "{early}"
     );
-    let tried = migrate_v1_rest(&w.source, &w.v2, Run::BeforeDeploy)
-        .await
-        .unwrap();
+    let tried = rest_run(&w.source, &w.v2, Run::BeforeDeploy).await.unwrap();
     assert_eq!((tried.blockers.len(), tried.applied), (0, false));
     assert_eq!(everything(&w.v2).await, before);
     let held = json!({"facts":0,"links":1,"names":3,"versions":4});
     assert_eq!(json!(tried.newly_held_back), held);
 
     deploy(&w, &migrations()).await.unwrap();
-    let after = migrate_v1_rest(&w.source, &w.v2, Run::Preview)
-        .await
-        .unwrap();
+    let after = rest_run(&w.source, &w.v2, Run::Preview).await.unwrap();
     assert_eq!(json!(after.held_back), held);
     assert_eq!(json!(after.held_back), json!(tried.held_back));
     assert_eq!(json!(after.kinds), json!(tried.kinds));
@@ -1186,13 +1210,14 @@ async fn as_first_released(pool: &PgPool) {
          DELETE FROM memory_facts f USING migration_map m WHERE m.source_table='doc#verified' AND m.target_ref LIKE '%:'||f.id;
          DELETE FROM memory_edges WHERE predicate='part of';
          DELETE FROM requests; DELETE FROM proposals WHERE kind='suggestion'; DELETE FROM legacy_records;
+         DELETE FROM contact_notes; DELETE FROM contacts; DELETE FROM link_mentions WHERE kind='contact'; DELETE FROM search_sources WHERE kind='contact';
          CREATE TEMP TABLE gone ON COMMIT DROP AS SELECT e.id FROM memory_entities e
-            WHERE (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
+            WHERE e.kind='contact' OR (e.kind='comment' AND NOT EXISTS (SELECT FROM comments c WHERE c.id=e.object_id))
                OR (e.kind='fact' AND NOT EXISTS (SELECT FROM memory_facts f WHERE f.id=e.object_id));
          DELETE FROM search_documents WHERE entity_id IN (SELECT id FROM gone);
          DELETE FROM memory_edges WHERE from_id IN (SELECT id FROM gone) OR to_id IN (SELECT id FROM gone);
          DELETE FROM memory_entities WHERE id IN (SELECT id FROM gone);
-         DELETE FROM migration_map WHERE source_table LIKE 'legacy:%' OR source_table IN
+         DELETE FROM migration_map WHERE source_table LIKE 'legacy:%' OR source_table LIKE 'crm%' OR source_table IN
             ('task#done','comment#resolved','doc#verified','doc#parent','request','doc_suggestion','copy');
          UPDATE page_versions v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
          UPDATE page_aliases v SET scope='workspace',audience_verified=true FROM pages p WHERE p.id=v.page_id AND p.scope='workspace';
@@ -1494,4 +1519,510 @@ async fn follows(world: World) {
         other.blockers
     );
     assert_eq!(everything(&v2).await, before);
+}
+
+const ADA: &str = "10000000-0000-4000-8000-000000000001";
+const BOB: &str = "10000000-0000-4000-8000-000000000002";
+const QUIET: &str = "40000000-0000-4000-8000-000000000002";
+const SEVERAL: &str = "it holds private things of more than one person";
+const UNKNOWN: &str = "nothing in it proves whose it is";
+const GONE: &str = "nobody who may read it is left";
+
+/// An entry in the history of v1. Without `audience` it was for everybody.
+async fn told(v1: &PgPool, entity: &str, id: &str, summary: &str, changes: Value) {
+    sqlx::query("INSERT INTO event(at,actor_id,op,entity,entity_id,summary,changes) VALUES('2025-03-01Z',$1::uuid,'x',$2,$3::uuid,$4,$5)")
+        .bind(ADA)
+        .bind(entity)
+        .bind(id)
+        .bind(summary)
+        .bind(changes)
+        .execute(v1)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_archive_says_no_unless_it_is_proven_whose_a_thing_is() {
+    for repaired in [false, true] {
+        between_databases(async move |w: World| says_no(w, repaired).await).await;
+    }
+}
+async fn says_no(w: World, repaired: bool) {
+    let without = w.archive_only(repaired).await;
+    const DRAFT: &str = "30000000-0000-4000-8000-000000000009";
+    const SERIES: &str = "68000000-0000-4000-8000-000000000001";
+    const ASKED: &str = "68000000-0000-4000-8000-000000000002";
+    const PROPOSED: &str = "68000000-0000-4000-8000-000000000003";
+    const SHARED: &str = "65000000-0000-4000-8000-000000000002";
+    const TALK: &str = "65000000-0000-4000-8000-000000000001";
+    const NOWHERE: &str = "40000000-0000-4000-8000-0000000000ff";
+    run(
+        &w.v1,
+        &format!(
+            "UPDATE actor SET role='owner' WHERE id='{BOB}';
+             INSERT INTO task(id,num,title,status,creator_id,created_at,updated_at) VALUES('{DRAFT}',9,'Draft of Bob','draft','{BOB}','2025-02-01Z','2025-02-01Z');
+             INSERT INTO meeting_series(id,key,owner_id) VALUES('{SERIES}','bob row series','{BOB}');
+             INSERT INTO meeting(id,title,started_at,owner_id,shared_at) VALUES('{SHARED}','all row meeting','2025-02-03Z','{BOB}','2025-02-04Z');
+             INSERT INTO request(id,requester_id,owner_id,question,deadline) VALUES('{ASKED}','{ADA}','{BOB}','{{\"question\":\"bob row question\"}}','2025-01-02Z');
+             INSERT INTO portfolio_suggestion(id,author_id,recipient_id,op,input,title) VALUES('{PROPOSED}','{ADA}','{BOB}','x','{{}}','bob row suggestion');
+             INSERT INTO doc_link(from_doc_id,target_kind,target_doc_id,raw_target) VALUES
+                ('{PLAN}','doc','{HANDBUCH}','ada row link'),('{PLAN}','doc','{QUIET}','no row link'),('{QUIET}','doc','{PLAN}','bob row link');
+             INSERT INTO doc_suggestion(doc_id,author_id,recipient_id,title,base,merge_doc_id) VALUES('{PLAN}','{ADA}','{ADA}','no row merge','{{}}','{QUIET}');
+             INSERT INTO task_link(id,from_id,to_id,kind,created_by) VALUES
+                ('31000000-0000-4000-8000-0000000000f1','{DRAFT}','30000000-0000-4000-8000-000000000005','relates','{BOB}')"
+        ),
+    )
+    .await;
+    let after = |entity: &str, id: &str, after: Value| json!([{"entity":entity,"id":id,"before":null,"after":after}]);
+    for (entity, id, summary, changes) in [
+        // A kind that can be private, and nothing that says what it was about.
+        ("request", ASKED, "no change 1", json!([])),
+        ("portfolio_suggestion", PROPOSED, "no change 2", json!([])),
+        ("task", DRAFT, "no change 3", json!([])),
+        ("meeting_series", SERIES, "no change 4", json!([])),
+        // The same when only something else is left of the changes.
+        (
+            "request",
+            NOWHERE,
+            "no change 5",
+            after("project", PLAN, json!({})),
+        ),
+        (
+            "doc",
+            PLAN,
+            "no change 6",
+            after("inbox_item", PLAN, json!({})),
+        ),
+        (
+            "doc_entry",
+            NOWHERE,
+            "no page",
+            after("doc_entry", NOWHERE, json!({"docId":NOWHERE})),
+        ),
+        (
+            "task",
+            NOWHERE,
+            "no task",
+            after("task", NOWHERE, json!({"title":"Gone"})),
+        ),
+        (
+            "project",
+            PLAN,
+            "no meeting",
+            after("timeline", PLAN, json!({"meetingId":NOWHERE})),
+        ),
+        (
+            "meeting_series",
+            SERIES,
+            "bob event series",
+            after("meeting_series", SERIES, json!({"ownerId":BOB})),
+        ),
+        (
+            "request",
+            ASKED,
+            "bob event question",
+            after("project", PLAN, json!({})),
+        ),
+        (
+            "task",
+            DRAFT,
+            "bob event draft",
+            after("task", DRAFT, json!({"title":"Draft"})),
+        ),
+        (
+            "meeting",
+            TALK,
+            "bob event talk",
+            after("meeting", TALK, json!({"title":"Talk"})),
+        ),
+        (
+            "project",
+            PLAN,
+            "bob event deep",
+            after("project", PLAN, json!({"note":{"seen":[{"taskId":DRAFT}]}})),
+        ),
+        (
+            "meeting",
+            SHARED,
+            "all event meeting",
+            after("meeting", SHARED, json!({"title":"Talk"})),
+        ),
+        (
+            "doc_link",
+            NOWHERE,
+            "no event link",
+            after(
+                "doc_link",
+                NOWHERE,
+                json!({"fromDocId":PLAN,"targetDocId":QUIET}),
+            ),
+        ),
+        (
+            "doc_suggestion",
+            NOWHERE,
+            "no event merge",
+            after(
+                "doc_suggestion",
+                NOWHERE,
+                json!({"docId":PLAN,"mergeDocId":QUIET}),
+            ),
+        ),
+        (
+            "doc",
+            PLAN,
+            "no event handover",
+            json!([{"entity":"doc","id":PLAN,"before":{"ownerId":BOB},"after":{"ownerId":ADA}}]),
+        ),
+        (
+            "task_link",
+            NOWHERE,
+            "no event drafts",
+            after(
+                "task_link",
+                NOWHERE,
+                json!({"fromId":DRAFT,"toId":"30000000-0000-4000-8000-000000000005"}),
+            ),
+        ),
+    ] {
+        told(&w.v1, entity, id, summary, changes).await;
+    }
+    run(
+        &w.v2,
+        "DELETE FROM migration_map; TRUNCATE workspaces CASCADE",
+    )
+    .await;
+    let left = w.archive_only(repaired).await;
+    // Who reads what is the first word of each text.
+    for (word, ada, bob) in [("no", 0, 0), ("ada", 1, 0), ("bob", 0, 9), ("all", 2, 2)] {
+        let found = format!("data::text ~ '\"{word} (row|event|change|page|task|meeting)'");
+        let seen = (
+            w.archive("ada", &found).await,
+            w.archive("bob", &found).await,
+        );
+        assert_eq!(seen, (ada, bob), "{word} {repaired}");
+    }
+    // The recording belongs to the meeting nobody else could open, and so does the link to it.
+    for table in ["source", "meeting"] {
+        let talk = format!("source_table='{table}' AND data::text ~ 'The talk|Recording'");
+        assert_eq!(
+            (w.archive("ada", &talk).await, w.archive("bob", &talk).await),
+            (0, 1)
+        );
+    }
+    // Everything that reaches nobody is counted.
+    let more = |why: &str, table: &str| {
+        let number = |report: &Value| report[why][table].as_u64().unwrap_or(0);
+        number(&left) - number(&without)
+    };
+    assert_eq!((more(UNKNOWN, "event"), more(SEVERAL, "event")), (9, 4));
+    for table in ["doc_link", "doc_suggestion", "task_link"] {
+        assert_eq!(
+            (more(UNKNOWN, table), more(SEVERAL, table)),
+            (0, 1),
+            "{table}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn nobody_stands_in_for_the_owner_of_a_private_page() {
+    between_databases(async |w: World| {
+        const STRANGER: &str = "10000000-0000-4000-8000-0000000000ff";
+        // A shared page without its owner goes to the owner of the workspace, as before.
+        run(&w.v1, &format!("UPDATE doc SET owner_id='{STRANGER}' WHERE slug='unlogged'")).await;
+        w.earlier().await;
+        let ada = "SELECT count(*) FROM pages p JOIN actors a ON a.id=p.owner_id WHERE p.slug='unlogged' AND a.handle='ada'";
+        assert_eq!(count(&w.v2, ada).await, 1);
+        let before = everything(&w.v2).await;
+        run(&w.v1, &format!("UPDATE doc SET owner_id='{STRANGER}' WHERE id='{QUIET}'")).await;
+        let named = |blockers: &Value| {
+            let all = blockers.as_array().unwrap().iter();
+            let mut all = all.filter_map(Value::as_str);
+            all.any(|b| b.contains(QUIET) && b.contains("nobody knows whose it is"))
+        };
+        let preview = migrate_v1(&w.source, None, true, Some(KEK), None).await.unwrap();
+        assert!(named(&json!(preview.blockers)), "{:?}", preview.blockers);
+        for dry in [true, false] {
+            let import = migrate_v1(&w.source, Some(&w.v2), dry, Some(KEK), None).await.unwrap();
+            assert!(!import.applied && named(&json!(import.blockers)));
+            let repair = w.rest(dry).await;
+            assert!(repair["applied"] == false && named(&repair["blockers"]), "{repair}");
+        }
+        assert_eq!(everything(&w.v2).await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn who_left_v2_gets_nothing_from_the_archive() {
+    for left in ["enabled=false", "archived_at=now()"] {
+        between_databases(async move |w: World| {
+            w.earlier().await;
+            let bobs = format!("SELECT count(*) FROM legacy_records WHERE private_to='{BOB}'");
+            let there = w.rest(true).await["not_possible"][GONE].clone();
+            run(
+                &w.v2,
+                &format!("UPDATE actors SET {left} WHERE handle='bob'"),
+            )
+            .await;
+            let report = w.rest(false).await;
+            assert_eq!(report["applied"], true);
+            assert_eq!(count(&w.v2, &bobs).await, 0, "{left}");
+            assert_eq!(there["meeting"], Value::Null);
+            assert_eq!(report["not_possible"][GONE]["meeting"], 1, "{left}");
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_name_from_before_a_page_turned_private_is_not_public_later() {
+    between_databases(async |w: World| {
+        w.import().await;
+        as_first_released(&w.v2).await;
+        let (ada, bob) = (signed_in(&w.v2, "ada").await, signed_in(&w.v2, "bob").await);
+        let save = async |slug: &str, scope: &str| {
+            let page = call(
+                &w.v2,
+                ada,
+                "page.get",
+                json!({"ref":format!("page:{HANDBUCH}")}),
+            )
+            .await;
+            call(
+                &w.v2,
+                ada,
+                "page.save",
+                json!({"id":HANDBUCH,"expected":page["rev"],"slug":slug,"title":page["title"],
+                "markdown":page["markdown"],"purpose":page["purpose"],"scope":scope}),
+            )
+            .await;
+        };
+        save("handbuch", "private").await;
+        run(&w.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+        save("renamed", "workspace").await;
+        let by = async |who: Principal, name: &str| {
+            ask(
+                &w.v2,
+                who,
+                "page.get",
+                json!({"ref":format!("wiki:{name}")}),
+            )
+            .await
+            .is_ok()
+        };
+        assert!(by(bob, "renamed").await);
+        assert!(!by(bob, "handbuch").await);
+        assert!(by(ada, "handbuch").await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_long_title_is_in_the_archive_whatever_the_text_says() {
+    between_databases(async |w: World| {
+        let long = format!("{}TASK", "c".repeat(191));
+        let cases = [
+            ("30000000-0000-4000-8000-000000000002", long.clone(), "Extra\n\nBody"),
+            ("30000000-0000-4000-8000-000000000004", format!("{long}\n\nExtra"), "Body"),
+        ];
+        for (id, title, body) in &cases {
+            sqlx::query("UPDATE task SET title=$2,body=$3 WHERE id=$1::uuid")
+                .bind(id).bind(title).bind(body).execute(&w.v1).await.unwrap();
+        }
+        w.import().await;
+        for repaired in [false, true] {
+            if repaired {
+                as_first_released(&w.v2).await;
+                run(&w.v2, &format!("BEGIN;{REPAIR};COMMIT;")).await;
+                assert_eq!(w.rest(false).await["applied"], true);
+            }
+            for (id, title, _) in &cases {
+                let kept: Option<String> = sqlx::query_scalar("SELECT data->>'title' FROM legacy_records WHERE source_table='task' AND source_id=$1")
+                    .bind(id).fetch_one(&w.v2).await.unwrap();
+                assert_eq!(kept.as_ref(), Some(title), "{id} {repaired}");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_database_that_was_named_is_touched() {
+    between_databases(async |w: World| {
+        w.earlier().await;
+        let before = everything(&w.v2).await;
+        let here = name_of(&w.v2).await;
+        let (name, number) = here.split_once('@').unwrap();
+        let go = w.rest(true).await["apply_with"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for other in [
+            format!("{name}_b@{number}"),
+            format!("{name}@1{number}"),
+            name.to_owned(),
+            String::new(),
+        ] {
+            for run in [Run::Preview, Run::BeforeDeploy, Run::Apply(&go)] {
+                let report = migrate_v1_rest(&w.source, &w.v2, &other, run)
+                    .await
+                    .unwrap();
+                assert!(!report.applied && report.copy.is_none() && report.apply_with.is_none());
+                assert!(
+                    report.blockers[0].contains(&here)
+                        && report.blockers[0].contains("which was named")
+                );
+                assert_eq!(report.target.unwrap().database, here);
+            }
+        }
+        assert_eq!(everything(&w.v2).await, before);
+        // What a test copy says cannot be applied anywhere.
+        assert!(
+            rest_run(&w.source, &w.v2, Run::BeforeDeploy)
+                .await
+                .unwrap()
+                .apply_with
+                .is_none()
+        );
+
+        // The same data in a database with another name: its own preview is needed.
+        let (options, second) = ((*w.v2.connect_options()).clone(), format!("{name}_b"));
+        w.v2.close().await;
+        renamed(&w.v1, name, &second).await;
+        let moved = PgPool::connect_with(options.clone().database(&second))
+            .await
+            .unwrap();
+        let refused = rest_run(&w.source, &moved, Run::Apply(&go)).await.unwrap();
+        assert!(
+            !refused.applied
+                && refused.blockers[0].contains("not the database it was previewed for")
+        );
+        assert_eq!(everything(&moved).await, before);
+        moved.close().await;
+        renamed(&w.v1, &second, name).await;
+        let back = PgPool::connect_with(options).await.unwrap();
+        assert!(
+            rest_run(&w.source, &back, Run::Apply(&go))
+                .await
+                .unwrap()
+                .applied
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn contacts_come_with_every_way_into_v2() {
+    for way in [
+        "import",
+        "repair",
+        "contacts, then repair",
+        "repair, then contacts",
+        "deploy",
+    ] {
+        between_databases(async move |w: World| contacts(w, way).await).await;
+    }
+}
+async fn contacts(w: World, way: &str) {
+    const EVE: &str = "66000000-0000-4000-8000-000000000001";
+    let only = async || {
+        let report = migrate_v1_contacts(&w.source, Some(&w.v2), false)
+            .await
+            .unwrap();
+        assert_eq!(report.blockers, Vec::<String>::new(), "{way}");
+    };
+    if way == "deploy" {
+        before_the_release(&w).await;
+        let tried = rest_run(&w.source, &w.v2, Run::BeforeDeploy).await.unwrap();
+        assert_eq!(kind(&tried, "contacts"), all_there(2, &[]));
+        deploy(&w, &migrations()).await.unwrap();
+    } else if way == "import" {
+        w.import().await;
+    } else {
+        w.earlier().await;
+    }
+    let mut stage = "talking";
+    if way.starts_with("contacts") {
+        only().await;
+        // Somebody works on in v2, and v1 says something else by now.
+        run(
+            &w.v2,
+            "UPDATE contacts SET stage='won',rev=rev+1 WHERE name='Eve Stone'",
+        )
+        .await;
+        run(
+            &w.v1,
+            "UPDATE crm_contact SET notes='Another note' WHERE name='Eve Stone'",
+        )
+        .await;
+        stage = "won";
+    }
+    if way != "import" {
+        let report = w.rest(false).await;
+        assert_eq!(report["applied"], true, "{way}: {report}");
+        for (name, found) in [("contacts", 2), ("contact notes", 3)] {
+            let kind = &report["kinds"][name];
+            let there = if way.starts_with("contacts") {
+                found
+            } else {
+                0
+            };
+            assert_eq!(
+                (&kind["found"], &kind["already_there"]),
+                (&json!(found), &json!(there)),
+                "{way}: {kind}"
+            );
+        }
+    }
+    let before = everything(&w.v2).await;
+    only().await;
+    assert_eq!(everything(&w.v2).await, before, "{way}");
+
+    for (sql, rows) in [
+        (format!("SELECT count(*) FROM contacts c JOIN actors a ON a.id=c.owner_id JOIN issues i ON i.id=c.next_id WHERE c.id='{EVE}' AND a.handle='bob' AND i.number=1 AND c.stage='{stage}' AND c.scope='workspace'"), 1),
+        // The next step of the other one is a draft. Only who decides about it knows of it.
+        ("SELECT count(*) FROM contacts WHERE name='Frank Moor' AND next_id IS NULL AND archived_at='2025-02-03Z'".into(), 1),
+        ("SELECT count(*) FROM contact_notes".into(), 3),
+        ("SELECT count(*) FROM legacy_records WHERE source_table='crm_contact' AND data->>'role'='Buyer' AND data->>'value_cents'='1250000' AND data->>'stage'='meeting' AND private_to IS NULL".into(), 1),
+        ("SELECT count(*) FROM legacy_records WHERE source_table='crm_contact' AND data?'name'".into(), 0),
+        ("SELECT count(*) FROM migration_map WHERE source_table LIKE 'crm%'".into(), 5),
+    ] {
+        assert_eq!(count(&w.v2, &sql).await, rows, "{way}: {sql}");
+    }
+    // The meeting and the draft are named only for the people they belong to.
+    for (filter, ada, bob) in [
+        (
+            "source_table='crm_interaction' AND data?'meeting_id' AND data->>'meeting_id' IS NOT NULL",
+            0,
+            1,
+        ),
+        (
+            "source_table='crm_contact' AND data->>'next_task_id' IS NOT NULL",
+            1,
+            0,
+        ),
+    ] {
+        let seen = (
+            w.archive("ada", filter).await,
+            w.archive("bob", filter).await,
+        );
+        assert_eq!(seen, (ada, bob), "{way}: {filter}");
+    }
+    // Everybody finds an open contact by what was said, nobody an archived one.
+    for who in ["ada", "bob", "ada-agent"] {
+        let reader = signed_in(&w.v2, who).await;
+        for (query, contact, found) in [
+            ("Asked for a price", EVE, true),
+            ("Met at the fair", EVE, true),
+            ("Frank Moor", "66000000-0000-4000-8000-000000000002", false),
+        ] {
+            let hits = call(&w.v2, reader, "search", json!({"query":query})).await;
+            assert_eq!(
+                hits.to_string().contains(contact),
+                found,
+                "{way}: {who} looks for {query}"
+            );
+        }
+    }
 }

@@ -26,6 +26,8 @@ const HIERARCHY: &str = "page hierarchy";
 const VERIFIED: &str = "verified dates";
 const REQUESTS: &str = "open requests";
 const SUGGESTIONS: &str = "page suggestions";
+const CONTACTS: &str = "contacts";
+const NOTES: &str = "contact notes";
 
 const ARCHIVED_PAGE: &str = "the page was already archived in v1";
 /// What this file records in `migration_map`, next to the entries of the archive.
@@ -42,11 +44,20 @@ const ADDED: &[&str] = &[
 const COPY: &str = "copy";
 pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
-/// The migrations this command builds on.
-const NEEDED: [(i64, &str); 2] = [
+/// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
+const NEEDED: [(i64, &str); 5] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
+    ),
+    (15, include_str!("../../../../migrations/0015_contacts.sql")),
+    (
+        20,
+        include_str!("../../../../migrations/0020_link_mentions.sql"),
+    ),
+    (
+        21,
+        include_str!("../../../../migrations/0021_search_candidates.sql"),
     ),
     (
         25,
@@ -76,8 +87,17 @@ pub struct Archived {
     pub written: u64,
     pub already_there: u64,
 }
+/// The v2 database of a run, to be compared with the one that was meant.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Target {
+    /// Where the program connected to.
+    pub server: String,
+    /// The name of the database and the number its server got when it was set up:
+    /// `SELECT current_database()||'@'||system_identifier FROM pg_control_system()`.
+    pub database: String,
+}
 /// The v1 copy as a whole: the name of its database, and every table with its columns, its rows and
-/// their number. An apply names the digest of the dry run before it.
+/// their number.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Copy {
     pub database: String,
@@ -89,7 +109,10 @@ pub struct Copy {
 pub struct RestReport {
     pub workspace: Id,
     pub dry_run: bool,
+    pub target: Option<Target>,
     pub copy: Option<Copy>,
+    /// What an apply has to name. Stands for this copy of v1, this database and this workspace.
+    pub apply_with: Option<String>,
     /// True only after a commit, or when there was nothing left to do.
     pub applied: bool,
     pub kinds: BTreeMap<String, Kind>,
@@ -451,39 +474,72 @@ pub enum Run<'a> {
     /// The same on a database that does not have the migrations yet. They run first and lock
     /// everything until the end, so this is for a copy of it.
     BeforeDeploy,
-    /// Keep the result, if the copy of v1 still has the digest that the preview reported.
+    /// Keep the result, if this is `apply_with` of the preview.
     Apply(&'a str),
 }
 
-/// Complete a workspace that was imported before. Keys are not touched and none is needed.
+async fn target(pool: &PgPool) -> Result<Target, String> {
+    let database = sqlx::query_scalar(
+        "SELECT current_database()||'@'||system_identifier FROM pg_control_system()",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| fail("asking the database for its name", &e))?;
+    let options = pool.connect_options();
+    Ok(Target {
+        server: format!("{}:{}", options.get_host(), options.get_port()),
+        database,
+    })
+}
+
+/// Complete a workspace that was imported before. Keys are not touched and none is needed. `named` is
+/// the [`Target::database`] that is meant. Nothing happens in another one.
 pub async fn migrate_v1_rest(
     source_dsn: &str,
     pool: &PgPool,
+    named: &str,
     run: Run<'_>,
 ) -> Result<RestReport, String> {
     let dry_run = !matches!(run, Run::Apply(_));
+    let target = target(pool).await?;
+    if target.database != named {
+        let why = format!(
+            "this is the database {} on {}, not {named}, which was named",
+            target.database, target.server
+        );
+        return Ok(RestReport {
+            dry_run,
+            target: Some(target),
+            blockers: vec![why],
+            ..RestReport::default()
+        });
+    }
     let mut connection = super::connect(source_dsn).await?;
     let mut snapshot = open(&mut connection).await?;
     let mut read = MigrationReport::default();
     let source = super::read(&mut snapshot, &mut read).await?;
-    let mapped = super::map(&source, &mut read, None)?;
+    let mapped = super::map(&source, &mut read, None, false)?;
     let workspace = read.workspace;
     // The same snapshot as every row below.
     let copy = copy(&mut snapshot, &source).await?;
+    let go = Sha256::digest(format!("{}|{}|{workspace}", copy.digest, target.database));
+    let go = go.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut report = RestReport {
         workspace,
         dry_run,
+        target: Some(target),
         copy: Some(copy.clone()),
+        // The numbers of a test copy are to compare with, not to apply.
+        apply_with: (run != Run::BeforeDeploy).then(|| go.clone()),
         blockers: std::mem::take(&mut read.blockers),
         ..RestReport::default()
     };
 
     if let Run::Apply(expected) = run
-        && expected != copy.digest
+        && expected != go
     {
         report.blockers = vec![format!(
-            "this is not the copy that was previewed: the preview had {expected}, this one has {}",
-            copy.digest
+            "this is not the copy that was previewed, or not the database it was previewed for: the preview had {expected}, this is {go}"
         )];
         return Ok(report);
     }
@@ -529,7 +585,13 @@ pub async fn migrate_v1_rest(
         .map(|(t, id, d)| ((t, id), d))
         .collect();
     let (mut other, mut new) = (0_u64, 0_u64);
-    for item in &mapped.items {
+    // Contacts can come from a newer v1, before or after this. What is there of them stays.
+    known.retain(|(table, _), _| !super::of_contacts(table));
+    let (contacts, items): (Vec<_>, Vec<_>) = mapped
+        .items
+        .into_iter()
+        .partition(|i| super::of_contacts(i.source));
+    for item in &items {
         match known.remove(&(item.source.to_owned(), item.id.clone())) {
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
@@ -546,6 +608,30 @@ pub async fn migrate_v1_rest(
         return Ok(report);
     }
 
+    let mut found: BTreeMap<&str, u64> = BTreeMap::new();
+    for item in &contacts {
+        *found.entry(item.table).or_default() += 1;
+    }
+    let (fresh, _) = super::compare(&mut tx, &mut read, contacts, true).await?;
+    if !read.blockers.is_empty() {
+        report.blockers = read.blockers;
+        return Ok(report);
+    }
+    super::put(
+        &mut tx,
+        &mut snapshot,
+        workspace,
+        &read.source_instance,
+        &fresh,
+    )
+    .await?;
+    super::find(&mut tx, workspace, &fresh).await?;
+    for (table, name) in [("contacts", CONTACTS), ("contact_notes", NOTES)] {
+        let kind = report.kind(name);
+        kind.found = found.get(table).copied().unwrap_or_default();
+        kind.taken_over = fresh.iter().filter(|i| i.table == table).count() as u64;
+        kind.already_there = kind.found - kind.taken_over;
+    }
     fill(&mut tx, &mut snapshot, workspace, mapped.plan, &mut report).await?;
     if dry_run {
         tx.rollback().await.map_err(|e| fail(what, &e))?;

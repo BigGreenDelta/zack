@@ -86,6 +86,8 @@ const READ: &[&str] = &[
     "key_bundle",
     "key_version",
     "user",
+    "crm_contact",
+    "crm_interaction",
 ];
 /// Read for what [`rest`] carries over. The archive keeps every row of them too.
 const REST: &[&str] = &["request", "doc_suggestion"];
@@ -109,6 +111,9 @@ struct Source {
     tables: HashSet<String>,
     /// Who finished each task, by the log of v1.
     finished: HashMap<Id, Id>,
+    /// Whose the things are that nobody else could see, and which of them there are.
+    private: HashMap<Id, BTreeSet<Id>>,
+    there: HashSet<Id>,
     now: Time,
 }
 impl Source {
@@ -155,6 +160,25 @@ fn list<'a>(row: &'a Value, field: &str) -> impl Iterator<Item = &'a str> {
 }
 fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
+}
+/// What one note holds.
+const NOTE: usize = 20_000;
+/// The text in pieces that fit a note, cut between words where there is one to cut at.
+fn pieces(text: &str) -> Vec<String> {
+    let mut found = vec![];
+    let mut rest = text.trim();
+    while let Some((most, _)) = rest.char_indices().nth(NOTE) {
+        let at = match rest[..most].rfind(char::is_whitespace) {
+            Some(at) if at > most / 2 => at,
+            _ => most,
+        };
+        found.push(rest[..at].trim_end().to_owned());
+        rest = rest[at..].trim_start();
+    }
+    if !rest.is_empty() {
+        found.push(rest.to_owned());
+    }
+    found
 }
 fn digest(row: &Value) -> [u8; 32] {
     Sha256::digest(row.to_string()).into()
@@ -269,6 +293,8 @@ async fn read(
     } else {
         HashMap::new()
     };
+    let private = archive::private(connection, &tables).await?;
+    let there = archive::there(connection, &tables).await?;
     let now = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(connection)
         .await
@@ -277,6 +303,8 @@ async fn read(
         values,
         tables,
         finished,
+        private,
+        there,
         now,
     })
 }
@@ -311,7 +339,7 @@ struct Mapper<'a> {
     pages: HashSet<String>,
     /// Pages and issues that exist in v2, and the reviewer of each task that became a proposal.
     imported: HashSet<Id>,
-    drafts: HashMap<Id, Id>,
+    drafts: HashMap<Id, Option<Id>>,
     extras: Vec<Extra>,
 }
 impl Mapper<'_> {
@@ -664,9 +692,9 @@ impl Mapper<'_> {
                     .human(assignee)
                     .into_iter()
                     .chain(self.human(Some(creator)))
-                    .find(|h| self.enabled.contains(h))
-                    .unwrap_or(self.lead);
+                    .find(|h| self.enabled.contains(h));
                 self.drafts.insert(id, reviewer);
+                let reviewer = reviewer.unwrap_or(self.lead);
                 let body = body.trim();
                 let body = if body.chars().count() > 4000 {
                     // A proposal carries 4000 characters. The rest waits on the reviewer's own page.
@@ -852,6 +880,170 @@ impl Mapper<'_> {
         Ok(())
     }
 
+    /// Contacts come last, because their next step is a task that is an issue by now.
+    fn contacts(&mut self) -> Result<(), String> {
+        let issues: HashMap<Id, (Value, bool)> = self
+            .items
+            .iter()
+            .filter(|i| i.table == "issues")
+            .filter_map(|i| {
+                let live = i.row["archived_at"].is_null();
+                Some((uuid(&i.row, "id")?, (i.row["number"].clone(), live)))
+            })
+            .collect();
+        let mut kept = HashSet::new();
+        for c in self.source.rows("crm_contact") {
+            let id = key(c)?;
+            let creator = uuid(c, "created_by")
+                .filter(|a| self.owners.contains_key(a))
+                .unwrap_or(self.lead);
+            let owner = uuid(c, "owner_id").filter(|a| self.owners.contains_key(a));
+            let task = uuid(c, "next_task_id");
+            let next = task.filter(|t| issues.get(t).is_some_and(|(_, live)| *live));
+            if task.is_some() && next.is_none() {
+                self.report
+                    .note("next steps that are drafts or in the trash are not carried over");
+            }
+            let stage = match c["stage"].as_str() {
+                Some("lead") => "lead",
+                Some("contacted" | "meeting") => "talking",
+                Some("proposal") => "offer",
+                Some("won") => "won",
+                Some("lost") => "lost",
+                _ => {
+                    self.report
+                        .block("crm_contact", &id.to_string(), "its stage is unknown");
+                    continue;
+                }
+            };
+            kept.insert(id);
+            // What a contact in v2 has no field for, or no room, opens its timeline instead.
+            let mut parts = vec![];
+            let mut fit = |field: &str, label: &str, most: usize| {
+                let full = text(c, field)?.trim();
+                if full.chars().count() <= most {
+                    return Some(full.to_owned());
+                }
+                self.report.note(
+                    "contact fields that are too long were cut, the full text opens the timeline",
+                );
+                parts.push(format!("{label}: {full}"));
+                Some(cut(full, most).trim_end().to_owned())
+            };
+            let name = fit("name", "Name", 180);
+            let company = fit("company", "Company", 160);
+            let email = fit("email", "Email", 254);
+            let phone = fit("phone", "Phone", 60);
+            let name = name.unwrap_or_else(|| {
+                self.report
+                    .note("contacts without a name are called by their company, address or number");
+                let other = [&company, &email, &phone].into_iter().flatten().next();
+                other.map_or_else(|| "Without a name".into(), |o| cut(o, 180))
+            });
+            let row = json!({
+                "id":id,"created_at":c["created_at"],"updated_at":c["updated_at"],"archived_at":c["archived_at"],"rev":1,
+                "project_id":c["project_id"],"creator_id":creator,"owner_id":owner,"next_id":next,"scope":"workspace",
+                "stage":stage,"name":name,"company":company,"email":email,"phone":phone,
+            });
+            let target = object("contact", id);
+            self.push("crm_contact", c, id, "contacts", target, row);
+
+            if let Some(role) = text(c, "role") {
+                parts.push(format!("Role: {role}"));
+            }
+            if let Some(cents) = c["value_cents"].as_i64().filter(|v| *v > 0) {
+                parts.push(format!("Value: {}.{:02}", cents / 100, cents % 100));
+            }
+            // Beside a task these two are only what was typed before it existed.
+            if next.is_none() {
+                let step = [text(c, "next_step"), text(c, "next_step_on")];
+                let step: Vec<_> = step.into_iter().flatten().collect();
+                if !step.is_empty() {
+                    parts.push(format!("Next step: {}", step.join(", ")));
+                }
+            }
+            if let Some(notes) = text(c, "notes") {
+                parts.push(notes.to_owned());
+            }
+            if !parts.is_empty() {
+                let note = derived(self.workspace, "contact-notes", &id.to_string());
+                let row = json!({"id":note,"created_at":c["created_at"],"updated_at":c["created_at"],"rev":1,"contact_id":id,
+                    "author_id":creator,"kind":"note","at":c["created_at"],"text":parts.join("\n\n"),"attendees":[]});
+                self.said("crm_contact#notes", c, id, row);
+            }
+        }
+        for n in self.source.rows("crm_interaction") {
+            let id = key(n)?;
+            let Some(contact) = uuid(n, "contact_id").filter(|c| kept.contains(c)) else {
+                self.report.skip(
+                    "crm_interaction",
+                    "interactions of contacts that were not imported",
+                );
+                continue;
+            };
+            let author = uuid(n, "actor_id")
+                .filter(|a| self.owners.contains_key(a))
+                .unwrap_or(self.lead);
+            if !n["meeting_id"].is_null() {
+                self.report
+                    .note("attendees of recorded meetings are not carried over");
+            }
+            let mut said: Vec<String> = [text(n, "title"), text(n, "summary")]
+                .into_iter()
+                .flatten()
+                .map(|t| t.trim().to_owned())
+                .collect();
+            if said.is_empty() {
+                self.report
+                    .note("interactions without a text are called by their kind");
+                let kind = match n["kind"].as_str() {
+                    Some("meeting") => "Meeting",
+                    Some("call") => "Call",
+                    Some("email") => "Email",
+                    _ => "Note",
+                };
+                said.push(kind.into());
+            }
+            if let Some((number, _)) = uuid(n, "task_id").and_then(|t| issues.get(&t)) {
+                said.push(format!("[[Z-{number}]]"));
+            }
+            let kind = match n["kind"].as_str() {
+                Some("meeting" | "call") => "meeting",
+                _ => "note",
+            };
+            let row = json!({"id":id,"created_at":n["created_at"],"updated_at":n["created_at"],"rev":1,"contact_id":contact,
+                "author_id":author,"kind":kind,"at":n["occurred_at"],"text":said.join("\n\n"),"attendees":[]});
+            self.said("crm_interaction", n, id, row);
+        }
+        Ok(())
+    }
+    /// One note, or as many as its text needs. The timeline shows the newest first, so each further
+    /// piece is a moment older than the one before it.
+    fn said(&mut self, source: &'static str, from: &Value, id: Id, row: Value) {
+        let texts = pieces(row["text"].as_str().unwrap_or_default());
+        if texts.len() > 1 {
+            self.report
+                .note("notes longer than 20,000 characters were split");
+        }
+        for (n, text) in texts.into_iter().enumerate() {
+            let mut row = row.clone();
+            row["text"] = json!(text);
+            let mut name = id.to_string();
+            if n > 0 {
+                name = format!("{name}#{}", n + 1);
+                row["id"] = json!(derived(self.workspace, source, &name));
+                if let Some(at) = time(&row, "at") {
+                    row["at"] = json!(at - Duration::microseconds(n as i64));
+                }
+            }
+            let Some(note) = uuid(&row, "id") else {
+                continue;
+            };
+            let target = object("contact_note", note);
+            self.push(source, from, name, "contact_notes", target, row);
+        }
+    }
+
     fn files(&mut self) -> Result<(), String> {
         for f in self.source.rows("file") {
             let id = key(f)?;
@@ -904,6 +1096,13 @@ impl Mapper<'_> {
             if !self.known("doc", d, &["created_by", "updated_by"]) {
                 continue;
             }
+            // Nobody stands in for the owner of something private.
+            let owner = self.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
+            if d["draft"] == true && owner.is_none() {
+                let why = "it is private and nobody knows whose it is";
+                self.report.block("doc", &id.to_string(), why);
+                continue;
+            }
             let markdown = compile(d);
             let mut history = versions.remove(&id).unwrap_or_default();
             history.sort_by_key(|v| {
@@ -920,9 +1119,7 @@ impl Mapper<'_> {
             self.imported.insert(id);
             let name = slugs[&id].clone();
             let title = title(d, &name);
-            let owner = self
-                .human(uuid(d, "owner_id").or(uuid(d, "created_by")))
-                .unwrap_or(self.lead);
+            let owner = owner.unwrap_or(self.lead);
             // v1 stored the current text as its last version too. It is one version, by whoever wrote it.
             let same = history
                 .last()
@@ -1300,6 +1497,28 @@ pub async fn migrate_v1(
     kek: Option<[u8; 32]>,
     prev_kek: Option<[u8; 32]>,
 ) -> Result<MigrationReport, String> {
+    run(source_dsn, target_pool, dry_run, kek, prev_kek, false).await
+}
+
+/// Only the contacts of a v1 database, into a workspace that an earlier import already filled.
+/// Whatever else changed in v1 since does not stop it. A contact it brought over once is never
+/// touched again, so it can run as often as anybody likes.
+pub async fn migrate_v1_contacts(
+    source_dsn: &str,
+    target_pool: Option<&PgPool>,
+    dry_run: bool,
+) -> Result<MigrationReport, String> {
+    run(source_dsn, target_pool, dry_run, None, None, true).await
+}
+
+async fn run(
+    source_dsn: &str,
+    target_pool: Option<&PgPool>,
+    dry_run: bool,
+    kek: Option<[u8; 32]>,
+    prev_kek: Option<[u8; 32]>,
+    contacts_only: bool,
+) -> Result<MigrationReport, String> {
     let kek = kek.map(zeroize::Zeroizing::new);
     let previous = prev_kek.map(zeroize::Zeroizing::new);
     if !dry_run && target_pool.is_none() {
@@ -1316,14 +1535,26 @@ pub async fn migrate_v1(
         current: kek.as_deref(),
         previous: previous.as_deref(),
     };
-    let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys))?;
+    let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys), contacts_only)?;
     let workspace = report.workspace;
     report.rest.workspace = workspace;
     report.rest.dry_run = dry_run;
-    report.rest.copy = Some(rest::copy(&mut snapshot, &source).await?);
+    // Contacts may follow from a newer v1 at any time. They say nothing about the copy of the rest.
+    if !contacts_only {
+        report.rest.copy = Some(rest::copy(&mut snapshot, &source).await?);
+    }
 
     if let (false, true, Some(pool)) = (dry_run, report.blockers.is_empty(), target_pool) {
-        apply(pool, &mut snapshot, &mut report, lead, items, plan).await?;
+        apply(
+            pool,
+            &mut snapshot,
+            &mut report,
+            lead,
+            items,
+            plan,
+            contacts_only,
+        )
+        .await?;
         return Ok(report);
     }
     plan.outline(&mut report.rest);
@@ -1338,7 +1569,7 @@ pub async fn migrate_v1(
             scope_tx(&mut tx, workspace, None)
                 .await
                 .map_err(code(what))?;
-            compare(&mut tx, &mut report, items).await?;
+            compare(&mut tx, &mut report, items, contacts_only).await?;
         }
         None => {
             for item in items.iter().filter(|i| !i.table.is_empty()) {
@@ -1392,6 +1623,7 @@ fn map<'a>(
     source: &'a Source,
     report: &mut MigrationReport,
     keys: Option<Keys<'_>>,
+    contacts_only: bool,
 ) -> Result<Mapped<'a>, String> {
     let workspace = source
         .rows("key_workspace")
@@ -1421,10 +1653,26 @@ fn map<'a>(
     // Pages reserve their names before a long draft may ask for one.
     mapper.docs()?;
     mapper.tasks()?;
-    mapper.requests()?;
-    mapper.files()?;
-    mapper.keys(workspace, keys)?;
-    let archive = archive::plan(&mapper, source);
+    if contacts_only {
+        // The rest was only read to know what the contacts refer to.
+        let report = &mut *mapper.report;
+        report.excluded.clear();
+        report.notes.clear();
+        report.blockers.clear();
+        report.next_issue_number = 0;
+        report.tables.retain(|name, _| of_contacts(name));
+    } else {
+        mapper.requests()?;
+        mapper.files()?;
+        mapper.keys(workspace, keys)?;
+    }
+    mapper.contacts()?;
+    let mut archive = archive::plan(&mapper, source);
+    if contacts_only {
+        archive.keep_contacts();
+        mapper.items.retain(|i| of_contacts(i.source));
+        mapper.extras.clear();
+    }
     mapper.report.notes.extend(archive.columns());
     Ok(Mapped {
         lead: mapper.lead,
@@ -1434,6 +1682,11 @@ fn map<'a>(
             archive,
         },
     })
+}
+
+/// Is this one of the v1 tables, or a part of one, that become contacts and their notes?
+fn of_contacts(source: &str) -> bool {
+    source.starts_with("crm_")
 }
 
 /// A key that v1 rotated after its import.
@@ -1450,6 +1703,7 @@ async fn compare(
     tx: &mut crate::Tx<'_>,
     report: &mut MigrationReport,
     items: Vec<Item>,
+    contacts_only: bool,
 ) -> Result<(Vec<Item>, Vec<Rotation>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -1464,6 +1718,11 @@ async fn compare(
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
+        // A note that grew in v1 after it arrived does not send its new end alone.
+        let earlier = earlier.or_else(|| {
+            let (first, _) = item.id.split_once('#')?;
+            known.get(&(item.source.to_owned(), first.to_owned()))
+        });
         let entry = report.tables.entry(item.source.into()).or_default();
         match earlier {
             // Counted as skipped already.
@@ -1491,11 +1750,88 @@ async fn compare(
                     }
                 }
             }
+            // Contacts are worked on in v2 from the day they arrive. Theirs is the newer row.
+            Some(_) if matches!(item.table, "contacts" | "contact_notes") => {
+                entry.unchanged += 1;
+                report.note("contacts that changed in v1 after their import keep what v2 has");
+            }
             // Somebody may have worked on the v2 record since, so it is not overwritten.
             Some(_) => report.block(item.source, &item.id, "it changed in v1 after its import"),
         }
     }
+    if contacts_only {
+        fit(tx, report, &mut fresh).await?;
+    }
     Ok((fresh, rotations))
+}
+
+/// Contacts that arrive alone refer to what is in v2 by now, not to what v1 still says.
+async fn fit(
+    tx: &mut crate::Tx<'_>,
+    report: &mut MigrationReport,
+    fresh: &mut Vec<Item>,
+) -> Result<(), String> {
+    let mut held: HashMap<&str, HashSet<Id>> = HashMap::new();
+    for (name, sql) in [
+        ("actor", "SELECT id FROM actors WHERE workspace_id=$1"),
+        ("project", "SELECT id FROM projects WHERE workspace_id=$1"),
+        (
+            "issue",
+            "SELECT id FROM issues WHERE workspace_id=$1 AND archived_at IS NULL AND scope='workspace'",
+        ),
+        ("contact", "SELECT id FROM contacts WHERE workspace_id=$1"),
+    ] {
+        let ids: Vec<Id> = sqlx::query_scalar(sql)
+            .bind(report.workspace)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| fail("reading what the contacts refer to", &e))?;
+        held.insert(name, ids.into_iter().collect());
+    }
+    // Contacts stand before their notes.
+    let mut kept = Vec::with_capacity(fresh.len());
+    for mut item in fresh.drain(..) {
+        let has = |row: &Value, kind: &str, field: &str| {
+            uuid(row, field).is_some_and(|id| held[kind].contains(&id))
+        };
+        let missing = if item.table == "contacts" {
+            [("project", "project_id"), ("actor", "creator_id")]
+        } else {
+            [("contact", "contact_id"), ("actor", "author_id")]
+        }
+        .into_iter()
+        .find(|(kind, field)| !has(&item.row, kind, field));
+        if let Some((kind, _)) = missing {
+            let why = format!("its {kind} is not in this workspace");
+            report.block(item.source, &item.id, &why);
+            continue;
+        }
+        for (kind, field, reason) in [
+            (
+                "actor",
+                "owner_id",
+                "owners that v2 does not know were left out",
+            ),
+            (
+                "issue",
+                "next_id",
+                "next steps that v2 does not have were left out",
+            ),
+        ] {
+            if !item.row[field].is_null() && !has(&item.row, kind, field) {
+                item.row[field] = Value::Null;
+                report.note(reason);
+            }
+        }
+        if item.table == "contacts"
+            && let Some(id) = uuid(&item.row, "id")
+        {
+            held.entry("contact").or_default().insert(id);
+        }
+        kept.push(item);
+    }
+    *fresh = kept;
+    Ok(())
 }
 
 enum Head {
@@ -1588,6 +1924,7 @@ async fn apply(
     lead: Id,
     items: Vec<Item>,
     plan: rest::Plan<'_>,
+    contacts_only: bool,
 ) -> Result<(), String> {
     let workspace = report.workspace;
     let begin = |e: sqlx::Error| fail("preparing the workspace", &e);
@@ -1622,7 +1959,7 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items).await?;
+    let (items, rotations) = compare(&mut tx, report, items, contacts_only).await?;
     if let Some(copy) = &report.rest.copy {
         let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
         report.blockers.extend(other);
@@ -1630,60 +1967,14 @@ async fn apply(
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
-    for item in &items {
-        let what = format!("{} {}", item.source, item.id);
-        let mut row = item.row.clone();
-        row["workspace_id"] = json!(workspace);
-        if item.table == "files" {
-            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM file WHERE id=$1::uuid")
-                .bind(&item.id)
-                .fetch_one(&mut *snapshot)
-                .await
-                .map_err(|e| fail(&what, &e))?;
-            if let Some(fields) = row.as_object_mut() {
-                fields.remove("sha");
-            }
-            insert(&mut tx, item.table, &row, Some(data))
-                .await
-                .map_err(|e| fail(&what, &e))?;
-        } else if !item.table.is_empty() {
-            insert(&mut tx, item.table, &row, None)
-                .await
-                .map_err(|e| fail(&what, &e))?;
-        }
-        remember(&mut tx, workspace, &report.source_instance, item)
-            .await
-            .map_err(|e| fail(&what, &e))?;
-    }
-
+    let instance = report.source_instance.clone();
+    put(&mut tx, snapshot, workspace, &instance, &items).await?;
     for r in &rotations {
         rotate(&mut tx, report, r)
             .await
             .map_err(|e| fail(&format!("{} {}", r.item.source, r.item.id), &e))?;
     }
-
-    // Links resolve against everything that came over, so the index is built last.
-    for item in &items {
-        let kind = match item.table {
-            "actors" => EntityKind::Actor,
-            "projects" => EntityKind::Project,
-            "issues" => EntityKind::Issue,
-            "comments" => EntityKind::Comment,
-            "pages" => EntityKind::Page,
-            "memory_facts" => EntityKind::Fact,
-            _ => continue,
-        };
-        let Ref::Object { id, .. } = item.target else {
-            continue;
-        };
-        match zack_memory::index::refresh(&mut tx, workspace, kind, id).await {
-            // Archived records stay out of search.
-            Ok(_) | Err(ErrorCode::NotFound) => {}
-            Err(e) => {
-                return Err(format!("indexing {} {}: {e:?}", wire(&kind), item.id));
-            }
-        }
-    }
+    find(&mut tx, workspace, &items).await?;
 
     rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
     let rows = (items.len() + rotations.len()) as u64 + report.rest.changes();
@@ -1700,6 +1991,77 @@ async fn apply(
     }
     report.applied = true;
     report.rest.applied = true;
+    Ok(())
+}
+
+/// Write the rows, each with the entry that makes a second run leave it alone.
+async fn put(
+    tx: &mut crate::Tx<'_>,
+    snapshot: &mut PgConnection,
+    workspace: Id,
+    instance: &str,
+    items: &[Item],
+) -> Result<(), String> {
+    for item in items {
+        let what = format!("{} {}", item.source, item.id);
+        let mut row = item.row.clone();
+        row["workspace_id"] = json!(workspace);
+        if item.table == "files" {
+            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM file WHERE id=$1::uuid")
+                .bind(&item.id)
+                .fetch_one(&mut *snapshot)
+                .await
+                .map_err(|e| fail(&what, &e))?;
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("sha");
+            }
+            insert(tx, item.table, &row, Some(data))
+                .await
+                .map_err(|e| fail(&what, &e))?;
+        } else if !item.table.is_empty() {
+            insert(tx, item.table, &row, None)
+                .await
+                .map_err(|e| fail(&what, &e))?;
+        }
+        remember(tx, workspace, instance, item)
+            .await
+            .map_err(|e| fail(&what, &e))?;
+    }
+    Ok(())
+}
+/// Bring what was written into the search and the graph.
+async fn find(tx: &mut crate::Tx<'_>, workspace: Id, items: &[Item]) -> Result<(), String> {
+    // Links resolve against everything that came over, so the index is built last.
+    let mut told = HashSet::new();
+    for item in items {
+        let kind = match item.table {
+            "actors" => EntityKind::Actor,
+            "projects" => EntityKind::Project,
+            "issues" => EntityKind::Issue,
+            "comments" => EntityKind::Comment,
+            "pages" => EntityKind::Page,
+            "memory_facts" => EntityKind::Fact,
+            "contacts" | "contact_notes" => EntityKind::Contact,
+            _ => continue,
+        };
+        let Ref::Object { mut id, .. } = item.target else {
+            continue;
+        };
+        // A contact is found by its notes and links what they mention. They may arrive after it.
+        if kind == EntityKind::Contact {
+            id = uuid(&item.row, "contact_id").unwrap_or(id);
+            if !told.insert(id) {
+                continue;
+            }
+        }
+        match zack_memory::index::refresh(tx, workspace, kind, id).await {
+            // Archived records stay out of search.
+            Ok(_) | Err(ErrorCode::NotFound) => {}
+            Err(e) => {
+                return Err(format!("indexing {} {}: {e:?}", wire(&kind), item.id));
+            }
+        }
+    }
     Ok(())
 }
 

@@ -53,18 +53,18 @@ async fn target(apply: bool) -> Result<Option<PgPool>> {
 }
 
 /// Prints the report as one line of JSON. Status 1 means that `--apply` wrote nothing.
-pub async fn migrate_v1(from: &str, apply: bool) -> Result<u8> {
+pub async fn migrate_v1(from: &str, apply: bool, contacts: bool) -> Result<u8> {
+    use zack_core::migrate_v1 as import;
     let current = key("ZACK_REQUEST_SECRET_KEY")?;
     let previous = key("ZACK_PREVIOUS_REQUEST_SECRET_KEY")?;
     let pool = target(apply).await?;
-    let report = zack_core::migrate_v1::migrate_v1(
-        from,
-        pool.as_ref(),
-        !apply,
-        current.map(|k| *k),
-        previous.map(|k| *k),
-    )
-    .await
+    let (pool, dry) = (pool.as_ref(), !apply);
+    let report = if contacts {
+        import::migrate_v1_contacts(from, pool, dry).await
+    } else {
+        let (current, previous) = (current.map(|k| *k), previous.map(|k| *k));
+        import::migrate_v1(from, pool, dry, current, previous).await
+    }
     .map_err(|why| Error::Network(format!("The import stopped and wrote nothing: {why}.")))?;
     commands::print_line(&json!(report).to_string())?;
     if apply && !report.applied {
@@ -78,7 +78,12 @@ pub async fn migrate_v1(from: &str, apply: bool) -> Result<u8> {
 }
 
 /// Prints the report as one line of JSON. Status 1 means that something blocked the run.
-pub async fn migrate_v1_rest(from: &str, apply: Option<&str>, before_deploy: bool) -> Result<u8> {
+pub async fn migrate_v1_rest(
+    from: &str,
+    named: &str,
+    apply: Option<&str>,
+    before_deploy: bool,
+) -> Result<u8> {
     let Some(pool) = target(true).await? else {
         return Err(Error::invalid("DATABASE_URL is missing."));
     };
@@ -87,19 +92,25 @@ pub async fn migrate_v1_rest(from: &str, apply: Option<&str>, before_deploy: boo
         None if before_deploy => Run::BeforeDeploy,
         None => Run::Preview,
     };
-    let report = zack_core::migrate_v1::rest::migrate_v1_rest(from, &pool, run)
+    let report = zack_core::migrate_v1::rest::migrate_v1_rest(from, &pool, named, run)
         .await
         .map_err(|why| Error::Network(format!("The run stopped and wrote nothing: {why}.")))?;
     commands::print_line(&json!(report).to_string())?;
+    if let Some(target) = &report.target {
+        eprintln!(
+            "Database {} on {}, workspace {}.",
+            target.database, target.server, report.workspace
+        );
+    }
     if !report.blockers.is_empty() {
         eprintln!("Nothing was written. The report names what blocks the run.");
         return Ok(1);
     }
-    if let (None, Some(copy)) = (apply, &report.copy) {
-        eprintln!(
-            "Dry run, everything was taken back. To keep it, run it again with --apply {}",
-            copy.digest
-        );
+    if apply.is_none() {
+        eprintln!("Dry run, everything was taken back.");
+        if let Some(go) = &report.apply_with {
+            eprintln!("To keep it, run it again with --apply {go}");
+        }
     }
     Ok(0)
 }

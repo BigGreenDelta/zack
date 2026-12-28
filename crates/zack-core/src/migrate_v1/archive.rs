@@ -1,71 +1,177 @@
 //! `legacy_records`: what v1 held and v2 has no place for, as it was, for the people who could read
 //! it. Sessions, tokens and everything about stored keys stay in v1.
 //!
-//! What concerns a page is for the owner of the page, whole and alone: its history carries texts and
-//! names from before it was published. A record never goes to somebody else because its reader is
-//! gone. Then it is left out and counted.
+//! The archive says no by default. A record is for all owners of the workspace only if everything it
+//! names is proven to be shared, and for one person if everything private in it is theirs. Whatever
+//! else there is, or nobody can tell, is left out and counted. See [`Plan::owners`].
 
 use super::rest::{Archived, RestReport};
-use super::{Item, Mapper, Source, derived, digest, fail, list, time, uuid};
+use super::{Item, Mapper, READ, Source, derived, digest, fail, list, of_contacts, time, uuid};
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zack_proto::{Id, Time};
 
-/// Who reads the rows of one v1 table.
+/// Whose a row of v1 is. What it names beside that counts as well.
 #[derive(Clone, Copy)]
 enum Rule {
-    /// The owners of the workspace.
-    Owners,
-    /// The owner of the page this column names.
+    /// Nobody's alone: v1 showed it to every owner of the workspace.
+    Shared,
+    /// Private as long as the draft, meeting or recording in this column is.
+    With(&'static str),
+    /// The owner of the page in this column, also when others read the page today. Its history carries
+    /// texts and names from before it was published.
     Page(&'static str),
     /// The accountable human behind this column.
     Person(&'static str),
-    /// The owner of the meeting, until they shared it.
-    Meeting,
 }
 use Rule::*;
 
-/// Tables whose rows the archive keeps whole. `event` has its own rules, see [`events`].
-const KEPT: &[(&str, Rule)] = &[
-    ("asset", Owners),
-    ("asset_metric", Owners),
-    ("assumption", Owners),
-    ("client", Owners),
-    ("crm_contact", Owners),
-    ("crm_interaction", Owners),
+/// Every kind of row the archive may hold, by its table. The history of v1 uses the same names. What
+/// is not on this list is left out.
+const KINDS: &[(&str, Rule)] = &[
+    ("actor", Shared),
+    ("asset", Shared),
+    ("asset_metric", Shared),
+    ("assumption", Shared),
+    ("client", Shared),
+    ("comment", With("task_id")),
+    ("crm_contact", Shared),
+    ("crm_interaction", Shared),
+    ("doc", Page("id")),
+    ("doc_entry", Page("doc_id")),
     ("doc_link", Page("from_doc_id")),
     ("doc_pin", Person("actor_id")),
     ("doc_suggestion", Page("doc_id")),
-    ("evidence", Owners),
-    ("experiment", Owners),
-    ("idea", Owners),
-    ("idea_comment", Owners),
-    ("idea_rating", Owners),
-    ("idea_round", Owners),
-    ("idea_round_vote", Owners),
-    ("idea_vote", Owners),
-    ("meeting", Meeting),
-    ("meeting_proposal", Meeting),
+    ("doc_version", Page("doc_id")),
+    ("evidence", Shared),
+    ("experiment", Shared),
+    ("file", Shared),
+    ("idea", Shared),
+    ("idea_comment", Shared),
+    ("idea_rating", Shared),
+    ("idea_round", Shared),
+    ("idea_round_vote", Shared),
+    ("idea_vote", Shared),
+    ("key_bundle", Person("owner_id")),
+    ("meeting", With("id")),
+    ("meeting_proposal", With("meeting_id")),
     ("meeting_series", Person("owner_id")),
     ("memory_digest", Person("actor_id")),
     ("memory_import", Person("actor_id")),
-    ("playbook", Owners),
-    ("portfolio_link", Owners),
+    ("playbook", Shared),
+    ("portfolio_link", Shared),
     ("portfolio_suggestion", Person("recipient_id")),
+    ("project", Shared),
     ("relay_message", Person("sender_id")),
     ("request", Person("owner_id")),
-    ("routine", Owners),
-    ("routine_run", Owners),
-    ("source", Meeting),
-    ("time_absence", Owners),
-    ("time_budget_alert", Owners),
-    ("time_entry", Owners),
-    ("time_settings", Owners),
-    ("time_week", Owners),
-    ("timeline_entry", Owners),
-    ("win", Owners),
+    ("routine", Shared),
+    ("routine_run", Shared),
+    ("source", With("id")),
+    ("task", With("id")),
+    ("task_link", With("from_id")),
+    ("time_absence", Shared),
+    ("time_budget_alert", Shared),
+    ("time_entry", Shared),
+    ("time_settings", Shared),
+    ("time_week", Shared),
+    // The history calls it by the first name.
+    ("timeline", Shared),
+    ("timeline_entry", Shared),
+    ("win", Shared),
 ];
+fn rule(kind: &str) -> Option<Rule> {
+    KINDS.iter().find(|(k, _)| *k == kind).map(|(_, r)| *r)
+}
+/// Tables whose rows the archive keeps whole.
+fn kept() -> impl Iterator<Item = &'static str> {
+    let tables = KINDS.iter().map(|(table, _)| *table);
+    tables.filter(|t| !READ.contains(t))
+}
+/// What the history of v1 may tell about. It tells nothing about keys.
+fn told_kinds() -> Vec<&'static str> {
+    let kinds = KINDS.iter().map(|(kind, _)| *kind);
+    kinds.filter(|k| !k.starts_with("key_")).collect()
+}
+
+/// The owners of what others could not see in v1, by its id. A meeting covers its recording too.
+pub(super) async fn private(
+    connection: &mut PgConnection,
+    tables: &HashSet<String>,
+) -> Result<HashMap<Id, BTreeSet<Id>>, String> {
+    let mut sql = vec!["SELECT id,coalesce(owner_id,created_by) FROM doc WHERE draft".to_owned()];
+    for (table, rule) in KINDS {
+        match rule {
+            Person(column) if tables.contains(*table) => {
+                sql.push(format!("SELECT id,{column} FROM {table}"));
+            }
+            _ => {}
+        }
+    }
+    if tables.contains("meeting") {
+        let of = "owner_id FROM meeting WHERE shared_at IS NULL";
+        sql.push(format!("SELECT id,{of}"));
+        sql.push(format!("SELECT source_id,{of} AND source_id IS NOT NULL"));
+    }
+    let rows: Vec<(Id, Id)> = sqlx::query_as(&sql.join(" UNION ALL "))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| fail("looking for private things", &e))?;
+    let mut all: HashMap<Id, BTreeSet<Id>> = HashMap::new();
+    for (id, owner) in rows {
+        all.entry(id).or_default().insert(owner);
+    }
+    Ok(all)
+}
+/// What can be private and is still there. Of anything else that is named, nobody knows whose it was.
+pub(super) async fn there(
+    connection: &mut PgConnection,
+    tables: &HashSet<String>,
+) -> Result<HashSet<Id>, String> {
+    let of = ["doc", "task", "meeting", "source"].into_iter();
+    let of = of.filter(|t| tables.contains(*t));
+    let sql: Vec<_> = of.map(|t| format!("SELECT id FROM {t}")).collect();
+    let rows: Vec<Id> = sqlx::query_scalar(&sql.join(" UNION ALL "))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| fail("looking for private things", &e))?;
+    Ok(rows.into_iter().collect())
+}
+/// Does this field name something that can be private?
+fn refers(kind: &str, field: &str) -> bool {
+    ["doc_id", "task_id", "meeting_id", "source_id"]
+        .iter()
+        .any(|f| field.ends_with(f))
+        || matches!(
+            (kind, field),
+            ("doc", "parent_id") | ("task_link", "from_id" | "to_id")
+        )
+}
+/// Every id in a row, with the field it stands in, however deep. Fields inside of others get a dot.
+fn ids(value: &Value, field: &str, out: &mut Vec<(String, Id)>) {
+    match value {
+        Value::String(text) => out.extend(text.parse().map(|id| (field.to_owned(), id))),
+        Value::Array(items) => items.iter().for_each(|v| ids(v, field, out)),
+        Value::Object(fields) => {
+            let inside = if field.is_empty() { "" } else { "." };
+            for (name, value) in fields {
+                ids(value, &format!("{inside}{}", column(name)), out);
+            }
+        }
+        _ => {}
+    }
+}
+/// The history has the names of the v1 code, `docId` instead of `doc_id`.
+fn column(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
 
 const SIGN_IN: &str = "sessions, tokens and sign-in stay in v1";
 const KEYS: &str = "stored keys and who used them stay in v1";
@@ -131,49 +237,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("workspace_settings", SETTINGS),
 ];
 
-/// What the history of v1 may say. An entry on neither list of tables is not one of these.
-const TOLD: &[&str] = &[
-    "actor",
-    "asset",
-    "asset_metric",
-    "assumption",
-    "client",
-    "comment",
-    "doc",
-    "doc_entry",
-    "doc_link",
-    "doc_suggestion",
-    "doc_version",
-    "evidence",
-    "experiment",
-    "file",
-    "idea",
-    "idea_comment",
-    "idea_rating",
-    "idea_round",
-    "idea_round_vote",
-    "idea_vote",
-    "meeting",
-    "meeting_proposal",
-    "meeting_series",
-    "playbook",
-    "portfolio_link",
-    "portfolio_suggestion",
-    "project",
-    "request",
-    "routine",
-    "routine_run",
-    "source",
-    "task",
-    "task_link",
-    "time_absence",
-    "time_entry",
-    "time_settings",
-    "time_week",
-    "timeline",
-    "win",
-];
-
 /// How v2 holds a column, and with that what to look for in the rows it became.
 enum How {
     /// Every value has its own place or word in v2.
@@ -182,8 +245,6 @@ enum How {
     Same(&'static [&'static str]),
     /// Every part of the text, or of the list, stands whole in one of the texts.
     Text,
-    /// Whole as the title, or a longer one whole in one of the texts.
-    Title,
     /// Only these words have a counterpart.
     Words(&'static [&'static str]),
     /// As labels, which have no order, no blanks around them and at most 180 characters.
@@ -229,7 +290,7 @@ const HELD: &[(&str, &[(&str, How)])] = &[
             ("created_at", Same(&["created_at"])),
             ("updated_at", Same(&["updated_at"])),
             ("num", Always),
-            ("title", Title),
+            ("title", Same(&["title"])),
             ("body", Text),
             ("project_id", Same(&["project_id", "project"])),
             ("priority", Words(&["low", "mid", "high"])),
@@ -317,6 +378,39 @@ const HELD: &[(&str, &[(&str, How)])] = &[
             ("actor_id", Same(&["author_id"])),
         ],
     ),
+    // What a contact has no field for is a line of its first note, so the original is there as well.
+    (
+        "crm_contact",
+        &[
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("updated_at", Same(&["updated_at"])),
+            ("archived_at", Same(&["archived_at"])),
+            ("project_id", Same(&["project_id"])),
+            ("created_by", Same(&["creator_id"])),
+            ("owner_id", Same(&["owner_id"])),
+            ("next_task_id", Same(&["next_id"])),
+            ("name", Same(&["name"])),
+            ("company", Same(&["company"])),
+            ("email", Same(&["email"])),
+            ("phone", Same(&["phone"])),
+            ("stage", Words(&["lead", "won", "lost"])),
+            ("notes", Text),
+        ],
+    ),
+    (
+        "crm_interaction",
+        &[
+            ("id", Always),
+            ("created_at", Same(&["created_at"])),
+            ("occurred_at", Same(&["at"])),
+            ("contact_id", Same(&["contact_id"])),
+            ("actor_id", Same(&["author_id"])),
+            ("kind", Words(&["meeting", "note"])),
+            ("title", Text),
+            ("summary", Text),
+        ],
+    ),
     // Only what names and describes a collection. Everything about its keys stays in v1.
     (
         "key_bundle",
@@ -356,13 +450,6 @@ fn held(how: &How, value: &Value, main: &Value, all: &[&Value]) -> bool {
             }
             one => stands(one, all),
         },
-        Title => {
-            let title = [&main["title"], &main["frozen_input"]["fields"]["title"]];
-            title.contains(&value)
-                || value
-                    .as_str()
-                    .is_some_and(|t| t.trim() == t && t.chars().count() > 180 && stands(value, all))
-        }
         Words(known) => value.as_str().is_some_and(|w| known.contains(&w)),
         Labels => value.as_array().is_some_and(|tags| {
             let clean = |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180;
@@ -420,7 +507,7 @@ pub(super) fn left_out(table: &str) -> Option<&'static str> {
     LEFT_OUT.iter().find(|(t, _)| *t == table).map(|(_, r)| *r)
 }
 pub(super) fn keeps(table: &str) -> bool {
-    table == "event" || KEPT.iter().any(|(t, _)| *t == table)
+    table == "event" || kept().any(|t| t == table)
 }
 
 /// `None` is everybody who owns the workspace.
@@ -429,6 +516,7 @@ type Reader = Option<Id>;
 type Nobody = &'static str;
 const GONE: Nobody = "nobody who may read it is left";
 const SEVERAL: Nobody = "it holds private things of more than one person";
+const UNKNOWN: Nobody = "nothing in it proves whose it is";
 const NO_ID: &str = "a row without an id";
 struct Record {
     table: &'static str,
@@ -442,12 +530,13 @@ struct Record {
 
 pub(super) struct Plan<'a> {
     source: &'a Source,
+    /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
-    /// Who decides about each task that is still a draft.
-    drafts: HashMap<Id, Id>,
+    /// The humans whose private pages, drafts, meetings and so on these are.
+    private: HashMap<Id, BTreeSet<Option<Id>>>,
     /// The owner of each page, as v2 has them.
     pages: HashMap<Id, Id>,
-    /// The people who are still there.
+    /// The people who are still there, in v1 and in v2.
     people: HashSet<Id>,
     fields: Vec<Record>,
     /// How many imported rows say something in each column that the archive keeps.
@@ -456,40 +545,106 @@ pub(super) struct Plan<'a> {
     left: BTreeMap<(&'static str, String), u64>,
     /// Records without a reader, by table and reason.
     unread: BTreeMap<(&'static str, Nobody), u64>,
+    contacts_only: bool,
 }
 pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let pages = source.rows("doc").iter().filter_map(|d| {
         let owner = mapper.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
         Some((uuid(d, "id")?, owner.unwrap_or(mapper.lead)))
     });
+    let mut private: HashMap<Id, BTreeSet<Option<Id>>> = HashMap::new();
+    for (id, owners) in &source.private {
+        let humans = owners.iter().map(|o| mapper.human(Some(*o)));
+        private.entry(*id).or_default().extend(humans);
+    }
+    for (task, reviewer) in &mapper.drafts {
+        private.entry(*task).or_default().insert(*reviewer);
+    }
     let people = source.rows("actor").iter();
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
         owners: mapper.owners.clone(),
-        drafts: mapper.drafts.clone(),
+        private,
         pages: pages.collect(),
         people: people.filter_map(|a| uuid(a, "id")).collect(),
         fields: vec![],
         columns: BTreeMap::new(),
         left: BTreeMap::new(),
         unread: BTreeMap::new(),
+        contacts_only: false,
     };
     plan.leftovers(&mapper.items);
     plan
 }
 
 impl Plan<'_> {
-    /// The accountable human, while they are still there.
-    fn person(&self, id: Option<Id>) -> Result<Id, Nobody> {
-        let human = id.and_then(|a| self.owners.get(&a)).copied();
-        human.filter(|h| self.people.contains(h)).ok_or(GONE)
+    /// The owners of everything a row or a change of this kind is and names. `sides` is the row, or
+    /// what stood there before and after. Nobody private: everybody who owns the workspace.
+    fn owners(
+        &self,
+        kind: &str,
+        id: Option<Id>,
+        sides: &[&Value],
+        out: &mut BTreeSet<Id>,
+    ) -> Result<(), Nobody> {
+        let rule = rule(kind).ok_or(UNKNOWN)?;
+        let mut named = vec![];
+        for side in sides {
+            ids(side, "", &mut named);
+        }
+        if let Some(id) = id {
+            named.push(("id".into(), id));
+        }
+        let mut proven = false;
+        for (field, id) in &named {
+            // An answer names the message before it, which its writer could read.
+            if field == "reply_to_id" {
+                continue;
+            }
+            if refers(kind, field) && !self.source.there.contains(id) {
+                return Err(UNKNOWN);
+            }
+            for owner in self.private.get(id).into_iter().flatten() {
+                out.insert(owner.ok_or(GONE)?);
+            }
+            let here = |column: &str| field == column;
+            match rule {
+                With(column) if here(column) => {
+                    if !self.source.there.contains(id) {
+                        return Err(UNKNOWN);
+                    }
+                    proven = true;
+                }
+                Page(column) if here(column) => {
+                    if let Some(owner) = self.pages.get(id) {
+                        out.insert(*owner);
+                        proven = true;
+                    }
+                }
+                _ => {}
+            }
+            // A page that changed hands holds things of both. One that is gone is known by this alone.
+            let person = match rule {
+                Person(column) => here(column),
+                _ => kind == "doc" && here("owner_id"),
+            };
+            if person {
+                out.insert(self.owners.get(id).copied().ok_or(GONE)?);
+                proven = true;
+            }
+        }
+        let known = id.is_some_and(|id| self.private.contains_key(&id));
+        if proven || known || matches!(rule, Shared) {
+            Ok(())
+        } else {
+            Err(UNKNOWN)
+        }
     }
-    fn page(&self, id: Option<Id>) -> Result<Id, Nobody> {
-        self.person(id.and_then(|p| self.pages.get(&p)).copied())
-    }
-    fn task(&self, id: Option<Id>) -> Reader {
-        id.and_then(|t| self.drafts.get(&t)).copied()
+    fn reader(&self, table: &str, row: &Value) -> Result<Reader, Nobody> {
+        let mut owners = BTreeSet::new();
+        self.owners(table, uuid(row, "id"), &[row], &mut owners)?;
+        one(owners)
     }
 
     fn leftovers(&mut self, items: &[Item]) {
@@ -500,8 +655,9 @@ impl Plan<'_> {
             let table = item.source.split('#').next().unwrap_or_default();
             if let Some(from) = &item.from {
                 let (main, all) = became.entry((table, from.as_str())).or_default();
+                // A long note is several rows. The first one has its time.
                 if item.source == table {
-                    *main = Some(&item.row);
+                    main.get_or_insert(&item.row);
                 }
                 all.push(&item.row);
             }
@@ -524,7 +680,6 @@ impl Plan<'_> {
                     *self.left.entry((NO_ID, (*table).into())).or_default() += 1;
                     continue;
                 };
-                let own = uuid(row, "id");
                 let (main, beside) = became
                     .get(&(*table, id.as_str()))
                     .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
@@ -558,19 +713,10 @@ impl Plan<'_> {
                 if data.is_empty() {
                     continue;
                 }
-                let at = time(row, "at").or(time(row, "created_at"));
-                let reader = match *table {
-                    "doc" => self.page(own).map(Some),
-                    "doc_entry" | "doc_version" => self.page(uuid(row, "doc_id")).map(Some),
-                    "task" => Ok(self.task(own)),
-                    "task_link" => Ok(self
-                        .task(uuid(row, "from_id"))
-                        .or(self.task(uuid(row, "to_id")))),
-                    "comment" => Ok(self.task(uuid(row, "task_id"))),
-                    "key_bundle" => self.person(uuid(row, "owner_id")).map(Some),
-                    _ => Ok(None),
-                };
-                let reader = match reader {
+                let at = ["at", "occurred_at", "created_at"]
+                    .iter()
+                    .find_map(|f| time(row, f));
+                let reader = match self.reader(table, row) {
                     Ok(reader) => reader,
                     Err(why) => {
                         *self.unread.entry((table, why)).or_default() += 1;
@@ -592,8 +738,23 @@ impl Plan<'_> {
         }
         self.fields = out;
     }
+    /// Contacts can come alone. Then the archive takes nothing else either.
+    pub fn keep_contacts(&mut self) {
+        self.contacts_only = true;
+        self.fields.retain(|f| of_contacts(f.table));
+        self.unread.retain(|(table, _), _| of_contacts(table));
+        self.columns.retain(|note, _| of_contacts(note));
+        self.left.clear();
+    }
     pub fn columns(&self) -> BTreeMap<String, u64> {
         self.columns.clone()
+    }
+}
+
+fn one(mut owners: BTreeSet<Id>) -> Result<Reader, Nobody> {
+    match owners.len() {
+        0 | 1 => Ok(owners.pop_first()),
+        _ => Err(SEVERAL),
     }
 }
 
@@ -614,6 +775,8 @@ fn subject(table: &str, id: &str) -> String {
         "doc_entry" => "fact",
         "timeline" => "timeline_entry",
         "key_bundle" => "key_collection",
+        "crm_contact" => "contact",
+        "crm_interaction" => "contact_note",
         other => other,
     };
     format!("{kind}:{id}")
@@ -628,14 +791,24 @@ pub(super) async fn write(
     known: &HashSet<(String, String)>,
     report: &mut RestReport,
 ) -> Result<(), String> {
+    // Who left v2 since gets nothing any more.
+    let active: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM actors WHERE workspace_id=$1 AND kind='human' AND enabled AND archived_at IS NULL",
+    )
+    .bind(workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| fail("looking for the people", &e))?;
+    plan.people.retain(|p| active.contains(p));
     let mut out = Writer {
         workspace,
         known,
+        people: plan.people.clone(),
         report,
         waiting: vec![],
     };
     for (table, reason) in LEFT_OUT {
-        if plan.source.tables.contains(*table) {
+        if !plan.contacts_only && plan.source.tables.contains(*table) {
             let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM \"{table}\""))
                 .fetch_one(&mut *snapshot)
                 .await
@@ -654,9 +827,12 @@ pub(super) async fn write(
     for record in std::mem::take(&mut plan.fields) {
         out.push(tx, record).await?;
     }
-    for (table, rule) in KEPT {
-        if plan.source.tables.contains(*table) {
-            whole(tx, snapshot, &plan, table, *rule, &mut out).await?;
+    if plan.contacts_only {
+        return out.flush(tx).await;
+    }
+    for table in kept() {
+        if plan.source.tables.contains(table) {
+            whole(tx, snapshot, &plan, table, &mut out).await?;
         }
     }
     if plan.source.tables.contains("event") {
@@ -703,24 +879,11 @@ async fn whole(
     snapshot: &mut PgConnection,
     plan: &Plan<'_>,
     table: &'static str,
-    rule: Rule,
     out: &mut Writer<'_>,
 ) -> Result<(), String> {
     // `$1` is always bound, so that one cursor fits every query.
-    let private = match (rule, plan.source.tables.contains("meeting")) {
-        (Meeting, true) => {
-            let on = match table {
-                "source" => "m.source_id=t.id",
-                "meeting" => "m.id=t.id",
-                _ => "m.id=t.meeting_id",
-            };
-            format!("(SELECT m.owner_id FROM meeting m WHERE {on} AND m.shared_at IS NULL LIMIT 1)")
-        }
-        _ => "NULL::uuid".to_owned(),
-    };
     let sql = format!(
-        "SELECT jsonb_build_object('row',to_jsonb(t),'meeting',{private}) FROM \"{table}\" t
-         WHERE cardinality($1::text[])>=0 ORDER BY t.id"
+        "SELECT to_jsonb(t) FROM \"{table}\" t WHERE cardinality($1::text[])>=0 ORDER BY t.id"
     );
     let mut blocks = Blocks::open(snapshot, table, &sql, &[]).await?;
     loop {
@@ -728,8 +891,7 @@ async fn whole(
         if rows.is_empty() {
             break;
         }
-        for mut found in rows {
-            let row = found["row"].take();
+        for row in rows {
             let Some(id) = name(&row) else {
                 out.report.impossible(NO_ID, table, 1);
                 continue;
@@ -737,16 +899,7 @@ async fn whole(
             let at = ["at", "occurred_at", "started_at", "created_at"]
                 .iter()
                 .find_map(|f| time(&row, f));
-            let reader = match rule {
-                Owners => Ok(None),
-                Page(column) => plan.page(uuid(&row, column)).map(Some),
-                Person(column) => plan.person(uuid(&row, column)).map(Some),
-                Meeting => match uuid(&found, "meeting") {
-                    Some(owner) => plan.person(Some(owner)).map(Some),
-                    None => Ok(None),
-                },
-            };
-            let reader = match reader {
+            let reader = match plan.reader(table, &row) {
                 Ok(reader) => reader,
                 Err(why) => {
                     out.report.impossible(why, table, 1);
@@ -797,7 +950,7 @@ async fn events(
     let left: Vec<(String, i64)> = sqlx::query_as(
         "SELECT entity::text,count(*) FROM event WHERE entity::text<>ALL($1) GROUP BY 1",
     )
-    .bind(TOLD)
+    .bind(told_kinds())
     .fetch_all(&mut *snapshot)
     .await
     .map_err(|e| fail("event", &e))?;
@@ -805,7 +958,9 @@ async fn events(
         let reason = left_out(&entity).unwrap_or(match entity.as_str() {
             "api_token" | "removed_login" => SIGN_IN,
             e if e.starts_with("key_") => KEYS,
-            e if keeps(e) => "the archive holds the rows themselves",
+            e if keeps(e) || HELD.iter().any(|(t, _)| *t == e) => {
+                "the archive holds the rows themselves"
+            }
             _ => SETTINGS,
         });
         let name = format!("event about {entity}");
@@ -818,7 +973,7 @@ async fn events(
          UNION ALL SELECT 'change of '||coalesce(c.value->>'entity','?'),count(*) FROM event e, jsonb_array_elements(e.changes) c
             WHERE e.entity::text=ANY($1) AND (c.value->>'entity'=ANY($1)) IS NOT TRUE GROUP BY c.value->>'entity'",
     )
-    .bind(TOLD)
+    .bind(told_kinds())
     .fetch_all(&mut *snapshot)
     .await
     .map_err(|e| fail("event", &e))?;
@@ -832,7 +987,7 @@ async fn events(
             'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
             'changes',(SELECT coalesce(jsonb_agg(c.value),'[]') FROM jsonb_array_elements(e.changes) c WHERE c.value->>'entity'=ANY($1)))
         FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
-    let mut blocks = Blocks::open(snapshot, "event", sql, TOLD).await?;
+    let mut blocks = Blocks::open(snapshot, "event", sql, &told_kinds()).await?;
     loop {
         let rows = blocks.next().await?;
         if rows.is_empty() {
@@ -859,28 +1014,33 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
     let about = event["entity_id"].as_str().map(|id| subject(entity, id));
 
     let mut private = BTreeSet::new();
-    let changes = event["changes"].as_array().into_iter().flatten();
+    let changes: Vec<_> = event["changes"].as_array().into_iter().flatten().collect();
+    if changes.is_empty() && !matches!(rule(entity), Some(Shared)) {
+        return Err(UNKNOWN);
+    }
+    let own = uuid(&event, "entity_id");
+    let mut itself = false;
     for change in changes {
-        concerns(plan, change, &mut private)?;
+        let (kind, id) = (
+            change["entity"].as_str().unwrap_or_default(),
+            uuid(change, "id"),
+        );
+        itself |= kind == entity && id == own;
+        let sides = [&change["before"], &change["after"]];
+        plan.owners(kind, id, &sides, &mut private)?;
     }
-    if entity == "doc" && private.is_empty() {
-        private.insert(plan.page(uuid(&event, "entity_id"))?);
+    if !itself {
+        plan.owners(entity, own, &[], &mut private)?;
     }
-    // Without a snapshot nobody knows whose page this was about.
-    if PAGES.iter().any(|(e, _)| *e == entity) && private.is_empty() {
-        return Err(GONE);
-    }
-    if private.len() > 1 {
-        return Err(SEVERAL);
-    }
+    let private = one(private)?;
     // v1 told everybody only where it kept no list. An empty list named nobody.
     let readers: Vec<Reader> = if event["open"] == true {
-        vec![private.pop_first()]
+        vec![private]
     } else {
         let named: BTreeSet<Id> = list(&event, "audience")
             .filter_map(|a| a.parse().ok())
             .filter(|a| plan.people.contains(a))
-            .filter(|a| private.is_empty() || private.contains(a))
+            .filter(|a| private.is_none_or(|p| p == *a))
             .collect();
         named.into_iter().map(Some).collect()
     };
@@ -904,74 +1064,19 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
         .collect())
 }
 
-/// Snapshots that belong to a page, and where they name it. Snapshots use the names of the v1 code,
-/// `docId` instead of `doc_id`.
-const PAGES: &[(&str, &str)] = &[
-    ("doc_version", "docId"),
-    ("doc_entry", "docId"),
-    ("doc_suggestion", "docId"),
-    ("doc_link", "fromDocId"),
-];
-
-/// Everybody whose private things a change holds, before or after it.
-fn concerns(plan: &Plan<'_>, change: &Value, out: &mut BTreeSet<Id>) -> Result<(), Nobody> {
-    let sides = [&change["before"], &change["after"]];
-    let named = |field: &str| -> BTreeSet<Id> {
-        sides.iter().filter_map(|side| uuid(side, field)).collect()
-    };
-    let entity = change["entity"].as_str().unwrap_or_default();
-    if entity == "doc" {
-        let id = uuid(change, "id");
-        // A page that is gone is only known by what its history says.
-        let owners = named("ownerId");
-        if id.is_some_and(|id| plan.pages.contains_key(&id)) || owners.is_empty() {
-            out.insert(plan.page(id)?);
-        } else {
-            for owner in owners {
-                out.insert(plan.person(Some(owner))?);
-            }
-        }
-    } else if let Some((_, field)) = PAGES.iter().find(|(e, _)| *e == entity) {
-        let pages = named(field);
-        if pages.is_empty() {
-            return Err(GONE);
-        }
-        for page in pages {
-            out.insert(plan.page(Some(page))?);
-        }
-    } else if let Some(field) = match entity {
-        "request" => Some("ownerId"),
-        "portfolio_suggestion" => Some("recipientId"),
-        _ => None,
-    } {
-        let people = named(field);
-        if people.is_empty() {
-            return Err(GONE);
-        }
-        for person in people {
-            out.insert(plan.person(Some(person))?);
-        }
-    } else {
-        // Without an audience the meeting was shared when this was written.
-        let tasks = match entity {
-            "task" => uuid(change, "id").into_iter().collect(),
-            "comment" => named("taskId"),
-            "task_link" => &named("fromId") | &named("toId"),
-            _ => BTreeSet::new(),
-        };
-        out.extend(tasks.into_iter().filter_map(|t| plan.task(Some(t))));
-    }
-    Ok(())
-}
-
 struct Writer<'a> {
     workspace: Id,
     known: &'a HashSet<(String, String)>,
+    people: HashSet<Id>,
     report: &'a mut RestReport,
     waiting: Vec<(Value, String, String, Vec<u8>)>,
 }
 impl Writer<'_> {
     async fn push(&mut self, tx: &mut crate::Tx<'_>, mut r: Record) -> Result<(), String> {
+        if r.reader.is_some_and(|p| !self.people.contains(&p)) {
+            self.report.impossible(GONE, r.table, 1);
+            return Ok(());
+        }
         let source = format!("legacy:{}", r.table);
         let name = match r.reader {
             Some(person) => format!("{}#{person}", r.id),
@@ -1157,7 +1262,6 @@ fn censor(text: &str) -> (String, u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::READ;
     use super::*;
 
     #[test]
@@ -1165,15 +1269,17 @@ mod tests {
         let all: Vec<&str> = READ
             .iter()
             .copied()
-            .chain(KEPT.iter().map(|(t, _)| *t))
+            .chain(kept())
             .chain(LEFT_OUT.iter().map(|(t, _)| *t))
             .collect();
         let once: BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(all.len(), once.len());
+        for (table, _) in HELD {
+            assert!(rule(table).is_some(), "{table}");
+        }
         // The history tells nothing about what has to stay behind.
-        for entity in TOLD {
-            assert!(left_out(entity).is_none(), "{entity}");
-            assert!(!entity.starts_with("key_"), "{entity}");
+        for kind in told_kinds() {
+            assert!(left_out(kind).is_none(), "{kind}");
         }
     }
 

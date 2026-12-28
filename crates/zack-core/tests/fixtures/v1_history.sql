@@ -53,6 +53,56 @@ CREATE TABLE doc_suggestion (
     resolved_by uuid,
     resolution text
 );
+CREATE TABLE doc_link (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    from_doc_id uuid NOT NULL,
+    target_kind text NOT NULL,
+    target_doc_id uuid,
+    target_project_id uuid,
+    target_task_id uuid,
+    raw_target text NOT NULL,
+    label text
+);
+CREATE TABLE source (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text NOT NULL,
+    title text NOT NULL,
+    text text NOT NULL,
+    meta jsonb,
+    occurred_at timestamp with time zone NOT NULL,
+    project_id uuid,
+    created_by uuid NOT NULL
+);
+CREATE TABLE meeting_series (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    key text NOT NULL,
+    owner_id uuid NOT NULL,
+    project_id uuid
+);
+CREATE TABLE meeting (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    series_id uuid,
+    title text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    participants jsonb DEFAULT '[]'::jsonb NOT NULL,
+    owner_id uuid NOT NULL,
+    shared_at timestamp with time zone,
+    source_id uuid,
+    summary jsonb
+);
+CREATE TABLE portfolio_suggestion (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    author_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    op text NOT NULL,
+    input jsonb NOT NULL,
+    title text NOT NULL
+);
 CREATE TABLE client (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -114,3 +164,17 @@ INSERT INTO doc_suggestion(id,doc_id,author_id,recipient_id,title,body_md,base,r
 INSERT INTO client(id,name,note) VALUES
   ('62000000-0000-4000-8000-000000000001','Client','Signs in with zk_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq');
 INSERT INTO session(id,token) VALUES('s1','never-copied');
+
+-- A contact with what v2 has no field for, and a talk that only Bob could open.
+INSERT INTO source(id,kind,title,text,occurred_at,created_by) VALUES
+  ('64000000-0000-4000-8000-000000000001','meeting','Recorded','Recording of the talk','2025-02-03Z','10000000-0000-4000-8000-000000000002');
+INSERT INTO meeting(id,title,started_at,participants,owner_id,shared_at,source_id) VALUES
+  ('65000000-0000-4000-8000-000000000001','The talk','2025-02-03Z','[{"id":"p1","name":"Eve"}]','10000000-0000-4000-8000-000000000002',NULL,'64000000-0000-4000-8000-000000000001');
+INSERT INTO crm_contact(id,project_id,name,company,role,email,stage,value_cents,next_step,owner_id,notes,created_by,next_task_id,created_at,updated_at,archived_at) VALUES
+  ('66000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','Eve Stone','Stone Ltd','Buyer','eve@example.test','meeting',1250000,'Call her',
+   '10000000-0000-4000-8000-000000000002','Met at the fair','10000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000001','2025-02-01Z','2025-02-02Z',NULL),
+  ('66000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000001','Frank Moor',NULL,NULL,NULL,'lost',NULL,NULL,
+   '10000000-0000-4000-8000-000000000003',NULL,NULL,'30000000-0000-4000-8000-000000000005','2025-02-01Z','2025-02-02Z','2025-02-03Z');
+INSERT INTO crm_interaction(id,contact_id,project_id,kind,title,summary,occurred_at,meeting_id,actor_id,created_at) VALUES
+  ('67000000-0000-4000-8000-000000000001','66000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','call','Asked for a price','She wants an offer','2025-02-02Z',NULL,'10000000-0000-4000-8000-000000000001','2025-02-02Z'),
+  ('67000000-0000-4000-8000-000000000002','66000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','meeting','Second talk',NULL,'2025-02-03Z','65000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2025-02-03Z');

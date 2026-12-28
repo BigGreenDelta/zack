@@ -3,9 +3,9 @@
 -- nothing in the imported rows proves which of the old ones were ever published.
 --
 -- So this does not guess. Of what the import wrote, others keep only what the page says in public
--- today: a version with its current name, title and text, and its current name. Everything else goes
--- back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing releases
--- these rows later.
+-- today: a version with its current name, title and text, and its current name. Of a page that is
+-- private today they keep nothing. Everything else goes back to the owner of the page, who still
+-- reads all of it. Nothing somebody wrote is deleted, and nothing releases these rows later.
 --
 -- Facts stay as they are. v1 showed the accepted facts of a page to everybody who could open the
 -- page, and in v2 too a fact is only read together with its page.
@@ -41,14 +41,15 @@ CREATE TEMP TABLE versions_0009 ON COMMIT DROP AS
 -- A name somebody shared the page under in v2 is shared on purpose.
 CREATE TEMP TABLE names_0009 ON COMMIT DROP AS
     SELECT a.workspace_id,a.id,a.page_id,a.slug,i.owner_id FROM imported_0009 i
-    JOIN page_aliases a ON a.workspace_id=i.workspace_id AND a.page_id=i.id AND a.slug<>i.slug
-    WHERE a.scope='workspace' AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=a.workspace_id
+    JOIN page_aliases a ON a.workspace_id=i.workspace_id AND a.page_id=i.id
+    WHERE a.scope='workspace' AND NOT (i.shared AND a.slug=i.slug) AND NOT EXISTS (SELECT FROM page_versions v WHERE v.workspace_id=a.workspace_id
         AND v.page_id=a.page_id AND v.slug=a.slug AND v.scope='workspace' AND v.rev>i.rev);
 
 -- Each row already carries the owner its page had, and pages do not change hands.
 UPDATE page_versions v SET scope='private',audience_verified=false FROM versions_0009 h
     WHERE v.workspace_id=h.workspace_id AND v.id=h.id;
--- An owner has a private name once, as in 0008.
+-- An owner has a private name once, as in 0008. What is deleted here is only the second index row of the
+-- same name, nothing somebody wrote.
 DELETE FROM page_aliases a USING names_0009 h WHERE a.workspace_id=h.workspace_id AND a.id=h.id
     AND EXISTS (SELECT FROM page_aliases o WHERE o.workspace_id=a.workspace_id AND o.slug=a.slug
         AND o.scope='private' AND o.owner_id=a.owner_id);

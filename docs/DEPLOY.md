@@ -197,57 +197,86 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 ## Complete an earlier import
 
-The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
+The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind contacts and what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
 
-The commands need the `zack` of the release that is deployed. Its image has the importer built in, other builds of `zack` say that they have no database access. Before the deployment, build that image from the release commit and run it from there. `V2_COPY` is the v1 copy the workspace was imported from, `SCRATCH` and `LIVE` are the owner logins of the two v2 databases. These helpers need `bash` and `jq`:
+The commands need the `zack` of the release that is deployed. Its image has the importer built in, other builds of `zack` say that they have no database access. Before the deployment, build that image from the release commit and run it from there. `V2_COPY` is the v1 copy the workspace was imported from, `SCRATCH` and `LIVE` are the owner logins of the two v2 databases, with the passwords in `~/.pgpass`. The helpers need `bash`, `jq` and `psql`. Keep one shell open for all steps:
 
 ```sh
 docker build -t zack-release .          # in a checkout of the release commit
-rest() {     # passwords come from ~/.pgpass
+name_of() { psql -XAt "$1" -c "SELECT current_database()||'@'||system_identifier FROM pg_control_system()"; }
+counts() {   # rows of the tables that have to be the same after the deployment
+  psql -qXAt -v ON_ERROR_STOP=1 "$1" -c "SET row_security=off" -c "SELECT t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I', t), false, true, '')))[1]
+    FROM unnest(ARRAY['workspaces','actors','issues','comments','pages','page_versions','memory_facts','requests','proposals','audit_events','secret_versions','migration_map']) t"
+}
+rest() {     # rest <name of the database> [options]
   docker run --rm --network host --user "$(id -u)" -v "$HOME/.pgpass:/pgpass:ro" -e PGPASSFILE=/pgpass -e DATABASE_URL \
-    zack-release zack migrate-v1-rest --from "$V2_COPY" "$@"
+    zack-release zack migrate-v1-rest --from "$V2_COPY" --target "$@"
 }
 clean() { jq -e '.blockers == []' "$1" > /dev/null || { echo "STOP: $1 is empty or has blockers"; false; }; }
-numbers() { jq -S '{copy,kinds,archive,held_back,not_possible,removed_secrets}' "$1"; }
+numbers() { jq -S '{workspace,copy,kinds,archive,held_back,not_possible,removed_secrets}' "$1"; }
 ```
 
-1. Stop writes, back up, and save the numbers that the later steps are compared with. For that, restore this backup into a scratch database next to the live one:
+**Without `GO` or `DONE` at the end of a step, stop there.**
+
+0. Name both databases, once, and read what it prints. Every later run gets the name it is meant for, prints server, database and workspace, and refuses any other database:
 
    ```sh
-   export DATABASE_URL="$SCRATCH"       # never the live database, this locks everything until it is done
-   rest --before-deploy > rest-before.json && clean rest-before.json && echo GO
+   SCRATCH_DB=$(name_of "$SCRATCH"); LIVE_DB=$(name_of "$LIVE"); echo "scratch $SCRATCH_DB, live $LIVE_DB"
+   [ -n "$SCRATCH_DB" ] && [ -n "$LIVE_DB" ] && [ "$SCRATCH_DB" != "$LIVE_DB" ] && echo GO || echo "STOP: one is missing or both are the same"
    ```
 
-   This runs the two migrations and the whole work in one transaction and takes everything back. `newly_held_back` is what `0009` takes from other people, `kinds` and `archive` are what the command adds. Read them, and keep `rest-before.json`. Without `GO`, do not deploy: nothing has happened yet. You can try this days before with an older backup, but only the numbers from after the write stop can be the same later.
-2. Deploy. `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, and its current name. Everything else goes back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one. Facts keep the audience of their page.
+1. Stop writes, count, back up, and save the numbers that the later steps are compared with. For that, restore this backup into the scratch database:
 
-   Each migration waits at most two seconds for a lock, and the start tries again for about a minute. If somebody holds a table longer, it says `migration lock contention persisted` and the new container stops. The migrations commit one by one, so the database can be left between them, for example with the old texts held back by `0009` and without the `legacy_records` of `0025`. Nothing is lost or half written. Keep the write stop and start **the same release** again, it goes on with the migration that failed. Do not start the old image: once one new migration is in, it refuses to start. The command below refuses to run until both are in.
+   ```sh
+   counts "$LIVE" > before.txt && counts "$SCRATCH" | diff before.txt - && [ -s before.txt ] && echo GO || echo "STOP: this is not the backup of now"
+   export DATABASE_URL="$SCRATCH"       # never the live database, this locks everything until it is done
+   rest "$SCRATCH_DB" --before-deploy > rest-before.json && clean rest-before.json && echo GO
+   ```
+
+   This runs the migrations the command needs and the whole work in one transaction and takes everything back. `newly_held_back` is what `0009` takes from other people, `kinds` and `archive` are what the command adds, `not_possible` is what reaches nobody. Read them, and keep `rest-before.json`. Without `GO`, do not deploy: nothing has happened yet. You can try this days before with an older backup, but only the numbers from after the write stop can be the same later.
+2. Deploy, then count again. The rows have to be the same:
+
+   ```sh
+   counts "$LIVE" > after.txt && [ -s before.txt ] && diff before.txt after.txt && echo GO || echo "STOP: the tables differ"
+   ```
+
+   A line in the `diff` means that somebody wrote after the backup, or that a migration did something it should not. Do not go on before you know which.
+
+   `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, and its current name. Of a page that is private today they keep nothing. Everything else goes back to the owner of the page, who still reads all of it. Nothing somebody wrote is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one. Facts keep the audience of their page.
+
+   Each migration waits at most two seconds for a lock, and the start tries again for about a minute. If somebody holds a table longer, it says `migration lock contention persisted` and the new container stops. The migrations commit one by one, so the database can be left between them, for example with the old texts held back by `0009` and without the `legacy_records` of `0025`. Nothing is lost or half written. Keep the write stop and start **the same release** again, it goes on with the migration that failed. Do not start the old image: once one new migration is in, it refuses to start. The command below refuses to run until all it needs are in.
 3. Run the command. Look first, still without writes. The report has to be clean and to have the numbers of step 1:
 
    ```sh
    export DATABASE_URL="$LIVE"
-   rest > rest-dry.json && clean rest-dry.json && diff <(numbers rest-before.json) <(numbers rest-dry.json) && echo GO
+   rest "$LIVE_DB" > rest-dry.json && clean rest-dry.json && diff <(numbers rest-before.json) <(numbers rest-dry.json) && echo GO
    ```
 
    Without `GO`, stop here. A status other than 0 or a blocker means that the run could not even be tried. A line in the `diff` means that the database or the v1 copy is not the one from step 1. Find out which before anything is written, or do step 1 again with a new backup.
 
-   Then apply. Only a copy with the digest of step 1 is accepted:
+   Then apply. `apply_with` stands for this copy of v1, this database and this workspace, so a preview of another one is refused:
 
    ```sh
-   rest --apply "$(jq -r .copy.digest rest-before.json)" > rest.json && clean rest.json &&
+   rest "$LIVE_DB" --apply "$(jq -r .apply_with rest-dry.json)" > rest.json && clean rest.json &&
      diff <(numbers rest-dry.json) <(numbers rest.json) && echo DONE
    jq '[.archive[].written] | add' rest.json      # the same as: SELECT count(*) FROM legacy_records
    ```
 
-   Without `DONE`, look at `applied` in `rest.json`. If it is not `true`, nothing was written. Let people write again when this is through.
+   Without `DONE`, look at `rest.json`. With blockers, nothing was written. **If the report is missing or cut off, nobody knows whether the work was kept.** Never apply again on a guess, look again first:
+
+   ```sh
+   rest "$LIVE_DB" > rest-check.json && clean rest-check.json && jq '[(.kinds[].taken_over), (.archive[].written)] | add' rest-check.json
+   ```
+
+   `0` means that it was kept and is done. The numbers of `rest-dry.json` (`diff <(numbers rest-dry.json) <(numbers rest-check.json)`) mean that nothing was written, so apply with `apply_with` of `rest-check.json`. Anything else: stop. Let people write again when this is through.
 
 Without `--apply` it does all the work and takes it back, so the counts are the real ones. A preview of `migrate-v1`, the import itself, does not do that work and says `not known in the preview` for these counts. Everything is one transaction: a run that stops writes nothing, and a second run finds nothing left to do. Other writes to the workspace wait while it runs and can time out, so choose a quiet time. It needs no vault key.
 
 Three comparisons stand before the first write, and each stops the run:
 
-- The digest covers the name of the source database and the columns, the number and the content of the rows of every table. It has to be the one that was previewed.
+- The digest covers the name of the source database and the columns, the number and the content of the rows of every table. Together with the database and the workspace it makes `apply_with`, which has to be the one of the preview.
 - A workspace that was completed once takes nothing from another copy: `already repaired from copy ...`.
-- Ids and digests of everything the first import recorded have to match the copy, in both directions. It recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. That these are the ones of the import, only the dump the copy was made from can show.
+- Ids and digests of everything the first import recorded have to match the copy, in both directions. Contacts are not compared, they may come from a newer v1 with `migrate-v1 --contacts`. The ones that are there stay as v2 has them. It recorded nothing about questions, page suggestions, history and the other tables that only the archive keeps. That these are the ones of the import, only the dump the copy was made from can show.
 
 | v1 | v2 |
 |---|---|
@@ -256,13 +285,16 @@ Three comparisons stand before the first write, and each stops the run:
 | Verified on | A note among the facts of the page |
 | Open question | A pending request with its deadline |
 | Pending page suggestion | A proposal to the same reviewer, for shared pages. It expires after seven days |
+| Contact and what was said | A contact of the project with its notes. A next step that is still a draft is not linked |
 | Everything else, such as history, time entries, clients and sources | `legacy_records` |
 
-`legacy_records` is an archive with row security. Workspace owners read it, except what belongs to one person: everything about a page goes to the owner of the page, a question to the person asked, and history with a list of readers to the people on that list. If nobody of them is left, the row is left out and counted, and nobody stands in. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
+`legacy_records` is an archive with row security. It says no by default. A row is for all owners of the workspace only if everything it names is proven to be shared, and for one person if everything private in it belongs to them: the owner of a private page, draft or meeting, the person asked, the people a list of readers names. What concerns a page itself always goes to the owner of the page. A row that names private things of two people, that does not say whose it is, or whose person left v1 or v2, is left out and counted under `not_possible`. Nobody stands in. A private page without a known owner stops the preview with a blocker. Agents read nothing. Of the tables that were imported it keeps every column that v2 does not hold itself, with NULL, 0 and empty values as they were. A value that the import had to cut, trim, reorder or replace is there as it was too, for example a title over 180 characters or the old name of a key collection. No screen or operation shows the archive yet. Sessions, tokens and stored keys, with everything about them but the name and purpose of a collection, stay in v1, and anything that looks like a token or a password is cut out of the texts.
 
 | Field | Meaning |
 |---|---|
 | `blockers` | Has to be `[]`. Anything here stops the run, for example a v1 copy other than the imported one |
+| `target` | Server and database the run worked on |
+| `apply_with` | What `--apply` has to name. Not there with `--before-deploy`, whose numbers are only to compare with |
 | `copy` | Database, tables, rows and a digest of the v1 copy |
 | `kinds` | Per kind `found`, `taken_over`, `already_there`, `changed_in_v2` (somebody changed the record, left or moved it, so it is left alone) and `archive_only` with the reason |
 | `held_back` | Old versions, names, facts and links that only the owner of their page reads |
