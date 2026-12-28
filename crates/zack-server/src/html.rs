@@ -4,6 +4,7 @@ mod agents;
 mod home;
 mod keys;
 pub(crate) mod mark;
+mod now;
 mod people;
 mod phone;
 pub(crate) mod push;
@@ -106,6 +107,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .merge(files())
         .merge(phone::routes())
+        .merge(now::routes())
         .merge(push::routes())
         .route("/marks/{file}", routing::get(mark::file))
         .route("/connect", routing::get(connect_front).post(connect_typed))
