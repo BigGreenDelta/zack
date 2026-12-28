@@ -70,6 +70,7 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast -- --test-threads=4
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+      - run: cargo test --locked -p zack-cli --features migration
       - name: Keep shrunk tear-pbt failures
         if: failure()
         uses: actions/upload-artifact@v7
