@@ -1,7 +1,8 @@
 //! What the listener on a computer asks before it starts work, and how it says that it stops.
 //!
 //! These are routes and no operations, so they are in no catalog and no agent tool. The first only
-//! reads. The second can only switch the calling computer off. On is a page for people.
+//! reads. The second can only switch the calling computer off, and the third only carries out what a
+//! person decided about an issue that this computer has. On is a page for people.
 use crate::{App, AppRef, Problem, auth, db, json, oauth, read};
 use axum::{
     Router,
@@ -13,12 +14,13 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 use zack_core::{access::Viewer, runner};
-use zack_proto::{ErrorCode, Id};
+use zack_proto::{ErrorCode, Id, runner::Left};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/runner", routing::get(work))
         .route("/api/v1/runner/stop", routing::post(stop))
+        .route("/api/v1/runner/left", routing::post(left))
 }
 
 #[derive(Deserialize)]
@@ -26,6 +28,8 @@ pub fn routes() -> Router<Arc<App>> {
 struct Known {
     /// The issue the computer works on.
     issue: Option<Id>,
+    /// All that its sessions took on, with commas between.
+    held: Option<String>,
 }
 
 /// The installation of an agent that signed this very request. A copied token is not enough.
@@ -47,11 +51,21 @@ async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let who = installation(&app, &parts, &body).await?;
     let Query(known) = Query::<Known>::try_from_uri(&parts.uri)
         .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Use issue with an id."))?;
+    let held = known.held.as_deref().unwrap_or_default().split(',');
+    let held: Vec<Id> = held.filter_map(|id| id.parse().ok()).take(100).collect();
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
-    let work = runner::work(&mut tx, &viewer, known.issue).await?;
+    let work = runner::work(&mut tx, &viewer, known.issue, &held).await?;
     let body = serde_json::to_vec(&work).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
+}
+
+async fn left(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let input: Left = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    app.core.leave(who, input).await?;
+    Ok(json(200, "{}"))
 }
 
 async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem> {

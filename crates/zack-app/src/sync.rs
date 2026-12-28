@@ -2714,16 +2714,21 @@ pub fn ago(at: &str) -> String {
 /// The sessions worth a line: everything that is going on, and the last sign of each machine.
 /// A program starts a new session every time, so there are many old ones.
 fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
-    let seen = |r: &Row| DateTime::parse_from_rfc3339(r.data["last_seen"].as_str()?).ok();
     let mut rows: Vec<&Row> = rows.collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(seen(r)));
+    rows.sort_by_key(|r| std::cmp::Reverse(when(&r.data["last_seen"])));
     let mut machines = HashSet::new();
     rows.retain(|r| {
         let latest = machines.insert(r.data["connection"].to_string());
-        let fresh = seen(r).is_some_and(|t| Utc::now() - t.to_utc() < Duration::seconds(90));
-        latest || fresh && r.data["state"] != "idle"
+        latest || fresh(r) && r.data["state"] != "idle"
     });
     rows
+}
+fn when(v: &Value) -> Option<DateTime<Utc>> {
+    Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc())
+}
+/// Older signs say nothing about now, the server counts the same way.
+fn fresh(r: &Row) -> bool {
+    when(&r.data["last_seen"]).is_some_and(|t| Utc::now() - t < Duration::seconds(90))
 }
 /// Silence is a fact. That somebody is stuck would be a guess.
 fn no_sign(seen: &str) -> String {
@@ -3283,7 +3288,6 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .flatten()
             .map(&s)
             .collect();
-        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
         let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
         let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
@@ -3301,6 +3305,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             } else {
                 no_sign(&seen)
             },
+            here: fresh(r) && (listener || state != AgentState::Idle),
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
             heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
@@ -3330,6 +3335,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
             machine: target["device_label"].as_str().unwrap_or("Unknown").into(),
             wake: no_sign(""),
+            here: false,
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
             heard: None,

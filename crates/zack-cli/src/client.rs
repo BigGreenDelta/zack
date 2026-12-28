@@ -769,20 +769,17 @@ impl Client {
         let query = form(&pairs);
         let target = format!("/api/v1/ops?{}", String::from_utf8_lossy(&query));
         Ok(Reply {
-            body: self.route(Method::GET, &target).await?,
+            body: self.route(Method::GET, &target, b"").await?,
             staged: false,
         })
     }
-    /// A route that is no operation.
-    pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
-        self.exchange_at(method, target, b"").await
-    }
-    /// The same with something to tell. It is sent once: what is true now is old the next time.
+    /// Tells the server something that is true now, and is old the next time. It is sent once.
     pub async fn tell(&self, target: &str, body: &impl Serialize) -> Result<Value> {
         let body = serde_json::to_vec(body).map_err(|_| Error::invalid("invalid input"))?;
-        self.exchange_at(Method::POST, target, &body).await
+        self.route(Method::POST, target, &body).await
     }
-    async fn exchange_at(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {
+    /// A route that is no operation.
+    pub async fn route(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {
         let request = Request {
             method,
             target,

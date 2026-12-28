@@ -19,7 +19,8 @@ Nothing starts unless all of these are true at the same moment. Each one is off 
 
 The switches are a page with a form, `/runner`. They are no operation, so no agent tool, no command and
 no API token reaches them. The server never starts anything. It answers what is ready, and the listener
-on the computer decides. The first version starts Claude Code, on macOS and Linux.
+on the computer decides. It starts Claude Code, Codex or OpenCode, whichever `zack runner on` found or
+was told with `--client`, on macOS and Linux.
 
 ## Threats
 
@@ -62,9 +63,60 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Sent back.** The person writes what is missing and moves the issue to `todo`. A new session reads
   it, on the same branch.
 - **Two computers.** An issue that one computer began stays there, because its branch is there.
-  Another one takes it once the first is switched off, and the first one hears that it is no longer
-  its own.
+  Another one takes it once the first is switched off or a person gives it away, and the first one
+  hears that it is no longer its own.
 - **Server not reachable.** What runs goes on, nothing new starts. A sign-in that ended stops all.
+
+## Handing over
+
+Changing who works on an issue is the handover. A person picks another agent on an issue that is in
+progress, in the app or on the phone, and nothing else. The work goes from any agent on any computer to
+any other: Claude Code, Codex and OpenCode, on the same computer or another one.
+
+1. **The old computer hears it.** It ends the client that it started, or writes into the window that a
+   person opened, and asks that session for one thing: write the Stand (done, next, what to watch out
+   for) and stop. It waits three minutes at most. Meanwhile it says that it is handing over.
+2. **Its folder becomes one commit.** All changes, also new files, not what git ignores. It is made
+   beside the index, so nothing that is staged moves. The same folder always gives the same commit.
+3. **The commit goes to `origin`,** as the branch `zack/z-<number>`, never with force. The Zack server
+   never sees a file. It gets the name of the commit.
+4. **The issue goes back to `todo`,** in the same step in which the server notes the commit. From here on
+   it is an issue that a person gave to the new agent. There is one claim and one start, as above.
+5. **The new computer** fetches the branch, makes its worktree at exactly that commit, and starts its
+   client. The prompt says that somebody worked on it before, and from when that state is.
+
+The issue says in one line what the new agent started from: with the files of the handover at a certain
+time, or from the notes only. An agent that stopped or ended without a result still gives its folder away.
+A session inside another program cannot be told. Its folder goes as it is once it is closed. An issue that
+is in review carries no files, its commits are on the branch. Codex cannot commit in its worktree, so
+Zack commits what it left there.
+Slack has no list of agents. Its button opens the page of the issue, and that has one.
+
+### Who can say yes to it
+
+| Step | Who |
+|---|---|
+| The work goes away from an agent | its own person, or a person whom it takes work from. A colleague's yes on the card counts for a change that this person proposed |
+| Files leave a folder | the same person, and the folder has to be the allowed one of this project, on the server and on the computer. Otherwise only the Stand goes over |
+| The new agent starts | everything in the table above, for the new computer. Without it the issue waits in `todo` |
+| An agent wants it | nobody. Its own change of the assignee stops and starts nothing |
+| "It has left" is said | only the computer that holds the running claim, once, for exactly that run. A late one after a takeover changes nothing |
+
+### What can go wrong
+
+| When | What happens |
+|---|---|
+| The old computer is off or asleep | After 90 seconds without a sign of it the new one takes the issue over with a claim of its own, from the last commit that was handed over. If there is none it has the notes only. The issue and the prompt say which, and from when. |
+| It comes back | The server names the issue as gone. Its client ends, an open window is told to stop, and its folder stays as it is. |
+| It dies before the push | It begins again after the restart. The Stand is asked for once. |
+| It dies between push and handover | The same folder is the same commit, so the push has nothing to do and the handover follows. |
+| Both computers want it | The handover and the claim are writes with a revision under one lock. One of them wins. |
+| A second pick while the first is under way | The work leaves once, and whoever is picked at that moment gets it. Picked back: a card says that it stopped. |
+| Something looks like a key | Names like `.env`, `*.pem` and `id_*`, and text that begins like a known key, stay out of the commit and are named on a card. If such a thing is in a commit already, no file goes over. |
+| The branch was moved by somebody else | The push is refused and not repeated. Only the Stand goes over, and the card says so. The new computer never takes a commit that was not handed over. |
+| No remote, no network, no right to push, or a repository with submodules or Git LFS | The same: the Stand goes over, and a card says why and in which folder the files still are. |
+| The repository on the new computer is hostile | git runs there without hooks, monitor and questions. The branch is content like the issue itself: tests and build scripts run as they do when the person starts the agent. |
+| Files are lost | Nothing deletes or resets the old folder. It stays as it was and is used again when the issue comes back. What differs from the commit that comes back is never overwritten: then it does not start, and a card says so. |
 
 ## Stopping
 

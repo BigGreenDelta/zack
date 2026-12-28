@@ -75,9 +75,20 @@ pub struct Ask {
     pub woken: Option<Time>,
     #[serde(default)]
     pub left: Left,
-    /// The server has it. Without that it may never have got there.
+    /// The server has it. Without that it may never have got there. Of an issue: its Stand is written.
     #[serde(default)]
     pub known: bool,
+    /// A person gave the issue to another agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Leaves>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leaves {
+    pub since: Time,
+    /// That one is at it already.
+    pub gone: bool,
+    /// The session was told, or cannot be.
+    pub told: bool,
 }
 impl Ask {
     /// The session can still get the news.
@@ -250,6 +261,7 @@ impl Asks {
             woken: None,
             left: Left::No,
             known: false,
+            leaves: None,
         })?;
         Ok(true)
     }
@@ -451,10 +463,14 @@ impl Asks {
         }
         match op {
             "issue.transition" if input["status"] == "in_progress" => {
+                // Whoever had it before this session has nothing to do with it any more.
+                self.forget(issue);
                 let _ = self.begin(issue, Role::Stand, false, seat.clone());
             }
             "issue.transition" => self.forget(issue),
-            "issue.update" if input["patch"]["stand"].is_object() => self.forget(issue),
+            "issue.update" if input["patch"]["stand"].is_object() => {
+                let _ = self.change(issue, |ask| ask.known = true);
+            }
             _ => {}
         }
     }
