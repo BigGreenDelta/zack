@@ -81,7 +81,8 @@ async fn a_hundred_signs_leave_nothing_and_wait_for_nobody() {
         let mut rows = vec![];
         for sql in [
             "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1",
-            "SELECT count(*) FROM events WHERE workspace_id=$1",
+            "SELECT count(*) FROM sync_log WHERE workspace_id=$1",
+            "SELECT count(*) FROM audit_events WHERE workspace_id=$1",
             "SELECT count(*) FROM agent_sessions WHERE workspace_id=$1",
             "SELECT sum(rev)::bigint FROM agent_sessions WHERE workspace_id=$1",
             "SELECT sync_seq FROM workspaces WHERE id=$1",
@@ -93,7 +94,7 @@ async fn a_hundred_signs_leave_nothing_and_wait_for_nobody() {
     let before = rows().await;
     // Another writer holds the workspace the whole time.
     let mut writer = desk.lab.pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+    sqlx::query(zack_core::HOLD)
         .bind(desk.lab.ws)
         .execute(&mut *writer)
         .await
@@ -256,6 +257,10 @@ async fn an_older_listener_is_there_without_a_line() {
     assert_eq!(desk.seen_by(&desk.app).await.len(), 1);
     desk.beat(json!({"state":"idle","listener":false})).await;
     assert!(desk.seen_by(&desk.app).await.is_empty());
+    // A computer that only waits for work is there, but no session.
+    let waits = desk.agent.text("connection_id");
+    desk.beat(json!({"session_id":waits,"state":"idle"})).await;
+    assert!(desk.seen_by(&desk.app).await.is_empty());
 }
 
 /// The phone and a screen on the wall show the same, the ones that need somebody first.
@@ -287,7 +292,9 @@ async fn the_page_shows_every_session_large_and_to_its_person_alone() {
         .is(200);
     let full = page(&cookie).await;
     assert!(
-        full.contains("Editing &lt;i&gt;.rs · 5 s") || full.contains("Editing &lt;i&gt;.rs · 10 s")
+        ["5 s", "10 s"].iter().any(|age| {
+            full.contains(&format!("<em>Editing &lt;i&gt;.rs</em><i> · {age}</i>"))
+        })
     );
     assert!(full.contains("&lt;b&gt;Round up&lt;/b&gt;"));
     assert!(full.contains(&format!("href=\"/issues/{}\"", issue.as_str().unwrap())));
