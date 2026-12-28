@@ -204,19 +204,24 @@ pub async fn get(
 /// Whether the person `$2` decides about the collection `c` of the workspace `$1`, for every query
 /// that has to know. The one it belongs to does: its owner, or whose agent owns it.
 ///
-/// Once that person is gone, somebody who approves its keys may take it over, and somebody who
-/// only writes may do so when nobody is left who approves. So nobody gets more than they had. To
-/// own the workspace is no reason, and one without such a person stays closed.
+/// Once that person is gone, only somebody who already approves its keys may take it over. So
+/// nobody gets more than they had: to write into it or to own the workspace is no reason, and one
+/// without such a person stays closed.
 pub const MAY_CHANGE: &str = "coalesce((SELECT CASE WHEN p.id IS NOT NULL THEN p.id=$2
       ELSE EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.kind='human'
           AND me.enabled AND me.archived_at IS NULL)
-        AND ($2=ANY(c.approvers) OR $2=ANY(c.writers) AND NOT EXISTS(SELECT FROM actors a
-          WHERE a.workspace_id=$1 AND a.id=ANY(c.approvers) AND a.kind='human' AND a.enabled
-            AND a.archived_at IS NULL)) END
+        AND $2=ANY(c.approvers) END
     FROM actors o LEFT JOIN actors p ON p.workspace_id=o.workspace_id
       AND p.id=CASE WHEN o.kind='human' THEN o.id ELSE o.owner_id END
       AND p.kind='human' AND p.enabled AND p.archived_at IS NULL
     WHERE o.workspace_id=$1 AND o.id=c.owner_id),false)";
+
+/// Whether the actor `h` can still open the collection `c`: a person who is here and approves its
+/// keys or owns it. Without anybody like that it is closed for good.
+pub const OPENS: &str =
+    "h.workspace_id=$1 AND h.kind='human' AND h.enabled AND h.archived_at IS NULL
+    AND (h.id=ANY(c.approvers) OR EXISTS(SELECT FROM actors o WHERE o.workspace_id=$1
+      AND o.id=c.owner_id AND h.id IN (o.id,o.owner_id)))";
 
 /// Makes a collection or changes who may do what with its keys.
 ///

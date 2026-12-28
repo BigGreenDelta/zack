@@ -106,8 +106,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.broken().is_some() && !passes(e, tx) {
+        tx.instant();
         if matches!(k, K::Esc) && e.mods == Mods::default() && !tx.key_repeat() {
-            tx.instant();
             s.go_on();
         } else {
             s.held_back(e.is_command('c'), tx);
@@ -254,6 +254,20 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.on_contacts() && s.open.is_none() {
         return contacts(s, &k, tx);
     }
+    if s.on_roadmap() && s.open.is_none() {
+        let to = match k {
+            K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
+            K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
+            K::Left | K::Right => {
+                let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
+                s.span.pan(by)
+            }
+            _ => return false,
+        };
+        s.show_span(to);
+        tx.instant();
+        return true;
+    }
     if s.is_list() {
         return list(s, &k, e.mods.shift, tx);
     }
@@ -312,9 +326,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             _ => {
                 let d = step(k);
                 if d != 0 {
-                    let o = s.order();
-                    let at = o.iter().position(|x| *x == id).map(|n| n as i32 + d);
-                    if let Some(next) = at.and_then(|n| o.get(usize::try_from(n).ok()?)) {
+                    let o = s.ordered();
+                    let at = o.iter().position(|x| x.id == id).map(|n| n as i32 + d);
+                    let next = at.and_then(|n| o.get(usize::try_from(n).ok()?));
+                    if let Some(next) = next.map(|i| i.id.clone()) {
                         s.go_to(next.clone());
                         s.ov = Some(Overlay::Peek { id: next.clone() });
                         tx.instant();
@@ -337,6 +352,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
+                K::Char("s") => go(s, Act::Sounds),
                 _ => true,
             }
         }
@@ -489,7 +505,6 @@ fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
 }
 
 fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
-    let order = s.order();
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -498,13 +513,16 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     };
     let d = step(k);
     if d != 0 {
+        let order = s.ordered();
         if order.is_empty() {
             return true;
         }
         let from = s.meant();
-        let at = order.iter().position(|x| *x == from);
+        let at = order.iter().position(|x| x.id == from);
         let at = at.map_or(-1, |n| n as i32);
-        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].clone();
+        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize]
+            .id
+            .clone();
         if shift {
             s.sel.extend((at >= 0).then_some(from));
             s.sel.insert(next.clone());
@@ -548,7 +566,12 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    issue(s, k, tx)
+    // These are about the view, so they work without a row.
+    match k {
+        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
+        _ => issue(s, k, tx),
+    }
 }
 
 /// The keys for one issue: the open one, else the row under the cursor.
@@ -581,8 +604,6 @@ fn issue(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),
-        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
-        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
         _ => false,
     }
 }

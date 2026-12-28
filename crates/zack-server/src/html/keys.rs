@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 use zack_proto::{KeyCollectionInput, KeyName, KeySetInput};
-use zack_vault::store::MAY_CHANGE;
+use zack_vault::store::{MAY_CHANGE, OPENS};
 
 const PATH: &str = "/keys";
 const COLLECTIONS: &str = "/keys/collections";
@@ -13,6 +13,7 @@ const SIGN_IN: SignIn = SignIn {
     path: PATH,
     intro: INTRO,
     front: false,
+    kept: String::new(),
 };
 
 /// Says that the key is on its way. The page works without it, and the policy of this page allows
@@ -74,10 +75,15 @@ impl Also {
 struct Place {
     slug: String,
     who: Vec<Also>,
+    /// Nobody is left who could approve its keys.
+    closed: bool,
 }
 impl Place {
     /// What others can do with the keys in it, escaped. No agent replaces a key.
     fn others(&self) -> String {
+        if self.closed {
+            return "<small>Closed, because nobody is left who can approve its keys. Make a new collection and store the keys again.</small>".into();
+        }
         let mut lines = vec![];
         let mut line = |label: &str, who: Vec<&Also>| {
             // One collection never takes the room of the whole page.
@@ -115,8 +121,9 @@ async fn collections(
 ) -> Result<(Vec<Place>, i64), ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let rows = sqlx::query(
-        "SELECT c.slug,count(*) OVER () AS total,who.list FROM key_collections c
+    let rows = sqlx::query(&format!(
+        "SELECT c.slug,count(*) OVER () AS total,who.list,
+           NOT EXISTS(SELECT FROM actors h WHERE {OPENS}) AS closed FROM key_collections c
          CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('name',a.name,'handle',a.handle,
              'human',a.kind='human','of',o.name,'own',coalesce(a.owner_id=$2,false),'you',a.id=$2,
              'adds',a.id=c.owner_id OR a.id=ANY(c.writers),'approves',a.id=ANY(c.approvers))
@@ -126,8 +133,8 @@ async fn collections(
              AND a.enabled AND a.archived_at IS NULL
              AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))) who
          WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND (c.owner_id=$2 OR $2=ANY(c.writers))
-         ORDER BY c.slug<>$3,c.slug LIMIT 100",
-    )
+         ORDER BY c.slug<>$3,c.slug LIMIT 100"
+    ))
     .bind(p.workspace)
     .bind(p.actor)
     .bind(first)
@@ -138,6 +145,7 @@ async fn collections(
     let place = |r: sqlx::postgres::PgRow| {
         Ok(Place {
             slug: r.get("slug"),
+            closed: r.get("closed"),
             who: serde_json::from_value(r.get("list")).map_err(|_| ErrorCode::Unavailable)?,
         })
     };
@@ -244,7 +252,11 @@ async fn show(
             let row = format!(
                 "<label class=\"c\"><input type=\"radio\" name=\"collection\" value=\"{0}\" required{1}><span><b>{0}</b>{2}</span></label>",
                 esc(&place.slug),
-                if on { " checked" } else { "" },
+                match place.closed {
+                    true => " disabled",
+                    false if on => " checked",
+                    false => "",
+                },
                 place.others()
             );
             if !rows.push(&row) {

@@ -143,7 +143,8 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
         let email = email.unwrap_or_default();
         match team::join(&app, &parts, &token, name, &email, pre).await {
             Ok(cookie) => {
-                let mut reply = redirect("/");
+                // Whoever is new has no app yet, and that page leads to it.
+                let mut reply = redirect("/download");
                 reply.headers_mut().insert(header::SET_COOKIE, cookie);
                 Ok(reply)
             }
@@ -334,8 +335,8 @@ fn person_page(app: &App, caller: &Caller, who: &Person, last: bool) -> Response
         ));
         let keys = match who.closes {
             0 => String::new(),
-            1 => "<p>1 key collection that only they can open stays closed.</p>".into(),
-            n => format!("<p>{n} key collections that only they can open stay closed.</p>"),
+            1 => "<p>1 key collection that only they can open stays closed. To use its keys again, store them in a new one.</p>".into(),
+            n => format!("<p>{n} key collections that only they can open stay closed. To use their keys again, store them in a new one.</p>"),
         };
         let _ = write!(
             body,

@@ -19,10 +19,8 @@ use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::Id;
-use zack_server::{
-    ServerConfig, auth::proof_message, build_router_with, html::PAGE_LIMIT, keys, people,
-};
+use zack_proto::{Id, proof};
+use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, people};
 use zack_vault::VaultRoot;
 
 const ORIGIN: &str = "http://127.0.0.1:3000";
@@ -333,7 +331,7 @@ impl Lab {
             chrono::Utc::now().timestamp().to_string(),
             keys::b64(&keys::random::<16>()),
         );
-        let message = proof_message("POST", target, body.as_bytes(), token, &time, &nonce);
+        let message = proof::message("POST", target, body.as_bytes(), token, &time, &nonce);
         let mut request = Request::post(target)
             .header(header::CONTENT_TYPE, kind)
             .header("x-zack-timestamp", time)
@@ -440,7 +438,7 @@ async fn whoever_opens_the_start_link_is_the_owner() {
     let page = lab.get(&path, "").await.is(200);
     check_page("start", &page);
     let done = lab.join_from(&page, &path, &ME).await.is(303);
-    assert_eq!(done.header("location"), "/");
+    assert_eq!(done.header("location"), "/download");
     let set = done.header("set-cookie");
     assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"));
     let cookie = done.cookie("zack_session");
@@ -702,7 +700,7 @@ async fn a_colleague_joins_with_one_link() {
         .join_from(&page, &path, &[("email", "noor@example.test")])
         .await
         .is(303);
-    assert_eq!(done.header("location"), "/");
+    assert_eq!(done.header("location"), "/download");
     let cookie = done.cookie("zack_session");
     lab.get("/", &cookie).await.is(200).says("Call the bakery");
     lab.get(&path, "").await.is(404).says(GONE);
@@ -1318,7 +1316,18 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     lab.exec("UPDATE actors SET slack_user_id='U1' WHERE name='Noor'")
         .await;
     lab.get("/api/v1/ops", &session).await.is(200);
+    // An app that is up to date, and still shows her agent as somebody to give work to.
+    let page = lab.get("/api/v1/sync?limit=500", &owner).await.is(200);
+    let page = page.json();
+    let word = |name: &str| page[name].as_str().unwrap().to_owned();
+    let next = format!(
+        "/api/v1/sync?since={}&epoch={}",
+        word("high_water"),
+        word("epoch")
+    );
+    lab.get(&next, &owner).await.is(200);
     lab.remove(noor, &owner).await;
+    lab.get(&next, &owner).await.is(410).says("cursor_expired");
 
     // Browser, agent, refresh, the open stream, the approved device and the prepared link.
     lab.get("/api/v1/ops", &session).await.is(401);
@@ -1371,7 +1380,7 @@ async fn a_removed_person_is_out_at_once_and_their_work_stays() {
     assert_eq!(lab.count(ready).await, 0);
     lab.get(&format!("/people/{noor}"), &owner).await.is(404);
     let list = lab.get("/people", &owner).await.is(200);
-    assert!(!list.body.contains("Noor"));
+    assert!(!list.body.contains("<b>Noor</b>"));
     lab.done().await;
 }
 
@@ -1573,8 +1582,17 @@ async fn what_waited_for_a_removed_person_ends() {
     let input = json!({ "id": work, "expected": "1" });
     let taken = lab.own_op(&session, "request.claim", input).await.is(200);
     assert_eq!(taken.json()["data"]["state"], "released");
-    // An agent that was switched off before still counts as hers.
+    // What her agent suggests waits for her.
     let agent = lab.agent(&session).await;
+    let source = Id::new_v4();
+    let input = json!({ "id": source, "mode": "commit", "fields": { "title": "Source" } });
+    lab.own_op(&session, "issue.create", input).await.is(200);
+    let input = json!({ "id": Id::new_v4(), "mode": "draft", "fields": { "title": "Suggested" },
+        "evidence": { "note": "Seen", "source_ref": format!("issue:{source}") } });
+    lab.op(&agent, "issue.create", input).await.is(202);
+    let suggested = "SELECT count(*) FROM proposals WHERE state='pending'";
+    assert_eq!(lab.count(suggested).await, 1);
+    // An agent that was switched off before still counts as hers.
     lab.exec("UPDATE actors SET enabled=false WHERE kind='agent'")
         .await;
     lab.remove(noor, &owner).await;
@@ -1582,6 +1600,7 @@ async fn what_waited_for_a_removed_person_ends() {
     let live = "SELECT count(*) FROM connections c JOIN actors a ON a.id=c.actor_id
         WHERE c.revoked_at IS NULL AND a.kind='agent'";
     assert_eq!(lab.count(live).await, 0);
+    assert_eq!(lab.count(suggested).await, 0);
 
     let list = lab
         .own_op(&owner, "request.list", json!({ "limit": 100 }))
@@ -1641,7 +1660,10 @@ fn program(admin: &str, database: &str) -> tokio::process::Command {
     program
 }
 async fn boot(admin: &str, database: &str) -> Server {
-    let mut child = program(admin, database).spawn().unwrap();
+    start(program(admin, database)).await
+}
+async fn start(mut program: tokio::process::Command) -> Server {
+    let mut child = program.spawn().unwrap();
     let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = child.stderr.take().unwrap();
     let origin = tokio::time::timeout(Duration::from_secs(60), async {
@@ -1755,4 +1777,64 @@ async fn an_empty_database_becomes_a_server_with_an_owner() {
         .execute(&root)
         .await
         .unwrap();
+}
+
+/// Managed databases hand out a login that owns the tables and is bound by row security. It used to
+/// stop at the second start, once a key was stored and no workspace was named.
+#[tokio::test]
+async fn a_server_starts_again_with_stored_keys_and_a_plain_login() {
+    let (admin, other, pool) = database().await;
+    pool.close().await;
+    let root = PgPool::connect(&admin).await.unwrap();
+    let id = Id::new_v4().simple().to_string();
+    let (name, role) = (format!("zack_managed_{id}"), format!("zack_own_{id}"));
+    for sql in [
+        format!("CREATE ROLE {role} LOGIN PASSWORD 'own' NOSUPERUSER NOBYPASSRLS"),
+        format!("GRANT zack_runtime TO {role}"),
+        format!("CREATE DATABASE {name} OWNER {role}"),
+    ] {
+        sqlx::query(&sql).execute(&root).await.unwrap();
+    }
+    let plain = || {
+        let whole = program(&admin, &name);
+        let url = whole.as_std().get_envs();
+        let url = url.filter(|(key, _)| *key == "MIGRATION_DATABASE_URL");
+        let url = url.last().unwrap().1.unwrap().to_str().unwrap();
+        let (_, at) = url.split_once('@').unwrap();
+        let url = format!("postgres://{role}:own@{at}");
+        let mark = if url.contains('?') { '&' } else { '?' };
+        let mut plain = program(&admin, &name);
+        plain
+            .env(
+                "DATABASE_URL",
+                format!("{url}{mark}options[role]=zack_runtime"),
+            )
+            .env("MIGRATION_DATABASE_URL", url);
+        plain
+    };
+    let first = start(plain()).await.link.expect("a link in the log");
+    // Any value that was ever stored makes the start look for the workspace.
+    let options = admin.parse::<PgConnectOptions>().unwrap().database(&name);
+    let pool = PgPool::connect_with(options).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "SET LOCAL session_replication_role=replica",
+        "INSERT INTO one_use_secrets(workspace_id,request_id,recipient_connection_id,key_epoch,salt,
+           wrapping_nonce,data_nonce,expires_at,revoked_at)
+         SELECT id,id,id,1,'',decode(repeat('00',12),'hex'),decode(repeat('00',12),'hex'),now(),now()
+         FROM workspaces",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let again = start(plain()).await.link.expect("a new link");
+    assert_ne!(first, again);
+    pool.close().await;
+    for sql in [
+        format!("DROP DATABASE {name} WITH (FORCE)"),
+        format!("DROP DATABASE {other} WITH (FORCE)"),
+        format!("DROP ROLE {role}"),
+    ] {
+        sqlx::query(&sql).execute(&root).await.unwrap();
+    }
 }

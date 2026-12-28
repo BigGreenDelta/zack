@@ -19,6 +19,7 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::time::Duration;
 use zack_core::Tx;
 use zack_proto::{ErrorCode, Id};
+use zack_vault::store::OPENS;
 
 /// Any number, as long as every start of a server takes the same one.
 const HOME_LOCK: i64 = 0x7A61_636B_0040;
@@ -391,10 +392,8 @@ impl Team {
                a.verified_email IS NOT NULL AS joined,coalesce(i.open,false) AS invited,
                (SELECT count(*) FROM actors g WHERE g.workspace_id=$1 AND g.owner_id=a.id AND g.enabled
                  AND g.archived_at IS NULL) AS agents,
-               (SELECT count(*) FROM key_collections c JOIN actors o ON o.workspace_id=$1 AND o.id=c.owner_id
-                 WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND a.id IN (o.id,o.owner_id)
-                 AND NOT EXISTS(SELECT FROM actors h WHERE h.workspace_id=$1 AND h.id=ANY(c.approvers||c.writers)
-                   AND h.id<>a.id AND h.kind='human' AND h.enabled AND h.archived_at IS NULL)) AS closes
+               (SELECT count(*) FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
+                 AND ARRAY[a.id]=(SELECT array_agg(h.id) FROM actors h WHERE {OPENS})) AS closes
              FROM actors a LEFT JOIN LATERAL (SELECT email,revoked_at IS NULL AND expires_at>clock_timestamp() AS open
                FROM invites WHERE workspace_id=$1 AND actor_id=a.id ORDER BY created_at DESC LIMIT 1) i ON true
              WHERE a.workspace_id=$1 AND {ACTIVE} ORDER BY a.created_at,a.id"
@@ -569,17 +568,26 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
     // Links they handed out as well: one of these could be a way back in.
     end_links(tx, workspace, "actor_id", id).await?;
     end_links(tx, workspace, "created_by", id).await?;
-    // Nobody is left to answer these, or to hear the answer. A takeover ends with its handoff.
-    sqlx::query(
+    for sql in [
+        // Nobody is left to answer these, or to hear the answer. The sweep ends them, and a takeover
+        // ends with its handoff.
         "UPDATE requests SET deadline=clock_timestamp() WHERE workspace_id=$1 AND kind<>'takeover'
            AND state IN ('pending','open','pending_release','released')
            AND (requester_id=ANY($2) OR target_id=ANY($2) OR claimed_by=ANY($2))",
-    )
-    .bind(workspace)
-    .bind(&all)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
+        "UPDATE proposals SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND state='pending'
+           AND (author_id=ANY($2) OR reviewer_id=ANY($2))",
+        "UPDATE api_tokens SET revoked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND actor_id=ANY($2) AND revoked_at IS NULL",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(&all)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    // Agents, sessions and leases ended as well, so every app loads again.
+    zack_core::sync::bump_epoch(tx, workspace).await?;
     let open = sqlx::query(
         "SELECT c.id,f.id AS family FROM connections c LEFT JOIN token_families f
            ON f.workspace_id=c.workspace_id AND f.connection_id=c.id

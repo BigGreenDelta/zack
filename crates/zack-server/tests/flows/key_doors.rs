@@ -515,10 +515,10 @@ async fn a_collection_of_an_agent_is_for_its_person() {
     assert!(lab.takes(&bob, "made").await);
 }
 
-/// Nobody gets more than they had: a writer waits for the approver, and whoever only knew the
-/// names gets nothing.
+/// Nobody gets more than they had: whoever only wrote or knew the names never takes it over, also
+/// when nobody is left who approves. The page says that it is closed and what to do.
 #[tokio::test]
-async fn a_writer_takes_over_only_when_nobody_approves() {
+async fn a_writer_never_takes_a_collection_over() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
     let noor = Person::new(&lab, "noor", "member").await;
@@ -537,12 +537,17 @@ async fn a_writer_takes_over_only_when_nobody_approves() {
         assert!(!lab.takes(&mara, slug).await);
         assert!(!lab.takes(&zoe, slug).await, "noor still approves {slug}");
     }
+    let closed = "Closed, because nobody is left who can approve its keys. Make a new collection";
+    let page = lab.get("/keys", &zoe.cookie).await.is(200);
+    assert!(!page.body.contains(closed), "{}", page.body);
     lab.enable(noor.id, false).await;
     for slug in ["agents", "persons"] {
         assert!(!lab.takes(&mara, slug).await);
-        assert!(lab.takes(&zoe, slug).await, "{slug}");
+        assert!(!lab.takes(&zoe, slug).await, "{slug}");
     }
-    // Nobody is left who could open this one, so it stays closed for everybody.
+    let page = lab.get("/keys", &zoe.cookie).await.is(200);
+    assert_eq!(page.body.matches(closed).count(), 2, "{}", page.body);
+    assert!(!page.body.contains("value=\"agents\" required checked"));
     for person in [&mara, &zoe] {
         assert!(!lab.takes(person, "closed").await);
     }
