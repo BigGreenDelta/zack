@@ -823,7 +823,7 @@ impl Client {
                 )),
                 e => e,
             })?;
-        let sent = |name| response.headers().get(name)?.to_str().ok();
+        let sent = |name: &str| response.headers().get(name)?.to_str().ok();
         let status = sent("x-zack-status").and_then(|s| s.parse().ok());
         let headers = sent("x-zack-headers").and_then(|h| {
             use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

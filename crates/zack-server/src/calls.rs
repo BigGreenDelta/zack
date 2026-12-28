@@ -1,7 +1,7 @@
 //! `key.call`: Zack makes a request with a key. The key is added here and taken out of
 //! the answer here, so it never reaches the caller.
 use crate::{
-    App, AppRef, Problem, api,
+    App, AppRef, Problem,
     auth::{self, Caller},
     keys::b64,
     problem, read, text,
@@ -602,7 +602,8 @@ async fn call(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
     let key = text(&parts.headers, "idempotency-key").unwrap_or_default();
-    let answer = send(&app, &caller, parse(&body)?, key, (LONGEST, LARGEST))
+    let input = parse(&body).map_err(Problem)?;
+    let answer = send(&app, &caller, input, key, (LONGEST, LARGEST))
         .await
         .map_err(Problem)?;
     let headers = serde_json::to_vec(&answer.headers).map_err(|_| ErrorCode::Unavailable)?;
