@@ -43,6 +43,9 @@ pub struct Record {
     /// Empty files in it for the updater's locks.
     #[serde(default)]
     locks: Vec<PathBuf>,
+    /// Links elsewhere that Zack made, and where they lead.
+    #[serde(default)]
+    links: BTreeMap<PathBuf, PathBuf>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Step {
@@ -53,7 +56,7 @@ struct Step {
 /// A file of a package: where it goes, what is in it, whether it is a program.
 pub type File = (String, Vec<u8>, bool);
 
-fn digest(path: &Path) -> io::Result<String> {
+pub fn digest(path: &Path) -> io::Result<String> {
     Ok(hex(fs::read(path)?))
 }
 /// A plain file that still holds exactly these bytes.
@@ -263,6 +266,12 @@ pub fn beside(app: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Opens a file that is only there to be locked. Whatever it holds stays.
+pub fn lock_file(at: &Path) -> io::Result<fs::File> {
+    let mut how = fs::File::options();
+    how.read(true).write(true).create(true).truncate(false);
+    how.open(at)
+}
 /// One program at a time changes a folder. On Linux that is a lock on the folder around it, so no
 /// file is needed. Also says whether it made that folder.
 pub fn lock(root: &Path) -> io::Result<(fs::File, bool)> {
@@ -270,10 +279,7 @@ pub fn lock(root: &Path) -> io::Result<(fs::File, bool)> {
     let made = !there(dir);
     fs::create_dir_all(dir)?;
     let file = if cfg!(windows) {
-        let mut how = fs::File::options();
-        // Whatever has that name already is not emptied.
-        how.write(true).create(true).truncate(false);
-        how.open(dir.join(".zack.lock"))?
+        lock_file(&dir.join(".zack.lock"))?
     } else {
         fs::File::open(dir)?
     };
@@ -426,6 +432,11 @@ pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
             let _ = fs::remove_file(lock);
         }
     }
+    for (link, to) in std::mem::take(&mut r.links) {
+        if fs::read_link(&link).is_ok_and(|now| now == to) {
+            let _ = fs::remove_file(link);
+        }
+    }
     drop_part(root, &r);
     let known = r.known(root);
     take_apart(root, &known).map_err(|_| format!("{} is still in use", root.display()))?;
@@ -447,6 +458,23 @@ pub fn remove(root: &Path) -> Result<Vec<PathBuf>, String> {
         r.write(root).map_err(|e| e.to_string())?;
     }
     Ok(left)
+}
+
+/// Makes a link elsewhere and notes that it is ours. One that is there already stays as it is and is
+/// not ours, wherever it leads. False if something else has that name.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn link(root: &Path, link: &Path, to: &Path) -> io::Result<bool> {
+    if there(link) {
+        return Ok(fs::read_link(link).is_ok_and(|now| now == to));
+    }
+    let Some(mut r) = Record::of(root) else {
+        return Ok(false);
+    };
+    fs::create_dir_all(link.parent().unwrap_or(root))?;
+    std::os::unix::fs::symlink(to, link)?;
+    r.links.insert(link.into(), to.into());
+    r.write(root).map(|()| true)
 }
 
 /// Brings files elsewhere up to date, such as the desktop entry. A path that holds something else
@@ -785,6 +813,40 @@ mod tests {
         assert!(updated > 30 && refused > 30, "{updated} {refused}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_a_link_we_made_goes_with_us() {
+        let lab = Lab::new();
+        let (root, at) = (lab.root(), lab.0.join("bin/zack-app"));
+        let to = root.join("bin/zack-app");
+        let is_there = || fs::read_link(&at).is_ok();
+        let make = |to: &Path| std::os::unix::fs::symlink(to, &at).unwrap();
+        // Ours, over an installation and an update.
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        lab.install("2").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        lab.update("3").unwrap();
+        remove(&root).unwrap();
+        assert!(!is_there());
+        // Somebody made it before, exactly the same.
+        make(&to);
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        lab.install("2").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        remove(&root).unwrap();
+        assert!(is_there());
+        // Ours, and then somebody led it elsewhere.
+        fs::remove_file(&at).unwrap();
+        lab.install("1").unwrap();
+        assert!(link(&root, &at, &to).unwrap());
+        fs::remove_file(&at).unwrap();
+        make(Path::new("/elsewhere"));
+        assert!(!link(&root, &at, &to).unwrap());
+        remove(&root).unwrap();
+        assert!(is_there());
+    }
     #[test]
     fn only_what_the_updater_would_remove_is_in_the_way() {
         let lab = Lab::new();

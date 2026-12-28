@@ -2,7 +2,7 @@
 //! an update, the system. Nobody waits for the network.
 use crate::state::{State, ToastAct, Unsent};
 use rune::{AppHandle, CloseResponse, QuitReason, QuitResponse, Tx};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -34,9 +34,7 @@ struct Warning {
 const TURN: &str = "open.turn";
 fn open(dir: &Path, name: &str) -> io::Result<Arc<File>> {
     std::fs::create_dir_all(dir)?;
-    let mut how = OpenOptions::new();
-    how.read(true).write(true).create(true).truncate(false);
-    how.open(dir.join(name)).map(Arc::new)
+    super::owned::lock_file(&dir.join(name)).map(Arc::new)
 }
 impl Leave {
     /// Waits until no update runs. `handed` is the new version, which the updater itself started and

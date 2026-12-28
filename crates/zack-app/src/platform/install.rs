@@ -85,17 +85,20 @@ pub(super) fn whole(exe: &Path) -> Result<(), String> {
 }
 /// The first thing beside this copy that the updater would take for its own.
 pub(super) fn alone(exe: &Path) -> Option<String> {
-    let app = if cfg!(target_os = "macos") {
-        exe.ancestors().nth(3).map(Path::to_path_buf)
-    } else {
-        let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
-        image.or_else(|| root(exe))
-    };
-    let other = owned::beside(&app?)?;
+    let other = owned::beside(&app(exe)?)?;
     let name = other.file_name().unwrap_or_default().to_string_lossy();
     Some(format!(
         "{name} is in the way beside Zack, so Zack does not replace itself"
     ))
+}
+
+/// What the updater replaces: the bundle, the AppImage or the folder.
+pub(super) fn app(exe: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return exe.ancestors().nth(3).map(Path::to_path_buf);
+    }
+    let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    image.or_else(|| root(exe))
 }
 
 /// The folder this program is installed in, if [`super::owned`] has a receipt for it.
@@ -241,19 +244,11 @@ mod os {
         let Some(link) = xdg::local_bin_dir().map(|d| d.join(BIN)) else {
             return;
         };
-        if owned::there(&link) {
-            if !leads_to(&link, root) {
-                eprintln!("{} is not from Zack and stays", link.display());
-            }
-            return;
+        match owned::link(root, &link, &root.join("bin").join(BIN)) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("{} is not from Zack and stays", link.display()),
+            Err(e) => eprintln!("{}: {e}", link.display()),
         }
-        let _ = fs::create_dir_all(link.parent().unwrap_or(root));
-        if let Err(e) = std::os::unix::fs::symlink(root.join("bin").join(BIN), &link) {
-            eprintln!("{}: {e}", link.display());
-        }
-    }
-    fn leads_to(link: &Path, root: &Path) -> bool {
-        fs::read_link(link).is_ok_and(|to| to == root.join("bin").join(BIN))
     }
 
     /// The desktop entry and the icons, for the menu, the dock and `zack://`.
@@ -317,11 +312,6 @@ mod os {
         }
         let _alone = owned::lock(root).map_err(|e| e.to_string())?;
         let left = owned::remove(root)?;
-        if let Some(link) = xdg::local_bin_dir().map(|d| d.join(BIN))
-            && leads_to(&link, root)
-        {
-            let _ = fs::remove_file(link);
-        }
         tell();
         Ok(left)
     }

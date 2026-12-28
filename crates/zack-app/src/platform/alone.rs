@@ -28,6 +28,12 @@ pub(super) fn claim(what: &str, dir: Option<&Path>) -> Result<bool, String> {
     Ok(first)
 }
 
+/// The end of this process.
+pub(super) fn done() {
+    #[cfg(target_os = "macos")]
+    door::close();
+}
+
 /// Links other processes hand over arrive here.
 pub(super) fn listen(app: &AppHandle<State>) {
     #[cfg(target_os = "macos")]
@@ -42,9 +48,8 @@ mod door {
     use super::super::links;
     use super::*;
     use std::fs::{File, TryLockError};
-    use std::io::{Read as _, Seek as _, Write as _};
+    use std::io::{Read as _, Write as _};
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::FileTypeExt as _;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     #[cfg(target_os = "macos")]
@@ -53,12 +58,23 @@ mod door {
 
     pub(super) enum Start {
         /// The lock lives as long as the process, the socket until somebody listens on it.
-        First(File, Option<UnixListener>),
+        First(File, Option<Door>),
         /// The first process has the links and brings its window forward.
         Handed,
     }
+    pub(super) struct Door {
+        pub door: UnixListener,
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        pub at: PathBuf,
+    }
     #[cfg(target_os = "macos")]
-    static HELD: Mutex<Option<(File, Option<UnixListener>)>> = Mutex::new(None);
+    struct Held {
+        lock: File,
+        door: Option<UnixListener>,
+        at: Option<PathBuf>,
+    }
+    #[cfg(target_os = "macos")]
+    static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
     #[cfg(target_os = "macos")]
     pub(super) fn open(
@@ -69,68 +85,78 @@ mod door {
         let links: Vec<_> = args.filter(|a| links::Link::parse(a).is_some()).collect();
         Ok(match knock(dir, name, &links.join("\n"))? {
             Start::First(lock, door) => {
-                *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((lock, door));
+                let (door, at) = door.map(|d| (d.door, d.at)).unzip();
+                let held = Held { lock, door, at };
+                *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
                 true
             }
             Start::Handed => false,
         })
     }
-    /// Listens beside the replica, or in the person's own temporary folder: the path of a socket is
-    /// at most 103 bytes long, and a home folder may be further away.
-    fn listener(dir: &Path, name: &str) -> Option<(UnixListener, PathBuf)> {
-        [dir.to_path_buf(), std::env::temp_dir()]
-            .into_iter()
-            .map(|dir| dir.join(format!("{name}.sock")))
-            .filter(|at| at.as_os_str().as_bytes().len() < 104)
-            .find_map(|at| {
-                // One an earlier process left behind.
-                if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_socket()) {
-                    let _ = std::fs::remove_file(&at);
-                }
-                let door = UnixListener::bind(&at);
-                let door = door.inspect_err(|e| tracing::warn!("{}: {e}", at.display()));
-                Some((door.ok()?, at))
-            })
+    /// Where a first process may listen: beside the replica, or in the person's own temporary folder,
+    /// because the path of a socket is at most 103 bytes long and a home folder may be further away.
+    /// Whatever has one of these names already stays, also a socket of a process that crashed. Then
+    /// it is the next name.
+    fn places(dir: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+        let (dir, name) = (dir.to_path_buf(), name.to_string());
+        let all = (0..100).flat_map(move |n| {
+            let file = match n {
+                0 => format!("{name}.sock"),
+                n => format!("{name}.{n}.sock"),
+            };
+            [dir.join(&file), std::env::temp_dir().join(file)]
+        });
+        all.filter(|at| at.as_os_str().as_bytes().len() < 104)
+    }
+    fn listener(dir: &Path, name: &str) -> Option<Door> {
+        let door = places(dir, name).find_map(|at| {
+            let door = UnixListener::bind(&at).ok()?;
+            Some(Door { door, at })
+        });
+        if door.is_none() {
+            tracing::warn!("no socket in {}", dir.display());
+        }
+        door
     }
     pub(super) fn knock(dir: &Path, name: &str, links: &str) -> Result<Start, String> {
         let at = dir.join(format!("{name}.lock"));
         let bad = |e: std::io::Error| format!("Zack cannot open {}: {e}", at.display());
         std::fs::create_dir_all(dir).map_err(bad)?;
-        let mut open = File::options();
-        let open = open.read(true).write(true).create(true).truncate(false);
-        let mut file = open.open(&at).map_err(bad)?;
+        let file = super::super::owned::lock_file(&at).map_err(bad)?;
         // The first one may still be on its way in, or on its way out.
         for _ in 0..50 {
             match file.try_lock() {
-                Ok(()) => {
-                    let door = listener(dir, name);
-                    // The lock says where the socket is.
-                    let place = door.as_ref().map(|d| d.1.as_os_str().as_bytes());
-                    file.set_len(0)
-                        .and_then(|()| file.write_all(place.unwrap_or_default()))
-                        .map_err(bad)?;
-                    return Ok(Start::First(file, door.map(|d| d.0)));
-                }
+                Ok(()) => return Ok(Start::First(file, listener(dir, name))),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(bad(e)),
             }
-            let mut place = Vec::new();
-            let sent = file
-                .rewind()
-                .and_then(|()| file.read_to_end(&mut place))
-                .and_then(|_| UnixStream::connect(std::ffi::OsStr::from_bytes(&place)))
-                .and_then(|mut s| s.write_all(links.as_bytes()));
-            if sent.is_ok() {
+            let sent = places(dir, name).any(|at| {
+                let door = UnixStream::connect(at);
+                door.is_ok_and(|mut s| s.write_all(links.as_bytes()).is_ok())
+            });
+            if sent {
                 return Ok(Start::Handed);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         Err("Zack is open already, but it does not answer. Quit it, then open it again.".into())
     }
+    /// At the end of the process. Whoever starts now waits for the lock.
+    #[cfg(target_os = "macos")]
+    pub(super) fn close() {
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(held) = held {
+            if let Some(at) = &held.at {
+                let _ = std::fs::remove_file(at);
+            }
+            // The lock ends with the process.
+            std::mem::forget(held.lock);
+        }
+    }
     #[cfg(target_os = "macos")]
     pub(super) fn listen(app: AppHandle<State>) {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(door) = held.as_mut().and_then(|(_, door)| door.take()) else {
+        let Some(door) = held.as_mut().and_then(|h| h.door.take()) else {
             return;
         };
         std::thread::spawn(move || {
@@ -164,7 +190,16 @@ mod door {
             // Also where the path is too long for a socket.
             for dir in [lab.clone(), lab.join("a long way from home".repeat(6))] {
                 let name = format!("-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
-                let Ok(Start::First(lock, Some(door))) = knock(&dir, &name, "") else {
+                let first = dir.join(format!("{name}.sock"));
+                let near = first.as_os_str().as_bytes().len() < 104;
+                // Somebody's words in the lock, and a socket nobody listens on.
+                std::fs::create_dir_all(&dir).unwrap();
+                let words = dir.join(format!("{name}.lock"));
+                std::fs::write(&words, "mine").unwrap();
+                if near {
+                    drop(UnixListener::bind(&first).unwrap());
+                }
+                let Ok(Start::First(lock, Some(Door { door, at }))) = knock(&dir, &name, "") else {
                     panic!("nobody listens for {}", dir.display());
                 };
                 let link = "zack://issue/Z-42";
@@ -175,6 +210,9 @@ mod door {
                 // The first one ends without a word. The next start is the first.
                 drop((lock, door));
                 assert!(matches!(knock(&dir, &name, ""), Ok(Start::First(..))));
+                assert_eq!(std::fs::read_to_string(&words).unwrap(), "mine");
+                assert!(!near || first.exists());
+                assert!(at != first && at.exists());
             }
             std::fs::remove_dir_all(lab).unwrap();
         }
