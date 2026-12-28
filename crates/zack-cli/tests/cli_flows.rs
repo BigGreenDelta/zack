@@ -4418,14 +4418,16 @@ async fn an_answer_wakes_the_runners_session_only_while_the_issue_is_here() {
 }
 
 /// Nobody else clears the place that all profiles of this computer share.
+/// A stop finds the work by the number of its session, so each of these tests has `own` one.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_without_a_listener_leaves_no_work_behind() {
+    let own = Id::new_v4().as_u128();
     let desk = Desk::new(CLAUDE_LINE).await;
     let mut known = at_work(true);
     known["folder"] = Value::Null;
     *desk.known.lock().unwrap() = known;
-    let file = desk.runs(&desk.seat(1));
+    let file = desk.runs(&desk.seat(own));
     assert_eq!(Runner::stop(&desk.bench.store).await.unwrap(), "Stopped.");
     assert!(!file.exists());
     let cards = desk.mock.op("request.ask");
@@ -4438,6 +4440,7 @@ async fn a_stop_without_a_listener_leaves_no_work_behind() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_holds_for_every_profile_of_the_computer() {
+    let own = Id::new_v4().as_u128();
     const OTHER: &str = "other-0a1b2c3d";
     for reachable in [true, false] {
         let desk = Desk::new(CLAUDE_LINE).await;
@@ -4460,7 +4463,7 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
         let born = seat::born(client.id().unwrap()).unwrap();
         // Whoever started it waits for it. Until then its group is still there.
         let client = tokio::spawn(async move { client.wait().await });
-        let file = desk.runs(&desk.seat(1));
+        let file = desk.runs(&desk.seat(own));
         let run = fs::read_to_string(&file).unwrap();
         fs::write(&file, run.replace("999999999 1", &born)).unwrap();
 
@@ -4490,13 +4493,14 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_what_every_turn_left_in_its_group() {
+    let own = Id::new_v4().as_u128();
     let desk = Desk::new(CLAUDE_LINE).await;
     *desk.known.lock().unwrap() = at_work(true);
-    desk.runs(&desk.seat(1));
+    desk.runs(&desk.seat(own));
     let left = desk.bench.home.write("leaves", "");
     let (mut child, _) = listener(&desk.bench).await;
     for n in [101, 102] {
-        let request = desk.answered(n, true, desk.seat(1));
+        let request = desk.answered(n, true, desk.seat(own));
         desk.signal(&request);
         until("the receipt", || desk.told(&request, "resumed")).await;
     }
