@@ -4,7 +4,7 @@
 //! listener. The line is open as long as the client runs. The key to Claude's inbox stays in this
 //! process: the listener sends the text, and this process puts it in.
 use crate::{
-    asks::{self, Asks, Noted, Read},
+    asks::{self, Asks, Noted, Read, Sending},
     client::{Client, backoff},
     daemon,
     error::{Error, Result},
@@ -161,9 +161,17 @@ impl Bridge {
         let seat = seat.ok_or_else(|| Error::invalid("Zack does not know this session."))?;
         self.asks.waiting_for(&self.client, &seat).await
     }
-    /// Called once the reply is written out.
-    pub async fn read(&self, read: Read) {
-        self.asks.read(&self.client, read).await;
+    /// Called right before the reply is written out.
+    pub fn sending(&self, params: &Value, reads: Vec<Read>) -> Vec<Sending> {
+        let note = |read| self.asks.reply(read, seat::call(self.host, params));
+        reads.into_iter().map(note).collect()
+    }
+    /// Called at once when it is out.
+    pub async fn read(&self, sent: Vec<Sending>) {
+        sent.iter().for_each(Sending::arrived);
+        for sent in sent {
+            sent.report(&self.client).await;
+        }
     }
     /// A listener that ran here once and is gone would leave the answer lying. Tried once.
     fn start_listener(&self) {

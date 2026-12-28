@@ -24,7 +24,7 @@ use tokio::{
 };
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
-    asks::{Asks, Left, Noted, Role},
+    asks::{self, Asks, Left, Noted, Role, What},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
@@ -4064,7 +4064,11 @@ struct Desk {
     /// The server has a signal about these whenever somebody asks.
     signals: Arc<Mutex<Vec<String>>>,
     news: Arc<Notify>,
+    /// Happens while the server puts the next page of signals together.
+    meanwhile: Meanwhile,
 }
+/// Returns a request that only this one page has a signal about.
+type Meanwhile = Arc<Mutex<Option<Box<dyn FnOnce() -> String + Send>>>>;
 impl Desk {
     /// `record` is the line that the client writes for a text it was given.
     async fn new(record: &str) -> Self {
@@ -4077,6 +4081,8 @@ impl Desk {
         let told = signals.clone();
         let news: Arc<Notify> = Default::default();
         let hints = news.clone();
+        let meanwhile = Meanwhile::default();
+        let first = meanwhile.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
@@ -4087,7 +4093,8 @@ impl Desk {
                         "unread":[],"changes":[],"more":false}))
                     }
                     "/api/v1/op/request.wait" => {
-                        let ids = told.lock().unwrap();
+                        let mut ids = told.lock().unwrap().clone();
+                        ids.extend(first.lock().unwrap().take().map(|first| first()));
                         let items = ids.iter().map(|id| {
                             json!({"seq":"5","ordinal":0,"event_id":id,"kind":"handoff",
                                 "subject":format!("request:{id}")})
@@ -4142,6 +4149,7 @@ impl Desk {
             undecided,
             signals,
             news,
+            meanwhile,
         }
     }
     /// Something happened to this request, and the server says so to whoever listens.
@@ -4879,7 +4887,9 @@ async fn many_answers_are_one_start_and_one_command() {
             let replies = [("request.list", &input, &page["data"])];
             let seat = std::future::ready(Some(seat));
             let (read, _) = asks.after(Noted::default(), false, &replies, seat).await;
-            asks.read(&client, read.unwrap()).await;
+            let sent = asks.reply(read.unwrap(), None);
+            sent.arrived();
+            sent.report(&client).await;
             pages += 1;
             if page["data"]["left"] == 0 {
                 break;
@@ -5125,7 +5135,7 @@ async fn what_was_decided_at_once_is_noted_together() {
     let replies = [0, 1].map(|n| ("request.claim", &inputs[n], &data[n]));
     let who = std::future::ready(Some(seat));
     let (read, _) = asks.after(noted, false, &replies, who).await;
-    assert!(asks.note(&read.unwrap()).is_some());
+    asks.reply(read.unwrap(), None).arrived();
     // It is killed here, and the listener looks.
     let young = asks.unreported(|_| panic!("no card waits for a word about it"));
     assert!(!young.unwrap());
@@ -5221,6 +5231,211 @@ async fn an_answer_counts_as_read_when_it_is_written_out() {
     assert!(lines[1].contains("answered"), "{lines:?}");
     until("the receipt", || desk.told(&request, "working")).await;
     assert!(!waits());
+}
+
+/// The note of a reply that is on its way, as a process leaves it that ends in this moment.
+fn torn(desk: &Desk, request: &str, call: &str) -> PathBuf {
+    let request = request.parse().unwrap();
+    let ask = desk.asks().get(request).unwrap().unwrap();
+    let receipt = asks::Receipt::new(request, What::Working, &ask.seat);
+    let note = json!({"seat":ask.seat,"at":receipt.at,"receipts":[receipt],"call":call,
+        "writer":"1 none"});
+    let name = format!("{}.sent", Id::new_v4());
+    let dir = desk.bench.store.profile_dir(PROFILE).unwrap();
+    let path = dir.path().join("asks").join(name);
+    fs::write(&path, note.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+/// What Claude Code writes down about a call of its own.
+fn result_of(desk: &Desk, session: u128, call: &str, error: bool) {
+    let line = json!({"type":"user","message":{"role":"user","content":[
+        {"type":"tool_result","tool_use_id":call,"content":"..","is_error":error}]}});
+    let record = format!("claude/projects/p/{}.jsonl", Id::from_u128(session));
+    let mut record = fs::OpenOptions::new()
+        .append(true)
+        .open(desk.bench.home.0.join(record))
+        .unwrap();
+    std::io::Write::write_all(&mut record, format!("{line}\n").as_bytes()).unwrap();
+}
+/// Claude Code ended Zack between the reply and the word that it is out. Its own record says whether
+/// the session has the answer. If it does not say so, a person looks, and nothing is started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_that_was_cut_off_is_decided_by_the_record() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let ask = |n: u128| desk.answered(n, true, desk.seat(n));
+    // Nobody had started these sessions. They read their answers themselves.
+    let (read, lost, silent) = (ask(611), ask(612), ask(613));
+    let notes = [
+        torn(&desk, &read, "toolu_1"),
+        torn(&desk, &lost, "toolu_2"),
+        torn(&desk, &silent, "toolu_3"),
+    ];
+    result_of(&desk, 611, "toolu_1", false);
+    result_of(&desk, 612, "toolu_2", true);
+    result_of(&desk, 613, "toolu_other", false);
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the word", || desk.told(&read, "working")).await;
+    until("the start", || desk.told(&lost, "resumed")).await;
+    until("the card", || desk.told(&silent, "open_session")).await;
+    until("the end of the notes", || notes.iter().all(|n| !n.exists())).await;
+    // The listener dies before it can take the note away. The next one has nothing new to say.
+    child.kill().await.unwrap();
+    let again = torn(&desk, &silent, "toolu_3");
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the end of the note", || !again.exists()).await;
+    // This one was started for its answer and got it.
+    fs::write(desk.bench.home.0.join("busy"), "").unwrap();
+    let started = ask(614);
+    desk.signal(&started);
+    until("the start", || desk.told(&started, "resumed")).await;
+    torn(&desk, &started, "toolu_4");
+    fs::remove_file(desk.bench.home.0.join("busy")).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!desk.told(&started, "open_session"), "nobody knows yet");
+    result_of(&desk, 614, "toolu_4", false);
+    until("the word", || desk.told(&started, "working")).await;
+    child.kill().await.unwrap();
+
+    let starts = desk.starts();
+    let count = |id: &str| starts.iter().filter(|s| s.contains(id)).count();
+    let counts = [&read, &lost, &silent, &started].map(|id| count(id));
+    assert_eq!(counts, [0, 1, 0, 1], "{starts:?}");
+    for id in [&read, &started] {
+        assert!(!desk.told(id, "open_session"));
+        assert!(desk.asks().get(id.parse().unwrap()).unwrap().is_none());
+    }
+    assert!(!desk.told(&silent, "working"));
+    let beats = desk.mock.op("session.beat");
+    let receipts = beats
+        .iter()
+        .flat_map(|b| b.json()["receipts"].as_array().cloned())
+        .flatten();
+    let mut cards: Vec<Value> = receipts
+        .filter(|r| r["request"] == silent.as_str())
+        .collect();
+    // The next listener sends it again if the first one could not note that it is there.
+    cards.dedup();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["why"], "unclear");
+}
+/// Whoever wrote the reply says so to the server. Nobody waits for a process that has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_of_a_process_that_ended_does_not_wait() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (asks, request) = (desk.asks(), desk.answered(615, true, desk.seat(1)));
+    let taken = std::cell::Cell::new(0);
+    let count = |_: &asks::Read| {
+        taken.set(taken.get() + 1);
+        Ok(())
+    };
+    let note = torn(&desk, &request, "toolu_1");
+    asks.arrived(note.file_stem().unwrap().to_str().unwrap())
+        .unwrap();
+    assert!(!asks.unreported(count).unwrap() && taken.get() == 1);
+    let seat = std::future::ready(Some(desk.seat(1)));
+    let request = desk.answered(616, true, desk.seat(1));
+    let (input, data) = (
+        json!({"id":request}),
+        json!({"items":[{"id":request,"state":"answered"}]}),
+    );
+    let replies = [("request.list", &input, &data)];
+    let (read, _) = asks.after(Noted::default(), false, &replies, seat).await;
+    let sent = asks.reply(read.unwrap(), None);
+    sent.arrived();
+    assert!(asks.unreported(count).unwrap() && taken.get() == 1);
+}
+/// The word about a reply is on the disk before the reply is out, but it does not count yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_is_noted_before_it_is_written_out() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (session, pid) = (Id::from_u128(1).to_string(), std::process::id());
+    let entry = json!({"pid":pid,"sessionId":session,"cwd":desk.bench.home.0,"status":"busy"});
+    let registry = format!("claude/sessions/{pid}.json");
+    let registry = desk.bench.home.write(&registry, &entry.to_string());
+    let request = desk.answered(621, true, desk.seat(1));
+    let mut child = desk
+        .bench
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"claude-code","version":"1"}}}),
+    ];
+    // Nobody reads these replies, so after some of them no other one gets out.
+    let long = "x".repeat(50_000);
+    lines.extend((2..12).map(|id| tool(id, &long, json!({}))));
+    let list = json!({"op":"request.list","input":{"id":request}});
+    let mut list = tool(12, "zack_request", list);
+    list["params"]["_meta"] = json!({"claudecode/toolUseId":"toolu_5"});
+    lines.push(list);
+    for line in lines {
+        let line = format!("{line}\n");
+        input.write_all(line.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let asks = desk.asks();
+    until("the note", || !asks.on_the_way().unwrap().is_empty()).await;
+    let id = request.parse().unwrap();
+    assert!(asks.get(id).unwrap().is_some() && asks.in_reading().unwrap().contains(&id));
+    let (mut listener, _) = listener(&desk.bench).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The client ends it here and has no reply.
+    child.kill().await.unwrap();
+    fs::remove_file(registry).unwrap();
+    assert!(desk.starts().is_empty() && !desk.told(&request, "working"));
+    result_of(&desk, 1, "toolu_5", true);
+    until("the start", || desk.told(&request, "resumed")).await;
+    listener.kill().await.unwrap();
+    assert!(!desk.told(&request, "working") && desk.starts().len() == 1);
+}
+
+/// A question that is asked and answered while the listener reads the page with its answer. No later
+/// page has it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_that_is_answered_at_once_is_not_overlooked() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    // Somebody waits, so the listener has a place in the stream.
+    let open = desk.answered(631, true, desk.seat(1));
+    let pending = ("pending".into(), String::new());
+    desk.states.lock().unwrap().insert(open, pending);
+    let (asks, seat, states) = (desk.asks(), desk.seat(2), desk.states.clone());
+    let id = Id::from_u128(632);
+    *desk.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        asks.begin(id, Role::Asked, true, seat).unwrap();
+        let answer = ("answered".into(), "Yes".into());
+        states.lock().unwrap().insert(id.to_string(), answer);
+        id.to_string()
+    }));
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the start", || desk.told(&id.to_string(), "resumed")).await;
+    child.kill().await.unwrap();
+}
+/// Two answers for one session, the second one while the session is at work with the first. Its
+/// client ends, and the Zack process in it a moment later. A text for that one reaches nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_second_answer_does_not_go_to_a_client_that_ended() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let busy = desk.bench.home.write("busy", "");
+    let first = desk.answered(641, true, desk.seat(64));
+    let (mut child, socket) = listener(&desk.bench).await;
+    until("the start", || desk.told(&first, "resumed")).await;
+    let mut window = Window::open(&desk, &socket, 64).await;
+    fs::remove_file(&window.list).unwrap();
+    desk.asks().done(first.parse().unwrap());
+    let second = desk.answered(642, true, desk.seat(64));
+    desk.signal(&second);
+    fs::remove_file(busy).unwrap();
+    let post = tokio::time::timeout(Duration::from_secs(8), window.post()).await;
+    assert!(post.is_err(), "{post:?}");
+    drop(window);
+    until("the second start", || desk.told(&second, "resumed")).await;
+    child.kill().await.unwrap();
+    assert_eq!(desk.starts().len(), 2);
 }
 
 /// Two agents that answer each other go on for a while. Then a person decides, on one card.

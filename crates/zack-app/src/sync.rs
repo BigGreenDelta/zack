@@ -2575,6 +2575,9 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
                 Some("hosted") => " Zack did not start it, because another app runs it.",
                 Some("stopped") => " Zack did not start it, because its owner said Stop.",
                 Some("unread") => " It was told and ended before it read the answer.",
+                Some("unclear") => {
+                    " It ended just when it got the answer. Look whether it went on with it."
+                }
                 _ => "",
             };
             format!(
