@@ -4105,6 +4105,8 @@ struct Desk {
     meanwhile: Meanwhile,
     /// The server is older and does not know this reason.
     old: Arc<Mutex<Option<&'static str>>>,
+    /// How the issue stands that the runner has at work. Without it the server cannot say.
+    known: Arc<Mutex<Value>>,
 }
 /// Returns a request that only this one page of signals has something about.
 type Meanwhile = Arc<Mutex<Option<(&'static str, Box<dyn FnOnce() -> String + Send>)>>>;
@@ -4128,6 +4130,8 @@ impl Desk {
         };
         let old: Arc<Mutex<Option<&'static str>>> = Default::default();
         let strict = old.clone();
+        let known: Arc<Mutex<Value>> = Default::default();
+        let stands = known.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
@@ -4179,6 +4183,11 @@ impl Desk {
                         ids if ids.is_empty() => ok(json!({"id":Id::from_u128(7)})),
                         ids => ok(json!({"id":Id::from_u128(7),"undecided":ids})),
                     },
+                    "/api/v1/runner/stop" => ok(json!({"on":false})),
+                    at if at.starts_with("/api/v1/runner") => match &*stands.lock().unwrap() {
+                        Value::Null => refused(503, "unavailable"),
+                        known => Answer::Json(200, json!({"on":true,"issues":[],"known":known})),
+                    },
                     _ => refused(404, "not_found"),
                 }
             })
@@ -4205,7 +4214,23 @@ impl Desk {
             news,
             meanwhile,
             old,
+            known,
         }
+    }
+    /// The runner started this session, and its first client has ended. Returns its file.
+    fn runs(&self, seat: &seat::Seat) -> PathBuf {
+        let run = json!({"profile":PROFILE,"issue":Id::from_u128(50),"number":50,"repo":"/till",
+            "seat":seat,"prepared":true,"client":"999999999 1"});
+        let file = self.bench.store.root().join("runner/run.json");
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(file.parent().unwrap())
+            .unwrap();
+        fs::write(&file, run.to_string()).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
     }
     /// Something happened to this request, and the server says so to whoever listens.
     fn signal(&self, request: &str) {
@@ -4368,6 +4393,58 @@ async fn answers_wake_the_closed_session_that_asked_once() {
         !env.contains(CANARY) && !env.contains("CLAUDE_CODE_"),
         "{env}"
     );
+}
+
+/// How an issue stands that this computer has at work in the folder `/till`.
+fn at_work(mine: bool) -> Value {
+    json!({"status":"in_progress","folder":"/till","mine":mine,"changed":false,"asked":true})
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_wakes_the_runners_session_only_while_the_issue_is_here() {
+    // Nobody can say whose it is, another computer has it, another folder is allowed now, or it is here.
+    let mut moved = at_work(true);
+    moved["folder"] = json!("/other");
+    for (known, wakes) in [
+        (Value::Null, false),
+        (at_work(false), false),
+        (moved, false),
+        (at_work(true), true),
+    ] {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        *desk.known.lock().unwrap() = known.clone();
+        desk.runs(&desk.seat(1));
+        let request = desk.answered(101, true, desk.seat(1));
+        let (mut child, _) = listener(&desk.bench).await;
+        if wakes {
+            until("the receipt", || desk.told(&request, "resumed")).await;
+            // What it starts can be found again, by one mark for all its turns.
+            let env = fs::read_to_string(desk.bench.home.0.join("env")).unwrap();
+            let mark = format!("ZACK_RUN={}", Id::from_u128(1));
+            assert!(env.lines().any(|l| l == mark), "{env}");
+        } else {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        child.kill().await.unwrap();
+        assert_eq!(desk.starts().len(), usize::from(wakes), "{known}");
+    }
+}
+
+/// Nobody else clears the place that all profiles of this computer share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_without_a_listener_leaves_no_work_behind() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let mut known = at_work(true);
+    known["folder"] = Value::Null;
+    *desk.known.lock().unwrap() = known;
+    let file = desk.runs(&desk.seat(1));
+    let client = Client::open(desk.bench.store.clone(), PROFILE).unwrap();
+    let runner = zack_cli::runner::Runner::open(client).unwrap();
+    assert_eq!(runner.stop().await.unwrap(), "Stopped.");
+    assert!(!file.exists());
+    let cards = desk.mock.op("request.ask");
+    assert_eq!(cards.len(), 1);
+    let said = cards[0].json()["question"].to_string();
+    assert!(said.contains("Z-50: It was stopped."), "{said}");
 }
 
 /// They name the sessions of this computer, so they go with the sign-in. A file of the person stays.

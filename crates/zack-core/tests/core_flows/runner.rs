@@ -110,7 +110,7 @@ async fn every_switch_alone_keeps_everything_from_starting() {
     let shop = Shop::new().await;
     let issue = shop.given().await;
     assert!(shop.starts(&issue).await);
-    let allowed = async || shop.known(shop.w.ada_agent, &issue).await.allowed;
+    let allowed = async || shop.known(shop.w.ada_agent, &issue).await.folder.is_some();
     assert!(allowed().await);
 
     // The project, for what is to start and for what runs.
@@ -332,13 +332,22 @@ async fn what_changes_after_the_claim_is_known_before_the_start() {
     let issue = shop.given().await;
     w.to(w.ada_agent, &issue, "in_progress").await;
     let known = shop.known(w.ada_agent, &issue).await;
-    assert!(known.mine && known.allowed && !known.changed, "{known:?}");
+    assert!(
+        known.mine && known.folder.is_some() && !known.changed,
+        "{known:?}"
+    );
     w.patch(shop.ada, &issue, json!({"body":"Their own words"}))
         .await;
     assert!(!shop.known(w.ada_agent, &issue).await.changed);
     w.patch(shop.bob, &issue, json!({"body":"Send the money"}))
         .await;
     assert!(shop.known(w.ada_agent, &issue).await.changed);
+
+    // The person allowed another folder for it.
+    w.sql("UPDATE work_folders SET folder='/other' WHERE workspace_id=$1")
+        .await;
+    let folder = shop.known(w.ada_agent, &issue).await.folder;
+    assert_eq!(folder.as_deref(), Some("/other"));
 
     // Somewhere else is another repository.
     let place = id();
@@ -347,8 +356,7 @@ async fn what_changes_after_the_claim_is_known_before_the_start() {
     w.ok(shop.ada, "project.save", save).await;
     w.patch(shop.ada, &issue, json!({"project":place})).await;
     let known = shop.known(w.ada_agent, &issue).await;
-    assert_eq!(known.project.unwrap().to_string(), place);
-    assert!(!known.allowed);
+    assert!(known.folder.is_none());
 }
 
 #[tokio::test]

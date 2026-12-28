@@ -11,6 +11,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
+    runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
 };
@@ -845,7 +846,7 @@ impl Waker {
             && opened
             && let Some(runner) = &desk.runner
         {
-            stop(runner, if age > 15 * CHECK { "KILL" } else { "TERM" }).await;
+            stop(runner, "", if age > 15 * CHECK { "KILL" } else { "TERM" }).await;
         }
         // The session may be getting an answer right now. `torn` says what became of that.
         let reading = self.asks.in_reading()?;
@@ -1118,6 +1119,9 @@ impl Waker {
         if requests.is_empty() {
             return Ok(5 * CHECK);
         }
+        if route == Route::Resume && !runner::wakes(&self.client, &desk.seat).await? {
+            return Ok(5 * CHECK);
+        }
         let wake = Wake::new(text(&requests), requests, route, mark);
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
@@ -1206,7 +1210,9 @@ impl Waker {
         args.push(text);
         let nudge = self.nudge.clone();
         let ended = move || nudge.notify_one();
-        let posted = launch(&allowed, &args, ended, |runner| {
+        let ours = runner::started(&self.client, &seat)?.is_some();
+        let mark = if ours { &*seat.session } else { "" };
+        let posted = launch(mark, &allowed, &args, ended, |runner| {
             desk.runner = Some(runner);
             self.save(desk)?;
             // `halt` ends the questions first and looks for the number after that.
@@ -1237,7 +1243,7 @@ impl Waker {
             self.asks.done(ask.request);
         }
         match self.desk(seat)?.and_then(|desk| desk.runner) {
-            Some(runner) => Ok(stop(&runner, signal).await),
+            Some(runner) => Ok(stop(&runner, &seat.session, signal).await),
             None => Ok(false),
         }
     }
@@ -1491,16 +1497,16 @@ pub(crate) async fn owner(client: &Client) -> Result<Id> {
     let owner = reply.data()["items"][0]["owner"].clone();
     Ok(serde_json::from_value(owner).unwrap_or(me))
 }
-/// Starts a client behind a gate. `note` puts its number on the disk and says whether it may go on.
+/// Starts a client behind a gate. Everything below it inherits the mark, if it gets one. `note` puts its number on the disk and says whether it may go on.
 /// If this process dies before that, the client ends without having done anything.
 pub(crate) async fn launch(
+    mark: &str,
     allowed: &Allowed,
     args: &[&str],
     ended: impl FnOnce() + Send + 'static,
     note: impl FnOnce(String) -> Result<bool>,
 ) -> Result<Posted> {
-    // What it reads is its number, which everything below it inherits.
-    const GATE: &str = "read -r ZACK_RUN && export ZACK_RUN && exec \"$@\" </dev/null";
+    const GATE: &str = "read -r ZACK_RUN && { [ -z \"$ZACK_RUN\" ] || export ZACK_RUN; } && exec \"$@\" </dev/null";
     use crate::error::Context;
     let mut command = allowed.command(Some(GATE))?;
     command
@@ -1518,12 +1524,11 @@ pub(crate) async fn launch(
         ended();
     });
     let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
-    let name = format!("{runner}\n");
     if !note(runner)? {
         return Ok(Posted::Gone);
     }
     let go = match &mut gate {
-        Some(gate) => gate.write_all(name.as_bytes()).await,
+        Some(gate) => gate.write_all(format!("{mark}\n").as_bytes()).await,
         None => Ok(()),
     };
     // Whatever became of it, the caller finds out.
@@ -1534,20 +1539,16 @@ pub(crate) async fn launch(
 }
 /// Signals a client that was started here and everything it started, also after it ended itself.
 /// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
-pub(crate) async fn stop(runner: &str, signal: &str) -> bool {
+pub(crate) async fn stop(runner: &str, mark: &str, signal: &str) -> bool {
     const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
 kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
     let pid = runner.split(' ').next().unwrap_or_default();
     // The number goes to somebody else only after the whole group has ended.
     let now = pid.parse().ok().and_then(seat::born);
     let group = now.is_none_or(|now| now == runner);
-    let group = if group {
-        format!("-{pid}")
-    } else {
-        String::new()
-    };
+    let group = group.then(|| format!("-{pid}")).unwrap_or_default();
     let mut kill = tokio::process::Command::new("/bin/sh");
-    let kill = kill.args(["-c", KILL, "stop", runner, signal, &group]);
+    let kill = kill.args(["-c", KILL, "stop", mark, signal, &group]);
     let sent = kill.stderr(Stdio::null()).status().await;
     sent.is_ok_and(|status| status.success())
 }
@@ -1754,14 +1755,14 @@ mod tests {
             .await
             .unwrap();
         let name = child.id().and_then(seat::born).unwrap();
-        assert!(stop(&name, "TERM").await);
+        assert!(stop(&name, "", "TERM").await);
         child.wait().await.unwrap();
         assert!(!seat::runs(&name));
-        assert!(stop(&name, "0").await, "the child still runs");
-        assert!(stop(&name, "KILL").await);
+        assert!(stop(&name, "", "0").await, "the child still runs");
+        assert!(stop(&name, "", "KILL").await);
         let mut left = true;
         for _ in 0..50 {
-            left = stop(&name, "0").await;
+            left = stop(&name, "", "0").await;
             if !left {
                 break;
             }
@@ -1770,7 +1771,7 @@ mod tests {
         assert!(!left);
         // The same number can be somebody else by now.
         let me = std::process::id();
-        assert!(!stop(&format!("{me} earlier"), "0").await);
+        assert!(!stop(&format!("{me} earlier"), "", "0").await);
     }
     #[test]
     fn another_version_is_not_read() {

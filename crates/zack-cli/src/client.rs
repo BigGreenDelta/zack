@@ -776,24 +776,13 @@ impl Client {
         if !query.is_empty() {
             target = format!("{target}?{}", String::from_utf8_lossy(&query));
         }
-        let (_, bytes) = self
-            .fetch(&Request {
-                method: Method::GET,
-                target: &target,
-                body: b"",
-                headers: vec![],
-                timeout: Some(TIMEOUT),
-            })
-            .await?;
-        let body = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))?;
         Ok(Reply {
-            body,
+            body: self.route(Method::GET, &target).await?,
             staged: false,
         })
     }
-    /// The routes of the runner, which are no operations. See docs/RUNNER.md.
-    pub async fn runner(&self, method: Method, target: &str) -> Result<Value> {
+    /// A route that is no operation.
+    pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
         let request = Request {
             method,
             target,

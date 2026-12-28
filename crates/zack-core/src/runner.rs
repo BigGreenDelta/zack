@@ -150,11 +150,11 @@ async fn stand(
     on: bool,
 ) -> Result<Option<Known>, ErrorCode> {
     let row = sqlx::query(concat!(
-        "SELECT i.status,i.project_id,i.archived_at IS NULL AND i.assignee_id IS NOT DISTINCT FROM $2
+        "SELECT i.status,i.archived_at IS NULL AND i.assignee_id IS NOT DISTINCT FROM $2
              AND began.connection_id IS NOT DISTINCT FROM $5 AS mine,
-           EXISTS(SELECT FROM work_folders f JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id
+           (SELECT f.folder FROM work_folders f JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id
              WHERE f.workspace_id=$1 AND f.connection_id=$5 AND f.project_id=i.project_id
-               AND q.starts_work AND q.archived_at IS NULL) AS allowed,",
+               AND q.starts_work AND q.archived_at IS NULL) AS folder,",
         changed!("began.sync_seq"),
         " AS changed,",
         asks!(),
@@ -174,9 +174,8 @@ async fn stand(
     .map_err(db)?;
     Ok(row.map(|row| Known {
         status: row.get("status"),
-        project: row.get("project_id"),
         mine: row.get("mine"),
-        allowed: on && row.get("allowed"),
+        folder: row.get::<Option<_>, _>("folder").filter(|_| on),
         changed: row.get("changed"),
         asked: row.get("asks"),
     }))

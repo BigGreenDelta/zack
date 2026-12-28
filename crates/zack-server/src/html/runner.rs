@@ -206,12 +206,11 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             .await
             .map_err(db)?;
         }
-        let by = Some(p.connection);
         let op = if on { "runner.on" } else { "runner.off" };
+        let by = Some(p.connection);
         let hint = oauth::record(&mut tx, p.workspace, p.actor, by, op, &subjects).await?;
         tx.commit().await.map_err(db)?;
         app.core.publish_hint(hint);
-        tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, op, "work that starts by itself");
         Ok(redirect(PATH))
     };
     run.await.unwrap_or_else(failed)

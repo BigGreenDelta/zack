@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::{Notify, watch};
 use zack_proto::{
     Id, Presence,
-    runner::{Task, Work},
+    runner::{Known, Task, Work},
 };
 
 const ROUTE: &str = "/api/v1/runner";
@@ -48,11 +48,10 @@ struct Consent {
     config: Option<PathBuf>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct Run {
+pub(crate) struct Run {
     profile: String,
     issue: Id,
     number: i64,
-    project: Id,
     repo: PathBuf,
     /// The session and the worktree it works in.
     seat: Seat,
@@ -60,6 +59,12 @@ struct Run {
     prepared: bool,
     /// The client that was started for it, see `seat::born`. It never gets a second one.
     client: Option<String>,
+}
+impl Run {
+    /// Whether a person still allows it in the folder it was given for.
+    fn allowed(&self, known: &Known) -> bool {
+        known.folder.as_deref().map(Path::new) == Some(&self.repo)
+    }
 }
 
 pub struct Runner {
@@ -87,9 +92,6 @@ impl Runner {
         let client = Arc::new(client);
         Self::new(client.clone(), Waker::new(client)?)
     }
-    fn consent(&self) -> Result<Consent> {
-        Ok(load(&self.dir, CONSENT)?.unwrap_or_default())
-    }
     /// The issue at work. Only for whoever holds the lock.
     fn at_work(&self) -> Result<Option<Run>> {
         load(&self.place, RUN)
@@ -108,14 +110,9 @@ impl Runner {
         // Whoever cannot tell does not start.
         !matches!(self.dir.entry(STOP), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
-    async fn ask(&self, run: Option<&Run>) -> Result<Work> {
-        let target = run.map_or(ROUTE.into(), |run| format!("{ROUTE}?issue={}", run.issue));
-        let work = self.client.runner(Method::GET, &target).await?;
-        serde_json::from_value(work).map_err(|_| Error::invalid("the server's answer"))
-    }
     /// Tells the server that this computer is off. Until it knows, the order stands here.
     async fn off(&self) -> Result<()> {
-        self.client.runner(Method::POST, OFF).await?;
+        self.client.route(Method::POST, OFF).await?;
         own::remove(&self.dir, STOP).at(STOP)
     }
 
@@ -161,11 +158,11 @@ impl Runner {
         if state == Some(Presence::Working) && !news {
             return Ok(LOOK);
         }
-        let consent = self.consent()?;
+        let consent: Consent = load(&self.dir, CONSENT)?.unwrap_or_default();
         if run.is_none() && consent.folders.is_empty() {
             return Ok(IDLE);
         }
-        let work = self.ask(run.as_ref()).await?;
+        let work = ask(&self.client, run.as_ref()).await?;
         match run.zip(state) {
             Some((run, state)) => self.follow(run, &work, state).await,
             None => self.next(&consent, &work).await,
@@ -196,7 +193,6 @@ impl Runner {
             profile: self.client.id().into(),
             issue: task.id,
             number: task.number,
-            project: task.project,
             seat: Seat::claude(session, dir, consent.config.clone(), consent.path.clone()),
             repo,
             prepared: false,
@@ -223,7 +219,7 @@ impl Runner {
         };
         let fresh = run.client.is_none();
         let why = match state {
-            _ if !known.allowed || known.project != Some(run.project) => "It was stopped.",
+            _ if !run.allowed(known) => "It was stopped.",
             Presence::Working => return Ok(LOOK),
             Presence::Idle if fresh && known.changed => "Somebody changed it before it started.",
             Presence::Idle if fresh => return self.start(run).await,
@@ -250,7 +246,8 @@ impl Runner {
                 self.save(&run)?;
                 Ok(!self.stopped())
             };
-            wake::launch(&allowed, &args, ended, note).await.map(drop)
+            let client = wake::launch(&session, &allowed, &args, ended, note);
+            client.await.map(drop)
         } else {
             run.prepared = true;
             worktree(&run).await.and_then(|()| self.save(&run))
@@ -271,7 +268,7 @@ impl Runner {
             let signal = ["TERM", "0", "KILL"][usize::from(n > 0) + usize::from(n >= 20)];
             let mut runs = self.waker.halt(&run.seat, signal).await?;
             if let Some(client) = &run.client {
-                runs |= wake::stop(client, signal).await;
+                runs |= wake::stop(client, &run.seat.session, signal).await;
             }
             if !runs {
                 return Ok(());
@@ -301,6 +298,25 @@ impl Runner {
         }
         Ok(())
     }
+}
+async fn ask(client: &Client, run: Option<&Run>) -> Result<Work> {
+    let target = run.map_or(ROUTE.into(), |run| format!("{ROUTE}?issue={}", run.issue));
+    let work = client.route(Method::GET, &target).await?;
+    serde_json::from_value(work).map_err(|_| Error::invalid("the server's answer"))
+}
+/// The work of this session, if it was started here.
+pub(crate) fn started(client: &Client, seat: &Seat) -> Result<Option<Run>> {
+    let run: Option<Run> = load(&client.store().home().private_child("runner")?, RUN)?;
+    Ok(run.filter(|run| run.seat.same(seat)))
+}
+/// Whether an answer may wake this session. What was started here goes on only while its issue is
+/// at work on this computer.
+pub(crate) async fn wakes(client: &Client, seat: &Seat) -> Result<bool> {
+    let Some(run) = started(client, seat)? else {
+        return Ok(true);
+    };
+    let known = ask(client, Some(&run)).await?.known.filter(|k| k.mine);
+    Ok(known.is_some_and(|k| k.status == "in_progress" && run.allowed(&k)))
 }
 fn load<T: DeserializeOwned>(dir: &Dir, name: &str) -> Result<Option<T>> {
     match dir.read_private(name) {
@@ -405,7 +421,7 @@ impl Runner {
         if self.stopped() {
             self.off().await?;
         }
-        let mut consent = self.consent()?;
+        let mut consent: Consent = load(&self.dir, CONSENT)?.unwrap_or_default();
         consent.path = std::env::var("PATH").ok();
         consent.config = std::env::var_os("CLAUDE_CONFIG_DIR").map(Into::into);
         let shown = folder.to_string_lossy().into_owned();
@@ -430,16 +446,27 @@ impl Runner {
     pub async fn stop(&self) -> Result<String> {
         own::write(&self.dir, STOP, b"")?;
         let _lock = self.client.store().lock_runner().await?;
-        if let Some(run) = self.at_work()?.filter(|run| self.mine(run)) {
-            self.end(&run).await?;
+        let run = self.at_work()?.filter(|run| self.mine(run));
+        if let Some(run) = &run {
+            self.end(run).await?;
         }
-        Ok(match self.off().await {
+        let told = self.off().await;
+        // No listener may be there to clear the place that all profiles share.
+        if let Some(run) = run {
+            if told.is_ok() {
+                let work = ask(&self.client, Some(&run)).await?;
+                self.follow(run, &work, Presence::Idle).await?;
+            } else {
+                self.over()?;
+            }
+        }
+        Ok(match told {
             Ok(()) => "Stopped.".into(),
             Err(e) => format!("Stopped here. The server does not know it yet: {e}"),
         })
     }
     pub async fn status(&self) -> Result<String> {
-        let work = self.ask(None).await?;
+        let work = ask(&self.client, None).await?;
         let on = work.on && !self.stopped();
         let mut lines = vec![String::from(if on { "On" } else { "Off" })];
         if let Some(run) = self.at_work()? {
@@ -495,7 +522,6 @@ mod tests {
             profile: profile.into(),
             issue: Id::from_u128(5),
             number: 5,
-            project: Id::from_u128(4),
             repo: "/work".into(),
             seat: Seat::claude("s".into(), "/work.zack/z-5".into(), None, None),
             prepared: true,
@@ -506,7 +532,13 @@ mod tests {
     #[tokio::test]
     async fn the_profiles_of_a_computer_share_one_place() {
         let (home, store, [one, two]) = computer();
-        one.save(&at_work(PROFILES[0])).unwrap();
+        let run = at_work(PROFILES[0]);
+        assert!(started(&one.client, &run.seat).unwrap().is_none());
+        one.save(&run).unwrap();
+        // Only its own session gets the mark that a stop looks for.
+        let other = Seat::claude("other".into(), run.seat.dir.clone(), None, None);
+        assert!(started(&one.client, &run.seat).unwrap().is_some());
+        assert!(started(&one.client, &other).unwrap().is_none());
         assert_eq!(two.round(true).await.unwrap(), IDLE);
         assert!(two.at_work().unwrap().is_some());
         // Its own goes on, and for that it asks.
@@ -535,6 +567,8 @@ mod tests {
         assert!(one.stopped() && !stop.is_finished());
         drop(step);
         assert!(stop.await.unwrap().unwrap().contains("Stopped here"));
+        // The other profile does not wait for a listener of this one.
+        assert!(one.at_work().unwrap().is_none());
         // Without a network the order stands, and no step goes on.
         assert!(one.round(true).await.is_err() && one.stopped());
         std::fs::remove_dir_all(home).unwrap();

@@ -872,6 +872,12 @@ class Shop:
         proof = {"note": "The commit is on the branch", "source_ref": f"project:{self.project}"}
         return self.zack_step("issue.transition", {"expected": "4", "status": "in_review", "evidence": proof})
 
+    def asks(self, ask):
+        """A question on the only issue of this project."""
+        data = json.loads(self.day.ask(ask)[1][3:])["arguments"]["input"]
+        only, = self.day.owner("issue.list", {"filter": {"project": self.project}})["items"]
+        return self.zack_step("request.ask", {**data, "issue": only["id"]})
+
     def zack_step(self, op, data):
         tool = "zack_issue" if op.startswith("issue.") else "zack_request"
         return {"name": tool, "arguments": {"op": op, "idempotency_key": f"step-{uuid.uuid4()}", "input": data}}
@@ -959,20 +965,26 @@ def runner_stops(day):
 def runner_stops_early(day):
     """Stopped while git still fetches. The client never starts, and what a client left behind ends with it."""
     shop = Shop(day)
-    mark, slow = shop.repo.with_name(f"{shop.repo.name}-left"), shop.repo.with_name(f"{shop.repo.name}-fetch")
-    leaves = {"name": "Bash", "arguments": {"command": f"(trap '' TERM; while sleep 1; do date +%s%N > {mark}; done) >/dev/null 2>&1 & echo ok",
-                                            "description": "Serve"}}
+    slow, asks = shop.repo.with_name(f"{shop.repo.name}-fetch"), [str(uuid.uuid4()) for _ in range(2)]
+    marks = [shop.repo.with_name(f"{shop.repo.name}-left-{n}") for n in (1, 2, 3)]
+    leaves = [{"name": "Bash", "arguments": {"command": f"(trap '' TERM; while sleep 1; do date +%s%N > {mark}; done) >/dev/null 2>&1 & echo ok",
+                                             "description": "Serve"}} for mark in marks]
     # The runner itself allows no more than a commit.
     settings = day.a.home / ".claude/settings.json"
     with rewritten(settings, lambda old: old.replace('"mcp__zack"', '"mcp__zack", "Bash"')):
-        first = shop.issue(lambda number, folder: [leaves, {"think": 120}])
-        until("what it left", mark.exists)
+        # One in its first turn, and one each time an answer has started it again.
+        first = shop.issue(lambda number, folder: [leaves[0], shop.asks(asks[0]), None, leaves[1], shop.asks(asks[1]), None,
+                                                   leaves[2], {"think": 120}])
+        for ask in asks:
+            day.asked(ask)
+            time.sleep(3)
+            day.answer(ask)
+        until("what all three turns left", lambda: all(mark.exists() for mark in marks))
     shop.move(first["id"], "backlog")
-    until("the end of the first", lambda: not shop.clients(first["number"]))
     time.sleep(12)
-    then = mark.read_text()
+    then = [mark.read_text() for mark in marks]
     time.sleep(3)
-    if mark.read_text() != then:
+    if [mark.read_text() for mark in marks] != then:
         raise Wrong("what the client started still runs")
 
     shop.git("config", "remote.origin.url", "ssh://nowhere.invalid/till")

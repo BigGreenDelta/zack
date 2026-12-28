@@ -24,11 +24,10 @@ pub struct Task {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Known {
     pub status: String,
-    pub project: Option<Id>,
     /// It still belongs to this agent, and this computer was the last to begin it.
     pub mine: bool,
-    /// Computer, project and folder may still start work.
-    pub allowed: bool,
+    /// Where a person allows it now, as long as computer and project may start work.
+    pub folder: Option<String>,
     /// Somebody else changed what is to be done after this computer began it.
     pub changed: bool,
     /// This agent waits for an answer about it.
