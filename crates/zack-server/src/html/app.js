@@ -38,7 +38,7 @@
   }
   document.addEventListener("submit", event => {
     const form = event.target;
-    if (form.method !== "post") return;
+    if (form.method !== "post" || event.defaultPrevented) return;
     if (form.dataset.busy) return event.preventDefault();
     form.dataset.busy = "1";
     event.submitter?.setAttribute("aria-busy", "true");
@@ -73,6 +73,7 @@
     push.addEventListener("submit", async event => {
       event.preventDefault();
       const button = push.querySelector("button");
+      button.disabled = true;
       try {
         if (await Notification.requestPermission() !== "granted") return say(state());
         const pushes = await manager();
@@ -90,8 +91,7 @@
       } catch {
         say("failed");
       } finally {
-        delete push.dataset.busy;
-        button.removeAttribute("aria-busy");
+        button.disabled = false;
       }
     });
   }
