@@ -2,7 +2,7 @@
 //! hooks start a Node program that no longer answers. Only entries in the exact shape that
 //! version 1 wrote count. Everything else keeps its bytes.
 use crate::{
-    adapters::{Edit, Homes, Launch, Outcome, edit_file},
+    adapters::{Copies, Edit, Homes, Launch, Outcome, edit_file},
     dir::{Dir, effective_uid},
     error::{Context, Error, Result},
     jsonc,
@@ -271,14 +271,8 @@ fn places(homes: &Homes) -> [Place; 5] {
         },
     ]
 }
-/// Every file that `clean` may have edited.
-pub fn files(homes: &Homes) -> Vec<PathBuf> {
-    let places = places(homes).into_iter();
-    places.flat_map(|p| p.files).map(|(path, _)| path).collect()
-}
-
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
-pub fn clean(homes: &Homes) -> Vec<Cleaned> {
+pub fn clean(homes: &Homes, copies: &Copies) -> Vec<Cleaned> {
     let mut all = vec![];
     for Place {
         name,
@@ -293,7 +287,7 @@ pub fn clean(homes: &Homes) -> Vec<Cleaned> {
         };
         for (path, form) in files {
             let count = Cell::new(0);
-            let edited = edit_file(&path, |text| {
+            let edited = edit_file(&path, Some(copies), |text| {
                 let (text, n) = match form {
                     Form::Hooks => jsonc::prune(text, &old_hooks)?,
                     Form::Text => without_blocks(text),
@@ -435,22 +429,10 @@ fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
     }
     Ok(())
 }
-/// Copies a file into the private folder. An earlier copy with other content stays too.
+/// Copies a file into the private folder. Whatever is there already stays.
 fn keep(home: &Dir, path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = home.private_child(KEPT)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    for n in 1.. {
-        let name = match n {
-            1 => name.clone().into_owned(),
-            n => format!("{name}.{n}"),
-        };
-        match fs::read(dir.path().join(&name)) {
-            Ok(old) if old == bytes => break,
-            Ok(_) => {}
-            Err(_) => return dir.write(&name, bytes, 0o600),
-        }
-    }
-    Ok(())
+    home.private_child(KEPT)?.keep(&name, bytes).map(drop)
 }
 /// `ops-<key>.json` and `version-<key>-<day>`, where a key is 24 hex digits.
 fn is_cache(name: &str) -> bool {

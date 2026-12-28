@@ -8,6 +8,7 @@ pub mod keys;
 pub mod mcp;
 pub mod oauth;
 pub mod private;
+mod slack;
 pub mod stream;
 pub mod sweep;
 pub mod sync;
@@ -49,6 +50,9 @@ pub struct ServerConfig {
     pub mail_from: Option<String>,
     pub github_webhook_secret: Option<String>,
     pub slack_signing_secret: Option<String>,
+    pub slack_client_secret: Option<String>,
+    pub slack_bot_token: Option<String>,
+    pub slack_delivery: Option<String>,
     pub slack_client_id: Option<String>,
     pub release_base_url: Option<String>,
     /// PEM of the pinned Ed25519 release key.
@@ -71,6 +75,9 @@ impl ServerConfig {
             mail_from: get("RESEND_FROM"),
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
+            slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),
+            slack_bot_token: get("ZACK_SLACK_BOT_TOKEN"),
+            slack_delivery: get("ZACK_SLACK_DELIVERY"),
             slack_client_id: get("ZACK_SLACK_CLIENT_ID"),
             release_base_url: get("ZACK_RELEASE_BASE_URL"),
             release_public_key: get("ZACK_RELEASE_PUBLIC_KEY"),
@@ -89,6 +96,7 @@ pub struct App {
     pub(crate) limiter: private::Limiter,
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
+    slack: slack::Api,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -332,10 +340,14 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
+        slack: slack::Api::new(),
         home: OnceLock::new(),
         core,
         config,
     });
+    if let Some(stop) = app.config.stopping.clone() {
+        tokio::spawn(slack::run(app.clone(), stop));
+    }
     Router::new()
         .merge(api::routes())
         .merge(auth::routes())

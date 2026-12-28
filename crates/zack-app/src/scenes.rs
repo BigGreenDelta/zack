@@ -130,6 +130,11 @@ pub static SCENES: &[Scene] = &[
         let why = "The code expired before it was approved.";
         welcome(s, Step::Failed(why.into()));
     }),
+    ("agents-unknown", |s| {
+        at(s, [Act::Go(Screen::Inbox)]);
+        s.agents_open =
+            Some("The agents on this computer may still belong to somebody else.".into());
+    }),
     ("welcome-sample", |s| {
         *s = State::demo();
         at(s, [Act::Go(Screen::Inbox)]);

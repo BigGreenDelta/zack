@@ -120,6 +120,9 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         if !w.returning {
             links = links.child(quiet(t, "Look around with sample data", Act::Sample));
         }
+        if s.live.is_some() {
+            links = links.child(quiet(t, "Back to the workspace", Act::SignInCancel));
+        }
         if !w.ask {
             links = links.child(quiet(t, "Use another server", Act::Connect));
         }

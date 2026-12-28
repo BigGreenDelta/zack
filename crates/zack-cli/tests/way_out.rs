@@ -1,0 +1,594 @@
+//! What `zack disconnect` leaves behind: the person's files as if Zack had never been there. It
+//! takes away only what Zack put there, and says what it could not take away.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use zack_cli::{
+    adapters::{self, Homes, Launch},
+    dir::{Accounts, Dir},
+    document, jsonc, legacy,
+    profile::Store,
+};
+
+const PROFILE: &str = "test-0a1b2c3d";
+const CODEX: &str = ".codex/config.toml";
+const HERMES: &str = ".hermes/config.yaml";
+const CURSOR: &str = ".cursor/mcp.json";
+const OPENCODE: &str = ".config/opencode/opencode.json";
+
+struct Home(PathBuf);
+impl Home {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("zo{:08x}", rand::random::<u32>()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.at(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.at(name)).unwrap()
+    }
+    fn root(&self) -> PathBuf {
+        self.at("zack")
+    }
+    fn store(&self) -> Store {
+        Store::open(self.root()).unwrap()
+    }
+    fn homes(&self) -> Homes {
+        Homes::at(&self.0)
+    }
+    /// The part of `zack connect` that touches files. Every client has to be connected.
+    fn connect(&self, code: bool) {
+        let (homes, store) = (self.homes(), self.store());
+        let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, code).unwrap();
+        let copies = adapters::Copies::of(&store);
+        let reports = adapters::install_clients(&homes, &store, &copies, &launch);
+        assert!(reports.iter().all(|r| r.ok()), "{reports:?}");
+        legacy::clean(&homes, &copies);
+        adapters::install_skills(&homes, &store);
+    }
+    /// The whole command. Without a sign-in it asks no server.
+    fn disconnect(&self) -> (bool, String) {
+        let output = self.zack(&["disconnect"]);
+        let text = [output.stdout, output.stderr].concat();
+        (output.status.success(), String::from_utf8(text).unwrap())
+    }
+    fn zack(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_zack"))
+            .args(args)
+            .env_clear()
+            .env("ZACK_TEST_HOME", &self.0)
+            .env("ZACK_HOME", self.root())
+            .output()
+            .unwrap()
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn chmod(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[test]
+fn what_the_person_added_behind_the_entry_stays_whole() {
+    let home = Home::new();
+    // Neither file ends with a line break.
+    let codex = home.write(CODEX, "model = \"o3\"");
+    let hermes = home.write(HERMES, "name: bot");
+    home.connect(false);
+    home.connect(false);
+    let table = "[profiles.test]\nmodel = \"o4\"\n";
+    fs::write(&codex, home.read(CODEX) + table).unwrap();
+    fs::write(&hermes, home.read(HERMES) + "language: en\n").unwrap();
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(home.read(CODEX), format!("model = \"o3\"\n\n{table}"));
+    assert_eq!(home.read(HERMES), "name: bot\nlanguage: en\n");
+    // The copies from before stay, because these files are not as they were.
+    let copies = home.root().join("config-backup");
+    let line = format!(
+        "Copies of your files from before Zack stay in {}",
+        copies.display()
+    );
+    assert!(said.contains(&line), "{said}");
+    let copy = |name: &str| fs::read_to_string(copies.join(name)).unwrap();
+    assert_eq!(copy("config.toml"), "model = \"o3\"");
+    assert_eq!(copy("config.yaml"), "name: bot");
+    assert_eq!(
+        (mode(&copies), mode(&copies.join("config.toml"))),
+        (0o700, 0o600)
+    );
+}
+
+#[test]
+fn backups_of_somebody_else_are_not_read_replaced_or_removed() {
+    let home = Home::new();
+    let notes = [
+        home.write(".claude/CLAUDE.md.zack.bak", "my notes"),
+        home.write(".cursor/mcp.json.zack.bak", "my notes too"),
+    ];
+    home.write(CURSOR, "{\"theme\":1}");
+    home.connect(false);
+    let beside = |dir: &str| fs::read_dir(home.at(dir)).unwrap().count();
+    assert_eq!(beside(".cursor"), 2, "Zack puts nothing next to the file");
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(fs::read_to_string(&notes[0]).unwrap(), "my notes");
+    assert_eq!(fs::read_to_string(&notes[1]).unwrap(), "my notes too");
+    assert_eq!(home.read(CURSOR), "{\"theme\":1}");
+    assert!(!home.root().exists(), "the copy went with the way back");
+}
+
+#[test]
+fn an_unreadable_earlier_copy_is_never_replaced() {
+    let home = Home::new();
+    let store = home.store();
+    let name = "ops-0123456789abcdef01234567.json";
+    let kept = home.root().join("v1-backup");
+    let retire = || {
+        let dir = Dir::open(store.root()).unwrap();
+        legacy::retire(&home.homes(), &dir)
+    };
+    home.write(&format!("zack/{name}"), "old");
+    assert!(matches!(retire(), Some(Ok(_))));
+    chmod(&kept.join(name), 0o000);
+    let source = home.write(&format!("zack/{name}"), "new");
+    assert!(matches!(retire(), Some(Ok(_))));
+    chmod(&kept.join(name), 0o600);
+    let copy = |name: String| fs::read_to_string(kept.join(name)).unwrap();
+    assert_eq!(copy(name.into()), "old");
+    assert_eq!(copy(format!("{name}.2")), "new");
+    assert!(!source.exists());
+
+    // The same bytes once more need no third copy. Whatever has the name is not followed.
+    home.write(&format!("zack/{name}"), "new");
+    retire();
+    assert_eq!(fs::read_dir(&kept).unwrap().count(), 2);
+    let outside = home.write("outside", "mine");
+    fs::remove_file(kept.join(name)).unwrap();
+    symlink(&outside, kept.join(name)).unwrap();
+    home.write(&format!("zack/{name}"), "newer");
+    retire();
+    assert_eq!(home.read("outside"), "mine");
+    assert_eq!(copy(format!("{name}.3")), "newer");
+}
+
+#[test]
+fn own_settings_go_with_the_entry_and_are_named() {
+    let home = Home::new();
+    home.write(CURSOR, "{\n  \"theme\": 1\n}\n");
+    home.write(CODEX, "model = \"o3\"\n");
+    home.connect(false);
+    let more = home
+        .read(CURSOR)
+        .replace("\"args\"", "\"timeout\": 123,\n      \"args\"");
+    home.write(CURSOR, more);
+    let more = home.read(CODEX) + "startup_timeout_sec = 45\n\n[mcp_servers.zack.env]\nA = \"1\"\n";
+    home.write(CODEX, more);
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert!(
+        said.contains("Cursor disconnected, with your own timeout setting\n"),
+        "{said}"
+    );
+    let line = "Codex disconnected, with your own settings env, startup_timeout_sec\n";
+    assert!(said.contains(line), "{said}");
+    let cursor = document::json(&home.read(CURSOR)).unwrap();
+    assert_eq!(cursor, json!({"theme":1}));
+    let codex = document::toml(&home.read(CODEX)).unwrap();
+    assert_eq!(
+        codex,
+        json!({"model":"o3"}),
+        "nothing moved to another place"
+    );
+}
+
+#[test]
+fn a_changed_entry_stays_and_is_named() {
+    let home = Home::new();
+    home.write(CODEX, "");
+    home.connect(false);
+    let mine = home.read(CODEX).replace(PROFILE, "other-0a1b2c3d");
+    home.write(CODEX, &mine);
+    let (gone, said) = home.disconnect();
+    assert!(!gone, "{said}");
+    let line = "Codex keeps its Zack entry, because it was changed. Remove it from ";
+    assert!(said.contains(line) && said.contains(CODEX), "{said}");
+    assert_eq!(home.read(CODEX), mine);
+    // Once the person took it out, nothing is left to do.
+    home.write(CODEX, "");
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+}
+
+#[test]
+fn a_byte_order_mark_does_not_hide_the_servers() {
+    let home = Home::new();
+    let before = "\u{feff}mcp_servers:\n  other:\n    url: https://x.test\n";
+    home.write(HERMES, before);
+    home.connect(false);
+    let text = home.read(HERMES);
+    assert_eq!(text.matches("mcp_servers:").count(), 1, "{text}");
+    let data = document::yaml(text.strip_prefix('\u{feff}').unwrap()).unwrap();
+    let servers: Vec<_> = data["mcp_servers"].as_object().unwrap().keys().collect();
+    assert_eq!(servers, ["other", "zack"]);
+    assert!(home.disconnect().0);
+    assert_eq!(home.read(HERMES), before);
+}
+
+#[test]
+fn both_files_of_opencode_are_looked_at() {
+    let home = Home::new();
+    home.write(OPENCODE, "{\"theme\":1}");
+    home.connect(false);
+    let newer = home.write(".config/opencode/opencode.jsonc", "{}");
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(home.read(OPENCODE), "{\"theme\":1}");
+    assert_eq!(fs::read_to_string(&newer).unwrap(), "{}");
+
+    // Connected again in between, both have an entry and both lose it.
+    fs::remove_file(&newer).unwrap();
+    home.connect(false);
+    fs::write(&newer, "{}").unwrap();
+    home.connect(true);
+    assert!(home.read(OPENCODE).contains("--code"));
+    assert!(fs::read_to_string(&newer).unwrap().contains("--code"));
+    assert!(home.disconnect().0);
+    assert_eq!(home.read(OPENCODE), "{\"theme\":1}");
+    assert_eq!(fs::read_to_string(&newer).unwrap(), "{}");
+}
+
+#[test]
+fn disconnect_fails_as_long_as_something_stays() {
+    let home = Home::new();
+    let cursor = home.write(CURSOR, "{\"mcpServers\":{}}");
+    home.write(CODEX, "");
+    home.connect(false);
+    chmod(&cursor, 0o444);
+    for _ in 0..2 {
+        let (gone, said) = home.disconnect();
+        assert!(!gone, "{said}");
+        assert!(said.contains("Cursor still has its Zack entry."), "{said}");
+        assert!(said.contains("the file is read-only"), "{said}");
+        assert!(said.contains("run zack disconnect again"), "{said}");
+    }
+    assert_eq!(home.read(CODEX), "", "the others go on");
+    chmod(&cursor, 0o644);
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(home.read(CURSOR), "{\"mcpServers\":{}}");
+    assert!(!home.root().exists());
+
+    // Without its list Zack can prove nothing, so it takes nothing and says so.
+    home.connect(false);
+    home.write("zack/installed-clients.json", "{ cut");
+    let before = home.read(CURSOR);
+    let (gone, said) = home.disconnect();
+    assert!(!gone && said.contains("installed-clients.json"), "{said}");
+    assert_eq!(home.read(CURSOR), before);
+}
+
+/// The person's own group can write to the home, which is how some systems set it up.
+#[test]
+fn a_home_open_to_its_own_group_is_accepted_as_it_is() {
+    let home = Home::new();
+    let person = home.at("person");
+    let config = person.join(".config");
+    fs::create_dir_all(&config).unwrap();
+    chmod(&config, 0o755);
+    chmod(&person, 0o775);
+    let zack = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zack"));
+        let command = command.args(args).env_clear().env("HOME", &person);
+        String::from_utf8(command.output().unwrap().stderr).unwrap()
+    };
+    let meta = fs::metadata(&person).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    if !Accounts::here().only(meta.uid(), meta.gid()) {
+        // For example a Mac, where every account has the group staff.
+        assert!(zack(&["prime"]).contains("chmod go-w"));
+        return;
+    }
+    // Setup gets as far as the server, and every other command as far as the missing sign-in.
+    let said = zack(&["connect", "--url", "http://127.0.0.1:1"]);
+    assert!(
+        said.contains("127.0.0.1:1") && !said.contains("chmod"),
+        "{said}"
+    );
+    let said = zack(&["prime"]);
+    assert!(!said.contains("chmod"), "{said}");
+    assert_eq!((mode(&person), mode(&config)), (0o775, 0o755));
+    assert_eq!(mode(&config.join("zack")), 0o700);
+}
+
+// Any file, any edit
+
+/// Small numbers from a seed, so that a failure can be repeated.
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        // SplitMix64
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % sides
+    }
+    fn yes(&mut self) -> bool {
+        self.roll(2) == 0
+    }
+    /// Some of the pieces, in their order.
+    fn some(&mut self, pieces: &[&str]) -> String {
+        let taken = pieces.iter().filter(|_| self.yes());
+        taken.copied().collect()
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Json,
+    Toml,
+    Yaml,
+}
+impl Kind {
+    fn section(self, file: &str) -> &'static str {
+        match self {
+            Kind::Json if file == OPENCODE => "mcp",
+            Kind::Json => "mcpServers",
+            _ => "mcp_servers",
+        }
+    }
+    fn data(self, text: &str) -> Value {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let data = match self {
+            Kind::Json => document::json(text),
+            Kind::Toml => document::toml(text),
+            Kind::Yaml => document::yaml(text),
+        };
+        data.unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+    /// A file that a person may have. `word` is something that an edit changes later.
+    fn file(self, dice: &mut Dice, section: &str) -> String {
+        let mut text = match self {
+            Kind::Json => {
+                let servers = match dice.roll(5) {
+                    0 => String::new(),
+                    1 => format!("  \"{section}\": {{}},\n"),
+                    2 => format!("  \"{section}\": {{\n  }},\n"),
+                    3 => format!(
+                        "  \"{section}\": {{\n    // mine\n    \"other\": {{ \"url\": \"u\", \"l\": [1, 2] }} // too\n  }},\n"
+                    ),
+                    _ => format!(
+                        "  \"{section}\": {{\"a\": {{}}, \"zacky\": {{\"command\": \"zack\"}}}},\n"
+                    ),
+                };
+                let first =
+                    dice.some(&["  // top\n", "  \"word\": \"alpha\",\n", "  \"n\": 1.50,\n"]);
+                let last = dice.some(&[
+                    "  \"zack\": {\"x\": [\"zack\"]},\n",
+                    "  /* block */\n",
+                    "  \"t\": \"a // b, \\\" }\",\n",
+                ]);
+                let mut text = format!("{{\n{first}{servers}{last}}}\n");
+                // JSON itself has no comma after the last member, and no comments.
+                if dice.yes()
+                    && let Some(at) = text.rfind(",\n")
+                {
+                    text.remove(at);
+                }
+                match dice.roll(6) {
+                    0 => String::new(),
+                    1 => "{}".into(),
+                    2 => json!({"word":"alpha", section:{"other":{"command":"x"}}}).to_string(),
+                    _ => text,
+                }
+            }
+            Kind::Toml => dice.some(&[
+                "# top\n",
+                "word = \"alpha\"\n",
+                "at = 1979-05-27T07:32:00Z # when\n",
+                "list = [\n  \"[mcp_servers.zack]\", # one\n  'b',\n]\n",
+                "text = \"\"\"\n[mcp_servers.zack]\ncommand = 1\n\"\"\"\n",
+                "\n",
+                "[mcp_servers]\n",
+                "[mcp_servers.other] # mine\ncommand = 'x'\n",
+                "[mcp_servers.other.env]\nA = \"1\"\n\n",
+                "\n# about fast\n",
+                "[profiles.fast]\nf = 1.0\n",
+                "[[rules]]\nx = { a = 1 }\n[[rules]]\n",
+                "\n\n",
+                "# end\n",
+            ]),
+            Kind::Yaml => {
+                let servers = [
+                    "mcp_servers:\n",
+                    "mcp_servers: # mine\n  # first\n  other:\n    url: https://x.test\n",
+                    "mcp_servers:\n    other:\n        command: x\n        args: [a, 'b # c']\n\n",
+                    "mcp_servers:\n  zacky:\n    command: zack\n  # last\n",
+                    "",
+                ];
+                let first = dice.some(&[
+                    "# top\n",
+                    "word: alpha\n",
+                    "text: |\n  mcp_servers:\n    zack:\n      command: x\n\n",
+                    "\n",
+                ]);
+                let last = dice.some(&[
+                    "list:\n- a\n- zack: 1\n",
+                    "\n# about n\n",
+                    "n: 1.50\n",
+                    "'q': \"a: # b\"\n",
+                    "\n\n",
+                ]);
+                let servers = servers[dice.roll(5) as usize];
+                format!("{first}{servers}{last}")
+            }
+        };
+        if dice.roll(3) == 0 {
+            text.truncate(text.trim_end().len());
+        }
+        if dice.roll(4) == 0 {
+            text = text.replace('\n', "\r\n");
+        }
+        if dice.roll(4) == 0 {
+            text.insert(0, '\u{feff}');
+        }
+        text
+    }
+    /// Something that a person does to the file, never inside our entry. It means the same in the
+    /// file with and without us.
+    fn edit(self, what: u64, text: &str, section: &str) -> String {
+        let (mark, text) = match text.strip_prefix('\u{feff}') {
+            Some(text) => ("\u{feff}", text),
+            None => ("", text),
+        };
+        let windows = text.contains("\r\n");
+        let mut text = text.replace("\r\n", "\n");
+        let line_end = |text: &mut String| {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+        };
+        match (what, self) {
+            (0, _) => text = text.replace("alpha", "beta"),
+            (1, Kind::Json) => text = jsonc::set(&text, &["later"], &json!([1])).unwrap(),
+            (1, _) => {
+                line_end(&mut text);
+                text += match self {
+                    Kind::Toml => "[later]\nx = 1\n",
+                    _ => "later: 1\n",
+                };
+            }
+            (2, Kind::Json) => {
+                text = jsonc::set(&text, &[section, "mine"], &json!({"url":"u"})).unwrap();
+            }
+            (2, Kind::Toml) => {
+                line_end(&mut text);
+                text += "[mcp_servers.mine]\nurl = \"u\"";
+            }
+            (2, Kind::Yaml) => {
+                // Behind the header, as deep as the servers that are there.
+                let lines: Vec<&str> = text.split_inclusive('\n').collect();
+                let header = lines.iter().position(|l| l.starts_with("mcp_servers:"));
+                match header {
+                    None => {
+                        line_end(&mut text);
+                        text += "mcp_servers:\n  mine:\n    url: u\n";
+                    }
+                    Some(n) => {
+                        let body = lines[n + 1..].iter();
+                        let mut body =
+                            body.filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+                        let first = body.next().copied().unwrap_or_default();
+                        let pad = match first.len() - first.trim_start().len() {
+                            0 => 2,
+                            pad => pad,
+                        };
+                        let pad = " ".repeat(pad);
+                        let mut head = lines[..=n].concat();
+                        line_end(&mut head);
+                        text = format!(
+                            "{head}{pad}mine:\n{pad}  url: u\n{}",
+                            lines[n + 1..].concat()
+                        );
+                    }
+                }
+            }
+            (3, Kind::Json) => text = text.replacen('{', "{\n// new\n", 1),
+            (3, _) => text = format!("# new\n{text}"),
+            (4, Kind::Json) => text += "\n\n",
+            (4, _) => {
+                line_end(&mut text);
+                text += "\n# last words";
+            }
+            (5, _) => text.truncate(text.trim_end().len()),
+            (6, Kind::Json) => text = jsonc::remove(&text, section, "other", false).unwrap(),
+            _ => {}
+        }
+        if windows != (what == 7) {
+            text = text.replace('\n', "\r\n");
+        }
+        format!("{mark}{text}")
+    }
+}
+/// Everything but blanks and commas, comments included.
+fn words(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .collect()
+}
+
+#[test]
+fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    // More of them: ZACK_CASES=5000 TMPDIR=/dev/shm cargo test --test way_out any_file
+    let cases = number("ZACK_CASES").unwrap_or(60);
+    let first = number("ZACK_SEED").unwrap_or(1);
+    let files = [
+        (CURSOR, Kind::Json),
+        (OPENCODE, Kind::Json),
+        (CODEX, Kind::Toml),
+        (HERMES, Kind::Yaml),
+    ];
+    for seed in first..first + cases {
+        let dice = &mut Dice(seed);
+        let home = Home::new();
+        // What the person has without Zack.
+        let mut plain = files.map(|(file, kind)| {
+            let text = kind.file(dice, kind.section(file));
+            kind.data(&text);
+            home.write(file, &text);
+            text
+        });
+        let before = plain.clone();
+        home.connect(dice.yes());
+        let edits = dice.roll(4);
+        for _ in 0..edits {
+            if dice.roll(4) == 0 {
+                home.connect(dice.yes());
+            }
+            for (n, (file, kind)) in files.into_iter().enumerate() {
+                let what = dice.roll(9);
+                let section = kind.section(file);
+                plain[n] = kind.edit(what, &plain[n], section);
+                home.write(file, kind.edit(what, &home.read(file), section));
+            }
+        }
+        if dice.yes() {
+            home.connect(dice.yes());
+        }
+        let with = files.map(|(file, _)| home.read(file));
+        let (gone, said) = home.disconnect();
+        assert!(gone, "seed {seed}: {said}\n{}", with.join("\n----\n"));
+        for (n, (file, kind)) in files.into_iter().enumerate() {
+            let left = home.read(file);
+            let story = format!(
+                "seed {seed}, {file}\nwith Zack:\n{}\nafter:\n{left}\nwithout:\n{}",
+                with[n], plain[n]
+            );
+            assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
+            assert_eq!(words(&left), words(&plain[n]), "{story}");
+            if edits == 0 {
+                assert_eq!(left, before[n], "{story}");
+            }
+        }
+    }
+}

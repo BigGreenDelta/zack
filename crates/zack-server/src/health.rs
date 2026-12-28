@@ -31,7 +31,8 @@ const READY: &str = "SELECT (SELECT count(*) FROM workspaces WHERE false)=0
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
-        AND conname='connectors_type_check')";
+        AND conname='connectors_type_check')
+    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('notification_outbox') AND attname='post_outcome')";
 
 async fn health(State(app): AppRef) -> Response {
     let probe = sqlx::query_scalar::<_, bool>(READY)
@@ -41,13 +42,29 @@ async fn health(State(app): AppRef) -> Response {
         tokio::time::timeout(Duration::from_secs(3), probe).await,
         Ok(Ok(true))
     );
+    let mut slack = serde_json::json!({"running":false,"oldest_due_seconds":null});
+    if ready
+        && let Ok(Ok(Some(summary))) =
+            tokio::time::timeout(Duration::from_secs(1), slack_health(&app)).await
+    {
+        slack = summary;
+    }
     let body = serde_json::json!({
         "status": if ready { "ok" } else { "unavailable" },
         "meta": {
             "version": VERSION,
             "commit": app.config.commit.as_deref().unwrap_or("unknown"),
+            "slack":slack,
             "pgvector": app.core.pgvector_enabled,
         }
     });
     json(if ready { 200 } else { 503 }, body.to_string())
+}
+
+async fn slack_health(app: &App) -> Result<Option<serde_json::Value>, zack_proto::ErrorCode> {
+    let Some(ws) = app.home().await? else {
+        return Ok(None);
+    };
+    let mut tx = app.scoped(ws, zack_proto::Id::nil()).await?;
+    crate::slack::health(app, &mut tx, ws).await.map(Some)
 }

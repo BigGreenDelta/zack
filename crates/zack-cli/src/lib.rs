@@ -8,6 +8,7 @@ pub mod commands;
 pub mod connect;
 pub mod daemon;
 pub mod dir;
+pub mod document;
 pub mod error;
 pub mod export;
 pub mod jsonc;

@@ -148,7 +148,7 @@ fn files() -> Router<Arc<App>> {
         })
 }
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -178,7 +178,7 @@ fn cut(text: &str, max: usize) -> String {
     esc(&text.chars().take(max).chain(['…']).collect::<String>())
 }
 
-fn page(status: u16, title: &str, body: &str) -> Response {
+pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
     let card = format!("<article class=\"card\">{body}</article>");
     layout(status, title, "", &card)
 }
@@ -266,7 +266,7 @@ fn note(message: Option<&str>) -> String {
 // Form protection
 
 /// Bound to the browser: its session once signed in, a random cookie before.
-fn csrf(app: &App, holder: &str, resource: &str) -> String {
+pub(crate) fn csrf(app: &App, holder: &str, resource: &str) -> String {
     let until = (Utc::now() + TimeDelta::hours(1)).timestamp().to_be_bytes();
     let head = [until.as_slice(), &random::<16>()].concat();
     let tag = app
@@ -274,7 +274,7 @@ fn csrf(app: &App, holder: &str, resource: &str) -> String {
         .mac("csrf", &[holder.as_bytes(), resource.as_bytes(), &head]);
     b64(&[head.as_slice(), &tag].concat())
 }
-fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
+pub(crate) fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
     let Some(bytes) = crate::keys::unb64(token).filter(|b| b.len() == 56) else {
         return false;
     };
@@ -1945,6 +1945,10 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         let base = base.as_deref().unwrap_or_default();
         format!("<a class=\"p\" href=\"{base}/{file}\">{label}</a>")
     };
+    // These files know no server. `install.sh` writes down the one it came from.
+    let address = format!(
+        "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
+    );
     let main = match (machine, &base) {
         (Machine::Phone, _) => format!(
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
@@ -1953,14 +1957,14 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre>cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
         ),
         (Machine::Mac, _) if app.config.release_notarized => format!(
-            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications, open it and press Sign in.</p>{}<details><summary>Install with one command</summary>{line}{signs}</details>",
+            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications and open it.</p>{}{address}<details><summary>Install with one command</summary>{line}{signs}</details>",
             button("Zack.dmg", "Download for Mac")
         ),
         (Machine::Mac, _) => format!(
             "<h1>Get Zack for Mac</h1><p>Open Terminal, paste this line and press Return. Zack installs itself and opens.</p>{line}{signs}"
         ),
         (Machine::Windows, _) => format!(
-            "<h1>Get Zack for Windows</h1><p>Run the installer, open Zack and press Sign in.</p>{}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
+            "<h1>Get Zack for Windows</h1><p>Run the installer and open Zack.</p>{}{address}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
             button("Zack-windows-x64-setup.exe", "Download for Windows")
         ),
         (Machine::Linux, _) => format!(
