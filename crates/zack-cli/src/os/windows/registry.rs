@@ -3,7 +3,8 @@ use std::{io, os::windows::ffi::OsStrExt, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE},
     System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+        RegSetKeyValueW,
     },
 };
 
@@ -36,7 +37,8 @@ pub fn at_login(name: &str) -> io::Result<Entry> {
             HKEY_CURRENT_USER,
             key.as_ptr(),
             name.as_ptr(),
-            RRF_RT_REG_SZ,
+            // Or one with variables in it would look like a plain one.
+            RRF_RT_REG_SZ | RRF_NOEXPAND,
             null_mut(),
             text.as_mut_ptr().cast(),
             &mut size,

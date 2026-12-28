@@ -67,7 +67,8 @@ if ($round -eq 3) {
     say (& $zack setup uninstall --data C:\probe\none 2>&1 | Out-String)
     check 'uninstall went well' ($LASTEXITCODE -eq 0)
     Start-Sleep 3
-    check 'no process is left' (@(Get-Process zack -ErrorAction SilentlyContinue).Count -eq 0)
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='zack.exe'")
+    check "no process is left: $($left.CommandLine -join '; ')" ($left.Count -eq 0)
     check 'nothing starts at login' (-not (Get-ItemProperty $run)."Zack listener $id")
     check 'the folder is gone' (-not (Test-Path "$env:APPDATA\zack"))
 }

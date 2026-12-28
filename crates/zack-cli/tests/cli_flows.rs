@@ -1573,7 +1573,9 @@ fn opencode_alone_has_the_skill_too() {
             zack_proto::BASE_SKILL_MD.as_bytes()
         );
     }
-    adapters::remove_clients(&Receipt::of(&bench.store).unwrap()).unwrap();
+    let receipt = Receipt::of(&bench.store).unwrap();
+    adapters::remove_clients(&receipt).unwrap();
+    receipt.close().unwrap();
     assert!(!bench.home.0.join(".config/opencode/skills").exists());
 
     let mine = other
