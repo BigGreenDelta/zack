@@ -4333,7 +4333,7 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     ] {
         assert!(card.body.contains(text), "{text}: {}", card.body);
     }
-    assert!(!card.body.contains(notice) && !card.body.contains("<dt>slug</dt>"));
+    assert!(!card.body.contains(notice) && !card.body.contains("<dt>Page name</dt>"));
 
     // The current version may be the long one.
     let long = page("1", "Refunds", &hidden);
@@ -4378,10 +4378,10 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
         .json();
     let path = format!("/approve/{}", staged["data"]["id"].as_str().unwrap());
     let card = lab.get(&path, &cookie).await.is(200);
-    for text in ["<dt>body</dt>", "Old text", "New text", ">Approve<"] {
+    for text in ["<dt>Text</dt>", "Old text", "New text", ">Approve<"] {
         assert!(card.body.contains(text), "{text}: {}", card.body);
     }
-    assert!(!card.body.contains("<dt>title</dt>"));
+    assert!(!card.body.contains("<dt>Title</dt>"));
     let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
     let yes = [
         ("csrf", csrf.as_str()),
