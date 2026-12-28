@@ -9,8 +9,9 @@ use axum::{
     response::Response,
     routing,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-use zack_core::{access::Viewer, now};
+use zack_core::{Tx, access::Viewer, now};
 use zack_proto::{ErrorCode, now::Told};
 
 pub fn routes() -> Router<Arc<App>> {
@@ -32,16 +33,31 @@ async fn shown(State(app): AppRef, request: Request) -> Result<Response, Problem
 }
 
 async fn tell(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    quietly(&app, request, async |tx, viewer, told: Told| {
+        now::tell(tx, viewer, &told).await
+    })
+    .await
+}
+
+/// A sign of life from an installation of an agent. It comes every few seconds, so it does not go
+/// through `Core::dispatch`: that holds the workspace against every other writer and keeps a receipt
+/// for ever. `note` changes rows of the caller and nothing that a replica or the log has to hear of.
+pub(crate) async fn quietly<T: DeserializeOwned, R: Serialize>(
+    app: &App,
+    request: Request,
+    note: impl AsyncFnOnce(&mut Tx<'_>, &Viewer, T) -> Result<R, ErrorCode>,
+) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = installation(app, &parts, &body).await?;
     if !is_json(&parts.headers) {
         return Ok(not_json());
     }
-    let told: Told = serde_json::from_slice(&body)
-        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "Send sessions with what they do."))?;
+    let input = serde_json::from_slice(&body)
+        .map_err(|_| Problem::new(ErrorCode::InvalidInput, "This sign has another form."))?;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
-    now::tell(&mut tx, &viewer, &told).await?;
+    let reply = note(&mut tx, &viewer, input).await?;
     tx.commit().await.map_err(db)?;
-    Ok(json(200, "{}"))
+    let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, body))
 }

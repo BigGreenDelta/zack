@@ -1,0 +1,313 @@
+//! What an agent does right now: its computer says it every few seconds, and its person reads it.
+use super::*;
+use std::sync::Mutex;
+use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+const NOW: &str = "/api/v1/now";
+
+struct Desk {
+    lab: Lab,
+    app: Device,
+    agent: Device,
+    session: Id,
+}
+impl Desk {
+    async fn new() -> Self {
+        let lab = Lab::new().await;
+        let (_, cookie) = lab.owner().await;
+        let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+        let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+        let session = Id::new_v4();
+        Self {
+            lab,
+            app,
+            agent,
+            session,
+        }
+    }
+    /// As every listener does, also one from before this.
+    async fn beat(&self, extra: Value) -> Value {
+        let mut input = json!({"session_id":self.session,"state":"working","listener":true});
+        for (name, value) in extra.as_object().unwrap() {
+            input[name] = value.clone();
+        }
+        let key = format!("beat-{}", Id::new_v4());
+        let reply = self.agent.op(&self.lab, "session.beat", input, &key).await;
+        reply.is(200).json()["data"].clone()
+    }
+    async fn tell(&self, who: &Device, body: &Value) -> Res {
+        let (bearer, token) = (who.bearer(), who.text("access_token"));
+        let extra = [("authorization", bearer.as_str())];
+        let (kind, body) = ("application/json", body.to_string());
+        let lab = &self.lab;
+        lab.proven(&who.key, "POST", NOW, kind, body, token, &extra)
+            .await
+    }
+    fn does(&self, verb: &str, object: &str, ago: u32) -> Value {
+        let doing = json!({"verb":verb,"object":object});
+        json!({"sessions":[{"session":self.session,"doing":doing,"ago":ago}]})
+    }
+    async fn seen_by(&self, who: &Device) -> Vec<Value> {
+        let now = who.read(&self.lab, NOW).await.is(200).json();
+        now["sessions"].as_array().unwrap().clone()
+    }
+}
+
+/// The text of every statement of this thread. A test and the server it calls share one.
+#[derive(Clone, Default)]
+struct Statements(Arc<Mutex<Vec<String>>>);
+impl<S: tracing::Subscriber> Layer<S> for Statements {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            let mut text = String::new();
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    if matches!(field.name(), "summary" | "db.statement") {
+                        text += &format!("{value:?} ");
+                    }
+                },
+            );
+            self.0.lock().unwrap().push(text);
+        }
+    }
+}
+
+/// Every few seconds from every session: nobody waits for it, and nothing of it is kept.
+#[tokio::test]
+async fn a_hundred_signs_leave_nothing_and_wait_for_nobody() {
+    let desk = Desk::new().await;
+    desk.beat(json!({})).await;
+    let rows = async || {
+        let mut rows = vec![];
+        for sql in [
+            "SELECT count(*) FROM operation_receipts WHERE workspace_id=$1",
+            "SELECT count(*) FROM events WHERE workspace_id=$1",
+            "SELECT count(*) FROM agent_sessions WHERE workspace_id=$1",
+            "SELECT sum(rev)::bigint FROM agent_sessions WHERE workspace_id=$1",
+            "SELECT sync_seq FROM workspaces WHERE id=$1",
+        ] {
+            rows.push(desk.lab.count(sql).await);
+        }
+        rows
+    };
+    let before = rows().await;
+    // Another writer holds the workspace the whole time.
+    let mut writer = desk.lab.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(desk.lab.ws)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let said = Statements::default();
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(said.clone()));
+    let signs = async {
+        for n in 0..100 {
+            let sign = desk.does("edit", &format!("src/{n}.rs"), 0);
+            let heard = desk.tell(&desk.agent, &sign).await.is(200).json();
+            assert_eq!(heard, json!({"known":[desk.session]}));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), signs)
+        .await
+        .expect("no sign waits for the writer");
+    drop(guard);
+    writer.rollback().await.unwrap();
+    assert_eq!(rows().await, before);
+    let said = said.0.lock().unwrap().clone();
+    assert!(!said.is_empty() && said.len() <= 100 * 10, "{}", said.len());
+    let writes: Vec<&String> = said
+        .iter()
+        .filter(|text| {
+            ["INSERT", "UPDATE", "DELETE"]
+                .iter()
+                .any(|w| text.contains(w))
+        })
+        .collect();
+    assert_eq!(writes.len(), 200, "{:?}", &writes[..writes.len().min(6)]);
+    let sessions = desk.seen_by(&desk.app).await;
+    assert_eq!(sessions[0]["doing"]["object"], "src/99.rs");
+}
+
+#[tokio::test]
+async fn only_the_person_of_an_agent_reads_what_it_does() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let (_, email) = lab.human("noor", "admin").await;
+    let cookie = lab.sign_in(&email).await;
+    let other = lab.connect(&cookie, "Another Mac", "zack-app").await;
+    let stranger = lab.connect(&cookie, "Another agent", "zack-cli").await;
+    let new = json!({"id":Id::new_v4(),"mode":"commit","fields":{"title":"Round up"}});
+    let new = desk
+        .app
+        .op(lab, "issue.create", new, "now-issue-0000001")
+        .await;
+    let issue = new.is(200).json()["data"]["value"]["id"].clone();
+    desk.beat(json!({"issue":issue})).await;
+    desk.tell(&desk.agent, &desk.does("run", "cargo test", 8))
+        .await
+        .is(200);
+
+    let seen = desk.seen_by(&desk.app).await;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0]["doing"],
+        json!({"verb":"run","object":"cargo test"})
+    );
+    assert_eq!(
+        (&seen[0]["issue"], &seen[0]["state"]),
+        (&issue, &json!("working"))
+    );
+    assert_eq!(seen[0]["actor"], json!(desk.agent.id("actor_id")));
+    let sign: chrono::DateTime<Utc> = serde_json::from_value(seen[0]["sign"].clone()).unwrap();
+    assert!(
+        (8..60).contains(&(Utc::now() - sign).num_seconds()),
+        "{sign}"
+    );
+    assert_eq!(
+        desk.seen_by(&desk.agent).await,
+        seen,
+        "the agent sees itself"
+    );
+    for who in [&other, &stranger] {
+        assert_eq!(desk.seen_by(who).await, Vec::<Value>::new());
+        // Everybody has the session in their replica, and the line is not in it.
+        let page = who
+            .read(lab, "/api/v1/sync?since=0&limit=500")
+            .await
+            .is(200);
+        assert!(
+            page.body.contains(&desk.session.to_string()) || page.body.contains("agent_session")
+        );
+        assert!(!page.body.contains("cargo test") && !page.body.contains("doing"));
+        // Nor can they say what it does.
+        let heard = desk.tell(who, &desk.does("read", "x", 0)).await;
+        match std::ptr::eq(who, &other) {
+            true => drop(heard.is(403)),
+            false => assert_eq!(heard.is(200).json()["known"], json!([])),
+        }
+    }
+    let page = desk.app.read(lab, "/api/v1/sync?since=0&limit=500").await;
+    assert!(!page.is(200).body.contains("cargo test"));
+    assert_eq!(desk.seen_by(&desk.app).await, seen);
+
+    // What is done is nobody's work any more, whatever the computer still says.
+    lab.exec("UPDATE issues SET status='done' WHERE workspace_id=$1")
+        .await;
+    assert_eq!(desk.seen_by(&desk.app).await[0]["issue"], Value::Null);
+}
+
+#[tokio::test]
+async fn only_short_words_of_the_list_are_taken() {
+    let desk = Desk::new().await;
+    desk.beat(json!({})).await;
+    let long = "a".repeat(61);
+    for bad in [
+        desk.does("steal", "x", 0),
+        desk.does("read", "", 0),
+        desk.does("read", &long, 0),
+        desk.does("read", "a\nb", 0),
+        json!({"sessions":[{"session":desk.session,"doing":null,"ago":0,"prompt":"x"}]}),
+        json!({}),
+    ] {
+        desk.tell(&desk.agent, &bad).await.is(400);
+    }
+    let many = json!({"session":desk.session,"doing":null,"ago":null});
+    let many = json!({"sessions":vec![many; 101]});
+    desk.tell(&desk.agent, &many).await.is(400);
+    // A copied token does not carry the signature.
+    let bare = Request::post(NOW)
+        .header(header::AUTHORIZATION, desk.agent.bearer())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(desk.does("read", "x", 0).to_string()));
+    let bare = desk.lab.send(bare.unwrap()).await;
+    assert!(matches!(bare.status.as_u16(), 401 | 403), "{}", bare.status);
+    assert_eq!(desk.seen_by(&desk.app).await[0]["doing"], Value::Null);
+}
+
+/// A listener from before this sends beats and nothing else. A line it never had is no news either.
+#[tokio::test]
+async fn an_older_listener_is_there_without_a_line() {
+    let desk = Desk::new().await;
+    desk.beat(json!({})).await;
+    let seen = desk.seen_by(&desk.app).await;
+    assert_eq!(seen[0]["state"], "working");
+    for name in ["doing", "sign", "issue"] {
+        assert_eq!(seen[0][name], Value::Null, "{name}");
+    }
+    desk.tell(&desk.agent, &desk.does("read", "x", 0))
+        .await
+        .is(200);
+    desk.beat(json!({"state":"waiting_for_human"})).await;
+    let seen = desk.seen_by(&desk.app).await;
+    assert_eq!(seen[0]["state"], "waiting_for_human");
+    // One that ended, or that nobody has heard of for long, is not at work.
+    desk.lab
+        .exec("UPDATE agent_sessions SET last_seen=now()-interval '1 hour' WHERE workspace_id=$1")
+        .await;
+    assert!(desk.seen_by(&desk.app).await.is_empty());
+    let heard = desk.tell(&desk.agent, &desk.does("read", "x", 0)).await;
+    assert_eq!(
+        heard.is(200).json()["known"],
+        json!([]),
+        "it has to say everything"
+    );
+    assert!(desk.seen_by(&desk.app).await.is_empty());
+    desk.beat(json!({})).await;
+    assert_eq!(desk.seen_by(&desk.app).await.len(), 1);
+    desk.beat(json!({"state":"idle","listener":false})).await;
+    assert!(desk.seen_by(&desk.app).await.is_empty());
+}
+
+/// The phone and a screen on the wall show the same, the ones that need somebody first.
+#[tokio::test]
+async fn the_page_shows_every_session_large_and_to_its_person_alone() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let page = async |cookie: &str| {
+        let page = lab.get("/now", cookie).await.is(200);
+        check_page("now", &page);
+        page.body
+    };
+    let cookie = lab.sign_in("mara@example.test").await;
+    let empty = page(&cookie).await;
+    assert!(empty.contains("No agent is at work") && empty.contains("http-equiv=\"refresh\""));
+    // Whoever is not signed in is asked to, and nothing loads itself again under their hands.
+    let door = page("").await;
+    assert!(door.contains("Sign in to Zack") && !door.contains("http-equiv=\"refresh\""));
+
+    let new = json!({"id":Id::new_v4(),"mode":"commit","fields":{"title":"<b>Round up</b>"}});
+    let new = desk
+        .app
+        .op(lab, "issue.create", new, "now-issue-0000002")
+        .await;
+    let issue = new.is(200).json()["data"]["value"]["id"].clone();
+    desk.beat(json!({"issue":issue})).await;
+    desk.tell(&desk.agent, &desk.does("edit", "src/<i>.rs", 8))
+        .await
+        .is(200);
+    let full = page(&cookie).await;
+    assert!(
+        full.contains("Editing &lt;i&gt;.rs · 5 s") || full.contains("Editing &lt;i&gt;.rs · 10 s")
+    );
+    assert!(full.contains("&lt;b&gt;Round up&lt;/b&gt;"));
+    assert!(full.contains(&format!("href=\"/issues/{}\"", issue.as_str().unwrap())));
+    let (_, email) = lab.human("noor", "admin").await;
+    let other = lab.sign_in(&email).await;
+    assert!(page(&other).await.contains("No agent is at work"));
+
+    // Many of them stay within one page.
+    sqlx::query(
+        "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq,doing_verb,doing_object,sign_at)
+         SELECT $1,$2,gen_random_uuid(),CASE WHEN n=150 THEN 'waiting_for_human' ELSE 'working' END,true,now(),0,'run',repeat('x',60),now()
+         FROM generate_series(1,199) n",
+    )
+    .bind(lab.ws)
+    .bind(desk.agent.id("connection_id"))
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let many = page(&cookie).await;
+    let first = many.split("<li>").nth(1).unwrap();
+    assert!(first.contains("Waiting for you"), "{first}");
+    assert!(many.matches("<li>").count() > 40);
+}

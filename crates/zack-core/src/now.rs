@@ -9,19 +9,18 @@ use crate::{Tx, issue_live, issue_visible};
 use sqlx::Row;
 use zack_proto::{
     ErrorCode, Id, Time,
-    now::{Doing, Live, Now, SESSIONS, Told},
+    now::{Did, Doing, Heard, Live, Now, SESSIONS, Told},
 };
 
 /// Longer than this ago says no more than this.
 const AGES: u32 = 30 * 24 * 3600;
 
-/// Notes what the sessions of the calling connection do. One that it does not have is skipped.
-pub async fn tell(tx: &mut Tx<'_>, viewer: &Viewer, told: &Told) -> Result<(), ErrorCode> {
-    let plain = |doing: &Option<Doing>| doing.as_ref().is_none_or(Doing::plain);
-    if viewer.human || told.sessions.len() > SESSIONS {
-        return Err(ErrorCode::InvalidInput);
-    }
-    if !told.sessions.iter().all(|s| plain(&s.doing)) {
+/// Notes that these sessions of the calling connection are still there, and what they do. One row of
+/// each is all that changes: no lock on the workspace, no receipt, no number in the log. Returns those
+/// that the server has as open.
+pub async fn tell(tx: &mut Tx<'_>, viewer: &Viewer, told: &Told) -> Result<Heard, ErrorCode> {
+    let plain = |did: &Did| did.doing.as_ref().is_none_or(Doing::plain);
+    if viewer.human || told.sessions.len() > SESSIONS || !told.sessions.iter().all(plain) {
         return Err(ErrorCode::InvalidInput);
     }
     let (mut ids, mut verbs, mut objects, mut ages) = (vec![], vec![], vec![], vec![]);
@@ -29,13 +28,15 @@ pub async fn tell(tx: &mut Tx<'_>, viewer: &Viewer, told: &Told) -> Result<(), E
         ids.push(s.session);
         verbs.push(s.doing.as_ref().map(|d| d.verb.code()));
         objects.push(s.doing.as_ref().and_then(|d| d.object.as_deref()));
-        ages.push(s.ago.min(AGES) as i32);
+        ages.push(s.ago.map(|ago| ago.min(AGES) as i32));
     }
-    sqlx::query(
-        "UPDATE agent_sessions s SET doing_verb=n.verb,doing_object=n.object,
+    let known = sqlx::query_scalar(
+        "UPDATE agent_sessions s SET last_seen=clock_timestamp(),doing_verb=n.verb,doing_object=n.object,
            sign_at=clock_timestamp()-make_interval(secs=>n.ago)
          FROM unnest($3::uuid[],$4::text[],$5::text[],$6::int[]) AS n(session,verb,object,ago)
-         WHERE s.workspace_id=$1 AND s.connection_id=$2 AND s.session_id=n.session",
+         WHERE s.workspace_id=$1 AND s.connection_id=$2 AND s.session_id=n.session AND s.archived_at IS NULL
+           AND s.listener AND s.last_seen>clock_timestamp()-make_interval(secs=>$7)
+         RETURNING s.session_id",
     )
     .bind(viewer.workspace)
     .bind(viewer.connection)
@@ -43,10 +44,11 @@ pub async fn tell(tx: &mut Tx<'_>, viewer: &Viewer, told: &Told) -> Result<(), E
     .bind(verbs)
     .bind(objects)
     .bind(ages)
-    .execute(&mut **tx)
+    .bind(STALE_SECONDS as f64)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(())
+    Ok(Heard { known })
 }
 
 /// A session with the words for a page that has no replica beside it.

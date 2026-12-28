@@ -103,8 +103,14 @@ pub struct Did {
     pub session: Id,
     /// `None` when its record says nothing this version understands.
     pub doing: Option<Doing>,
-    /// Seconds since its record last grew, by the clock of that computer alone.
-    pub ago: u32,
+    /// Seconds since its record last grew, by the clock of that computer alone. `None` for a client
+    /// that keeps no record Zack can read.
+    pub ago: Option<u32>,
+}
+/// The sessions of these that the server has as open. It wants a whole `session.beat` for the rest.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Heard {
+    pub known: Vec<Id>,
 }
 
 /// The answer to a person, or to an agent about itself.
