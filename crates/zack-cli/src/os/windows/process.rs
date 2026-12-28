@@ -124,6 +124,13 @@ fn is_parent(parent: u32, child: u32) -> bool {
 pub fn group(_pid: u32) -> Option<u32> {
     None
 }
+/// Only the runner asks, and it does not start anything here yet.
+pub fn is_left(_client: &str, _mark: &str) -> bool {
+    false
+}
+pub async fn end_all(_clients: &[String], _mark: &str) -> bool {
+    true
+}
 /// The time is that of `began`, in the ticks of the system.
 pub fn started(pid: u32) -> Started {
     match began(pid) {

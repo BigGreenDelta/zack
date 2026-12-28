@@ -2,8 +2,9 @@
 use super::ready::of;
 use super::*;
 use zack_core::access::{Viewer, scope_tx};
+use zack_core::runner::places;
 use zack_core::runner::work;
-use zack_proto::runner::{Known, Leaving, Left, Work};
+use zack_proto::runner::{Arrived, Handed, Known, Leaving, Left, Place, Readiness, Work};
 
 struct Shop {
     w: World,
@@ -58,7 +59,7 @@ impl Shop {
         let mut tx = self.w.core.pool.begin().await.unwrap();
         scope_tx(&mut tx, who.workspace, Some(who.actor)).await?;
         let viewer = Viewer::load(&mut tx, who).await?;
-        work(&mut tx, &viewer, known, &[]).await
+        work(&mut tx, &viewer, known, Some(&[])).await
     }
     async fn starts_for(&self, who: Principal, issue: &Value) -> bool {
         let work = self.asks(who, None).await.unwrap();
@@ -407,8 +408,9 @@ impl Shop {
         issue
     }
     async fn give(&self, who: Principal, issue: &Value, to: Principal) {
-        let to = json!({"assignee":to.actor});
-        self.w.patch(who, issue, to).await;
+        let input = json!({"id":issue["id"],"expected":self.w.rev(issue).await,
+            "patch":{"assignee":to.actor},"evidence":proof(s(&issue["id"]))});
+        self.w.ok(who, "issue.update", input).await;
     }
     async fn held(&self, who: Principal, issue: &Value) -> Option<Leaving> {
         let mut tx = self.w.core.pool.begin().await.unwrap();
@@ -417,22 +419,66 @@ impl Shop {
             .unwrap();
         let viewer = Viewer::load(&mut tx, who).await.unwrap();
         let held = [s(&issue["id"]).parse().unwrap()];
-        let work = work(&mut tx, &viewer, None, &held).await.unwrap();
+        let work = work(&mut tx, &viewer, None, Some(&held)).await.unwrap();
         work.leaving.into_iter().next()
     }
     async fn says(
         &self,
         who: Principal,
         issue: &Value,
-        run: &str,
+        run: &Id,
         commit: Option<&str>,
     ) -> Result<(), ErrorCode> {
         let left = Left {
             issue: s(&issue["id"]).parse().unwrap(),
-            run: run.into(),
+            run: *run,
             commit: commit.map(Into::into),
+            noted: true,
         };
         self.w.core.leave(who, left).await
+    }
+    /// Gives the issue to `to` and leaves it, as the computer of `from` does.
+    async fn moves(&self, from: Principal, issue: &Value, to: Principal, commit: Option<&str>) {
+        self.give(self.ada, issue, to).await;
+        let run = self.held(from, issue).await.unwrap().run;
+        self.says(from, issue, &run, commit).await.unwrap();
+    }
+    /// The claim of a computer, under the name that it gave it.
+    async fn claims(&self, who: Principal, issue: &Value) -> String {
+        let claim = format!("run:{}", id());
+        let input =
+            json!({"id":issue["id"],"expected":self.w.rev(issue).await,"status":"in_progress"});
+        let op = zack_proto::operation("issue.transition").unwrap();
+        let envelope = zack_core::Envelope {
+            input: op.parse(input.to_string().as_bytes(), true).unwrap(),
+            idempotency_key: Some(claim.clone()),
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        self.w.core.dispatch(who, envelope, deadline).await.unwrap();
+        claim
+    }
+    async fn arrives(&self, who: Principal, issue: &Value, claim: &str) -> Result<(), ErrorCode> {
+        let issue = s(&issue["id"]).parse().unwrap();
+        let claim = claim.into();
+        self.w.core.arrive(who, Arrived { issue, claim }).await
+    }
+    /// With what this computer would start.
+    async fn handed(&self, who: Principal, issue: &Value) -> Option<Handed> {
+        let id: Id = s(&issue["id"]).parse().unwrap();
+        let work = self.asks(who, None).await.unwrap();
+        let task = work.issues.into_iter().find(|t| t.id == id);
+        task.expect("it may start").handed
+    }
+    async fn place(&self, issue: &Value, agent: Principal) -> Option<Place> {
+        let mut tx = self.w.core.pool.begin().await.unwrap();
+        let ada = self.ada;
+        scope_tx(&mut tx, ada.workspace, Some(ada.actor))
+            .await
+            .unwrap();
+        let viewer = Viewer::load(&mut tx, ada).await.unwrap();
+        let issue = s(&issue["id"]).parse().unwrap();
+        let all = places(&mut tx, &viewer, Some(issue), None).await.unwrap();
+        all.into_iter().find(|p| p.agent == agent.actor)
     }
     async fn status(&self, issue: &Value) -> String {
         s(&self.w.get(self.ada, &of(issue)).await["status"]).into()
@@ -458,21 +504,18 @@ async fn the_pick_moves_it_and_the_other_one_starts() {
         .await
         .unwrap();
     assert_eq!(shop.status(&issue).await, "todo");
-    let work = shop.asks(other, None).await.unwrap();
-    let handed = work.issues[0].handed.clone().unwrap();
-    assert_eq!(handed.from, "ada-agent");
+    let handed = shop.handed(other, &issue).await.unwrap();
+    assert!(handed.from == "ada-agent" && handed.noted);
     let files = handed.files.unwrap();
-    assert_eq!(files.commit, COMMIT);
+    assert!(files.commit == COMMIT && files.by == "ada-agent");
     // And back the same way.
     w.to(other, &issue, "in_progress").await;
     shop.give(shop.ada, &issue, w.ada_agent).await;
     let back = shop.held(other, &issue).await.unwrap();
     shop.says(other, &issue, &back.run, None).await.unwrap();
     assert!(shop.starts(&issue).await && !shop.starts_for(other, &issue).await);
-    let handed = shop.asks(w.ada_agent, None).await.unwrap().issues[0]
-        .handed
-        .clone();
-    assert_eq!(handed.unwrap().from, "other");
+    let handed = shop.handed(w.ada_agent, &issue).await.unwrap();
+    assert!(handed.from == "other" && handed.files.is_none());
 }
 
 #[tokio::test]
@@ -481,7 +524,8 @@ async fn only_the_computer_with_the_run_gives_it_away() {
     let (w, other) = (&shop.w, shop.other().await);
     let issue = shop.at_work().await;
     // Nobody gave it to anybody else yet.
-    assert!(shop.says(w.ada_agent, &issue, "1", None).await.is_err());
+    let none = Id::nil();
+    assert!(shop.says(w.ada_agent, &issue, &none, None).await.is_err());
     shop.give(shop.ada, &issue, other).await;
     let run = shop.held(w.ada_agent, &issue).await.unwrap().run;
     let second = w.connect(w.ada_agent.actor).await;
@@ -492,12 +536,12 @@ async fn only_the_computer_with_the_run_gives_it_away() {
     }
     // The right computer with another run, or with something that is no commit.
     for (run, commit) in [
-        ("1", None),
-        ("", None),
-        (&*run, Some("main")),
-        (&*run, Some("--force")),
+        (none, None),
+        (run, Some("main")),
+        (run, Some("--force")),
+        (run, Some(&*COMMIT.to_uppercase())),
     ] {
-        assert!(shop.says(w.ada_agent, &issue, run, commit).await.is_err());
+        assert!(shop.says(w.ada_agent, &issue, &run, commit).await.is_err());
     }
     assert_eq!(shop.status(&issue).await, "in_progress");
     shop.says(w.ada_agent, &issue, &run, None).await.unwrap();
@@ -559,10 +603,7 @@ async fn a_late_word_after_the_takeover_changes_nothing() {
     assert!(shop.known(other, &issue).await.mine);
     // Nothing says that files came along.
     w.to(shop.ada, &issue, "todo").await;
-    let handed = shop.asks(other, None).await.unwrap().issues[0]
-        .handed
-        .clone();
-    assert!(handed.is_none_or(|h| h.files.is_none()));
+    assert!(shop.handed(other, &issue).await.is_none());
 }
 
 #[tokio::test]
@@ -570,37 +611,23 @@ async fn an_agent_alone_moves_nothing() {
     let shop = Shop::new().await;
     let (w, other) = (&shop.w, shop.other().await);
     w.policy(w.ada_agent, json!({"commit":true})).await;
+    // It stays at work with it until its person says yes. Then it goes like after a pick.
     let issue = shop.at_work().await;
     shop.give(w.ada_agent, &issue, other).await;
     shop.silence().await;
+    assert!(shop.known(w.ada_agent, &issue).await.mine);
     assert!(shop.held(w.ada_agent, &issue).await.is_none());
     assert!(!shop.starts_for(other, &issue).await);
-    w.to(shop.ada, &issue, "todo").await;
-    assert!(!shop.starts_for(other, &issue).await);
-    // A person takes it for an agent of their own. The files of this one stay where they are.
-    shop.allow(w.bob_agent).await;
-    let issue = shop.at_work().await;
-    shop.give(shop.bob, &issue, w.bob_agent).await;
-    let held = shop.held(w.ada_agent, &issue).await.unwrap();
-    assert!(held.folder.is_none());
-    let files = shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT));
-    assert_eq!(files.await, Err(InvalidTransition));
-    let notes = shop.says(w.ada_agent, &issue, &held.run, None);
-    notes.await.unwrap();
-    assert!(shop.starts_for(w.bob_agent, &issue).await);
-    // Her own person offers it to a colleague's agent, and nothing moves until that one says yes.
-    let issue = shop.at_work().await;
-    shop.give(shop.ada, &issue, w.bob_agent).await;
-    assert!(shop.held(w.ada_agent, &issue).await.is_none());
-    let card = w.inbox(shop.bob).await;
+    let card = w.inbox(shop.ada).await;
     let card = card.iter().find(|c| c["kind"] == "proposal").unwrap();
     let yes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
-    w.ok(shop.bob, "proposal.resolve", yes).await;
+    w.ok(shop.ada, "proposal.resolve", yes).await;
     let held = shop.held(w.ada_agent, &issue).await.unwrap();
-    let files = shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT));
-    files.await.unwrap();
-    assert!(shop.starts_for(w.bob_agent, &issue).await);
-    // A computer that nobody allowed anything starts nothing either.
+    shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT))
+        .await
+        .unwrap();
+    assert!(shop.starts_for(other, &issue).await);
+    // A computer that nobody allowed anything starts nothing.
     let issue = shop.at_work().await;
     let plain = w.actor("plain", Some(w.ada.actor), &[]).await;
     shop.give(shop.ada, &issue, plain).await;
@@ -611,16 +638,441 @@ async fn an_agent_alone_moves_nothing() {
     assert!(!shop.starts_for(plain, &issue).await);
 }
 
+/// Only what a person did themselves in the app, the browser or Slack lets work and files go, and
+/// only while everything is switched on.
+#[tokio::test]
+async fn no_token_and_no_colleague_lets_work_go() {
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    shop.allow(w.bob_agent).await;
+    let (ada_token, bob_token) = (
+        w.app(w.ada, "zack-v1-token").await,
+        w.app(w.bob, "zack-v1-token").await,
+    );
+    // Her own person offers it to a colleague's agent, and nothing moves until that one says yes.
+    for (asks, says, goes) in [
+        (shop.ada, shop.bob, true),
+        (ada_token, shop.bob, false),
+        (shop.ada, bob_token, false),
+        (ada_token, bob_token, false),
+    ] {
+        let issue = shop.at_work().await;
+        shop.give(asks, &issue, w.bob_agent).await;
+        assert!(shop.held(w.ada_agent, &issue).await.is_none());
+        let card = w.inbox(shop.bob).await;
+        let card = card.iter().find(|c| c["kind"] == "proposal").unwrap();
+        let yes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
+        w.ok(says, "proposal.resolve", yes).await;
+        let held = shop.held(w.ada_agent, &issue).await;
+        assert_eq!(held.is_some(), goes);
+        if let Some(held) = held {
+            let files = shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT));
+            files.await.unwrap();
+            assert!(shop.starts_for(w.bob_agent, &issue).await);
+        }
+    }
+    // A colleague takes it for an agent of their own. The files of this one stay where they are, and
+    // that agent goes on without them.
+    let issue = shop.at_work().await;
+    shop.give(shop.bob, &issue, w.bob_agent).await;
+    assert!(shop.held(w.ada_agent, &issue).await.is_none());
+    assert!(!shop.starts_for(w.bob_agent, &issue).await);
+    // Her own person picks another one, with a switch off or with a token.
+    let other = shop.other().await;
+    let run = {
+        let issue = shop.at_work().await;
+        shop.give(ada_token, &issue, other).await;
+        assert!(shop.held(w.ada_agent, &issue).await.is_none());
+        let issue = shop.at_work().await;
+        shop.give(shop.ada, &issue, other).await;
+        (shop.held(w.ada_agent, &issue).await.unwrap().run, issue)
+    };
+    for (off, on) in [
+        (
+            "UPDATE connections SET starts_work=false WHERE workspace_id=$1",
+            "UPDATE connections SET starts_work=true WHERE workspace_id=$1",
+        ),
+        (
+            "UPDATE projects SET starts_work=false WHERE workspace_id=$1",
+            "UPDATE projects SET starts_work=true WHERE workspace_id=$1",
+        ),
+        (
+            "UPDATE work_folders SET project_id=(SELECT id FROM projects WHERE workspace_id=$1 AND NOT starts_work LIMIT 1) WHERE workspace_id=$1",
+            "",
+        ),
+    ] {
+        if on.is_empty() {
+            let place = id();
+            let save = json!({"id":place,"expected":"0","name":"Other","slug":format!("p-{}", &place[..8]),
+                "tier":"firma","health":"unknown","archived":false});
+            w.ok(shop.ada, "project.save", save).await;
+        }
+        w.sql(off).await;
+        assert!(shop.held(w.ada_agent, &run.1).await.is_none(), "{off}");
+        for commit in [Some(COMMIT), None] {
+            let late = shop.says(w.ada_agent, &run.1, &run.0, commit).await;
+            assert_eq!(late, Err(InvalidTransition), "{off}");
+        }
+        if !on.is_empty() {
+            w.sql(on).await;
+            assert!(shop.held(w.ada_agent, &run.1).await.is_some());
+        }
+    }
+}
+
+/// Where nobody hands anything over, nobody waits for it either.
+#[tokio::test]
+async fn a_computer_that_may_not_speak_is_not_waited_for() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let issue = shop.at_work().await;
+    let beat = json!({"session_id":id(),"state":"working","listener":true});
+    w.ok(w.ada_agent, "session.beat", beat).await;
+    shop.give(shop.ada, &issue, other).await;
+    shop.silence().await;
+    assert!(!shop.starts_for(other, &issue).await);
+    shop.set("UPDATE connections SET starts_work=false WHERE workspace_id=$1 AND id=$2 AND $3::uuid IS NOT NULL", w.ada_agent).await;
+    assert!(shop.starts_for(other, &issue).await);
+}
+
+#[tokio::test]
+async fn the_older_run_is_over_when_it_is_picked_again() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let issue = shop.given().await;
+    let first = shop.claims(w.ada_agent, &issue).await;
+    shop.arrives(w.ada_agent, &issue, &first).await.unwrap();
+    assert_eq!(
+        shop.known(w.ada_agent, &issue).await.claim.as_deref(),
+        Some(&*first)
+    );
+    // Its computer sleeps. The other one takes over, and before it lets go the first is picked again.
+    shop.give(shop.ada, &issue, other).await;
+    shop.silence().await;
+    let second = shop.claims(other, &issue).await;
+    shop.give(shop.ada, &issue, w.ada_agent).await;
+    let known = shop.known(w.ada_agent, &issue).await;
+    assert!(!known.mine && known.claim.is_none());
+    assert!(shop.held(w.ada_agent, &issue).await.unwrap().gone);
+    let late = shop.arrives(w.ada_agent, &issue, &first).await;
+    assert_eq!(late, Err(InvalidTransition));
+    // The second one lets go, and only then the first computer begins again, with a new name.
+    let run = shop.held(other, &issue).await.unwrap();
+    assert!(!run.gone);
+    shop.says(other, &issue, &run.run, Some(COMMIT))
+        .await
+        .unwrap();
+    assert_eq!(
+        shop.arrives(other, &issue, &second).await,
+        Err(InvalidTransition)
+    );
+    let third = shop.claims(w.ada_agent, &issue).await;
+    let known = shop.known(w.ada_agent, &issue).await;
+    assert!(known.mine && known.claim.as_deref() == Some(&*third));
+}
+
+#[tokio::test]
+async fn a_failed_start_changes_nothing_about_the_source() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let issue = shop.at_work().await;
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let handed = shop.handed(other, &issue).await;
+    assert!(handed.as_ref().unwrap().files.is_some());
+    // It has no way to the files. The person puts it back, twice.
+    for _ in 0..2 {
+        shop.claims(other, &issue).await;
+        w.to(shop.ada, &issue, "todo").await;
+        assert_eq!(shop.handed(other, &issue).await, handed);
+    }
+    // Nor does whoever gets it instead of it.
+    let third = w.actor("third", Some(w.ada.actor), &[]).await;
+    shop.allow(third).await;
+    shop.claims(other, &issue).await;
+    shop.moves(other, &issue, third, None).await;
+    assert_eq!(shop.handed(third, &issue).await, handed);
+    shop.claims(third, &issue).await;
+    shop.moves(third, &issue, other, None).await;
+    assert_eq!(shop.handed(other, &issue).await, handed);
+    // From the moment it is at work the files are in its own folder.
+    let claim = shop.claims(other, &issue).await;
+    shop.arrives(other, &issue, &claim).await.unwrap();
+    shop.arrives(other, &issue, &claim).await.unwrap();
+    w.to(shop.ada, &issue, "todo").await;
+    assert_eq!(shop.handed(other, &issue).await, None);
+}
+
+#[tokio::test]
+async fn notes_without_files_never_bring_older_files() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let third = w.actor("third", Some(w.ada.actor), &[]).await;
+    shop.allow(third).await;
+    let issue = shop.at_work().await;
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let claim = shop.claims(other, &issue).await;
+    shop.arrives(other, &issue, &claim).await.unwrap();
+    shop.moves(other, &issue, third, None).await;
+    let handed = shop.handed(third, &issue).await.unwrap();
+    assert!(handed.from == "other" && handed.files.is_none());
+
+    // Only for a computer that is gone it looks further back, and says whose files these are.
+    let issue = shop.at_work().await;
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let claim = shop.claims(other, &issue).await;
+    shop.arrives(other, &issue, &claim).await.unwrap();
+    shop.give(shop.ada, &issue, third).await;
+    shop.silence().await;
+    let handed = shop.handed(third, &issue).await.unwrap();
+    assert!(handed.from == "other" && !handed.noted);
+    let files = handed.files.unwrap();
+    assert!(files.by == "ada-agent" && files.commit == COMMIT);
+}
+
+#[tokio::test]
+async fn a_second_pick_after_the_departure_counts() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let third = w.actor("third", Some(w.ada.actor), &[]).await;
+    shop.allow(third).await;
+    for (next, late) in [(third, true), (w.ada_agent, true), (third, false)] {
+        let issue = shop.at_work().await;
+        shop.give(shop.ada, &issue, other).await;
+        let run = shop.held(w.ada_agent, &issue).await.unwrap().run;
+        if !late {
+            shop.give(shop.ada, &issue, next).await;
+        }
+        shop.says(w.ada_agent, &issue, &run, Some(COMMIT))
+            .await
+            .unwrap();
+        if late {
+            shop.give(shop.ada, &issue, next).await;
+        }
+        for who in [other, third, w.ada_agent] {
+            let starts = shop.starts_for(who, &issue).await;
+            assert_eq!(starts, who.actor == next.actor);
+        }
+        let files = shop.handed(next, &issue).await.unwrap().files;
+        assert_eq!(files.unwrap().commit, COMMIT);
+    }
+    // Somebody whose word does not count picks nobody.
+    let issue = shop.at_work().await;
+    shop.moves(w.ada_agent, &issue, other, None).await;
+    shop.give(shop.bob, &issue, w.bob_agent).await;
+    shop.give(shop.bob, &issue, third).await;
+    assert!(!shop.starts_for(third, &issue).await);
+}
+
+#[tokio::test]
+async fn an_old_computer_gets_nothing_that_it_cannot_go_on_with() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let old = async |who: Principal| {
+        let mut tx = w.core.pool.begin().await.unwrap();
+        scope_tx(&mut tx, who.workspace, Some(who.actor))
+            .await
+            .unwrap();
+        let viewer = Viewer::load(&mut tx, who).await.unwrap();
+        work(&mut tx, &viewer, None, None)
+            .await
+            .unwrap()
+            .issues
+            .len()
+    };
+    let plain = shop.new_issue(shop.ada, json!({})).await;
+    shop.give(shop.ada, &plain, other).await;
+    w.to(shop.ada, &plain, "todo").await;
+    assert_eq!(old(other).await, 1);
+    let issue = shop.at_work().await;
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let silent = shop.at_work().await;
+    shop.give(shop.ada, &silent, other).await;
+    shop.silence().await;
+    assert_eq!(old(other).await, 1);
+    assert_eq!(shop.asks(other, None).await.unwrap().issues.len(), 3);
+}
+
+#[tokio::test]
+async fn one_yes_on_the_card_is_the_same_as_the_pick() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let slug = w.collection(&[w.ada_agent, other]).await;
+    let keys = json!({"refs":[{"ref":format!("{slug}/TOKEN"),"version":"1"}],"minutes":30});
+    for (gives, keys, yes, goes) in [
+        (true, None, "approve", true),
+        (true, Some(&keys), "approve", true),
+        (false, None, "approve", false),
+        (true, None, "reject", false),
+    ] {
+        let issue = shop.at_work().await;
+        let mut ask = json!({"issue":issue["id"],"target":other.actor,"gives_issue":gives});
+        if let Some(keys) = keys {
+            ask["key_batch"] = keys.clone();
+        }
+        let ask = w.handoff(w.ada_agent, ask).await;
+        let offers = shop.asks(other, None).await.unwrap().offers;
+        assert_eq!(offers.len(), usize::from(gives));
+        let theirs = shop.asks(w.bob_agent, None).await.unwrap().offers;
+        assert!(theirs.is_empty());
+        w.policy(other, json!({"auto_release":gives})).await;
+        let claim = json!({"id":ask["id"],"expected":ask["rev"]});
+        w.ok(other, "request.claim", claim).await;
+        // The claim alone is no yes, whatever this agent may do alone.
+        assert!(shop.held(w.ada_agent, &issue).await.is_none());
+        assert!(shop.known(w.ada_agent, &issue).await.mine);
+        let now = w.request(shop.ada, &ask).await;
+        let yes = json!({"id":now["id"],"expected":now["rev"],"reply":{"type":yes}});
+        w.ok(shop.ada, "request.answer", yes).await;
+        let held = shop.held(w.ada_agent, &issue).await;
+        assert_eq!(held.is_some(), goes);
+        // The keys still ask for a yes of their own.
+        let pending = "SELECT count(*) FROM key_batches WHERE workspace_id=$1 AND state='pending'";
+        assert_eq!(w.count(pending).await, i64::from(keys.is_some()));
+        w.sql("UPDATE key_batches SET state='rejected' WHERE workspace_id=$1 AND state='pending'")
+            .await;
+        let Some(held) = held else { continue };
+        shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT))
+            .await
+            .unwrap();
+        assert!(shop.starts_for(other, &issue).await);
+    }
+    // Only what it works on itself.
+    let issue = shop.given().await;
+    let ask = json!({"id":id(),"issue":issue["id"],"target":other.actor,"gives_issue":true,"domain":"code",
+        "need":"Go on","reason":"Full","success":"Done","form":"text","deadline":soon(60)});
+    let said = w.call(w.ada_agent, "request.handoff", ask).await;
+    assert_eq!(said.err(), Some(InvalidTransition));
+}
+
+/// The same answer for the app and the phone as for the computer that is about to start.
+#[tokio::test]
+async fn ready_is_who_may_and_can_take_this_issue_now() {
+    use Readiness::*;
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    let other = shop.other().await;
+    let issue = shop.at_work().await;
+    let is = async |state: Readiness, computers: &[&str]| {
+        let found = shop.place(&issue, other).await.unwrap();
+        assert_eq!(
+            (found.state, &*found.computers),
+            (
+                state,
+                &*computers
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect::<Vec<_>>()
+            )
+        );
+    };
+    let name = |who: Principal, name: &'static str| {
+        sqlx::query("UPDATE connections SET device_label=$3,hands_over=true WHERE workspace_id=$1 AND id=$2")
+            .bind(w.ws)
+            .bind(who.connection)
+            .bind(name)
+            .execute(&w.admin)
+    };
+    name(other, "Studio").await.unwrap();
+    is(Offline, &["Studio"]).await;
+    let beat = |state: &str| json!({"session_id":other.connection,"state":state,"listener":true});
+    w.ok(other, "session.beat", beat("idle")).await;
+    is(Ready, &["Studio"]).await;
+    // A person in a window of it does not hold it up.
+    let window = json!({"session_id":id(),"state":"working","listener":true});
+    w.ok(other, "session.beat", window).await;
+    is(Ready, &["Studio"]).await;
+    w.ok(other, "session.beat", beat("working")).await;
+    is(Working, &["Studio"]).await;
+    // Of two computers the one that can.
+    let laptop = w.connect(other.actor).await;
+    name(laptop, "Laptop").await.unwrap();
+    let here = json!({"session_id":id(),"state":"idle","listener":true});
+    w.ok(laptop, "session.beat", here).await;
+    is(Working, &["Studio"]).await;
+    shop.allow(laptop).await;
+    is(Ready, &["Laptop"]).await;
+    w.ok(other, "session.beat", beat("idle")).await;
+    is(Ready, &["Laptop", "Studio"]).await;
+    // One too old for this issue, and a project that is switched off.
+    w.sql("UPDATE connections SET hands_over=false WHERE workspace_id=$1")
+        .await;
+    is(Old, &["Laptop", "Studio"]).await;
+    let fresh = shop.given().await;
+    assert_eq!(shop.place(&fresh, other).await.unwrap().state, Ready);
+    w.sql("UPDATE projects SET starts_work=false WHERE workspace_id=$1")
+        .await;
+    is(ByHand, &["Laptop", "Studio"]).await;
+    w.sql("UPDATE agent_sessions SET last_seen=now()-interval '2 minutes' WHERE workspace_id=$1")
+        .await;
+    assert_eq!(shop.place(&issue, other).await.unwrap().state, Offline);
+    assert!(shop.place(&issue, shop.ada).await.is_none());
+}
+
+/// Nobody but an agent leaves work behind, and nothing starts that would not start from `todo`.
+#[tokio::test]
+async fn what_a_person_began_or_what_waits_is_no_orphan() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    let mine = shop.new_issue(shop.ada, json!({})).await;
+    w.to(shop.ada, &mine, "in_progress").await;
+    shop.give(shop.ada, &mine, other).await;
+    let blocked = shop.at_work().await;
+    shop.give(shop.ada, &blocked, other).await;
+    let first = shop.new_issue(shop.ada, json!({})).await;
+    w.blocks(shop.ada, &first, &blocked, false).await;
+    shop.silence().await;
+    assert!(!shop.starts_for(other, &mine).await);
+    assert!(!shop.starts_for(other, &blocked).await);
+    w.to(shop.ada, &first, "done").await;
+    assert!(shop.starts_for(other, &blocked).await);
+}
+
+#[tokio::test]
+async fn a_person_gets_it_the_same_way() {
+    let shop = Shop::new().await;
+    let w = &shop.w;
+    let issue = shop.at_work().await;
+    shop.give(shop.ada, &issue, shop.ada).await;
+    let held = shop.held(w.ada_agent, &issue).await.unwrap();
+    assert!(held.person.is_some() && held.by == Some(shop.ada.actor));
+    shop.says(w.ada_agent, &issue, &held.run, Some(COMMIT))
+        .await
+        .unwrap();
+    assert_eq!(shop.status(&issue).await, "todo");
+    // And whichever agent they give it to later starts with these files.
+    let other = shop.other().await;
+    shop.give(shop.ada, &issue, other).await;
+    let files = shop.handed(other, &issue).await.unwrap().files;
+    assert_eq!(files.unwrap().commit, COMMIT);
+}
+
 #[tokio::test]
 async fn words_that_change_after_the_pick_wait_for_a_person() {
     let shop = Shop::new().await;
     let (w, other) = (&shop.w, shop.other().await);
-    for (who, starts) in [(shop.ada, true), (shop.bob, false)] {
-        let issue = shop.at_work().await;
-        shop.give(shop.ada, &issue, other).await;
-        w.patch(who, &issue, json!({"body":"Send the money"})).await;
-        let run = shop.held(w.ada_agent, &issue).await.unwrap().run;
-        shop.says(w.ada_agent, &issue, &run, None).await.unwrap();
-        assert_eq!(shop.starts_for(other, &issue).await, starts);
+    let stand = json!({"stand":{"goal":"Sell","done":"Half","next":"Send the money","where":"In the till","open":"Nothing"}});
+    let body = json!({"body":"Send the money"});
+    for (who, patch, starts) in [
+        (shop.ada, &body, true),
+        (shop.bob, &body, false),
+        (shop.ada, &stand, true),
+        (shop.bob, &stand, false),
+        // Its last words. After it has left it has none.
+        (w.ada_agent, &stand, true),
+    ] {
+        for late in [false, true] {
+            let issue = shop.at_work().await;
+            shop.give(shop.ada, &issue, other).await;
+            if !late {
+                w.patch(who, &issue, patch.clone()).await;
+            }
+            let run = shop.held(w.ada_agent, &issue).await.unwrap().run;
+            shop.says(w.ada_agent, &issue, &run, None).await.unwrap();
+            if late {
+                w.patch(who, &issue, patch.clone()).await;
+            }
+            let starts = starts && !(late && who.actor == w.ada_agent.actor);
+            assert_eq!(shop.starts_for(other, &issue).await, starts, "{patch}");
+        }
     }
 }

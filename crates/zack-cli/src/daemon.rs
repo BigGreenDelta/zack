@@ -99,13 +99,14 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         }
     });
     let runner = Arc::new(Runner::new(daemon.client.clone(), daemon.waker.clone())?);
-    tasks.spawn({
+    // On Windows nothing could end what it starts.
+    if !cfg!(windows) {
         let (daemon, runner) = (daemon.clone(), runner.clone());
-        async move {
+        tasks.spawn(async move {
             let error = runner.run(daemon.wake.subscribe()).await;
             let _ = daemon.fatal.send(error);
-        }
-    });
+        });
+    }
     let result = tokio::select! {
         Some(error) = failed.recv() => Err(error),
         // A task reports why before it ends, but its end can be noticed first.

@@ -14,6 +14,7 @@ pub mod document;
 pub mod door;
 pub mod error;
 pub mod export_workspace;
+mod git;
 pub mod handover;
 pub mod jsonc;
 pub mod keys;
@@ -568,6 +569,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 commands::print_line(&status.to_string())?;
                 daemon::lasting(&status)?;
             }
+        }
+        Command::Runner { .. } if cfg!(windows) => {
+            return Err(Error::invalid("The runner works on Mac and Linux for now."));
         }
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);

@@ -248,30 +248,43 @@ async fn the_choice_says_where_an_agent_is() {
         let name = after.split("</option>").next().unwrap();
         assert!(name.ends_with(text) && !name.contains("agent of"), "{name}");
     };
-    shows(" · offline").await;
-    lab.exec(&format!(
-        "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq)
-         SELECT $1,'{}','{}','idle',true,now(),0",
-        agent.id("connection_id"),
-        Id::new_v4()
-    ))
-    .await;
+    shows(" · Codex on Studio · offline").await;
+    let (connection, session) = (agent.id("connection_id"), Id::new_v4());
     for (change, text) in [
-        ("listener=true", " · Codex on Studio · ready"),
-        ("state='working'", " · Codex on Studio · working"),
         (
-            "listener=false,state='idle'",
-            " · Codex on Studio · offline",
+            format!(
+                "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq)
+                 SELECT $1,'{connection}','{session}','idle',true,now(),0"
+            ),
+            "starts by hand",
+        ),
+        // Everything that the runner asks for itself.
+        (
+            "WITH p AS (INSERT INTO projects(workspace_id,slug,name,tier,starts_work) VALUES($1,'pay','Pay','firma',true) RETURNING id)
+             UPDATE issues SET project_id=(SELECT id FROM p) WHERE workspace_id=$1".into(),
+            "starts by hand",
         ),
         (
-            "listener=true,last_seen=now()-interval '2 minutes'",
-            " · Codex on Studio · offline",
+            format!(
+                "INSERT INTO work_folders(workspace_id,connection_id,project_id,creator_id,folder)
+                 SELECT $1,'{connection}',id,'{mara}','/pay' FROM projects WHERE workspace_id=$1"
+            ),
+            "starts by hand",
+        ),
+        (
+            "UPDATE connections SET starts_work=true WHERE workspace_id=$1".into(),
+            "ready",
+        ),
+        (
+            "UPDATE agent_sessions SET state='working' WHERE workspace_id=$1".into(),
+            "working",
+        ),
+        (
+            "UPDATE agent_sessions SET last_seen=now()-interval '2 minutes' WHERE workspace_id=$1".into(),
+            "offline",
         ),
     ] {
-        lab.exec(&format!(
-            "UPDATE agent_sessions SET {change} WHERE workspace_id=$1"
-        ))
-        .await;
-        shows(text).await;
+        lab.exec(&change).await;
+        shows(&format!(" · Codex on Studio · {text}")).await;
     }
 }
