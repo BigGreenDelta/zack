@@ -293,7 +293,7 @@ def person(**more):
     return {**{n: os.environ[n] for n in names if n in os.environ}, "PATH": ":".join(path), **more}
 
 
-def line(site, work, *args):
+def line(site, work, *args, good=True):
     """The line from the website in a terminal. The person approves the sign-in if it asks for one."""
     end = f" -s -- {' '.join(args)}" if args else ""
     command = f"curl -fsSL {site.origin}/install.sh | sh{end}"
@@ -314,7 +314,7 @@ def line(site, work, *args):
         child.kill()
     text = said.read_text()
     print(text, flush=True)
-    check(child.returncode == 0, f"the line ends well (status {child.returncode})")
+    check((child.returncode == 0) == good, f"the line ends {'well' if good else 'with an error'} (status {child.returncode})")
     return text, asked
 
 
@@ -392,6 +392,14 @@ def prove(work, packages, server, cli):
         doctor()
         check(inside(), "the command still is the one of the app")
         quit_app()
+        # Somebody protected a folder. Nothing may be gone but the connection, and the next try finishes.
+        if not MAC:
+            locked = HOME / ".local/share/applications"
+            locked.chmod(0o555)
+            said, _ = line(site, work, "--uninstall", good=False)
+            locked.chmod(0o755)
+            check(str(locked) in said and "Zack is removed" not in said, "it names the folder that cannot be changed")
+            check(inside() and (app_home() / "app/bin/zack-app").exists(), "the app and the command are there for a second try")
         said, _ = line(site, work, "--uninstall")
         check(said.endswith("Zack is removed\n") and str(DATA) in said, "it says what it did and where the app's data is")
         left = differ(before, tree())

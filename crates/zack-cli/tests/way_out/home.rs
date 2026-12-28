@@ -113,6 +113,8 @@ case $1 in
   if [ -e "$bin" ] && [ "$(readlink "$bin")" != "$lib/bin/zack-app" ]; then echo refusing >&2; exit 0; fi
   ln -sfn "$lib/bin/zack-app" "$bin";;
 --uninstall-linux)
+  if [ -e "$HOME/refuse" ]; then cat "$HOME/refuse" >&2; exit 1; fi
+  if [ -e "$HOME/says" ]; then cat "$HOME/says"; fi
   if [ "$(readlink "$bin")" = "$lib/bin/zack-app" ]; then rm -f "$bin"; fi
   rm -rf "$HOME/.local/lib/zack-app"; rmdir "$HOME/.local/lib" 2>/dev/null || :;;
 esac"#;

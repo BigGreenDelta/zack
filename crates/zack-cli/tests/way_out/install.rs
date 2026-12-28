@@ -134,12 +134,103 @@ fn what_cannot_be_changed_is_named_and_a_second_try_finishes() {
         let said = life.no(&["--uninstall"]);
         assert!(said.contains(COMMAND), "{said}");
         assert!(!said.contains("Zack is removed"), "{said}");
+        // The link still leads to its app, so the second try needs no new installation.
+        assert!(life.home.join(COMMAND).exists(), "{said}");
         chmod(&bin, 0o755);
-        // Its app is gone, so the link leads nowhere.
-        life.no(&["--uninstall"]);
-        life.ok(&[]);
         life.ok(&["--uninstall"]);
         assert!(life.left().is_empty(), "{:?}", life.left());
+    }
+}
+
+/// The app takes away what only it knows. What it says about that reaches the person, and as long as
+/// it fails everything is there for another try.
+#[test]
+fn the_app_says_what_stays_and_why_it_cannot_go() {
+    let mut life = Life::new("Linux", &[]);
+    life.ok(&[]);
+    let before = super::home::tree(&life.home);
+    let refuse = life.home.join("refuse");
+    fs::write(
+        &refuse,
+        "zack-app: Zack is being installed or removed already\n",
+    )
+    .unwrap();
+    let said = life.no(&["--uninstall"]);
+    assert!(said.contains("removed already"), "{said}");
+    assert!(!said.contains("Zack is removed"), "{said}");
+    fs::remove_file(&refuse).unwrap();
+    let after = super::home::tree(&life.home);
+    for path in [COMMAND, VIEWER, ".config/zack/receipt.json"] {
+        assert!(life.home.join(path).exists(), "{path}");
+        assert!(before.contains_key(path) && after.contains_key(path));
+    }
+    // A menu entry that the person changed.
+    let says = life.home.join("says");
+    fs::write(
+        &says,
+        "Your own version of the menu entry stays\nThe app is gone.\n",
+    )
+    .unwrap();
+    let said = life.ok(&["--uninstall"]);
+    assert!(said.contains("menu entry stays\n"), "{said}");
+    assert!(!said.contains("The app is gone"), "{said}");
+    assert!(!said.contains("Zack is removed"), "{said}");
+    assert!(said.ends_with("What is named above stays\n"), "{said}");
+    fs::remove_file(&says).unwrap();
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+/// Without its program nobody can take the rest of the app away.
+#[test]
+fn an_app_without_its_program_is_not_called_removed() {
+    let mut life = Life::new("Linux", &[]);
+    life.ok(&[]);
+    let program = fs::read_link(life.home.join(VIEWER)).unwrap();
+    let root = program.ancestors().nth(2).unwrap();
+    let list = |links: serde_json::Value| {
+        serde_json::json!({ "product": "io.github.duozokker.zack", "root": root,
+            "files": { "bin/zack-app": "0" }, "links": links })
+        .to_string()
+    };
+    fs::write(root.join("zack-files.json"), list(serde_json::json!({}))).unwrap();
+    fs::remove_file(&program).unwrap();
+    let said = life.no(&["--uninstall"]);
+    assert!(said.contains("Install Zack again"), "{said}");
+    life.ok(&[]);
+    life.ok(&["--uninstall"]);
+    assert!(life.left().is_empty(), "{:?}", life.left());
+}
+
+/// A link of the same name to the same place was made by somebody, unless a list says that it is ours.
+#[test]
+fn a_link_to_the_app_that_was_there_before_is_not_zacks() {
+    for listed in [false, true] {
+        let mut life = Life::new("Linux", &[]);
+        let (link, root) = (
+            life.home.join(VIEWER),
+            life.home.join(".local/lib/zack-app/app"),
+        );
+        let program = root.join("bin/zack-app");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&program, &link).unwrap();
+        if listed {
+            // Somebody installed the app by hand.
+            fs::create_dir_all(&root).unwrap();
+            let list = serde_json::json!({ "product": "io.github.duozokker.zack", "root": root,
+                "files": {}, "links": { link.to_str().unwrap(): program } });
+            fs::write(root.join("zack-files.json"), list.to_string()).unwrap();
+            life.ok(&[]);
+            life.ok(&["--uninstall"]);
+            assert!(!link.is_symlink());
+            continue;
+        }
+        let said = life.no(&[]);
+        assert!(
+            said.contains(VIEWER) && said.contains("Move it away"),
+            "{said}"
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), program);
+        assert_eq!(life.left(), [".local", ".local/bin", VIEWER]);
     }
 }
 
