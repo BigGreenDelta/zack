@@ -6,8 +6,9 @@ use zack_memory::meaning::{self, Model, Question};
 use zack_proto::{ErrorCode, Id, SearchInput};
 
 /// A question takes a few milliseconds. When the machine cannot keep up, the words of the
-/// query answer it alone.
-const PATIENCE: Duration = Duration::from_millis(150);
+/// query answer it alone. That takes longer in a large workspace and finds less, so giving
+/// up early would gain nothing.
+const PATIENCE: Duration = Duration::from_millis(500);
 static ASKING: Semaphore = Semaphore::const_new(8);
 
 pub(crate) async fn search(
