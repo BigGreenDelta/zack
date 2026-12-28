@@ -2322,21 +2322,24 @@ async fn an_imported_server_never_prints_an_owners_link() {
     assert_eq!(status, 404);
     drop(server);
     let home = "SELECT workspace_id FROM installation";
-    for _ in 0..2 {
+    for next in [
+        // A copy that says something older, as a restored backup may.
+        "UPDATE installation SET workspace_id=(SELECT id FROM workspaces WHERE id<>$1)",
+        // An import into a database that no server ever used.
+        "DELETE FROM installation WHERE workspace_id=$1",
+        "SELECT $1::uuid",
+    ] {
         let server = start(lab.program()).await;
-        assert_eq!(server.link, None, "the start after the import");
+        assert_eq!(server.link, None, "the start before {next}");
         let found: Option<Id> = sqlx::query_scalar(home).fetch_one(&lab.pool).await.unwrap();
         assert_eq!(found, Some(imported));
         assert!(!front(&server.origin).await.contains(NOBODY));
         drop(server);
-        // The next round starts from a copy that says something older, as a restored backup may.
-        sqlx::query(
-            "UPDATE installation SET workspace_id=(SELECT id FROM workspaces WHERE id<>$1)",
-        )
-        .bind(imported)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
+        sqlx::query(next)
+            .bind(imported)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
     }
     // The machine of the server finds the same one, without any start in between.
     let said = lab.program().arg("--sign-in-link").output().await.unwrap();
