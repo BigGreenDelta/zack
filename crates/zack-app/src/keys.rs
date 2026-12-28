@@ -156,6 +156,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let typing = tx.text_focused();
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -213,7 +214,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             }
         },
         Overlay::Theme => {
-            if tx.text_focused() {
+            if typing {
                 return false;
             }
             if e.is_command('c') {
