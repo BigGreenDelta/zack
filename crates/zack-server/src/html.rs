@@ -3,6 +3,7 @@
 mod agents;
 mod home;
 mod keys;
+mod runner;
 
 use crate::{
     App, AppRef, Problem,
@@ -87,6 +88,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
             "/desktop-app",
@@ -357,6 +359,9 @@ struct Form {
     collection: String,
     name: String,
     value: Option<zack_proto::Secret>,
+    connection: Option<Id>,
+    project: Option<Id>,
+    folder: String,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.

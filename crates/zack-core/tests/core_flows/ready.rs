@@ -7,10 +7,10 @@ fn of(issue: &Value) -> String {
 }
 impl World {
     /// Move an issue from wherever it stands now.
-    async fn to(&self, who: Principal, issue: &Value, status: &str) -> Value {
+    pub(super) async fn to(&self, who: Principal, issue: &Value, status: &str) -> Value {
         self.moved(who, issue, status, None).await.unwrap()
     }
-    async fn moved(
+    pub(super) async fn moved(
         &self,
         who: Principal,
         issue: &Value,
@@ -25,14 +25,14 @@ impl World {
         self.call(who, "issue.transition", input).await
     }
     /// The revision as the owner of everything here reads it.
-    async fn rev(&self, issue: &Value) -> Value {
+    pub(super) async fn rev(&self, issue: &Value) -> Value {
         self.get(self.ada, &of(issue)).await["rev"].clone()
     }
-    async fn patch(&self, who: Principal, issue: &Value, patch: Value) {
+    pub(super) async fn patch(&self, who: Principal, issue: &Value, patch: Value) {
         let input = json!({"id":issue["id"],"expected":self.rev(issue).await,"patch":patch});
         self.ok(who, "issue.update", input).await;
     }
-    async fn blocks(&self, who: Principal, from: &Value, to: &Value, remove: bool) {
+    pub(super) async fn blocks(&self, who: Principal, from: &Value, to: &Value, remove: bool) {
         let input = json!({"id":from["id"],"expected":self.rev(from).await,"to":to["id"],
             "relation":"blocks","remove":remove});
         self.ok(who, "issue.relate", input).await;

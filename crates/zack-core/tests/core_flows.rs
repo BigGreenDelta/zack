@@ -10,6 +10,8 @@ use zack_vault::VaultRoot;
 
 #[path = "core_flows/ready.rs"]
 mod ready;
+#[path = "core_flows/runner.rs"]
+mod runner;
 
 const ROOT: [u8; 32] = [7; 32];
 

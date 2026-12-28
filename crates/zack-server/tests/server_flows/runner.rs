@@ -1,0 +1,250 @@
+//! Who can let a computer start work by itself: a person in their browser and nobody else.
+use super::*;
+
+struct Shop {
+    lab: Lab,
+    cookie: String,
+    app: Device,
+    agent: Device,
+    project: Id,
+}
+async fn op(lab: &Lab, who: &Device, name: &str, input: Value) -> Value {
+    let key = format!("runner-{}", Id::new_v4());
+    who.op(lab, name, input, &key).await.is(200).json()["data"].clone()
+}
+impl Shop {
+    async fn new() -> Self {
+        let lab = Lab::new().await;
+        let (_, cookie) = lab.owner().await;
+        let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+        let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+        let project = Id::new_v4();
+        let save = json!({ "id": project, "expected": "0", "name": "Till", "slug": "till", "tier": "firma",
+            "health": "unknown", "archived": false });
+        op(&lab, &app, "project.save", save).await;
+        Self {
+            lab,
+            cookie,
+            app,
+            agent,
+            project,
+        }
+    }
+    fn asked(&self, folder: &str) -> String {
+        let (agent, project) = (self.agent.id("connection_id"), self.project);
+        format!("/runner?connection={agent}&project={project}&folder={folder}")
+    }
+    async fn press(&self, cookie: &str, action: &str, folder: &str) -> Res {
+        let csrf = self.lab.get("/runner", cookie).await.is(200);
+        // Without a form there is nothing to press, so any other token of this person has to do.
+        let csrf = match csrf.body.contains("name=\"csrf\"") {
+            true => csrf.hidden("csrf"),
+            false => self
+                .lab
+                .get(&self.asked("/work/till"), cookie)
+                .await
+                .hidden("csrf"),
+        };
+        let (connection, project) = (self.agent.text("connection_id"), self.project.to_string());
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("action", action),
+            ("connection", connection),
+            ("project", &project),
+            ("folder", folder),
+        ];
+        self.lab.submit("/runner", cookie, &fields).await
+    }
+    /// The signed request of the listener.
+    async fn signed(&self, who: &Device, method: &str, path: &str) -> Res {
+        let bearer = who.bearer();
+        let extra = [("authorization", bearer.as_str())];
+        let token = who.text("access_token");
+        self.lab
+            .proven(
+                &who.key,
+                method,
+                path,
+                "application/json",
+                String::new(),
+                token,
+                &extra,
+            )
+            .await
+    }
+    async fn work(&self) -> Value {
+        self.signed(&self.agent, "GET", "/api/v1/runner")
+            .await
+            .is(200)
+            .json()
+    }
+    /// Computer, project and folder.
+    async fn on(&self) -> (bool, bool, i64) {
+        let one = async |table: &str| {
+            let sql = format!("SELECT count(*) FROM {table} WHERE workspace_id=$1 AND starts_work");
+            self.lab.count(&sql).await > 0
+        };
+        let folders = "SELECT count(*) FROM work_folders WHERE workspace_id=$1";
+        (
+            one("connections").await,
+            one("projects").await,
+            self.lab.count(folders).await,
+        )
+    }
+}
+const OFF: (bool, bool, i64) = (false, false, 0);
+const ON: (bool, bool, i64) = (true, true, 1);
+
+#[tokio::test]
+async fn a_person_allows_one_folder_and_the_issue_may_start() {
+    let shop = Shop::new().await;
+    assert_eq!(
+        shop.work().await,
+        json!({ "on": false, "folders": [], "issues": [], "known": [] })
+    );
+    // Looking at the question decides nothing.
+    let page = shop
+        .lab
+        .get(&shop.asked("/work/till"), &shop.cookie)
+        .await
+        .is(200);
+    check_page("runner", &page);
+    assert!(page.body.contains("<code>/work/till</code>") && page.body.contains("Till"));
+    assert_eq!(shop.on().await, OFF);
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    assert_eq!(shop.on().await, ON);
+
+    let fields = json!({ "title": "Round up", "project": shop.project, "assignee": shop.agent.id("actor_id") });
+    let new = json!({ "id": Id::new_v4(), "mode": "commit", "fields": fields });
+    let issue = op(&shop.lab, &shop.app, "issue.create", new).await["value"].clone();
+    let todo = json!({ "id": issue["id"], "expected": issue["rev"], "status": "todo" });
+    op(&shop.lab, &shop.app, "issue.transition", todo).await;
+    let work = shop.work().await;
+    assert_eq!(work["on"], true);
+    assert_eq!(work["folders"][0]["folder"], "/work/till");
+    assert_eq!(work["issues"][0]["id"], issue["id"]);
+    assert_eq!(work["issues"][0]["held"], Value::Null, "{work}");
+
+    let page = shop.lab.get("/runner", &shop.cookie).await.is(200);
+    check_page("runner", &page);
+    assert!(page.body.contains("/work/till") && page.body.contains("Turn off"));
+    for (action, left) in [
+        ("computer_off", (false, true, 1)),
+        ("computer_on", ON),
+        ("project_off", (true, false, 1)),
+        ("project_on", ON),
+        ("forget", (true, true, 0)),
+    ] {
+        shop.press(&shop.cookie, action, "").await.is(303);
+        assert_eq!(shop.on().await, left, "{action}");
+    }
+}
+
+#[tokio::test]
+async fn no_token_and_no_other_person_switches_it_on() {
+    let shop = Shop::new().await;
+    let page = shop.lab.get(&shop.asked("/work/till"), &shop.cookie).await;
+    let csrf = page.hidden("csrf");
+    let project = shop.project.to_string();
+    let press = |csrf: &str| {
+        form(&[
+            ("csrf", csrf),
+            ("action", "allow"),
+            ("connection", shop.agent.text("connection_id")),
+            ("project", &project),
+            ("folder", "/work/till"),
+        ])
+    };
+    // Not the agent's token and not the one of the person's own app, even with a stolen form.
+    for device in [&shop.agent, &shop.app] {
+        let request = Request::post("/runner")
+            .header(header::CONTENT_TYPE, FORM)
+            .header(header::AUTHORIZATION, device.bearer())
+            .header(header::ORIGIN, "null")
+            .header("sec-fetch-site", "same-origin");
+        let reply = shop
+            .lab
+            .send(request.body(Body::from(press(&csrf))).unwrap())
+            .await;
+        assert!(!reply.status.is_success() && !reply.status.is_redirection());
+    }
+    // Not another site with the person's browser, and not without the form.
+    let request = Request::post("/runner")
+        .header(header::CONTENT_TYPE, FORM)
+        .header(header::COOKIE, &shop.cookie)
+        .header(header::ORIGIN, "https://elsewhere.test")
+        .header("sec-fetch-site", "cross-site");
+    let reply = shop
+        .lab
+        .send(request.body(Body::from(press(&csrf))).unwrap())
+        .await;
+    assert_eq!(reply.status, 403);
+    let bad = [("csrf", "x"), ("action", "allow")];
+    shop.lab.submit("/runner", &shop.cookie, &bad).await.is(403);
+    assert_eq!(shop.on().await, OFF);
+
+    // A colleague does not see the computer, and naming it does not help.
+    let (_, email) = shop.lab.human("noor", "admin").await;
+    let noor = shop.lab.sign_in(&email).await;
+    let page = shop.lab.get(&shop.asked("/work/till"), &noor).await.is(200);
+    assert!(page.body.contains("This cannot be allowed") && !page.body.contains("Codex"));
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    for action in ["computer_off", "forget", "allow"] {
+        shop.press(&noor, action, "/home/noor").await.is(404);
+        assert_eq!(shop.on().await, ON, "{action}");
+    }
+
+    // A path that does not say where it leads.
+    for folder in [
+        "till",
+        "/work/../etc",
+        "/work/till\u{202e}x",
+        "/work\n/till",
+        "/",
+    ] {
+        let reply = shop.press(&shop.cookie, "allow", folder).await;
+        assert!(!reply.status.is_redirection(), "{folder:?}");
+    }
+    assert_eq!(shop.work().await["folders"][0]["folder"], "/work/till");
+    // It is no operation, so no agent tool has it.
+    assert!(zack_proto::OPS.iter().all(|op| !op.name.contains("runner")));
+}
+
+#[tokio::test]
+async fn a_computer_switches_only_itself_off() {
+    let shop = Shop::new().await;
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    // A copied token without the key of the installation reads nothing and stops nothing.
+    shop.agent.read(&shop.lab, "/api/v1/runner").await.is(403);
+    // A person's own installation is no agent.
+    shop.signed(&shop.app, "GET", "/api/v1/runner")
+        .await
+        .is(403);
+    shop.signed(&shop.app, "POST", "/api/v1/runner/stop")
+        .await
+        .is(403);
+    let other = shop.lab.connect(&shop.cookie, "Codex", "zack-cli").await;
+    shop.signed(&other, "POST", "/api/v1/runner/stop")
+        .await
+        .is(200);
+    assert_eq!(shop.on().await, ON, "another computer");
+
+    for _ in 0..2 {
+        shop.signed(&shop.agent, "POST", "/api/v1/runner/stop")
+            .await
+            .is(200);
+        assert_eq!(shop.on().await, (false, true, 1));
+    }
+    let once = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='runner.off'";
+    assert_eq!(shop.lab.count(once).await, 1);
+    assert_eq!(shop.work().await["on"], false);
+    shop.signed(&shop.agent, "GET", "/api/v1/runner?issues=x")
+        .await
+        .is(400);
+}

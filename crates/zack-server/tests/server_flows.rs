@@ -43,6 +43,8 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/ready.rs"]
 mod ready;
+#[path = "server_flows/runner.rs"]
+mod runner;
 
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const FORM: &str = "application/x-www-form-urlencoded";
