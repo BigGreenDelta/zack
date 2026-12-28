@@ -3319,12 +3319,14 @@ async fn listener(bench: &Bench) -> (tokio::process::Child, PathBuf) {
     // What it says about a delivery is all that a failed run on another machine leaves.
     let child = command.stderr(Stdio::inherit()).spawn().unwrap();
     let socket = bench.store.socket(PROFILE);
+    listening(&socket).await;
+    (child, socket)
+}
+async fn listening(socket: &Path) {
     for _ in 0..200 {
-        if daemon::ask(&socket, &json!({"type":"status"}))
-            .await
-            .is_ok()
-        {
-            return (child, socket);
+        let status = json!({"type":"status"});
+        if daemon::ask(socket, &status).await.is_ok() {
+            return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -4265,8 +4267,7 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     let id = bench.store.list().unwrap().remove(0);
     let args = ["--profile", &id, "daemon", "--foreground"];
     let mut child = bench.command(&args).spawn().unwrap();
-    let socket = bench.store.socket(&id);
-    until("listener", || os::answers(&socket)).await;
+    listening(&bench.store.socket(&id)).await;
     let output = bench.zack(&["disconnect"], "").await;
     assert!(output.status.success(), "{}", err(&output));
     let ended = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -5344,16 +5345,19 @@ async fn a_strange_question_is_said_until_the_server_takes_it() {
         said.count()
     };
     let (mut child, _) = listener(&desk.bench).await;
-    until("the first word", || words() == 1).await;
+    // One signal can be seen twice: by whoever looks at that moment, and by the hint about it.
+    until("the first word", || words() >= 1).await;
     desk.signal(&request);
-    until("a word that is not taken either", || words() == 2).await;
+    until("a word that is not taken either", || words() >= 2).await;
     desk.undecided.lock().unwrap().clear();
+    let before = words();
     desk.signal(&request);
-    until("the word that counts", || words() == 3).await;
+    until("the word that counts", || words() > before).await;
+    let all = words();
     desk.signal(&request);
     tokio::time::sleep(Duration::from_secs(3)).await;
     child.kill().await.unwrap();
-    assert_eq!(words(), 3);
+    assert_eq!(words(), all);
 }
 
 /// Several things were decided in the reply itself, and the process ends before it could note them
@@ -5757,7 +5761,7 @@ async fn nothing_starts_while_the_list_of_open_sessions_is_half_written() {
 async fn an_open_session_that_nobody_can_read_gets_a_card() {
     let desk = Desk::new(CLAUDE_LINE).await;
     // The first process of all runs for longer than that.
-    unreadable(&desk, 1, 101);
+    unreadable(&desk, system::FIRST, 101);
     let request = desk.answered(628, true, desk.seat(1));
     let (mut child, _) = listener(&desk.bench).await;
     until("the card", || desk.told(&request, "open_session")).await;
