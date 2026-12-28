@@ -45,6 +45,7 @@ impl Device {
                 workspace: row.get("workspace_id"),
                 actor: row.get("actor_id"),
                 connection: row.get("connection_id"),
+                private: false,
             },
             address: Address {
                 endpoint: row.get("endpoint"),

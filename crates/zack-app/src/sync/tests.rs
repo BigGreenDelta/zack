@@ -2283,6 +2283,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         rx,
         sent: 0,
         reported_stop: false,
+        used: Default::default(),
     };
     drop(cmds);
     handle.send("issue.create", "0".into(), json!({}));
