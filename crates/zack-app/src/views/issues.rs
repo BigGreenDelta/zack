@@ -155,8 +155,10 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
 }
 /// The key of the row under the cursor.
 fn cursor(s: &State) -> String {
-    let there = !s.cur.is_empty();
-    there.then(|| format!("row-{}", s.cur)).unwrap_or_default()
+    match s.cur.as_str() {
+        "" => String::new(),
+        id => format!("row-{id}"),
+    }
 }
 
 fn head_key(st: St) -> String {

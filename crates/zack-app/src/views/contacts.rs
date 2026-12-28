@@ -172,9 +172,10 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5]) -> El {
 
 /// The key of the row under the cursor.
 fn cursor(s: &State) -> String {
-    let cur = &s.contacts.cur;
-    let there = !cur.is_empty();
-    there.then(|| format!("contact-{cur}")).unwrap_or_default()
+    match s.contacts.cur.as_str() {
+        "" => String::new(),
+        id => format!("contact-{id}"),
+    }
 }
 
 /// Ring, words and day of the next step. Only a day that has passed is colored.
