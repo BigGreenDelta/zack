@@ -143,6 +143,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 href: path,
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
+                from_agent: None,
                 chip: chip.into(),
             }
         },

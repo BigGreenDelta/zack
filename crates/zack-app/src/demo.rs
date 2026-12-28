@@ -15,6 +15,8 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         human,
         boss: String::new(),
         short: s(short),
+        gone: false,
+        client: String::new(),
         remote: None,
     }
 }
@@ -121,12 +123,12 @@ pub const LAST_NUMBER: u32 = 62;
 pub fn db() -> Db {
     let mut db = Db {
         me: s("leo"),
-        who: people(),
-        projects: projects(),
-        agents: agents(),
-        issues: issues(),
-        inbox: inbox(),
-        snoozed: vec![],
+        who: people().into(),
+        projects: projects().into(),
+        agents: agents().into(),
+        issues: issues().into(),
+        inbox: inbox().into(),
+        snoozed: vec![].into(),
         quiet: vec![
             quiet(
                 "q1",
@@ -160,7 +162,8 @@ pub fn db() -> Db {
                 "Mara assigned you backups to object storage",
                 "No date set.",
             ),
-        ],
+        ]
+        .into(),
         vault: vec![
             Collection {
                 name: s("Payments"),
@@ -189,7 +192,8 @@ pub fn db() -> Db {
                 last: s(""),
                 keys: vec![(s("POSTMARK_SERVER_TOKEN"), s("Send only"))],
             },
-        ],
+        ]
+        .into(),
         leases: vec![
             Lease {
                 id: s("l1"),
@@ -209,7 +213,8 @@ pub fn db() -> Db {
                 all: false,
                 remote: None,
             },
-        ],
+        ]
+        .into(),
         label_ids: Default::default(),
         views: vec![
             SavedView {
@@ -240,22 +245,13 @@ pub fn db() -> Db {
                 },
                 caption: s("Priority high or urgent"),
             },
-        ],
-        pages: pages(),
-        contacts: contacts(),
+        ]
+        .into(),
+        pages: pages().into(),
+        contacts: contacts().into(),
         timeline: Timeline {
-            months: [
-                ("Nov", 0),
-                ("Dec", 30),
-                ("Jan", 61),
-                ("Feb", 92),
-                ("Mar", 120),
-            ]
-            .map(|(m, d)| (s(m), d))
-            .to_vec(),
-            span: 151,
+            start: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap_or_default(),
             today: 56,
-            today_label: s("Dec 27"),
         },
         cycle: Some(Cycle {
             name: s("Cycle 27"),
@@ -417,7 +413,7 @@ fn projects() -> Vec<Project> {
             goal: s("Take card payments in Germany and Austria without a third-party page."),
             product: true,
             from: 9,
-            to: 90,
+            to: Some(90),
             ms: vec![
                 ms("Webhooks verified", "Dec 30", 59),
                 ms("Pilot with 3 shops", "Jan 14", 74),
@@ -435,7 +431,7 @@ fn projects() -> Vec<Project> {
             goal: s("Bring contacts over from any CSV in under a minute."),
             product: false,
             from: 0,
-            to: 69,
+            to: Some(69),
             ms: vec![
                 ms("50,000 rows", "Dec 18", 47),
                 ms("Undo an import", "Jan 9", 69),
@@ -452,7 +448,7 @@ fn projects() -> Vec<Project> {
             goal: s("Answer blockers from the phone, online or not."),
             product: false,
             from: 44,
-            to: 132,
+            to: Some(132),
             ms: vec![
                 ms("Offline edits", "Jan 23", 83),
                 ms("TestFlight", "Feb 20", 111),
@@ -469,7 +465,7 @@ fn projects() -> Vec<Project> {
             goal: s("Previews for every pull request, backups that restore."),
             product: false,
             from: 14,
-            to: 48,
+            to: Some(48),
             ms: vec![ms("Previews", "Dec 19", 48)],
             remote: None,
         },
