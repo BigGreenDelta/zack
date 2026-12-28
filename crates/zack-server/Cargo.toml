@@ -24,6 +24,7 @@ base64.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 reqwest.workspace = true
+iroh-relay = { workspace = true, features = ["server"] }
 # Turns the answer of `key.call` into a body.
 futures-util = { version = "0.3", default-features = false }
 tracing.workspace = true
