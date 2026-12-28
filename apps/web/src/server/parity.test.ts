@@ -826,6 +826,45 @@ function codeClient(factory: Parameters<typeof createMcpHandler>[0]) {
   };
 }
 
+it("offers both local save prompts without invoking an operation", async () => {
+  const invoked: string[] = [];
+  const grouped = mcpClient(false, invoked);
+  const { createCodeMcp } = await import("./code.server");
+  const unexpected = async (): Promise<never> => {
+    throw new Error("Getting a prompt should not run anything.");
+  };
+  const code = codeClient(() =>
+    createCodeMcp(unexpected, "test", unexpected, unexpected),
+  );
+  for (const rpc of [
+    code,
+    async (method: string, params?: unknown) =>
+      (await grouped(method, params)).result,
+  ]) {
+    expect(
+      (await rpc("prompts/list")).prompts.map((p: { name: string }) => p.name),
+    ).toEqual(["save", "save-asap"]);
+    for (const name of ["save", "save-asap"]) {
+      const { messages } = await rpc("prompts/get", {
+        name,
+        arguments: { note: "keep it" },
+      });
+      expect(messages[0].content.text).toContain(
+        name === "save"
+          ? "zack save --from-command"
+          : "zack save --urgent --from-command",
+      );
+      expect(messages[0].content.text).toContain("NOT SAVED");
+      expect(messages[0].content.text).toContain(`/${name} keep it`);
+    }
+  }
+  expect(invoked).toEqual([]);
+  expect((await grouped("prompts/get", { name: "unknown" })).error.code).toBe(
+    -32602,
+  );
+  expect((await mcpClient(true)("prompts/list")).error).toBeDefined();
+});
+
 it("splits Code Mode into read-only execute and typed apply writes", async () => {
   const ctx = {
     db: database.db,

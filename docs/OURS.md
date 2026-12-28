@@ -275,6 +275,33 @@ Personal extraction goes only to one of the meeting owner's or uploader's agents
 
 If all eligible online listeners are busy, work waits. If none are online, the configured model and budget still apply. Without a model, personal work keeps its existing fallback. Zack queues nightly checks only when a selected agent has workspace chores enabled or a model is configured. Queued checks without a model wait with one inbox notice for the owners. Slack chat and authorization still use the provider.
 
+### Saving a local conversation
+
+`zack save [--urgent] [--session <id>] [--dry-run] [note]` reads the current Claude Code or Codex log. It saves one transcript source and prints its Saved page link, falling back to the source id. Sign in to the intended workspace first. Without a project, everyone with workspace access to the source can read the chat.
+
+- Supply a note as arguments or pipe UTF-8 text to stdin. Prefer stdin for private notes. Leading words such as `asap`, `urgent`, `now`, `срочно` or `быстро` select urgent filing.
+- Use `--dry-run` to check counts without signing in, writing state or sending anything.
+- Use `--session` to choose the exact log if running outside the chat or inside nested agents. With both session variables set, the most recently written matching log wins.
+- Install the optional workflows with `zack skills install --only zack,save,save-asap`. Include any other workflows you want to keep in the selection. Writable MCP connections also offer `save` and `save-asap` through [MCP prompts](https://ts.sdk.modelcontextprotocol.io/v2/servers/prompts). The client needs shell access and the local log.
+
+Both workflows use `--from-command` to read the note from the logged command. No user text goes into Git Bash or PowerShell. The reader uses the OS home directory on Windows, macOS and Linux. It searches the Claude Code project folders under `.claude/projects` and the dated rollouts under `.codex/sessions`. The respective root overrides are `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+
+The reader keeps user and assistant speech, skips tools, images and system context, and labels automated senders. Secret filtering is best effort. It can miss an unlabelled password or remove an ordinary word. Rewound messages still present in the log can be included.
+
+Each subsequent save sends only new speech and any note, with the previous source ids in order. The CLI reads and writes the original `fast-save` JSON cursor under `XDG_STATE_HOME` (default `.local/state` in the OS home). The cursor contains only source ids, the last message id and time. Saves of a session share a directory lock. An unchanged chat with no new note or urgency returns its last link. One save must fit the source limit of 2,000,000 UTF-16 units. Save periodically in long chats.
+
+| Setting | Purpose |
+| --- | --- |
+| `FAST_SAVE_STATE_DIR` | Override the cursor directory. |
+| `FAST_SAVE_ZACK_PROJECT` | Limit the source to a project. |
+| `FAST_SAVE_ZACK_PROFILE` | Fallback when neither `--profile` nor `ZACK_PROFILE` selects a profile. |
+
+Environment variables take precedence over the old settings file, `.config/agent-skills/env` in the OS home or `AGENT_SKILLS_ENV`. No separate script or CLI path setting is needed.
+
+- `NOT SAVED` means the CLI cannot confirm storage. The cursor stays put. A retry with identical content uses the same idempotency key.
+- `Not remembered` means Zack accepted the save but the cursor was unwritable. The next save can repeat messages.
+- A read-only CLI config works while signed in. After expiry, run `zack me` with the same profile outside the sandbox to renew the sign-in.
+
 ### Filing saved conversations
 
 `source.ingest` with `extract: "agent"` and `urgent` stores a text and queues one chore that files it into the wiki. `urgent: true` puts it ahead, `urgent: false` queues it in its turn. Without `urgent` nothing is queued and an agent files the text itself, as before. A source is queued once. The one exception is a chat from a save script (`meta.origin` is `fast-save`) that nobody has filed yet: the server queues it within a minute, urgent if `meta.urgent` is true, with the age it was saved at. That also covers chats saved before an update.
