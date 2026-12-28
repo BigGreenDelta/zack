@@ -266,8 +266,8 @@ mod tests {
                 "{line}"
             );
         }
+        let good = format!("GET /zack?code={CODE}&state={STATE} HTTP/1.1\r\nHost: x\r\n\r\n");
         std::thread::scope(|s| {
-            let good = format!("GET /zack?code={CODE}&state={STATE} HTTP/1.1\r\nHost: x\r\n\r\n");
             let browser = s.spawn(|| call(&port, &good));
             let arrived = heard.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(arrived.code, CODE);

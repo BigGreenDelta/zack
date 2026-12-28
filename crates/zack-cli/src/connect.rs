@@ -247,7 +247,7 @@ async fn same_person(
     };
     let name = name.and_then(|p| p["name"].as_str().map(str::to_owned));
     let label = options.label.clone().unwrap_or_else(device_label);
-    let request = match ask(origin, CLIENT_ID, label, None, options.second).await {
+    let request = match ask(origin, CLIENT_ID, label, None, None, options.second).await {
         Ok(request) => request,
         Err(e) => {
             // The app still learns whose agents these are, and says so.
