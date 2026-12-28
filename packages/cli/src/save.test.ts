@@ -4,6 +4,7 @@ import {
   readdir,
   readFile,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -211,16 +212,60 @@ it("reads the note straight from a Claude command, even with shell metacharacter
   expect(sent().text).not.toContain("<command-");
 });
 
-it("finds the Codex rollout and continues from line ids used by the script", async () => {
-  const file = join(
+function rollout(thread: string) {
+  return join(
     home,
     "Codex logs",
     "sessions",
     "2026",
     "01",
     "02",
-    `rollout-2026-01-02T10-00-00-${id}.jsonl`,
+    `rollout-2026-01-02T10-00-00-${thread}.jsonl`,
   );
+}
+
+const codexQuestion = {
+  type: "response_item",
+  payload: { type: "message", role: "user", content: "Codex question" },
+};
+
+it("requires a session for nested agents even with a missing or older log", async () => {
+  vi.stubEnv("CODEX_HOME", join(home, "Codex logs"));
+  vi.stubEnv("CODEX_THREAD_ID", id);
+  await expect(save([], empty)).rejects.toThrow(/^NOT SAVED: .*--session <id>/);
+  await write([codexQuestion], rollout(id));
+  await utimes(rollout(id), 1, 1);
+  await expect(save([], empty)).rejects.toThrow(/^NOT SAVED: .*--session <id>/);
+  await utimes(log, 0, 0);
+  await expect(save([], empty)).rejects.toThrow(/^NOT SAVED: .*--session <id>/);
+  await expect(save(["--session", "missing"], empty)).rejects.toThrow(
+    /^NOT SAVED:/,
+  );
+  expect(post).not.toHaveBeenCalled();
+  await save(["--session", id], empty);
+  expect(sent().text).toContain("Codex question");
+  await save(["--session", session], empty);
+  expect(sent(1).text).toContain("Claude Code");
+});
+
+it("never substitutes another program's log with the same id", async () => {
+  vi.stubEnv("CODEX_HOME", join(home, "Codex logs"));
+  vi.stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+  vi.stubEnv("CODEX_THREAD_ID", session);
+  await expect(save([], empty)).rejects.toThrow(/^NOT SAVED:/);
+  await write([codexQuestion], rollout(id));
+  vi.stubEnv("CODEX_THREAD_ID", undefined);
+  vi.stubEnv("CLAUDE_CODE_SESSION_ID", id);
+  await expect(save([], empty)).rejects.toThrow(/^NOT SAVED:/);
+  await write([codexQuestion], rollout(session));
+  await expect(save(["--session", session], empty)).rejects.toThrow(
+    /^NOT SAVED: Multiple/,
+  );
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("finds the Codex rollout and continues from line ids used by the script", async () => {
+  const file = rollout(id);
   vi.stubEnv("CODEX_HOME", join(home, "Codex logs"));
   vi.stubEnv("CODEX_THREAD_ID", id);
   vi.stubEnv("CLAUDE_CODE_SESSION_ID", undefined);

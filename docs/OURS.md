@@ -281,7 +281,7 @@ If all eligible online listeners are busy, work waits. If none are online, the c
 
 - Supply a note as arguments or pipe UTF-8 text to stdin. Prefer stdin for private notes. Leading words such as `asap`, `urgent`, `now`, `срочно` or `быстро` select urgent filing.
 - Use `--dry-run` to check counts without signing in, writing state or sending anything.
-- Use `--session` to choose the exact log if running outside the chat or inside nested agents. With both session variables set, the most recently written matching log wins.
+- Use `--session <id>` to choose the exact log outside the chat or inside nested agents. When both session variables are set, the command requires an explicit id even if only one log exists.
 - Install the optional workflows with `zack skills install --only zack,save,save-asap`. Include any other workflows you want to keep in the selection. Writable MCP connections also offer `save` and `save-asap` through [MCP prompts](https://ts.sdk.modelcontextprotocol.io/v2/servers/prompts). The client needs shell access and the local log.
 
 Both workflows use `--from-command` to read the note from the logged command. No user text goes into Git Bash or PowerShell. The reader uses the OS home directory on Windows, macOS and Linux. It searches the Claude Code project folders under `.claude/projects` and the dated rollouts under `.codex/sessions`. The respective root overrides are `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.

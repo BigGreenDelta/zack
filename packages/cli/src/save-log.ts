@@ -28,30 +28,31 @@ export function logRoots(home = homedir(), paths = { join }) {
 
 async function findLog(session?: string) {
   const roots = logRoots();
-  const ids = session
-    ? [session]
-    : [process.env.CODEX_THREAD_ID, process.env.CLAUDE_CODE_SESSION_ID];
-  if (!ids.some(Boolean))
-    throw new Error("No chat session here. Use --session <id>.");
-  let newest:
-    | { path: string; session: string; codex: boolean; modified: number }
-    | undefined;
-  for (const id of ids) {
-    if (!id) continue;
-    if (!/^[\w-]+$/.test(id)) throw new Error("Invalid session id.");
-    for (const codex of [true, false]) {
-      const cwd = codex ? roots.codex : roots.claude;
-      const pattern = codex ? `*/*/*/rollout-*-${id}.jsonl` : `*/${id}.jsonl`;
-      for await (const name of glob(pattern, { cwd })) {
-        const path = join(cwd, name);
-        const file = await stat(path);
-        if (file.isFile() && (!newest || file.mtimeMs > newest.modified))
-          newest = { path, session: id, codex, modified: file.mtimeMs };
-      }
+  const { CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID } = process.env;
+  // A nested agent can inherit its parent's id even when its own log is missing.
+  if (session === undefined && CODEX_THREAD_ID && CLAUDE_CODE_SESSION_ID)
+    throw new Error(
+      "Both Codex and Claude Code sessions are set. Use --session <id>.",
+    );
+  const id = session ?? (CODEX_THREAD_ID || CLAUDE_CODE_SESSION_ID);
+  if (!id) throw new Error("No chat session here. Use --session <id>.");
+  if (!/^[\w-]+$/.test(id)) throw new Error("Invalid session id.");
+  let found: { path: string; session: string; codex: boolean } | undefined;
+  for (const codex of session ? [true, false] : [Boolean(CODEX_THREAD_ID)]) {
+    const cwd = codex ? roots.codex : roots.claude;
+    const pattern = codex ? `*/*/*/rollout-*-${id}.jsonl` : `*/${id}.jsonl`;
+    for await (const name of glob(pattern, { cwd })) {
+      const path = join(cwd, name);
+      if (!(await stat(path)).isFile()) continue;
+      if (found)
+        throw new Error(
+          "Multiple matching chat logs. Use a unique --session <id>.",
+        );
+      found = { path, session: id, codex };
     }
   }
-  if (!newest) throw new Error("No readable log for this chat session.");
-  return newest;
+  if (!found) throw new Error("No readable log for this chat session.");
+  return found;
 }
 
 const injected =
