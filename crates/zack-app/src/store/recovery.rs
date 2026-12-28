@@ -531,7 +531,7 @@ fn merge_editors(next: &Value, other: &mut Value, seen: &Value, previous: &Value
 // somebody changed it in this window since.
 fn forget(next: &mut Value, other: &Value, seen: &Value) {
     for (kind, group) in next.as_object_mut().into_iter().flatten() {
-        let (other, seen) = (&other[&*kind], &seen[&*kind]);
+        let (other, seen) = (&other[kind], &seen[kind]);
         match group {
             Value::Object(map) => {
                 map.retain(|id, v| seen.get(id) != Some(v) || other.get(id).is_some());
