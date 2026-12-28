@@ -285,7 +285,18 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     assert!(ui.has("look-my-fjord"));
     let saved = || std::fs::read_to_string(dir.join("theme")).unwrap();
     assert_eq!(saved(), ui.s().t.text());
-    assert!(saved().starts_with("my-fjord steel 80"), "{}", saved());
+    assert_eq!(saved(), "my-fjord - -\n");
+    // An edited file counts, now and after the next start, whatever was turned before.
+    ui.key(Key::Right);
+    assert_eq!(saved(), "my-fjord ember -\n");
+    let edited = sent.replace("#6b84a8", "#3b6ff5").replace("80", "35");
+    std::fs::write(dir.join("looks/fjord.toml"), edited).unwrap();
+    ui.key(Key::Escape);
+    ui.keys("V");
+    let again = State::mock().with_prefs(dir.join("theme"));
+    for s in [ui.s(), &again] {
+        assert_eq!((s.t.accent_name, s.t.glass), (Accent::Cobalt, 35));
+    }
     // The next start finds it. A file that broke meanwhile changes nothing.
     let again = State::mock().with_prefs(dir.join("theme"));
     assert_eq!(again.t.text(), saved());

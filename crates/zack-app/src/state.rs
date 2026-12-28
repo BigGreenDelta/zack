@@ -3278,7 +3278,7 @@ impl State {
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
                 if let Some(dir) = self.look_dir() {
-                    self.t = self.t.read(&dir);
+                    self.set_look(self.t.read(&dir));
                 }
             }
             Act::Theme(t) => self.set_look(self.t.theme(t)),

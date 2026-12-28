@@ -111,7 +111,12 @@ pub fn accent(dark: bool, own: Color) -> AccentColors {
         hover: blend(solid, BLACK, 0.1),
         mark: own,
         ink: own,
-        tint: own.alpha(if dark { 0.18 } else { 0.1 }),
+        // The solid one is dark enough under white text, so no accent can hide words on its tint.
+        tint: if dark {
+            solid.alpha(0.18)
+        } else {
+            own.alpha(0.1)
+        },
     }
 }
 
@@ -164,6 +169,12 @@ mod tests {
                     );
                 }
             }
+            // Ticked answers and selected rows.
+            let row = over(t.accent.tint, t.elevated);
+            for ink in [t.ink, t.ink2, t.ink3] {
+                let c = worst(ink, &[row]);
+                assert!(c >= 4.5, "{}: on the tint, {c}", sheet.name);
+            }
             for word in [t.on, t.on2] {
                 let c = worst(over(word, t.accent.solid), &[t.accent.solid]);
                 assert!(c >= 4.5, "{}: a button, {c}", sheet.name);
@@ -175,10 +186,10 @@ mod tests {
         let shelf = Shelf::read(None);
         let look = Look::new(Theme::Dark, Accent::Cobalt);
         let evening = look.from_file(shelf.looks[0].clone());
-        assert_eq!(evening.text(), "evening #8f5a56 0\n");
+        assert_eq!(evening.text(), "evening - -\n");
         assert_eq!(
             evening.with_accent(Accent::Ember).text(),
-            "evening ember 0\n"
+            "evening ember -\n"
         );
         assert_eq!(evening.theme(Theme::Light).text(), "light cobalt 0\n");
     }

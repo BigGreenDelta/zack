@@ -135,7 +135,7 @@ impl Look {
     pub fn show(&self, on: bool) {
         self.shows.set(on);
     }
-    /// `glass steel 40`. Older versions wrote and read the first two words.
+    /// `glass steel 40` or `evening - 40`. Older versions wrote and read the first two words.
     pub fn parse(&self, text: &str) -> Self {
         let mut words = text.split_whitespace();
         let id = words.next().unwrap_or_default();
@@ -153,8 +153,18 @@ impl Look {
         }
     }
     pub fn text(&self) -> String {
-        let id = self.file.as_ref().map_or(self.theme.id(), |e| &*e.id);
-        format!("{id} {} {}\n", self.accent_name.text(), self.glass)
+        let (mut accent, mut glass) = (self.accent_name.text(), self.glass.to_string());
+        let Some(e) = &self.file else {
+            return format!("{} {accent} {glass}\n", self.theme.id());
+        };
+        // What the file says itself is left to the file, or it could not be edited any more.
+        if self.accent_name == e.paint.accent_name {
+            accent = "-".into();
+        }
+        if self.glass == e.sheet.glass.min(100) {
+            glass = "-".into();
+        }
+        format!("{} {accent} {glass}\n", e.id)
     }
 }
 
@@ -304,6 +314,7 @@ fn surfaces(t: &Tokens, behind: Behind) -> Vec<Color> {
                 let fills = [t.hover, t.selected, t.cursor, t.control, t.field, t.track];
                 all.push(g);
                 all.extend(fills.map(|x| over(x, g)));
+                all.push(over(t.accent.tint, g));
             }
         }
     }
