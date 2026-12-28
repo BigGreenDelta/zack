@@ -444,6 +444,15 @@ describe("a meeting of three", () => {
     });
     const card = await callOp(as(jonas), "meeting.get", { id: first });
     expect(card.summary.decisions).toEqual(["Preis bleibt bei 490 Euro."]);
+    // Accepted wording is shared with the team, without a link to the private source.
+    expect(
+      await callOp(as(mara), "timeline.list", { kind: "decision" }),
+    ).toContainEqual(
+      expect.objectContaining({
+        title: card.summary.decisions[0],
+        sourceId: null,
+      }),
+    );
     expect(card.tasks.map((task) => [task.title, task.status]).sort()).toEqual([
       ["Angebot an Flockentakt schicken", "backlog"],
       ["Demo für Dienstag vorbereiten", "backlog"],
