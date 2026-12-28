@@ -1,7 +1,7 @@
 //! The REST adapter, and the one path every adapter dispatches through.
 use crate::{
     App, AppRef, Problem,
-    auth::{self, Caller},
+    auth::{self, Caller, Needs},
     db, json,
     keys::{b64, sha256, unb64},
     problem, read, text,
@@ -274,23 +274,37 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
 pub(crate) async fn failure(
     app: &App,
     caller: &Caller,
-    op: &Operation,
+    (op, needs): (&Operation, Needs),
     code: ErrorCode,
     id: Option<Id>,
 ) -> ApiError {
     let mut error = problem(code, None);
-    let personal = matches!(
-        op.name,
-        "key.grant"
-            | "key.extend"
-            | "key.revoke"
-            | "key.ssh"
-            | "proposal.resolve"
-            | "request.answer"
-    );
-    if code == ErrorCode::Forbidden && personal && !caller.is_person() {
-        error.message = "Only a signed-in person can decide this.".into();
-        error.next_step = "Ask them to decide in the browser or in the Zack app.".into();
+    if code == ErrorCode::Forbidden && !caller.meets(needs) {
+        let origin = &app.core.public_origin;
+        let (message, next) = match (needs, op.name, id) {
+            // The card of a request or a batch has its id.
+            (Needs::Browser, "key.grant" | "request.answer", Some(id)) => (
+                "Keys are released in the browser, by a signed-in person.",
+                format!("Release keys in the browser: {origin}/approve/{id}"),
+            ),
+            (Needs::Browser, "key.extend", _) => (
+                "Keys are released in the browser, by a signed-in person.",
+                "Ask for the key with key.request. The answer names the page where a person releases it.".into(),
+            ),
+            (Needs::Browser, ..) => (
+                "Only a person who is signed in in the browser can decide this about keys.",
+                format!("Ask a person to decide it with a browser session at {origin}."),
+            ),
+            (Needs::NotSaved, ..) => (
+                "The sign-in of the app cannot change who releases a key.",
+                "Make a new collection with the people you want, or change this one with a browser session.".into(),
+            ),
+            _ => (
+                "Only a signed-in person can decide this.",
+                "Ask them to decide in the browser or in the Zack app.".into(),
+            ),
+        };
+        (error.message, error.next_step) = (message.into(), next);
     }
     if code != ErrorCode::StaleRevision {
         return error;
@@ -397,9 +411,10 @@ async fn op(
         ));
     }
     let deadline = Deadline::now() + DEADLINE;
+    let needs = auth::needs(&input);
     match run(&app, &caller, op, input, key, deadline, false).await {
         Ok(reply) => success(reply),
-        Err(code) => Err(Problem(failure(&app, &caller, op, code, id).await)),
+        Err(code) => Err(Problem(failure(&app, &caller, (op, needs), code, id).await)),
     }
 }
 /// Private request bytes are cleared as soon as the typed input exists.

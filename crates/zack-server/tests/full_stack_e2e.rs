@@ -569,6 +569,17 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
     let early = worker.run(&use_key, "").await;
     assert!(!early.status.success() && !show(&early.stdout).contains("LEAK"));
 
+    // The command names the page where a person releases it.
+    let release = json!({ "id": id, "expected": claimed["rev"],
+        "reply": { "type": "release_with_key", "minutes": 60 } });
+    let refused = worker
+        .run(&["op", "request.answer"], &release.to_string())
+        .await;
+    let said = show(&refused.stderr);
+    assert!(!refused.status.success(), "{said}");
+    let page = format!("Release keys in the browser: {}/approve/{id}", stack.origin);
+    assert!(said.contains(&page), "{said}");
+
     // The recipient sleeps in request.wait while the owner opens the card on a phone.
     let head = "SELECT sync_seq FROM workspaces WHERE id=$1";
     let cursor = stack.count(head).await.to_string();

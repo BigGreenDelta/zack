@@ -153,8 +153,6 @@ pub enum Act {
     CopyPrompt,
     Sure(Option<String>),
     RevokeAgent(String),
-    Extend(String),
-    ExtendTo(String, String),
     Revoke(String),
     AddKey,
     KeyCollection(String),
@@ -592,6 +590,19 @@ impl State {
             .or(a.minutes)
             .unwrap_or(if a.kind == AskKind::Handoff { 480 } else { 60 })
     }
+    /// The server lets nobody release a key with the sign-in that this app keeps in a file.
+    pub fn in_browser(&self, a: &Ask) -> bool {
+        self.live.is_some()
+            && (a.kind == AskKind::Keys || a.kind == AskKind::Handoff && !a.key.is_empty())
+    }
+    /// Where the keys of this card are released.
+    pub fn release_page(&self, id: &str) -> Option<String> {
+        let ask = self
+            .ask(id)
+            .filter(|a| !self.offline && self.in_browser(a))?;
+        let request = &ask.remote.as_ref()?.id;
+        Some(format!("{}/approve/{request}", self.live.as_ref()?.origin))
+    }
     pub fn can_undo(&self) -> bool {
         self.kept.is_some() || !self.undo.is_empty()
     }
@@ -734,6 +745,10 @@ impl State {
                 ToastAct::None,
             );
         }
+        if grant && self.live.is_some() {
+            // The card goes when the decision arrives.
+            return self.say("Release it in your browser", ToastAct::None);
+        }
         if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
             return;
         }
@@ -762,7 +777,7 @@ impl State {
             });
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
-        if grant && ask.kind == AskKind::Handoff && self.live.is_none() {
+        if grant && ask.kind == AskKind::Handoff {
             self.after(2.6, Timer::LiveEvents);
         }
         self.item = next;
@@ -773,15 +788,15 @@ impl State {
         let reply = match (text, ask.kind, choice) {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
             (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
-            (_, AskKind::Handoff, 0) => json!({"type": "release_with_key", "minutes": min}),
+            // Released in the browser. Only sample data comes here.
+            (_, AskKind::Handoff | AskKind::Keys, 0) => return,
             (_, AskKind::Handoff, 1) if !ask.key.is_empty() => {
                 json!({"type": "release_without_key"})
             }
             (_, AskKind::Handoff, _) => json!({"type": "reject"}),
-            (_, AskKind::Keys, c) => {
-                let decision = if c == 0 { "approve" } else { "reject" };
+            (_, AskKind::Keys, _) => {
                 let target = ask.target.clone().unwrap_or(Value::Null);
-                let input = json!({"decision": decision, "target": target, "minutes": min});
+                let input = json!({"decision": "reject", "target": target, "minutes": min});
                 return self.send("key.grant", ask.remote.clone(), input);
             }
             (_, AskKind::Multi, _) => {
@@ -1251,6 +1266,23 @@ impl State {
         }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
+        }
+        if let Act::Choose(id, 0) = &act
+            && let Some(url) = self.release_page(id)
+        {
+            let shown = url.clone();
+            // The page needs a session that no agent on this computer finds in a file.
+            let opened = tx.open_url_then(&url, move |s: &mut Self, result, _| {
+                if result.is_err() {
+                    s.say(
+                        format!("Your browser did not open. Go to {shown}"),
+                        ToastAct::None,
+                    );
+                }
+            });
+            if let Err(e) = opened {
+                tracing::warn!("decision page not opened: {e:?}");
+            }
         }
         if let Act::OpenUrl(u) = &act
             && let Err(e) = tx.open_url(u)
@@ -1733,12 +1765,6 @@ impl State {
                 }
             }
             Act::TickKey(id, n) => {
-                if self.live.is_some() {
-                    return self.say(
-                        "Approve all requested keys or decline the request.",
-                        ToastAct::None,
-                    );
-                }
                 if let Some(o) = self
                     .db
                     .inbox
@@ -1750,15 +1776,6 @@ impl State {
                 }
             }
             Act::Access(id, min) => {
-                if self
-                    .ask(&id)
-                    .is_some_and(|a| a.kind == AskKind::Keys && a.minutes.is_some())
-                {
-                    return self.say(
-                        "Only the requested duration can be approved.",
-                        ToastAct::None,
-                    );
-                }
                 self.access.insert(id, min);
             }
             Act::SnoozeMenu(id) => {
@@ -2257,51 +2274,6 @@ impl State {
                     db.leases.retain(|l| l.who != id);
                 });
                 self.say(format!("{id} no longer has access"), ToastAct::None);
-            }
-            Act::Extend(id) => {
-                let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
-                    return;
-                };
-                if self.offline {
-                    return self.say(
-                        "Needs a connection. Access is never extended offline.",
-                        ToastAct::None,
-                    );
-                }
-                if self.live.is_some() {
-                    let items = self
-                        .db
-                        .agents
-                        .iter()
-                        .filter(|a| a.id != l.who && a.target.is_some())
-                        .map(|a| MenuItem {
-                            glyph: Glyph::Badge(a.id.clone()),
-                            text: format!("{} on {}", a.id, a.machine),
-                            on: false,
-                            act: Act::ExtendTo(id.clone(), a.id.clone()),
-                        })
-                        .collect();
-                    return self.menu("Extend to", &format!("extend-{id}"), items);
-                }
-                self.secure(|db| {
-                    db.leases
-                        .iter_mut()
-                        .filter(|x| x.id == id)
-                        .for_each(|x| x.all = true)
-                });
-                self.say(
-                    format!("Every agent on {} can use {}", l.machine, l.key),
-                    ToastAct::None,
-                );
-            }
-            Act::ExtendTo(id, agent) => {
-                let lease = self.db.leases.iter().find(|l| l.id == id).cloned();
-                let to = self.db.agent(&agent).and_then(|a| a.target.clone());
-                if let (Some(l), Some(target)) = (lease, to) {
-                    self.guard = true;
-                    self.say(format!("{agent} can use {}", l.key), ToastAct::None);
-                    self.send("key.extend", l.remote, json!({ "target": target }));
-                }
             }
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {

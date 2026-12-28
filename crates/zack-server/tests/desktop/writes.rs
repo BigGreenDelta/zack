@@ -466,7 +466,8 @@ async fn desktop_writes() {
     let ask = ui.state.ask(&batch).unwrap();
     assert_eq!(ask.keys.len(), 1);
     assert_eq!(ui.state.access_of(ask), 30);
-    act!(Act::Choose(batch, 0));
+    release(&stack, &mut ui, &batch, "approve").await;
+    check(&stack, &mut ui, "released").await;
     let root = ui.state.db.leases[0].id.clone();
     let runner = ui
         .state
@@ -477,8 +478,12 @@ async fn desktop_writes() {
         .unwrap()
         .id
         .clone();
-    act!(Act::ExtendTo(root.clone(), runner.clone()));
-    assert_eq!(ui.state.db.leases.len(), 2);
+    // Letting another agent use it too is a release as well, so the browser does that.
+    let lease = stack.op("key.list", json!({})).await["items"][0]["leases"][0].clone();
+    let extend = json!({"id":root,"expected":lease["rev"],
+        "target":{"actor":agents[1],"connection":b.field("connection_id")}});
+    stack.op("key.extend", extend).await;
+    until(&mut ui, "second agent", |s| s.db.leases.len() == 2).await;
     act!(Act::RevokeAgent(runner));
     assert_eq!(ui.state.db.leases.len(), 1);
     act!(Act::Revoke(root));
@@ -500,7 +505,12 @@ async fn desktop_writes() {
         if with_key {
             assert_eq!(ui.state.access_of(ask), 60);
         }
-        act!(Act::Choose(request_id.clone(), 0));
+        if with_key {
+            release(&stack, &mut ui, &request_id, "with_key").await;
+            check(&stack, &mut ui, "released with key").await;
+        } else {
+            act!(Act::Choose(request_id.clone(), 0));
+        }
         assert!(ui.state.ask(&request_id).is_none());
         assert_eq!(ui.state.db.leases.len(), usize::from(with_key));
     }
@@ -531,6 +541,31 @@ async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {
     .await;
     check(stack, ui, &what).await;
 }
+
+/// The card of the app opens the page, and a click there decides. The app sends nothing itself.
+async fn release(stack: &Stack, ui: &mut Window, id: &str, button: &str) {
+    let path = format!("/approve/{id}");
+    let page = ui.state.release_page(id).unwrap();
+    assert!(page.starts_with("http://127.0.0.1:") && page.ends_with(&path));
+    let (id, before) = (id.to_owned(), stack.count(LEASES).await);
+    let act = Act::Choose(id.clone(), 0);
+    ui.update(|s, tx| s.run(act, tx));
+    assert!(ui.state.ask(&id).is_some(), "it waits for the decision");
+    assert_eq!(stack.count(LEASES).await, before);
+    let page = stack.get(&path).await.is(200);
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let minutes = ui.state.access_of(ui.state.ask(&id).unwrap()).to_string();
+    let press = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("action", button),
+        ("minutes", &minutes),
+    ];
+    stack.submit(&path, &press).await.is(303);
+    assert_eq!(stack.count(LEASES).await, before + 1);
+    until(ui, "the decision", |s| s.ask(&id).is_none()).await;
+}
+const LEASES: &str = "SELECT count(*) FROM key_leases WHERE workspace_id=$1";
 
 async fn check(stack: &Stack, ui: &mut Window, what: &str) {
     let snapshot = stack

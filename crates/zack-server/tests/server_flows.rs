@@ -168,6 +168,17 @@ impl Lab {
         self.send(request.body(Body::from(input.to_string())).unwrap())
             .await
     }
+    /// An operation as a page of our own origin would send it.
+    async fn browser_op(&self, cookie: &str, name: &str, input: &Value) -> Res {
+        let request = Request::post(format!("/api/v1/op/{name}"))
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, "null")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", format!("page-{}", Id::new_v4()));
+        self.send(request.body(Body::from(input.to_string())).unwrap())
+            .await
+    }
     async fn exec(&self, sql: &str) {
         sqlx::query(sql)
             .bind(self.ws)
@@ -531,26 +542,16 @@ async fn only_a_person_decides() {
     let answer = |reply: Value| json!({ "id": id, "expected": "1", "reply": reply });
     let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
         "target": target, "minutes": 60 });
+    let mut refuse = grant.clone();
+    refuse["decision"] = json!("reject");
     let decisions = [
-        ("key.grant", grant.clone()),
-        (
-            "key.extend",
-            json!({ "id": id, "expected": "1", "target": target, "minutes": 60 }),
-        ),
+        ("key.grant", refuse),
         ("key.revoke", json!({ "id": id, "expected": "1" })),
         (
             "proposal.resolve",
             json!({ "id": id, "expected": "1", "decision": "approve" }),
         ),
-        (
-            "key.ssh",
-            json!({ "id": id, "expected": "0", "actor": p.owner, "public_key": "ssh-ed25519 AAAA", "verified": true }),
-        ),
         ("request.answer", answer(json!({ "type": "approve" }))),
-        (
-            "request.answer",
-            answer(json!({ "type": "release_with_key", "minutes": 60 })),
-        ),
         (
             "request.answer",
             answer(json!({ "type": "answer", "text": "Yes" })),
@@ -587,14 +588,223 @@ async fn only_a_person_decides() {
     let leases = "SELECT count(*) FROM key_leases WHERE workspace_id=$1";
     assert_eq!(lab.count(leases).await, 0);
 
-    // Ordinary work still goes through, and so does the person's signed decision.
+    // Ordinary work still goes through, and so does the person's signed decision to say no.
     let label = json!({ "id": id, "expected": "0", "name": "Bug", "color": "#6B84A8" });
     lab.bare_op(&legacy, "label.save", &label).await.is(200);
-    p.app
-        .op(&lab, "key.grant", grant, "person-decides-01")
-        .await
-        .is(200);
-    assert_eq!(lab.count(leases).await, 1);
+    let (name, refuse) = decisions[0].clone();
+    let refused = p.app.op(&lab, name, refuse, "person-decides-01").await;
+    assert_eq!(refused.is(200).json()["data"]["state"], "rejected");
+    assert_eq!(lab.count(leases).await, 0);
+}
+
+/// Every operation that leaves keys alone, and why the ones that look like it are fine for the
+/// sign-in that the app saves. A new operation has to be put here or into the test below.
+const NOTHING_ABOUT_KEYS: &[&str] = &[
+    // These end access.
+    "key.revoke",
+    "request.stop",
+    // These ask. Somebody still has to release it in the browser.
+    "key.request",
+    "request.handoff",
+    "request.claim",
+    // A new value ends what was released for the old one.
+    "key.set",
+    // These take only what was released or sent to this very connection.
+    "key.redeem",
+    "key.receive",
+    // It sends a value that the sender has already.
+    "request.deliver",
+    // A proposal holds an issue or a page, and only their events can be undone.
+    "proposal.resolve",
+    "event.undo",
+    // GitHub and Slack. A button in Slack answers questions, nothing else.
+    "connector.save",
+    "prime",
+    "ops",
+    "search",
+    "directory",
+    "session.beat",
+    "inbox.list",
+    "event.list",
+    "project.list",
+    "project.save",
+    "milestone.save",
+    "cycle.save",
+    "label.save",
+    "view.save",
+    "issue.list",
+    "issue.get",
+    "issue.create",
+    "issue.update",
+    "issue.transition",
+    "issue.relate",
+    "issue.comment",
+    "proposal.list",
+    "page.get",
+    "page.save",
+    "page.history",
+    "fact.list",
+    "fact.record",
+    "graph.get",
+    "graph.link",
+    "memory.embed",
+    "skill.export",
+    "request.list",
+    "request.ask",
+    "request.takeover",
+    "request.wait",
+    "request.ack",
+    "key.list",
+    "key.get",
+    "connector.list",
+];
+
+/// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user
+/// can read it, so it decides nothing about keys. The browser session does.
+#[tokio::test]
+async fn the_saved_sign_in_of_the_app_decides_nothing_about_keys() {
+    let lab = Lab::new().await;
+    let p = key_request(&lab).await;
+    let worker = lab.connect(&p.cookie, "Claude", "zack-cli").await;
+    let agents = [&p.agent, &worker].map(|d| d.text("actor_id").to_owned());
+    let data = |reply: Res| reply.is(200).json()["data"].clone();
+
+    // A handoff that waits for its key, and an SSH key that waits for an admin.
+    let collection =
+        data(lab.browser_op(&p.cookie, "key.list", &json!({})).await)["items"][0].clone();
+    let sharing = json!({ "id": collection["id"], "expected": collection["rev"], "slug": "payments",
+        "purpose": "Card payments", "visible_to": agents, "writers": [], "approvers": [p.owner] });
+    let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
+        "target": p.batch["target"], "minutes": 60 });
+    let ssh_id = Id::new_v4();
+    let wire = [
+        b"\0\0\0\x0bssh-ed25519\0\0\0\x20".as_slice(),
+        keypair().public_key().as_ref(),
+    ]
+    .concat();
+    let public_key = {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        format!("ssh-ed25519 {}", STANDARD.encode(wire))
+    };
+    let ssh = |expected: &str, verified: bool| {
+        json!({ "id": ssh_id, "expected": expected, "actor": agents[0], "public_key": public_key,
+            "verified": verified })
+    };
+    let upload = p
+        .agent
+        .op(&lab, "key.ssh", ssh("0", false), "ssh-upload-000001");
+    upload.await.is(200);
+
+    let leases = "SELECT count(*) FROM key_leases WHERE workspace_id=$1";
+    let mut decided = HashSet::new();
+    let mut n = 0;
+    // Refuses the app and MCP with the app's sign-in, then lets the browser do the same.
+    let mut check = async |name: &'static str, input: Value, says: &str, next: String| {
+        n += 1;
+        decided.insert(name);
+        let before = lab.count(leases).await;
+        let app = p
+            .app
+            .op(&lab, name, input.clone(), &format!("app-decides-{n:06}"));
+        let error = app.await.is(403).json()["error"].clone();
+        assert_eq!(error["code"], "forbidden", "{name}");
+        assert_eq!(error["message"], says, "{name}");
+        assert_eq!(error["next_step"], next, "{name}");
+        // Over MCP nobody proves an installation.
+        let write = json!({ "op": name, "input": input });
+        let call = json!({ "writes": [write], "idempotency_key": format!("mcp-decides-{n:06}") });
+        let (reply, failed) = p.app.tool(&lab, "/mcp/code", "apply", call).await;
+        assert!(failed, "{name}: {reply}");
+        assert_eq!(reply["error"]["code"], "forbidden", "{name}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{name}: {message}");
+        assert_eq!(reply["error"]["next_step"], next, "{name}");
+        assert_eq!(lab.count(leases).await, before, "{name}");
+        let done = lab.browser_op(&p.cookie, name, &input).await;
+        data(done)
+    };
+    let released = "Keys are released in the browser, by a signed-in person.";
+    let page = |id: &Value| {
+        let id = id.as_str().unwrap();
+        format!("Release keys in the browser: {ORIGIN}/approve/{id}")
+    };
+
+    let next = "Make a new collection with the people you want, or change this one with a browser session.";
+    let says = "The sign-in of the app cannot change who releases a key.";
+    check("key.collection", sharing, says, next.into()).await;
+
+    let next = page(&p.batch["id"]);
+    let batch = check("key.grant", grant, released, next).await;
+    let lease = &batch["leases"][0];
+    assert_eq!(lease["state"], "active", "{batch}");
+
+    let extend = json!({ "id": lease["id"], "expected": lease["rev"], "target": lease["target"],
+        "minutes": 30 });
+    let next =
+        "Ask for the key with key.request. The answer names the page where a person releases it.";
+    let longer = check("key.extend", extend, released, next.into()).await;
+    assert_ne!(longer["expires_at"], lease["expires_at"]);
+
+    let next = format!("Ask a person to decide it with a browser session at {ORIGIN}.");
+    let says = "Only a person who is signed in in the browser can decide this about keys.";
+    let verified = check("key.ssh", ssh("1", true), says, next).await;
+    assert_eq!(verified["verified"], true);
+
+    let id = json!(Id::new_v4());
+    let handoff = json!({ "id": id, "target": agents[1], "domain": "payments", "need": "Refund it",
+        "reason": "The key is there", "success": "It is refunded", "form": "text",
+        "deadline": Utc::now() + TimeDelta::hours(1),
+        "key_batch": { "refs": p.batch["refs"], "minutes": 60 } });
+    let sent = p
+        .agent
+        .op(&lab, "request.handoff", handoff, "handoff-00000001");
+    sent.await.is(200);
+    let claim = json!({ "id": id, "expected": "1" });
+    let claimed = data(
+        worker
+            .op(&lab, "request.claim", claim, "claim-0000000001")
+            .await,
+    );
+    assert_eq!(claimed["state"], "pending_release");
+    let release = json!({ "id": id, "expected": claimed["rev"],
+        "reply": { "type": "release_with_key", "minutes": 60 } });
+    let next = page(&id);
+    check("request.answer", release, released, next).await;
+    assert_eq!(lab.count(leases).await, 2);
+
+    // Nothing is left out.
+    let all: HashSet<&str> = zack_proto::OPERATIONS.iter().map(|op| op.name).collect();
+    let mut known: HashSet<&str> = NOTHING_ABOUT_KEYS.iter().copied().collect();
+    assert!(known.is_disjoint(&decided));
+    known.extend(&decided);
+    assert_eq!(known, all);
+
+    // The app still ends access, and starts a collection of its own.
+    let (id, rev) = (&longer["id"], &longer["rev"]);
+    let end = json!({ "id": id, "expected": rev });
+    let ended = data(p.app.op(&lab, "key.revoke", end, "app-revokes-0001").await);
+    assert_eq!(ended["state"], "revoked");
+
+    // It opens no page that decides, so it neither presses the button nor lets another device in.
+    let key = keypair();
+    let asked = lab.request_device(&key, "Another app", "zack-app").await;
+    let connect = asked["verification_uri_complete"].as_str().unwrap();
+    let connect = connect.strip_prefix(ORIGIN).unwrap();
+    for path in [
+        connect.to_owned(),
+        format!("/approve/{}", p.batch["id"].as_str().unwrap()),
+    ] {
+        let shown = p.app.read(&lab, &path).await;
+        assert!(
+            shown.body.contains("Your email<input"),
+            "{path}: {}",
+            shown.body
+        );
+        assert!(
+            !shown.body.contains("name=\"action\" value=\"approve\""),
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -709,8 +919,8 @@ async fn a_new_server_key_keeps_everybody_signed_in() {
     // The key itself still opens.
     let grant = json!({ "id": p.batch["id"], "expected": p.batch["rev"], "decision": "approve",
         "target": p.batch["target"], "minutes": 60 });
-    p.app
-        .op(&rotated, "key.grant", grant, "rotated-grant-0001")
+    rotated
+        .browser_op(&p.cookie, "key.grant", &grant)
         .await
         .is(200);
     let lease: Id = sqlx::query_scalar("SELECT id FROM key_leases WHERE workspace_id=$1")

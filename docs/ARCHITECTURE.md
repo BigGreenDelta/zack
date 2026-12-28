@@ -155,6 +155,24 @@ Use a single common approver authorized for all refs and target. Reject incompat
 
 `UNIQUE(caller_connection_id,idempotency_key)` is enforced in both key_batches and operation_receipts. Authenticate the caller connection independently of the requested destination. Digest the canonical typed body with sorted unique versioned refs and explicit defaults, including issue, target, reason and duration. Concurrent callers using the same pair serialize on a single receipt. Equal payload returns the same batch ID with its current decision and leases, including after expiry. Different payload returns idempotency_conflict even if the old card closed. Do not infer duplicates from titles or similar reasons.
 
+### Who releases a key
+
+The app keeps a person's sign-in and its proof key in a file. Every agent of the same user can read that file, so this sign-in proves no person where a key is at stake. A test puts every operation on one side of this table.
+
+| Path | With the sign-in of the app |
+|---|---|
+| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` | refused. The answer names `/approve/{id}`, and the app opens that page |
+| `key.ssh` with `verified` | refused, needs a browser session |
+| `key.collection` on an existing collection, which names who approves | refused. A new collection is fine, it holds no key yet |
+| `key.grant` reject, `key.revoke`, `request.stop` | allowed, they only end or deny access |
+| `key.request`, `request.handoff`, `request.claim` | allowed, a person still releases in the browser |
+| `key.set` | allowed. A new value ends every release of the old one |
+| `key.redeem`, `key.receive` | allowed, only for what was released or sent to this very connection |
+| `event.undo`, `proposal.resolve`, a button in Slack | cannot touch keys |
+| A browser session or another device out of the saved sign-in | impossible. `/approve` and `/connect` take the session cookie only, and a session starts with a mailed code. No operation changes a person's address |
+
+An agent may still change the collections that it made itself. A browser session can be stolen by the same user too, but not by reading one file.
+
 ### OAuth token rotation
 
 | From | Event and guard | To and effect |
