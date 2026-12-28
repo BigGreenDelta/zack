@@ -287,6 +287,118 @@ fn disconnect_fails_as_long_as_something_stays() {
     assert_eq!(home.read(CURSOR), before);
 }
 
+/// A person who writes the same name twice has a file that no parser reads.
+#[test]
+fn a_file_that_became_invalid_is_left_alone_until_it_is_repaired() {
+    let home = Home::new();
+    let twice = [
+        (
+            "Hermes",
+            HERMES,
+            "mcp_servers:\n  mine:\n    url: u\n",
+            "  mine:\n    url: u\n",
+        ),
+        (
+            "Codex",
+            CODEX,
+            "[mcp_servers.mine]\nurl = \"u\"\n",
+            "[mcp_servers.mine]\nurl = \"u\"\n",
+        ),
+    ];
+    for (_, file, text, _) in twice {
+        home.write(file, text);
+    }
+    // JSON has a parser that reads this, but only the last of the two sections.
+    let own = "{\"mcpServers\":{\"mine\":{\"url\":\"u\"}}}";
+    home.write(CURSOR, own);
+    home.connect(false);
+    let cursor = home.read(CURSOR);
+    let both = format!("{},{}", &own[..own.len() - 1], &cursor[1..]);
+    home.write(CURSOR, &both);
+    let good = twice.map(|(_, file, ..)| home.read(file));
+    let broken = twice.map(|(_, file, _, again)| {
+        home.write(file, home.read(file) + again);
+        home.read(file)
+    });
+    let (gone, said) = home.disconnect();
+    assert!(
+        !gone && said.contains("Cursor still has its Zack entry."),
+        "{said}"
+    );
+    assert_eq!(home.read(CURSOR), both);
+    home.write(CURSOR, &cursor);
+    for (n, (client, file, ..)) in twice.into_iter().enumerate() {
+        let line = format!("{client} still has its Zack entry.");
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(home.read(file), broken[n]);
+        home.write(file, &good[n]);
+    }
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    for (_, file, text, _) in twice {
+        assert_eq!(home.read(file), text);
+    }
+    assert_eq!(home.read(CURSOR), own);
+}
+
+/// The same before Zack comes: nothing is written, and the line names the file and the reason.
+#[test]
+fn a_file_that_was_invalid_before_stays_byte_for_byte() {
+    let home = Home::new();
+    let broken = [
+        (
+            HERMES,
+            "mcp_servers:\n  mine:\n    url: a\n  mine:\n    url: b\n",
+        ),
+        (
+            CODEX,
+            "[mcp_servers.mine]\nurl = \"a\"\n[mcp_servers.mine]\nurl = \"b\"\n",
+        ),
+        (
+            CURSOR,
+            "{\"mcpServers\":{\"mine\":{\"url\":\"a\"},\"mine\":{\"url\":\"b\"}}}\n",
+        ),
+    ];
+    for (file, text) in broken {
+        home.write(file, text);
+    }
+    let store = home.store();
+    let launch = Launch::new(Path::new("/opt/zack/bin/zack"), PROFILE, false).unwrap();
+    let copies = adapters::Copies::of(&store);
+    let reports = adapters::install_clients(&home.homes(), &store, &copies, &launch);
+    for (file, text) in broken {
+        let path = home.at(file);
+        let report = reports.iter().find(|r| r.path == path).unwrap();
+        let line = report.to_string();
+        assert!(!report.ok(), "{line}");
+        let place = format!("left unchanged. {}: ", path.display());
+        assert!(
+            line.contains(&place) && line.contains("duplicate"),
+            "{line}"
+        );
+        assert_eq!(home.read(file), text);
+    }
+}
+
+/// Somebody emptied every file by hand. Nothing of Zack is in them, so nothing stays.
+#[test]
+fn an_emptied_file_is_done_and_stays_empty() {
+    let home = Home::new();
+    let files = [CODEX, HERMES, CURSOR, OPENCODE];
+    for file in files {
+        home.write(file, "");
+    }
+    home.connect(false);
+    for (n, file) in files.into_iter().enumerate() {
+        home.write(file, ["", "\n"][n % 2]);
+    }
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    for file in files {
+        assert_eq!(home.read(file).trim(), "", "{file}");
+    }
+}
+
 /// The person's own group can write to the home, which is how some systems set it up.
 #[test]
 fn a_home_open_to_its_own_group_is_accepted_as_it_is() {
@@ -467,7 +579,14 @@ impl Kind {
                 text.push('\n');
             }
         };
+        // A second one of the same name would make the person's own file invalid.
+        let there = match what {
+            1 => text.contains("[later]") || text.contains("later:"),
+            2 => text.contains("mcp_servers.mine]") || text.contains(" mine:"),
+            _ => false,
+        };
         match (what, self) {
+            _ if there => {}
             (0, _) => text = text.replace("alpha", "beta"),
             (1, Kind::Json) => text = jsonc::set(&text, &["later"], &json!([1])).unwrap(),
             (1, _) => {
@@ -529,10 +648,10 @@ impl Kind {
         format!("{mark}{text}")
     }
 }
-/// Everything but blanks and commas, comments included.
+/// Everything but blanks, commas and the byte order mark, comments included.
 fn words(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
+        .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '\u{feff}'))
         .collect()
 }
 
@@ -540,7 +659,7 @@ fn words(text: &str) -> String {
 fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
     let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
     // More of them: ZACK_CASES=5000 TMPDIR=/dev/shm cargo test --test way_out any_file
-    let cases = number("ZACK_CASES").unwrap_or(60);
+    let cases = number("ZACK_CASES").unwrap_or(300);
     let first = number("ZACK_SEED").unwrap_or(1);
     let files = [
         (CURSOR, Kind::Json),
@@ -561,14 +680,24 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
         let before = plain.clone();
         home.connect(dice.yes());
         let edits = dice.roll(4);
+        let mut moved = [false; 4];
         for _ in 0..edits {
             if dice.roll(4) == 0 {
                 home.connect(dice.yes());
             }
             for (n, (file, kind)) in files.into_iter().enumerate() {
-                let what = dice.roll(9);
+                let mut what = dice.roll(9);
                 let section = kind.section(file);
+                let own = kind.data(&plain[n]);
+                if matches!(kind, Kind::Json) && own.is_null() && matches!(what, 3 | 6) {
+                    // A blank file has no braces to write a comment into, and no servers.
+                    what = 8;
+                }
+                // Added into the section that Zack made, it stands elsewhere than without Zack.
+                moved[n] |= what == 2 && own[section].is_null();
                 plain[n] = kind.edit(what, &plain[n], section);
+                // What the person writes is valid without us.
+                kind.data(&plain[n]);
                 home.write(file, kind.edit(what, &home.read(file), section));
             }
         }
@@ -584,8 +713,23 @@ fn any_file_with_any_edit_reads_as_if_zack_had_never_been_there() {
                 "seed {seed}, {file}\nwith Zack:\n{}\nafter:\n{left}\nwithout:\n{}",
                 with[n], plain[n]
             );
-            assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
-            assert_eq!(words(&left), words(&plain[n]), "{story}");
+            let own = words(&plain[n]);
+            // A blank JSON file that was edited in between may be left as `{}`, which says the same.
+            if matches!(kind, Kind::Json) && own.is_empty() {
+                assert!(["", "{}"].contains(&&*words(&left)), "{story}");
+            } else {
+                assert_eq!(kind.data(&left), kind.data(&plain[n]), "{story}");
+                let sorted = |text: &str| {
+                    let mut all: Vec<char> = text.chars().collect();
+                    all.sort_unstable();
+                    all
+                };
+                if moved[n] {
+                    assert_eq!(sorted(&words(&left)), sorted(&own), "{story}");
+                } else {
+                    assert_eq!(words(&left), own, "{story}");
+                }
+            }
             if edits == 0 {
                 assert_eq!(left, before[n], "{story}");
             }

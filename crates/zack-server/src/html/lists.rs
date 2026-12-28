@@ -3,7 +3,7 @@
 use super::{home::*, long::*, *};
 use axum::extract::Query;
 use sqlx::postgres::PgRow;
-use zack_core::page_visible;
+use zack_core::access::open_sql;
 use zack_proto::{EntityKind, Hit, List, SearchInput};
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -176,7 +176,7 @@ pub(super) async fn find_issues(
     after: Option<(i32, i64, i64)>,
     limit: i64,
 ) -> Result<Found, ErrorCode> {
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT * FROM (
            SELECT i.id,i.number,i.title,i.status,p.name AS project,a.name AS assignee,count(*) OVER () AS total,
              CASE WHEN $6='closed' THEN 0 ELSE coalesce(array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),9) END AS place,
@@ -185,9 +185,9 @@ pub(super) async fn find_issues(
            LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
            LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
            WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND (i.status IN ('done','canceled'))=($6='closed')
-             AND ($6<>'mine' OR i.assignee_id=$2) AND ($7::uuid IS NULL OR i.project_id=$7) AND ",
-        issue_visible!(),
-        ") found WHERE $8::int IS NULL OR (place,micros,nth)>($8,$9,$10) ORDER BY place,micros,nth LIMIT $5"
+             AND ($6<>'mine' OR i.assignee_id=$2) AND ($7::uuid IS NULL OR i.project_id=$7) AND {open}
+         ) found WHERE $8::int IS NULL OR (place,micros,nth)>($8,$9,$10) ORDER BY place,micros,nth LIMIT $5",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -315,15 +315,15 @@ pub(super) async fn find_pages(
     limit: i64,
 ) -> Result<Found, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT * FROM (
            SELECT p.id,p.slug,p.title,p.scope,count(*) OVER () AS total,
              -(extract(epoch FROM p.updated_at)*1000000)::bigint AS micros,
              CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
-           FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND ",
-        page_visible!(),
-        ") found WHERE $6::bigint IS NULL OR (micros,id)>($6,$7) ORDER BY micros,id LIMIT $5"
+           FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
+         ) found WHERE $6::bigint IS NULL OR (micros,id)>($6,$7) ORDER BY micros,id LIMIT $5",
+        open = open_sql("'page'", "p.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -508,9 +508,9 @@ async fn numbered(app: &App, caller: &Caller, words: &str) -> Result<Option<Id>,
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    sqlx::query_scalar(concat!(
-        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.number=$5 AND i.archived_at IS NULL AND ",
-        issue_visible!()
+    sqlx::query_scalar(&format!(
+        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.number=$5 AND i.archived_at IS NULL AND {open}",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

@@ -150,10 +150,10 @@ fn changed(d: &Decision) -> Vec<Row> {
     }
     out
 }
-/// The beginning of a change that is too long for its card.
+/// The beginning of a change that is too long for its card, about one screen of a phone.
 pub(super) fn excerpt(d: &Decision) -> String {
     let mut out = String::from("<div class=\"whole\">");
-    let mut left = 1_800;
+    let mut left = 900;
     for row in changed(d) {
         let piece = markup(&row);
         if piece.len() > left {

@@ -6,6 +6,7 @@
 //! get in the way.
 use super::{home::*, lists::*, long::*, *};
 use sqlx::postgres::PgRow;
+use zack_core::access::open_sql;
 use zack_proto::{
     Fields, IssueCommentInput, IssueCreateInput, IssueTransitionInput, IssueUpdateInput, Mode,
     Patch, Priority, Scope, Status,
@@ -83,7 +84,16 @@ pub(super) async fn send(
 ) -> Result<api::Reply, ErrorCode> {
     let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
     let deadline = Deadline::now() + DEADLINE;
-    api::run(app, caller, op, input, Some(key), deadline, false).await
+    api::run(
+        app,
+        caller,
+        op,
+        input,
+        Some(key),
+        deadline,
+        api::Source::Rest(None),
+    )
+    .await
 }
 pub(super) const STALE_FORM: &str =
     "This page was open too long. Your text is still here, send it again.";
@@ -429,10 +439,10 @@ async fn stored(app: &App, caller: &Caller, id: Id) -> Result<PgRow, ErrorCode> 
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    sqlx::query(concat!(
+    sqlx::query(&format!(
         "SELECT i.number,i.rev,i.title,i.body,i.status,i.priority,i.scope,i.project_id,i.assignee_id
-         FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
-        issue_visible!()
+         FROM issues i WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND {open}",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
