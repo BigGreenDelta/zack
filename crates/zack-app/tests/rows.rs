@@ -172,7 +172,10 @@ fn five_thousand_issues_cost_what_fifty_do() {
             |ui| {
                 let id = ui.s().cur.clone();
                 let next = (ui.s().db.issue(&id).unwrap().prio + 1) % 5;
-                ui.0.update(|s, tx| s.run(Act::Priority(vec![id], next), tx));
+                ui.0.update(|s, tx| {
+                    tx.instant();
+                    s.run(Act::Priority(vec![id], next), tx);
+                });
             },
         ),
         (
