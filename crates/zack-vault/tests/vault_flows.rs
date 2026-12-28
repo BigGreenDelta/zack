@@ -1544,6 +1544,7 @@ async fn new_and_legacy_request_digests_survive_root_transition() {
     }
 }
 
+<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
 // Keys with a host
 
 fn at(host: &str, place: &str) -> KeyUse {
@@ -1901,4 +1902,61 @@ async fn a_call_needs_its_own_open_release_and_goes_out_once() {
     e.call(&mut tx, agent, None, &n(2))
         .await
         .unwrap_or_else(|r| panic!("{r:?}"));
+=======
+/// What is true for every way in, since all of them end here.
+#[tokio::test]
+async fn an_agent_adds_keys_and_decides_nothing_about_them() {
+    let e = Env::new().await;
+    let mut tx = begin(&e.pool, e.agent).await;
+    // What it makes belongs to its person, who approves.
+    let mut made = create("made", e.agent.actor, e.owner.actor);
+    made.approvers.clear();
+    let made = store::collection(&mut tx, &root(), e.agent, made)
+        .await
+        .unwrap();
+    assert_eq!((made.owner, made.rev), (e.owner.actor, Rev::from(1)));
+    assert_eq!(made.approvers, [e.owner.actor]);
+    assert_eq!(made.writers, [e.agent.actor]);
+    for approver in [e.agent.actor, e.admin.actor] {
+        let other = create("other", e.agent.actor, approver);
+        let refused = store::collection(&mut tx, &root(), e.agent, other).await;
+        assert_eq!(refused.unwrap_err(), Forbidden);
+    }
+    // It changes nothing about who may, not even in what it made.
+    let change = |approver: Id| KeyCollectionInput {
+        id: made.id,
+        expected: made.rev,
+        ..create("made", e.agent.actor, approver)
+    };
+    for approver in [e.agent.actor, e.owner.actor] {
+        let refused = store::collection(&mut tx, &root(), e.agent, change(approver)).await;
+        assert_eq!(refused.unwrap_err(), Forbidden);
+    }
+    // It adds keys where it may write and replaces none.
+    store::set(&mut tx, &root(), e.agent, set_input("made/OWN", 0))
+        .await
+        .unwrap();
+    store::set(&mut tx, &root(), e.owner, set_input("made/TOKEN", 0))
+        .await
+        .unwrap();
+    for (path, version) in [
+        ("made/OWN", 1),
+        ("made/TOKEN", 1),
+        ("made/TOKEN", 0),
+        ("service/NEW", 0),
+    ] {
+        let refused = store::set(&mut tx, &root(), e.agent, set_input(path, version)).await;
+        assert_eq!(refused.unwrap_err(), Forbidden, "{path} {version}");
+    }
+    store::set(&mut tx, &root(), e.owner, set_input("made/TOKEN", 1))
+        .await
+        .unwrap();
+    // Another person does not take it over while its owner is here.
+    let refused = store::collection(&mut tx, &root(), e.admin, change(e.admin.actor)).await;
+    assert_eq!(refused.unwrap_err(), Forbidden);
+    let kept = store::collection(&mut tx, &root(), e.owner, change(e.owner.actor))
+        .await
+        .unwrap();
+    assert_eq!(kept.owner, e.owner.actor);
+>>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
 }

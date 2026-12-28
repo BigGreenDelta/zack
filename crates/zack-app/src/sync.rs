@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc;
 use tokio::sync::{mpsc as chan, watch};
-use zack_proto::{Id, KeyName, KeySetInput, Rev, Secret, Seq};
+use zack_proto::{Id, Seq};
 
 /// Worker to UI.
 pub enum News {
@@ -36,8 +36,6 @@ pub enum News {
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>),
-    /// Never queued: a key value goes to the server now or not at all.
-    Key(KeyName, Secret),
     Retry(String, String),
     Keep(String, bool),
     Undo(Vec<String>),
@@ -46,10 +44,10 @@ enum Cmd {
 /// The UI's end of the worker.
 pub struct Handle {
     pub origin: String,
-    /// Requests carry an installation proof, so the server takes key values from us.
-    pub bound: bool,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
+    /// What the last sign-in left open about the agents on this computer.
+    pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
     rx: mpsc::Receiver<(u64, News)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
@@ -86,9 +84,6 @@ impl Handle {
         ));
         key
     }
-    pub fn save_key(&mut self, name: KeyName, value: Secret) {
-        self.submit(Cmd::Key(name, value));
-    }
     pub fn retry(&mut self, key: String) -> String {
         let new_key = uuid::Uuid::new_v4().to_string();
         self.submit(Cmd::Retry(key, new_key.clone()));
@@ -124,7 +119,7 @@ impl Handle {
 
 pub const MISMATCH: &str =
     "Credentials do not match this workspace identity — reconnect or restart Zack";
-pub const SIGNED_OUT: &str = "Not signed in. Run zack connect again.";
+pub const SIGNED_OUT: &str = "Your sign-in has ended. What you changed waits on this device.";
 pub const UNCONFIRMED: &str = "The server did not confirm this sign-in.";
 
 /// What a proof in the store stands for: whoami named exactly this workspace, actor and connection,
@@ -161,7 +156,7 @@ pub fn canonical_origin(url: &str) -> Result<String, String> {
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map_or_else(|| "this".into(), |u| u.origin().ascii_serialization());
     let bad = |why: &str| format!("Cannot use {shown} as the Zack URL. {why}");
-    let example = "Example: https://zack.artesiana.de";
+    let example = "Example: https://zack.example.com";
     let parsed = parsed.ok_or_else(|| bad(example))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(bad("Leave out user name and password."));
@@ -175,7 +170,7 @@ pub fn canonical_origin(url: &str) -> Result<String, String> {
     Ok(parsed.origin().ascii_serialization())
 }
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
-fn http_client(origin: &str) -> Result<reqwest::Client, String> {
+pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -208,7 +203,8 @@ pub struct Login {
     pub profile: Option<Profile>,
 }
 impl Login {
-    /// The profile file `zack connect` writes. The app reads it and never writes it.
+    /// A profile file: the person's own, which `signin` writes and renews, or one named by a flag,
+    /// which belongs to the CLI and is only read here.
     pub fn from_profile(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let v: Value =
@@ -407,10 +403,11 @@ pub fn start(
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
+    let profile = login.profile.as_ref();
+    let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
-    let bound = login.key.is_some();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -424,8 +421,8 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     Ok(Handle {
         origin,
-        bound,
         legacy: legacy.unwrap_or_default(),
+        agents,
         tx,
         rx,
         sent: 0,
@@ -556,11 +553,26 @@ impl Worker {
     /// Take over what the profile file has now, once the server confirmed whose it is. Every request
     /// comes after this. False when the credentials are not those of this replica. Shows nothing yet.
     async fn admit(&mut self) -> Res<bool> {
+        let file = self.login.profile.as_ref().map(|p| p.path.clone());
+        if let Some(file) = &file {
+            crate::signin::renew(&self.http, file, None).await;
+        }
         let Some(new) = self.login.reload().filter(|_| self.owned()) else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
-            let confirmed = new.confirm(&self.http).await;
+            let mut new = new;
+            let mut confirmed = new.confirm(&self.http).await;
+            // The clock may be wrong, or the server ended this token early.
+            if matches!(&confirmed, Err(Fail::No(e)) if signed_out(e))
+                && let Some(file) = &file
+            {
+                crate::signin::renew(&self.http, file, Some(&new.token)).await;
+                if let Some(next) = self.login.reload().filter(|n| n.token != new.token) {
+                    new = next;
+                    confirmed = new.confirm(&self.http).await;
+                }
+            }
             if matches!(confirmed, Ok(None) | Err(Fail::No(_))) {
                 self.disprove(&new);
             }
@@ -816,38 +828,21 @@ impl Worker {
     async fn take(&mut self, c: Cmd) {
         self.seen += 1;
         // A write only joins the queue here, and the next round asks the server before it sends. A
-        // key value leaves at once, and a locked window first needs the right login back.
-        let now = self.locked || matches!(c, Cmd::Key(..));
-        let admitted = if now {
+        // locked window first needs the right login back.
+        let admitted = if self.locked {
             self.admit().await
         } else {
             Ok(self.login.reload().is_some())
         };
-        match (&admitted, &c) {
-            (Ok(true), _) => {}
-            (Err(Fail::Later(_) | Fail::Reset), Cmd::Key(name, _)) if !self.locked => {
-                let why = refusal(&admitted);
-                return self.tell(News::Say(format!("{name} was not saved. {why}")));
-            }
-            _ => {
-                self.lock(format!("Not saved. {}", refusal(&admitted)));
-                self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
-                return;
-            }
+        if !matches!(admitted, Ok(true)) {
+            self.lock(format!("Not saved. {}", refusal(&admitted)));
+            self.unanswered = matches!(admitted, Err(Fail::Later(_) | Fail::Reset));
+            return;
         }
         let write = match c {
             Cmd::Vault(open) => {
                 self.vault_open = open;
                 return;
-            }
-            Cmd::Key(name, value) => {
-                return match self.save_key(name, value).await {
-                    Ok(text) => self.tell(News::Say(text)),
-                    Err(text) => {
-                        self.disprove(&self.login.clone());
-                        self.lock(text);
-                    }
-                };
             }
             Cmd::Write(mut p, replaces) => {
                 if matches!(p.op.as_str(), "page.save" | "project.save") {
@@ -917,8 +912,7 @@ impl Worker {
                     self.stale = true;
                     let rev = find_rev(&v["data"], id);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
-                    self.leases_dirty |=
-                        p.op.starts_with("key.") || p.input["reply"]["type"] == "release_with_key";
+                    self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(p.key.clone(), e.into());
@@ -1033,7 +1027,6 @@ impl Worker {
         let input = &p.input;
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        // Private key.set has its own typed, memory-only path.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
@@ -1054,6 +1047,7 @@ impl Worker {
         self.post(&p.op, attempt, body).await
     }
 
+<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
     /// One try, held in memory only. Returns what to tell the person, as an error when the server
     /// refused the login itself.
     async fn save_key(&self, name: KeyName, value: Secret) -> Result<String, String> {
@@ -1097,6 +1091,8 @@ impl Worker {
         })
     }
 
+=======
+>>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
     async fn post(&self, op: &str, key: &str, body: Vec<u8>) -> Res<Value> {
         self.login.post(&self.http, op, Some(key), body).await
     }
@@ -1181,7 +1177,11 @@ impl Worker {
                         return Err(invalid());
                     }
                     self.leases_dirty |= deltas.iter().any(|d| match d {
-                        Delta::Upsert(row) => row.kind == "key_collection",
+                        // A release in the browser changes the request only.
+                        Delta::Upsert(row) => {
+                            row.kind == "key_collection"
+                                || row.kind == "request" && row.data["kind"] == "key"
+                        }
                         Delta::Remove { kind, .. } => kind == "key_collection",
                     });
                     changed |= !deltas.is_empty();
@@ -2166,7 +2166,11 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
                     .collect();
                 (
                     s(&card["summary"]),
+<<<<<<< 8f89ef12f1795d33418804f868ce1b228f949682
                     says(),
+=======
+                    format!("{to} {}.", zack_proto::receives(refs().count())),
+>>>>>>> 34060de66bb3e6ba7da85e9e6d1800428353b39f
                     vec![
                         opt("Approve".into(), ""),
                         opt("Decline".into(), "The issue stays blocked"),

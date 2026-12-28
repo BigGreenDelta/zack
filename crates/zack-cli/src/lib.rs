@@ -8,16 +8,22 @@ pub mod commands;
 pub mod connect;
 pub mod daemon;
 pub mod dir;
+pub mod document;
+pub mod door;
 pub mod error;
 pub mod export;
 pub mod jsonc;
 pub mod keys;
+pub mod legacy;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;
 pub mod profile;
 pub mod proof;
+pub mod receipt;
+pub mod setup;
 pub mod toml_section;
+pub mod yaml_entry;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use client::Client;
@@ -36,7 +42,7 @@ pub(crate) fn now() -> Time {
 #[command(
     name = "zack",
     version,
-    about = "Start with zack connect --url https://zack.artesiana.de",
+    about = "Start with zack connect",
     after_help = "Every operation also works as words, for example: zack proposal list --state pending\nEvery operation by name: zack ops --names\nFields of one operation: zack issue update --help"
 )]
 pub struct Cli {
@@ -51,8 +57,15 @@ pub struct Cli {
 pub enum Command {
     /// Sign in and set up every agent client on this machine.
     Connect {
+        /// Server to use. Default: the one this computer is connected to.
         #[arg(long)]
-        url: String,
+        url: Option<String>,
+        /// Sign in with another account.
+        #[arg(long)]
+        switch: bool,
+        /// Report progress as one JSON object per line.
+        #[arg(long)]
+        json: bool,
         /// Install the two-tool MCP surface.
         #[arg(long)]
         code: bool,
@@ -63,13 +76,26 @@ pub enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    /// Check the setup on this computer and repair it.
+    Doctor,
+    /// Sign this computer out and remove Zack from every agent client.
+    Disconnect,
+    /// For `install.sh`, which checked the release before.
+    #[command(hide = true)]
+    Setup {
+        #[command(subcommand)]
+        action: setup::Setup,
+    },
     /// Wake registered local agent sessions when an outcome arrives.
     Daemon {
         #[arg(long)]
         foreground: bool,
+        /// A sign-in that has ended is a success, or launchd would start this again and again.
+        #[arg(long, hide = true, requires = "foreground")]
+        launchd: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
-        /// Install and start the systemd user service.
+        /// Install and start the listener as a service of this user.
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
     },
@@ -398,23 +424,58 @@ pub async fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Connect {
             url,
+            switch,
+            json,
             code,
             no_daemon,
             label,
         } => {
             let options = connect::Options {
                 url,
+                mode: if switch {
+                    connect::Mode::Switch
+                } else {
+                    connect::Mode::Connect
+                },
                 code,
                 daemon: !no_daemon,
                 label,
                 exe: exe()?,
                 homes: adapters::Homes::from_env()?,
+                json,
                 second: Duration::from_secs(1),
             };
-            connect::run(&Store::from_env()?, options).await?;
+            let store = Store::from_env_for_setup(&options.homes.home)?;
+            connect::run(&store, options).await?;
+        }
+        Command::Doctor => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            let id = store.select(profile.as_deref())?;
+            let options = connect::Options {
+                url: Some(store.load(&id)?.origin.clone()),
+                mode: connect::Mode::Repair,
+                code: adapters::uses_code(&receipt::Receipt::of(&store)?, &id),
+                daemon: true,
+                label: None,
+                exe: exe()?,
+                homes,
+                json: false,
+                second: Duration::from_secs(1),
+            };
+            connect::run(&store, options).await?;
+        }
+        Command::Disconnect => {
+            connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
+        }
+        Command::Setup { action } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            setup::run(&store, &homes, action).await?;
         }
         Command::Daemon {
             foreground,
+            launchd,
             socket,
             install_service,
         } => {
@@ -422,10 +483,13 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             if install_service {
                 let homes = adapters::Homes::from_env()?;
-                let path = daemon::install_service(&store, &id, &exe()?, &homes)?;
+                let path = daemon::install_service(&store, &id, &exe()?, &homes).await?;
                 commands::print_line(&format!("Installed {}", path.display()))?;
             } else if foreground {
-                daemon::run(&store, &id, socket).await?;
+                match daemon::run(&store, &id, socket).await {
+                    Err(Error::Reconnect(_)) if launchd => {}
+                    result => result?,
+                }
             } else {
                 let status = daemon::start_detached(&store, &id, &exe()?, socket).await?;
                 commands::print_line(&status.to_string())?;
@@ -644,6 +708,10 @@ mod tests {
     #[test]
     fn command_shapes() {
         for args in [
+            "connect",
+            "connect --switch --json",
+            "doctor",
+            "disconnect",
             "connect --url https://example.org",
             "connect --url https://example.org --code --no-daemon --label laptop",
             "daemon --foreground --socket /tmp/z.sock",
