@@ -383,15 +383,19 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
     Ok(ts)
 }
 
-const PERSON:&str="SELECT a.*,local_time::time AS t,
+fn person_sql() -> String {
+    format!(
+        "SELECT a.*,local_time::time AS t,
           ceil(extract(epoch FROM (((local_time::date+slack_end+
            CASE WHEN local_time::time>=slack_end THEN interval '1 day' ELSE interval '0' END)
            AT TIME ZONE slack_zone)-$3::timestamptz)))::bigint AS delay
          FROM actors a CROSS JOIN LATERAL (SELECT $3::timestamptz AT TIME ZONE a.slack_zone AS local_time) l
-         WHERE a.workspace_id=$1 AND a.id=$2 AND a.kind='human' AND a.enabled AND a.archived_at IS NULL
+         WHERE a.workspace_id=$1 AND a.id=$2 AND a.kind='human' AND {}
           AND NOT EXISTS(SELECT FROM actors b WHERE b.workspace_id=a.workspace_id AND b.kind='human' AND b.enabled AND b.archived_at IS NULL
-            AND b.id<>a.id AND lower(b.verified_email)=lower(a.verified_email))
-          AND NOT EXISTS(SELECT FROM removed_logins r WHERE r.workspace_id=a.workspace_id AND lower(r.email)=lower(a.verified_email))";
+            AND b.id<>a.id AND lower(b.verified_email)=lower(a.verified_email))",
+        zack_core::auth::welcome_sql("a")
+    )
+}
 
 fn quiet_delay(row: &PgRow) -> Option<i64> {
     let (start, end, now): (chrono::NaiveTime, chrono::NaiveTime, chrono::NaiveTime) =
@@ -414,7 +418,7 @@ async fn recipient(
     team: &str,
 ) -> Result<(String, String), Failure> {
     let mut tx = app.scoped(j.ws, j.person).await?;
-    let row = sqlx::query(PERSON)
+    let row = sqlx::query(&person_sql())
         .bind(j.ws)
         .bind(j.person)
         .bind(chrono::Utc::now())

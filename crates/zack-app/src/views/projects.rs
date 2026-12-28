@@ -51,14 +51,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .children((!s.sel.is_empty()).then(|| capsule(s)))
 }
 
-/// Centered page column: 28 above, 32 beside, at most `w` wide.
-pub fn sheet(key: &str, w: f32) -> (El, El) {
-    (
-        scroll(key).items_center(),
-        col().w_full().max_w(w).px(32.0).pt(28.0).pb(64.0),
-    )
-}
-
 fn overview(s: &State) -> El {
     let t = &s.t;
     let today = s.db.timeline.today;
@@ -88,6 +80,7 @@ fn overview(s: &State) -> El {
         };
         let e = table_row(t)
             .hover_fill(t.hover)
+            .held(t.pressed)
             .child(cell(
                 0.3,
                 row()
@@ -184,6 +177,7 @@ fn roadmap(s: &State, width: f32) -> El {
                 .items_center()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
                 .hover_fill(t.hover)
+                .held(t.pressed)
                 .child(
                     row()
                         .w(PROJECT_W)
@@ -569,6 +563,7 @@ pub fn saved_views(s: &State) -> El {
                 .count();
         let e = table_row(t)
             .hover_fill(t.hover)
+            .held(t.pressed)
             .child(cell(240.0, row().child(cut(&v.name, MEDIUM, t.ink))))
             .child(cell(0.0, row().child(cut(&v.caption, BODY, t.ink2))))
             .child(
