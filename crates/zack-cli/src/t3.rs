@@ -133,7 +133,7 @@ impl Thread {
         let home = || {
             moved()
                 .or_else(above)
-                .or_else(|| Some(folder(&os::home()?)))
+                .or_else(|| Some(folder(Path::new(&os::home()?))))
         };
         own.then(home).flatten().map(|home| Self { id, home })
     }
@@ -141,7 +141,7 @@ impl Thread {
     fn command(&self, seat: &Seat) -> Option<tokio::process::Command> {
         let own = seat.path.clone().map(OsString::from);
         let mut paths = [own, std::env::var_os("PATH")].into_iter().flatten();
-        let below = os::home().map(|home| home.join(".local/bin"));
+        let below = os::home().map(|home| Path::new(&home).join(".local/bin"));
         let program = paths
             .find_map(|path| os::program_in(&path, "t3"))
             .or_else(|| os::program_in(below?.as_os_str(), "t3"))?;

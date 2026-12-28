@@ -80,8 +80,8 @@ impl Homes {
         if let Some(home) = var("ZACK_TEST_HOME") {
             return Ok(Self::at(home));
         }
-        let mut homes =
-            Self::usual(os::home().ok_or_else(|| Error::invalid(format!("Set {}.", os::HOME)))?);
+        let home = os::home().ok_or_else(|| Error::invalid(format!("Set {}.", os::HOME)))?;
+        let mut homes = Self::usual(home.into());
         homes.isolated = false;
         if let Some(dir) = var("CLAUDE_CONFIG_DIR") {
             homes.claude_json = dir.join(".claude.json");
@@ -921,6 +921,7 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
             outcome,
             removed: 0,
             old_names: None,
+            off: false,
         });
     }
     reports

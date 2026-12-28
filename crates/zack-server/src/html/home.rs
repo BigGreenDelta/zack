@@ -4,7 +4,7 @@ use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
 use zack_core::{issue_acceptor, issue_live, rights};
-use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
+use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy};
 
 /// Rows per list.
 const ROWS: i64 = 30;

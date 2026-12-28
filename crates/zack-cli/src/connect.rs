@@ -106,12 +106,9 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
             })?,
         },
     })?;
+    let json = options.json;
     let say = |event: Value, text: String| {
-        commands::print_line(&if options.json {
-            event.to_string()
-        } else {
-            text
-        })
+        commands::print_line(&if json { event.to_string() } else { text })
     };
     let closed = store.closed().iter().map(|dir| {
         format!(

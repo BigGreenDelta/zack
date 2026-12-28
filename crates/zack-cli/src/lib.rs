@@ -810,6 +810,8 @@ mod tests {
         for args in [
             "connect",
             "connect --switch --json",
+            "connect --no-t3",
+            "connect --t3",
             "doctor",
             "disconnect",
             "connect --url https://example.org",

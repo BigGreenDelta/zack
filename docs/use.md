@@ -53,7 +53,7 @@ Ask me in Zack whether duplicate contacts should be merged or skipped, and wait 
 
 An agent can also ask a colleague: "Ask Ben in Zack whether we can deploy today."
 
-An agent that is waiting gets the answer at once. If its session has ended, Claude Code, Codex and OpenCode carry on where they stopped. If you have that session open yourself, Zack does not start a second one. Other agents get the answer at their next start.
+An agent that is waiting gets the answer at once. If its session has ended, Claude Code, Codex and OpenCode carry on where they stopped. If you have that session open yourself, Zack does not start a second one. A thread in T3 Code gets the answer as its next message. Other agents get the answer at their next start.
 
 Permission prompts are not questions in Zack. If Claude Code has waited in its own window for a minute, your inbox tells you on which computer. You can only decide it there. Zack does not see the prompts of other agents.
 
@@ -62,6 +62,8 @@ Permission prompts are not questions in Zack. If Claude Code has waited in its o
 Open `/download` on your Zack server there, for example `https://zack.example.com/download`. The page shows one line for that computer. It checks the download before it installs anything: a release lists the checksum of every file, and that list is signed. Then it installs the app and the `zack` command and opens the app. You approve once in the browser. If Zack is already there, click **Connect Zack to this server** instead, then **Sign in** in Zack. Then restart the agents that were already running.
 
 Zack adds itself to Claude Code, Codex, OpenCode, Cursor, Gemini CLI, Antigravity and Hermes where it finds them. `zack doctor` checks and repairs this. `zack disconnect` takes it back.
+
+If you use T3 Code, every thread there has Zack too, whichever agent runs in it. If T3 Code knows several accounts, the page where you approve asks which of them get Zack. `zack connect --switch` asks again. `zack connect --no-t3` keeps Zack out of T3 Code, `--t3` brings it back.
 
 On Windows, Zack works with Claude Code, Codex and OpenCode installed for Windows itself. For a session inside WSL, run the line for Linux inside WSL.
 

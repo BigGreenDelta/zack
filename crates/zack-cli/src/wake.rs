@@ -1279,7 +1279,7 @@ impl Waker {
                 Some(thread) => match thread.send(&desk.seat, &wake.text).await {
                     Ok(true) => Ok(Posted::Done),
                     Ok(false) => Ok(Posted::Failed),
-                    Err(e) => Err(Error::invalid(e)),
+                    Err(e) => Err(Error::invalid(e.to_string())),
                 },
                 None => Ok(Posted::Gone),
             },
