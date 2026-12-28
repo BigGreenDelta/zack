@@ -363,16 +363,15 @@ async fn desktop_writes() {
     let card = format!("d-{q}");
     let card = ui.state.db.quiet.iter().find(|c| c.id == card).unwrap();
     assert!(card.text.contains("July"));
-    assert!(
-        card.receipt == zack_app::model::Receipt::None,
-        "no undo of a later change"
-    );
-    ui.state.apply(Act::Undo { sure: true });
-    until(&mut ui, "the refusal", |s| {
-        let said = s.toast.as_ref().map_or("", |t| &t.text);
-        said.contains("An answer is final") && s.ask(&q).is_none()
-    })
-    .await;
+    assert!(card.receipt == zack_app::model::Receipt::None);
+    // The server would refuse it, so the app does not even ask.
+    let undone = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='event.undo'";
+    let before = stack.count(undone).await;
+    ui.state.apply(Act::Undo { sure: false });
+    let said = ui.state.toast.as_ref().unwrap();
+    assert_eq!(said.text, "This is final and has no undo.");
+    until(&mut ui, "nothing to send", |s| s.queued == 0).await;
+    assert_eq!(stack.count(undone).await, before);
     let input = json!({"id":q,"expected":"2","reason":"Changed my mind"});
     let request = stack
         .browser(Method::POST, "/api/v1/op/request.stop")
@@ -452,11 +451,16 @@ async fn desktop_writes() {
             .unwrap()
             .id
             .clone();
-        act!(if approve {
-            Act::Approve(draft_id)
+        if approve {
+            // The row shows a title only, so its button leads to the card.
+            ui.state.apply(Act::Approve(draft_id.clone()));
+            let card = draft_id.strip_prefix("draft-").unwrap();
+            assert_eq!(ui.state.item.as_deref(), Some(card));
+            assert!(ui.state.screen == Screen::Inbox);
+            act!(Act::Choose(card.into(), 0));
         } else {
-            Act::Discard(draft_id)
-        });
+            act!(Act::Discard(draft_id));
+        }
         assert_eq!(ui.state.db.issue("Z-2").is_some(), approve);
     }
     agent.state.apply(Act::Priority(vec![id.clone()], 1));
@@ -549,6 +553,20 @@ async fn desktop_writes() {
         on_disk["markdown"],
         written.replacen("Invoices", "Invoices!", 1)
     );
+    // What was typed as evidence stays with the edit. After a start it says what was wrong with it.
+    drop(agent);
+    agent = window(
+        &sync::Login::from_profile(&a.profile_path()).unwrap(),
+        &home.0.join("agent"),
+    );
+    until(&mut agent, "page", |s| s.db.page("notes").is_some()).await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    until(&mut agent, "words", |s| s.kept().is_some()).await;
+    assert_eq!(why(&agent.state), reason);
+    agent.state.apply(Act::Wiki(Do::Again));
+    assert_eq!(agent.state.source_ref.text, "Z-999");
+    assert_eq!(agent.state.evidence.text, "Check invoice details");
+    agent.state.apply(Act::CloseOverlay);
     let first = agent.state.wiki.ed.doc.blocks[0].id;
     agent.update(|s, tx| {
         s.wiki.ed.field(first.into()).unwrap().text.pop();
@@ -830,3 +848,4 @@ async fn send_proof(ui: &mut Window, outcome: &str) {
     .await;
 }
 mod recovery;
+mod suggestions;

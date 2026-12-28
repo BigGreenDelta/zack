@@ -461,6 +461,11 @@ fn combine(into: &mut Value, other: &Value, seen: &Value) {
             *a = json!({});
             combine(a, other, seen);
         }
+        // This window has none left. What it knew of the others it sent or threw away.
+        (a @ Value::Null, Value::Array(_)) => {
+            *a = json!([]);
+            combine(a, other, seen);
+        }
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in b {
                 if seen[k] != *v {
@@ -522,6 +527,24 @@ fn merge_editors(next: &Value, other: &mut Value, seen: &Value, previous: &Value
     joins
 }
 
+// What another window sent or threw away is gone from the disk. It goes here too, unless
+// somebody changed it in this window since.
+fn forget(next: &mut Value, other: &Value, seen: &Value) {
+    for (kind, group) in next.as_object_mut().into_iter().flatten() {
+        let (other, seen) = (&other[kind], &seen[kind]);
+        match group {
+            Value::Object(map) => {
+                map.retain(|id, v| seen.get(id) != Some(v) || other.get(id).is_some());
+            }
+            Value::Array(list) => {
+                let has = |all: &Value, v: &Value| all.as_array().is_some_and(|l| l.contains(v));
+                list.retain(|v| !has(seen, v) || has(other, v));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Store {
     pub(crate) fn save_drafts(
         &mut self,
@@ -547,8 +570,9 @@ impl Store {
         let previous = saved["joins"].take();
         let other = &mut saved["input"];
         let joins = merge_editors(&next, other, seen, &previous);
+        forget(&mut next, other, seen);
         combine(&mut next, other, seen);
-        Self::write_drafts(&tx, (!next.is_null()).then_some(&next), joins)?;
+        Self::write_drafts(&tx, holds_text(&next).then_some(&next), joins)?;
         tx.commit()
     }
 
@@ -1216,6 +1240,84 @@ mod tests {
         }
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    /// The app can end between any two of its steps. The queue has the last word of a field, and the
+    /// half of it that was typed before is gone in the same step, or the next start would send it last.
+    #[test]
+    fn a_saved_field_leaves_no_older_half_of_it_behind() -> Result<()> {
+        let issue =
+            json!({"issue":"i","on":["i","6"],"patch":{"title":"T","body":"Half"},"seen":null});
+        let other = json!({"issue":"other","on":["other","2"],"patch":{"body":"Half"},"seen":null});
+        let contact = json!({"contact":"c","fields":["Half",null,null,null],"seen":null});
+        let all = |fields: &[&Value]| json!({"comments":{"i":"mine"},"fields":fields});
+        let mut s = Store::open(None)?;
+        s.save_drafts(Some(&all(&[&issue, &other, &contact])), None)?;
+        // Another property of the same issue says nothing about its words.
+        let prio = json!({"id":"i","expected":"6","patch":{"priority":1}});
+        s.push(&pending("prio", "issue.update", prio))?;
+        let owner = json!({"id":"c","expected":"3","owner_id":"me"});
+        s.push(&pending("owner", "contact.save", owner))?;
+        assert_eq!(s.drafts()?, Some(all(&[&issue, &other, &contact])));
+
+        let words = json!({"id":"i","expected":"6","patch":{"body":"Half a thought"}});
+        s.push(&pending("words", "issue.update", words))?;
+        assert_eq!(s.drafts()?, Some(all(&[&other, &contact])));
+        // What is typed after that save is newer than it and stays, shorter or longer.
+        for later in ["Ha", "Half a thought and more"] {
+            let mut on = issue.clone();
+            on["patch"] = json!({"body":later});
+            s.save_drafts(
+                Some(&all(&[&on, &other, &contact])),
+                Some(&all(&[&other, &contact])),
+            )?;
+            assert_eq!(s.drafts()?, Some(all(&[&on, &other, &contact])));
+            s.save_drafts(
+                Some(&all(&[&other, &contact])),
+                Some(&all(&[&on, &other, &contact])),
+            )?;
+        }
+        let name = json!({"id":"c","expected":"3","name":"Half a name"});
+        s.push(&pending("name", "contact.save", name.clone()))?;
+        assert_eq!(s.drafts()?, Some(all(&[&other])));
+        // A write the queue does not take leaves the words where they are.
+        s.save_drafts(Some(&all(&[&contact])), Some(&all(&[&other])))?;
+        assert!(
+            s.push(&pending("name", "contact.save", name.clone()))
+                .is_err()
+        );
+        assert_eq!(s.drafts()?, Some(all(&[&contact])));
+        // The last text of all leaves nothing.
+        s.save_drafts(Some(&json!({"fields":[contact]})), Some(&all(&[&contact])))?;
+        s.push(&pending("again", "contact.save", name))?;
+        assert_eq!(s.drafts()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_sent_in_one_window_does_not_come_back_from_the_other() -> Result<()> {
+        let mut s = Store::open(None)?;
+        let both = json!({"dialogs":["a","b"],"comments":{"i":"one"}});
+        s.save_drafts(Some(&both), None)?;
+        // One window sends "a" and the comment. The other one still remembers both.
+        s.save_drafts(Some(&json!({"dialogs":["b"],"comments":{}})), Some(&both))?;
+        let more = json!({"dialogs":["a","b","c"],"comments":{"i":"one"}});
+        s.save_drafts(Some(&more), Some(&both))?;
+        assert_eq!(
+            s.drafts()?,
+            Some(json!({"dialogs":["b","c"],"comments":{}}))
+        );
+        // Typed on since then, it is a text of its own.
+        let on = json!({"dialogs":["b","c"],"comments":{"i":"one, two"}});
+        s.save_drafts(Some(&on), Some(&more))?;
+        assert_eq!(s.drafts()?, Some(on.clone()));
+        // A window that sends its last one leaves those of the others.
+        let mine = json!({"dialogs":["c"],"comments":{"i":"one, two"}});
+        s.save_drafts(None, Some(&mine))?;
+        assert_eq!(s.drafts()?, Some(json!({"dialogs":["b"]})));
+        s.save_drafts(None, Some(&on))?;
+        assert_eq!(s.drafts()?, None);
         Ok(())
     }
 

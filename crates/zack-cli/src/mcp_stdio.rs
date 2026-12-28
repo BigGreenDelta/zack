@@ -1,6 +1,6 @@
 //! MCP over stdin and stdout, one JSON-RPC message per line.
 use crate::{
-    asks::{self, Read},
+    asks::{self, Read, Sending},
     bridge::Bridge,
     client::{Client, MAX_RESULT, Reply},
     dir::{Dir, effective_uid},
@@ -13,13 +13,19 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
-    os::unix::fs::MetadataExt,
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::fs::MetadataExt,
+    },
     path::Path,
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest,
+        unix::AsyncFd,
+    },
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
@@ -121,7 +127,7 @@ impl Server {
     pub async fn serve(
         self: Arc<Self>,
         input: impl AsyncBufRead + Unpin,
-        output: impl AsyncWrite + Unpin + Send + 'static,
+        output: impl AsyncWrite + AsFd + Unpin + Send + 'static,
     ) -> std::io::Result<()> {
         let timer = async {
             loop {
@@ -137,11 +143,24 @@ impl Server {
     async fn answer_all(
         self: Arc<Self>,
         mut input: impl AsyncBufRead + Unpin,
-        output: impl AsyncWrite + Unpin + Send + 'static,
+        output: impl AsyncWrite + AsFd + Unpin + Send + 'static,
     ) -> std::io::Result<()> {
         let output = Arc::new(tokio::sync::Mutex::new(output));
         let running: Arc<Mutex<HashMap<String, AbortHandle>>> = Default::default();
         let mut calls = JoinSet::new();
+        // Replies that need no work go out in their order, and not from this loop: while nobody reads
+        // them, the next line in can be the cancellation of what stands in the way.
+        let (short, mut replies) = tokio::sync::mpsc::channel::<String>(1024);
+        let mut writer = JoinSet::new();
+        writer.spawn({
+            let output = output.clone();
+            async move {
+                while let Some(line) = replies.recv().await {
+                    write_line(&output, &line).await?;
+                }
+                std::io::Result::Ok(())
+            }
+        });
         loop {
             while calls.try_join_next().is_some() {}
             let mut line = vec![];
@@ -158,7 +177,9 @@ impl Server {
             let message = match decode(&line) {
                 Ok(message) => message,
                 Err(reply) => {
-                    write_line(&output, &reply).await?;
+                    if short.send(reply).await.is_err() {
+                        break;
+                    }
                     if line.last() != Some(&b'\n') {
                         break;
                     }
@@ -188,7 +209,12 @@ impl Server {
                     }
                 }
                 let reply = self.answer(&id, &method, &message["params"]);
-                write_line(&output, &reply).await?;
+                if method == "initialize" {
+                    // Nothing goes out before the handshake, whoever sends all lines at once.
+                    write_line(&output, &reply).await?;
+                } else if short.send(reply).await.is_err() {
+                    break;
+                }
                 continue;
             }
             // Calls run side by side, so a long wait never blocks a ping or a cancellation.
@@ -202,27 +228,52 @@ impl Server {
                         Ok((result, reads)) => (success(&id, &result.to_string()), reads),
                         Err(why) => (failure(&id, -32602, &why), vec![]),
                     };
-                    done.lock()
+                    let bridge = server.bridge().filter(|_| !reads.is_empty());
+                    // Until its turn has come, its first byte can go out and its note is made, a call
+                    // can be cancelled. From the first byte on a line goes out whole.
+                    let mut output = output.lock().await;
+                    room(output.as_fd()).await;
+                    let sent = match &bridge {
+                        Some(bridge) => bridge.sending(&message["params"], reads),
+                        None => Ok(vec![]),
+                    };
+                    let (sent, reply) = match sent {
+                        Ok(sent) => (sent, reply),
+                        Err(e) => {
+                            let error = tool_result(&json!({"error":e.to_api()}), true);
+                            (vec![], success(&id, &error.to_string()))
+                        }
+                    };
+                    let mine = done
+                        .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&name);
+                    if mine.is_none() {
+                        sent.into_iter().for_each(Sending::failed);
+                        return;
+                    }
+                    let written = put_line(&mut *output, &reply).await;
+                    drop(output);
                     // An agent has read only what reached its client.
-                    if write_line(&output, &reply).await.is_ok()
-                        && let Some(bridge) = server.bridge()
-                    {
-                        for read in reads {
-                            bridge.read(read).await;
-                        }
+                    match (written, bridge) {
+                        (Ok(()), Some(bridge)) => bridge.read(sent).await,
+                        _ => sent.into_iter().for_each(Sending::failed),
                     }
                 }
             });
             entries.insert(name, handle);
         }
+        drop(short);
         // The host closed stdin. Finish what is running, within the longest wait.
-        let _ = tokio::time::timeout(Duration::from_secs(15), async {
+        let end = tokio::time::timeout(Duration::from_secs(15), async {
             while calls.join_next().await.is_some() {}
-        })
-        .await;
-        Ok(())
+            writer.join_next().await
+        });
+        match end.await {
+            // Nobody hears us any more.
+            Ok(Some(Ok(result))) => result,
+            _ => Ok(()),
+        }
     }
 
     fn answer(&self, id: &Value, method: &str, params: &Value) -> String {
@@ -505,7 +556,17 @@ async fn write_line(
     output: &tokio::sync::Mutex<impl AsyncWrite + Unpin>,
     line: &str,
 ) -> std::io::Result<()> {
-    let mut output = output.lock().await;
+    put_line(&mut *output.lock().await, line).await
+}
+/// Waits until something can be written. Whatever is never full, for example a file, has room.
+async fn room(output: BorrowedFd<'_>) {
+    // SAFETY: it is borrowed, so it stays open and the same for as long as this looks at it.
+    let output = unsafe { AsyncFd::register_with_interest(output, Interest::WRITABLE) };
+    if let Ok(output) = output {
+        let _ = output.writable().await;
+    }
+}
+async fn put_line(output: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io::Result<()> {
     output.write_all(format!("{line}\n").as_bytes()).await?;
     output.flush().await
 }

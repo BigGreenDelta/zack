@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 use zack_proto::{ErrorCode, Id, NotStarted, Time};
 
 const ASKS: &str = "asks";
@@ -21,6 +21,8 @@ pub const VERSION: u32 = 1;
 const STRANGE: &str = "It is not known which session asked this. Only that one goes on with it";
 /// An answer that the agent has read, until the server knows it too.
 const READ: &str = ".read";
+/// The same before the reply is out. Between the two the process that writes it can end.
+const SENT: &str = ".sent";
 /// This request is over for good. Whoever sends it again gets the old reply from the server and
 /// would look like somebody who waits. The server keeps those replies for ever, so this stays too.
 const DONE: &str = ".done";
@@ -142,6 +144,63 @@ pub struct Read {
     /// Decided at once in the reply to the question itself. No card waits for a word about it.
     #[serde(default)]
     also: Vec<Id>,
+    #[serde(default)]
+    pub at: Option<Time>,
+    /// How the client's own record names the call that this answers, see `seat::call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The process that writes the reply, see `seat::born`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+}
+impl Read {
+    pub fn requests(&self) -> impl Iterator<Item = Id> + '_ {
+        let ids = self.receipts.iter().map(|r| r.request);
+        ids.chain(self.also.iter().copied())
+    }
+    pub fn age(&self) -> Duration {
+        let age = self.at.and_then(|at| (crate::now() - at).to_std().ok());
+        age.unwrap_or(Duration::MAX)
+    }
+}
+/// A reply with an answer in it, on its way to the client. If it is dropped in the middle, the note
+/// stays, because nobody here knows then.
+#[must_use]
+pub struct Sending {
+    asks: Asks,
+    name: Option<String>,
+    read: Read,
+}
+impl Sending {
+    /// It could not be written out.
+    pub fn failed(self) {
+        if let Some(name) = &self.name {
+            self.asks.unsent(name);
+        }
+    }
+    /// It is out, so nobody has to wake the session for it. Nothing slow may come before this.
+    pub fn arrived(&self) {
+        if let Some(name) = &self.name {
+            let _ = self.asks.arrived(name);
+        }
+    }
+    /// The rest, after `arrived`. If this process does not come to it, the listener does.
+    pub async fn report(mut self, client: &Client) {
+        for id in self.read.requests() {
+            self.asks.done(id);
+        }
+        let session = self.read.seat.id();
+        match report(client, session, "working", true, &mut self.read.receipts).await {
+            // The listener says the rest later.
+            Ok(()) if !self.read.receipts.is_empty() => {}
+            Ok(()) => {
+                if let Some(name) = self.name {
+                    let _ = own::remove(&self.asks.0, format!("{name}{READ}"));
+                }
+            }
+            Err(e) => eprintln!("Zack cannot report that the work goes on: {e}"),
+        }
+    }
 }
 /// A file that this version cannot read, and what it still says.
 pub struct Strange {
@@ -421,32 +480,83 @@ impl Asks {
         });
         found.collect()
     }
-    /// The reply is written out, so nobody has to wake the session for it. Clients end this process
-    /// right after a reply. What the server should hear is on the disk by then, and if this process
-    /// does not come to it, the listener says it.
-    pub async fn read(&self, client: &Client, mut read: Read) {
-        let at = crate::now();
-        read.receipts.iter_mut().for_each(|r| r.at = at);
-        let name = self.note(&read);
-        let ids = read.receipts.iter().map(|r| r.request);
-        for id in ids.chain(read.also) {
-            self.done(id);
+    /// Called right before the reply is written out. Clients end this process as soon as they have
+    /// it, so what the server should hear is on the disk by then, and only its name is missing.
+    /// If it cannot be, an answer does not go out: the session would be started for it again.
+    pub fn reply(&self, mut read: Read, call: Option<String>) -> Result<Sending> {
+        let now = crate::now();
+        read.receipts.iter_mut().for_each(|r| r.at = now);
+        (read.at, read.call) = (Some(now), call);
+        read.writer = seat::born(std::process::id());
+        // One file for all of it, and none of them replaces another.
+        let name = Id::new_v4().to_string();
+        let bytes = serde_json::to_vec(&read).unwrap_or_default();
+        let noted = own::write(&self.0, &format!("{name}{SENT}"), &bytes);
+        // A write has taken effect already, and nobody may repeat it for this.
+        if read.also.is_empty() {
+            noted.as_ref().map_err(|e| {
+                Error::Network(format!("Zack cannot note that you read this, so it keeps the answer for now. Is the disk full? {e}"))
+            })?;
         }
-        match report(client, read.seat.id(), "working", true, &mut read.receipts).await {
-            // The listener says the rest later.
-            Ok(()) if !read.receipts.is_empty() => {}
-            Ok(()) => drop(name.map(|name| own::remove(&self.0, name))),
-            Err(e) => eprintln!("Zack cannot report that the work goes on: {e}"),
-        }
+        Ok(Sending {
+            asks: self.clone(),
+            name: noted.is_ok().then_some(name),
+            read,
+        })
     }
-    /// One file for all of it, before the first of them is over. Returns its name.
-    pub fn note(&self, read: &Read) -> Option<String> {
-        let first = read.receipts.iter().map(|r| r.request);
-        let first = first.chain(read.also.iter().copied()).next()?;
-        let name = format!("{first}{READ}");
-        let bytes = serde_json::to_vec(read).ok()?;
-        // On a full disk only the word about it can get lost. The answer was read all the same.
-        own::write(&self.0, &name, &bytes).ok().map(|()| name)
+    /// The replies that are on their way, or were when their process ended.
+    pub fn on_the_way(&self) -> Result<Vec<(String, Read)>> {
+        let mut sent = vec![];
+        for name in self.0.names()? {
+            let Some(name) = name.to_str().and_then(|n| n.strip_suffix(SENT)) else {
+                continue;
+            };
+            let read = self.reading(&format!("{name}{SENT}"));
+            sent.extend(read.map(|read| (name.to_owned(), read)));
+        }
+        Ok(sent)
+    }
+    fn reading(&self, name: &str) -> Option<Read> {
+        let bytes = self.0.read_private(name).ok()?;
+        let read: Read = serde_json::from_slice(&bytes).ok()?;
+        (read.seat.machine == seat::machine()).then_some(read)
+    }
+    /// Whether that reply still has no other name.
+    pub fn is_sent(&self, name: &str) -> Result<bool> {
+        self.holds(&format!("{name}{SENT}"))
+    }
+    /// It arrived.
+    pub fn arrived(&self, name: &str) -> std::io::Result<()> {
+        own::rename(&self.0, &format!("{name}{SENT}"), &format!("{name}{READ}"))
+    }
+    /// It did not arrive, or a person looks after it now.
+    pub fn unsent(&self, name: &str) {
+        let _ = own::remove(&self.0, format!("{name}{SENT}"));
+    }
+    /// The requests in all these notes. A session is reading them, or has read them, or it is not
+    /// decided yet. Nobody may be started or told for them meanwhile.
+    pub fn in_reading(&self) -> Result<HashSet<Id>> {
+        self.noted(&[SENT, READ])
+    }
+    /// Only those that a session has read. A reply on its way proves nothing.
+    pub fn have_read(&self) -> Result<HashSet<Id>> {
+        self.noted(&[READ])
+    }
+    /// From one look at the folder. Two of them do not see the same, so nobody compares them.
+    fn noted(&self, ends: &[&str]) -> Result<HashSet<Id>> {
+        let mut ids = HashSet::new();
+        for name in self.0.names()? {
+            let Some(name) = name.to_str() else { continue };
+            if !ends.iter().any(|end| name.ends_with(end)) {
+                continue;
+            }
+            // It can get its other name in this moment.
+            let other = name.strip_suffix(SENT).map(|n| format!("{n}{READ}"));
+            let read = self.reading(name);
+            let read = read.or_else(|| self.reading(&other?));
+            ids.extend(read.iter().flat_map(Read::requests));
+        }
+        Ok(ids)
     }
     /// What another process has read and could not report. `take` keeps it before the note goes.
     /// Returns whether one is so new that the other process is probably at it right now.
@@ -456,17 +566,17 @@ impl Asks {
             if !name.to_str().is_some_and(|n| n.ends_with(READ)) {
                 continue;
             }
-            let bytes = self.0.read_private(&name).unwrap_or_default();
-            let read: Option<Read> = serde_json::from_slice(&bytes).ok();
-            let read = read.filter(|r| r.seat.machine == seat::machine());
-            let Some(read) = read else { continue };
+            let Some(read) = name.to_str().and_then(|n| self.reading(n)) else {
+                continue;
+            };
             // It is read, whoever says so to the server. Nobody may be woken for it meanwhile.
-            let ids = read.receipts.iter().map(|r| r.request);
-            for id in ids.chain(read.also.iter().copied()) {
+            for id in read.requests() {
                 self.done(id);
             }
             let age = read.receipts.first().map(|r| crate::now() - r.at);
-            if age.is_some_and(|age| (0..5).contains(&age.num_seconds())) {
+            // An older version does not say who writes it.
+            let writes = read.writer.as_deref().is_none_or(seat::runs);
+            if writes && age.is_some_and(|age| (0..5).contains(&age.num_seconds())) {
                 young = true;
                 continue;
             }
@@ -585,6 +695,9 @@ fn reading(seat: Seat, answers: Vec<(Ask, bool)>, also: Vec<Id>) -> Option<Read>
         seat,
         receipts,
         also,
+        at: None,
+        call: None,
+        writer: None,
     })
 }
 /// Tells the server about a session. What it has is taken off the list. What it calls undecided
@@ -596,6 +709,7 @@ pub async fn report(
     listener: bool,
     receipts: &mut Vec<Receipt>,
 ) -> Result<()> {
+    let unclear = |r: &Receipt| r.why == Some(NotStarted::Unclear);
     let mut from = 0;
     while from < receipts.len() {
         let part = from..receipts.len().min(from + REPORT);
@@ -604,6 +718,15 @@ pub async fn report(
         let undecided: Vec<Id> = match client.call_op("session.beat", &input, None).await {
             Ok(reply) => {
                 serde_json::from_value(reply.data()["undecided"].clone()).unwrap_or_default()
+            }
+            // An older server does not know this reason. The card is worth more than that.
+            Err(e)
+                if e.api_code() == Some(ErrorCode::InvalidInput)
+                    && receipts[part.clone()].iter().any(unclear) =>
+            {
+                let part = receipts[part].iter_mut().filter(|r| unclear(r));
+                part.for_each(|r| r.why = None);
+                continue;
             }
             // An older server has no place for receipts.
             Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => vec![],

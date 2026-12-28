@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "zack-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4307,7 +4307,7 @@ dependencies = [
 
 [[package]]
 name = "zack-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4332,7 +4332,7 @@ dependencies = [
 
 [[package]]
 name = "zack-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "zack-memory"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "hex",
@@ -4384,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "zack-proto"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "hmac",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "zack-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4430,7 +4430,7 @@ dependencies = [
 
 [[package]]
 name = "zack-vault"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

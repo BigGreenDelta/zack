@@ -11,6 +11,7 @@ use rune_notify::{Click, Identity, Notification, PermissionOptions, Urgency};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use zack_proto::card::spelled;
 
 /// Key of the link a notification carries.
 const LINK: &str = "zack-link";
@@ -174,7 +175,8 @@ fn words(s: &State, a: &Ask) -> (String, String) {
         Some(i) => format!("{}\n{}", a.q, i.title),
         None => a.q.clone(),
     };
-    (title, body)
+    // No text turns around or hides something on its way out of the app.
+    (spelled(&title).into(), spelled(&body).into())
 }
 /// Where a click on the notification of a question leads.
 fn link(id: &str) -> String {

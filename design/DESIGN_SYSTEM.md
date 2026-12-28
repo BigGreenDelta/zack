@@ -275,7 +275,7 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Sidebar.** Order is fixed: search, Inbox, My Issues, All Issues, Projects with its projects, Views, Wiki & Memory, dock. Inbox count: open questions to you, hidden at 0. Presence strip: up to three badges and "3 waiting · 2 active" (German "3 warten · 2 aktiv"); it counts agents, so it can differ from the Inbox when a person asks. Waiting agents come first. Offline adds one line above the dock.
 
-**Inbox.** Needs you, newest first; Quiet is folded and never counts. Quiet holds finished work, comments and your past decisions with Undo. Past key decisions link to the Vault instead.
+**Inbox.** Needs you, newest first; Quiet is folded and never counts. Quiet holds finished work, comments and your past decisions. A decision is final, so it has no Undo. Past key decisions link to the Vault instead.
 - *Decision:* who asks, issue chip, question, one or two sentences of context with a number, options, reply field, Snooze and Done, what it unblocks.
 - *Key approval:* one row per key (checkbox, name, right), access time, "Approve 3 keys", Decline. Access time is `15 m | 30 m | 1 h | 8 h | 24 h` everywhere: `1 h` is preselected for a key request, `8 h` for a handoff. The number follows the checkboxes. Values are never shown.
 - *Handoff:* from → to with machines, then Key, Access, Done, Next in one box, then Release with key, Release without key, Keep it.
