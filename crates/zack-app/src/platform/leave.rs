@@ -557,7 +557,7 @@ mod tests {
         let dir = Dir::new();
         let (mut s, mut tx) = (State::mock(), Tx::default());
         s.shell.leave = dir.enter(false, 0).unwrap();
-        // Wayland without such keys, or a person who said no.
+        // Nobody else has it.
         for why in [vec![], vec![Unsupported], vec![PermissionDenied]] {
             refused(&mut s, &why, &mut tx);
             assert!(s.toast.is_none(), "{why:?}");

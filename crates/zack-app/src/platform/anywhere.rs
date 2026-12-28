@@ -1,7 +1,7 @@
 //! One key from any program: Zack comes forward with the form for a new issue.
 //!
-//! macOS, Windows and X11 give the key to the first program that asks, without a permission. Wayland
-//! has the desktop ask the person, who may choose another key or say no. Some have no such keys.
+//! macOS, Windows and X11 give the key to the first program that asks, without a permission. Zack takes
+//! none where that would cost the person something, see [`key`]. `Shell::anywhere` says if it has one.
 use super::{links, menu};
 use crate::state::{Act, State, ToastAct};
 use rune::{App, ShortcutError, Tx};
@@ -34,20 +34,52 @@ fn place() -> Option<String> {
     places().find(|p| p.0 == at).map(|p| p.1)
 }
 #[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MapVirtualKeyW(code: u32, how: u32) -> u32;
+    fn GetKeyboardLayoutList(room: i32, all: *mut isize) -> i32;
+    fn ToUnicodeEx(
+        key: u32,
+        place: u32,
+        down: *const u8,
+        out: *mut u16,
+        room: i32,
+        how: u32,
+        layout: isize,
+    ) -> i32;
+}
+#[cfg(windows)]
+const Z: u32 = b'Z' as u32;
+#[cfg(windows)]
 fn z() -> Option<u32> {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MapVirtualKeyW(code: u32, how: u32) -> u32;
-    }
     // SAFETY: takes and returns numbers, and only reads the keyboard layout.
-    Some(unsafe { MapVirtualKeyW(u32::from(b'Z'), 0) })
+    Some(unsafe { MapVirtualKeyW(Z, 0) })
+}
+/// Ctrl+Alt is AltGr on Windows: with Z it writes ż in Polish and æ on the international US layout.
+#[cfg(windows)]
+fn writes(layout: isize) -> bool {
+    let (mut down, mut out) = ([0u8; 256], [0u16; 8]);
+    // Ctrl and Alt.
+    (down[0x11], down[0x12]) = (0x80, 0x80);
+    // SAFETY: both buffers are as long as it expects. 4 keeps it from changing a dead key in progress.
+    unsafe { ToUnicodeEx(Z, 0, down.as_ptr(), out.as_mut_ptr(), 8, 4, layout) != 0 }
+}
+/// Any layout the person can switch to counts, because the key would stay taken there.
+#[cfg(windows)]
+fn costs() -> bool {
+    let mut all = [0; 64];
+    // SAFETY: it writes no more than the 64 it is told of.
+    let n = unsafe { GetKeyboardLayoutList(64, all.as_mut_ptr()) };
+    all.iter().take(n.max(0) as usize).any(|l| writes(*l))
+}
+/// Wayland has the desktop ask the person, and nobody wants that question at the first start.
+#[cfg(not(windows))]
+fn costs() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    cfg!(target_os = "linux") && (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
 }
 #[cfg(target_os = "linux")]
 fn z() -> Option<u32> {
-    // Wayland goes by the letter itself.
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
     let (x, _) = rune_x11::connect(None).ok()?;
     let (first, last) = (x.setup().min_keycode, x.setup().max_keycode);
     let count = last.checked_sub(first)?.saturating_add(1);
@@ -58,9 +90,12 @@ fn z() -> Option<u32> {
     (u32::from(first) + at as u32).checked_sub(8)
 }
 
-pub(super) fn add(app: App<State>) -> App<State> {
-    let key = place().unwrap_or_else(|| "ctrl+alt+z".into());
-    app.global_shortcut_named(&key, "new-issue", "New issue", pressed)
+/// The key to ask the system for, as Rune names it. `None` where Zack leaves it alone.
+pub(super) fn key() -> Option<String> {
+    (!costs()).then(|| place().unwrap_or_else(|| "ctrl+alt+z".into()))
+}
+pub(super) fn add(app: App<State>, key: &str) -> App<State> {
+    app.global_shortcut_named(key, "new-issue", "New issue", pressed)
 }
 
 /// Opens the form unless something else waits for the person. Then Zack only comes forward.
@@ -98,6 +133,29 @@ mod tests {
         }
         for (at, name) in [(16, "q"), (21, "y"), (44, "z"), (53, "/")] {
             assert!(places().any(|p| p == (at, format!("ctrl+alt+{name}"))));
+        }
+    }
+
+    /// Loaded, not switched to.
+    #[cfg(windows)]
+    #[test]
+    fn a_letter_on_the_key_is_left_to_the_person() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn LoadKeyboardLayoutW(name: *const u16, how: u32) -> isize;
+        }
+        for (name, letter) in [
+            ("00000415", true),  // Polish: ż
+            ("00020409", true),  // US, international: æ
+            ("00000407", false), // German
+            ("00000409", false), // US
+        ] {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: the name ends with a zero and lives through the call.
+            let layout = unsafe { LoadKeyboardLayoutW(wide.as_ptr(), 0) };
+            let language = u16::from_str_radix(&name[4..], 16).unwrap();
+            assert_eq!(layout as u16, language, "{name} is not there");
+            assert_eq!(writes(layout), letter, "{name}");
         }
     }
 }

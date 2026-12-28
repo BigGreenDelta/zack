@@ -2278,12 +2278,15 @@ fn the_key_from_any_program_is_written_where_people_look() {
                 .filter(|e| e.text.as_deref() == Some(KEYS))
                 .count()
         };
-        assert_eq!(shown(&ui), 0);
         let palette = matches!(look, Act::Palette);
         ui.run(look);
         if palette {
             ui.keys("new issue");
         }
+        // Where the system gave Zack no key, none is promised.
+        assert_eq!(shown(&ui), 0);
+        ui.0.update(|s, _| s.shell.anywhere = true);
+        ui.rest();
         assert_eq!(shown(&ui), 1);
     }
 }
