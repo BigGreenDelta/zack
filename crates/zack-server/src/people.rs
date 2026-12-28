@@ -511,7 +511,8 @@ pub(crate) async fn send_code(app: &App, link: &Link, email: &str) -> Result<Id,
     .await
     .map_err(db)?;
     tx.commit().await.map_err(db)?;
-    tokio::spawn(auth::send_code(key, from, email.to_owned(), code, None, id));
+    let (api, to) = (app.config.mail_api.clone(), email.to_owned());
+    tokio::spawn(auth::send_code(api, key, from, to, code, None, id));
     Ok(id)
 }
 /// The address this code was mailed to, for this link. The attempt counts before it is compared.

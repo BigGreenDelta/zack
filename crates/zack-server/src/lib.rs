@@ -57,6 +57,8 @@ pub struct ServerConfig {
     pub trust_proxy: bool,
     pub resend_api_key: Option<String>,
     pub mail_from: Option<String>,
+    /// Where mail goes instead of Resend. Only tests set it, no variable does.
+    pub mail_api: Option<String>,
     pub github_webhook_secret: Option<String>,
     pub slack_signing_secret: Option<String>,
     pub slack_client_secret: Option<String>,
@@ -79,6 +81,7 @@ impl ServerConfig {
             trust_proxy: get("ZACK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             resend_api_key: get("RESEND_API_KEY"),
             mail_from: get("RESEND_FROM"),
+            mail_api: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             slack_signing_secret: get("ZACK_SLACK_SIGNING_SECRET"),
             slack_client_secret: get("ZACK_SLACK_CLIENT_SECRET"),

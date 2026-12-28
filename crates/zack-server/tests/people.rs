@@ -922,6 +922,8 @@ fn mail() -> ServerConfig {
     ServerConfig {
         resend_api_key: Some("not-a-key".into()),
         mail_from: Some("zack@example.test".into()),
+        // Nothing listens there, and nothing leaves this machine.
+        mail_api: Some("http://127.0.0.1:9".into()),
         ..ServerConfig::default()
     }
 }
