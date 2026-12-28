@@ -300,7 +300,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
 
-**`Shift+V`.** Four theme tiles drawn from the real tokens, five swatches. Applies at once, stays per device. First start follows the system: light or Obsidian Dark, Steel.
+**`Shift+V`.** Four theme tiles drawn from the real tokens, five swatches, a slider for glass. Applies at once, stays per device. First start follows the system: light or Obsidian Dark, Steel.
 
 ## 9 Keyboard
 
@@ -309,7 +309,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | Everywhere | `⌘K` / `Ctrl+K` | Search or run |
 | | `C` | New issue |
 | | `Z` | Undo. Directly after a key change it says "Key changes have no undo". Undoing older work never brings a grant back |
-| | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent |
+| | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent, `↑` `↓` for glass |
 | | `[` | Collapse sidebar |
 | | `?` | Shortcuts |
 | | `Esc` | Close the top layer, then clear selection, then go up |
