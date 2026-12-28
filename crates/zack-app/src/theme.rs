@@ -619,7 +619,7 @@ fn base(t: Theme) -> Base {
 
 fn accent_colors(t: Theme, n: Accent) -> AccentColors {
     match (t, n) {
-        (_, Accent::Own(_)) => crate::look::accent(&base(t), t.is_dark(), n.reference()),
+        (_, Accent::Own(_)) => crate::look::accent(t.is_dark(), n.reference()),
         (Theme::Light, Accent::Steel) => AccentColors {
             solid: c(0x4C658C),
             hover: c(0x435A7E),

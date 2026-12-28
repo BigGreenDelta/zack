@@ -1,6 +1,6 @@
 //! From the few values of a [`Sheet`] to every colour.
 use super::file::{Mode, Sheet};
-use super::{Behind, TEXT, blend, encode, readable, settle, worst};
+use super::{Behind, blend, encode, settle, worst};
 use crate::theme::{Accent, AccentColors, Base, Theme, Tokens};
 use rune::Color;
 
@@ -102,15 +102,15 @@ pub fn derive(sheet: &Sheet, accent: Accent) -> Tokens {
     t
 }
 
-/// The shades of any colour as accent: dark enough under white text, and never lost in the panel.
-pub fn accent(b: &Base, dark: bool, own: Color) -> AccentColors {
+/// The shades of any colour as accent. [`settle`] sees to the mark and the ink.
+pub fn accent(dark: bool, own: Color) -> AccentColors {
     // White at 0.94, the second line of a filled button, needs 4.5:1 too.
     let solid = apart(own, BLACK, WHITE, 5.1);
     AccentColors {
         solid,
         hover: blend(solid, BLACK, 0.1),
         mark: own,
-        ink: readable(own, &[b.panel_solid, b.elevated_solid], TEXT, dark),
+        ink: own,
         tint: own.alpha(if dark { 0.18 } else { 0.1 }),
     }
 }
