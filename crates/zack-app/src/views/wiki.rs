@@ -14,39 +14,27 @@ use std::borrow::Cow;
 mod block;
 
 /// What the shortcut list says about writing.
-#[cfg(target_os = "macos")]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Cmd ", $k)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Ctrl ", $k)
-    };
-}
 pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
     (
         "Writing",
         &[
             ("Insert a block", "/"),
             ("Link a page or issue", "[["),
-            ("Bold", cmd!("B")),
-            ("Italic", cmd!("I")),
-            ("Code", cmd!("E")),
-            ("Undo", cmd!("Z")),
+            ("Bold", "cmd B"),
+            ("Italic", "cmd I"),
+            ("Code", "cmd E"),
+            ("Undo", "cmd Z"),
         ],
     ),
     (
         "Blocks",
         &[
             ("Nest, unnest", "Tab"),
-            ("Tick a to-do", cmd!("Enter")),
+            ("Tick a to-do", "cmd ret"),
             ("Select the block", "Esc"),
             ("Select more blocks", "Shift ↑ ↓"),
             ("Move up or down", "Alt ↑ ↓"),
-            ("Duplicate", cmd!("D")),
+            ("Duplicate", "cmd D"),
         ],
     ),
 ];
@@ -144,11 +132,20 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         .child(gap())
         .child(cut(words, BODY, t.ink3).role("status").mr(6.0));
     if let Some((label, a)) = more {
-        top = top.child(ghost(t, label, t.ink, act(a)));
+        top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
     }
-    let open = s.wiki.history.is_some();
-    let ink = if open { t.ink } else { t.ink2 };
-    top = top.child(ghost(t, "History", ink, act(Do::History)));
+    let e = button(
+        t,
+        Kind::Quiet,
+        Some(&icons::CLOCK),
+        "History",
+        "",
+        act(Do::History),
+    );
+    top = top.child(match s.wiki.history {
+        Some(_) => e.fill(t.selected),
+        None => e,
+    });
     let n = p.back.len();
     if n > 0 && fit.wide {
         let l = if n == 1 {
@@ -156,7 +153,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         } else {
             format!("{n} backlinks")
         };
-        top = top.child(ghost(t, &l, t.ink2, Act::Jump("back")));
+        top = top.child(button(
+            t,
+            Kind::Quiet,
+            Some(&icons::LINK),
+            &l,
+            "",
+            Act::Jump("back"),
+        ));
     }
     let version = s.wiki.history.as_ref().and_then(|h| h.shown.as_ref());
     let beside = s.wiki.history.is_some() && !fit.one;

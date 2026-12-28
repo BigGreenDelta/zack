@@ -52,6 +52,8 @@ struct Fit {
     short: bool,
     /// In a low window: how much height is left above the answers.
     above: Option<f32>,
+    /// What it leaves below the answers.
+    left: f32,
     /// Space around the card.
     margin: f32,
 }
@@ -71,6 +73,7 @@ impl Fit {
             tight: card < TIGHT,
             short: false,
             above: None,
+            left: 0.0,
             margin,
         };
         let ask = s.item.as_ref().and_then(|id| s.ask(id));
@@ -92,20 +95,90 @@ impl Fit {
         };
         let bar = if one { BAR } else { 0.0 };
         // The answers never scroll away, so whatever is above them gets what they leave.
-        let above = |fit: Fit| room.height - bar - margin - END - FOOT - below(s, a, fit) - reply;
+        let rest = room.height - bar - margin - END - FOOT - reply - held(s, a, fit.tight);
+        let above = |fit: Fit| rest - below(s, a, fit);
         // Who asks, and a question of two lines, with the space around them.
         fit.short = above(fit) < 118.0;
-        fit.above = Some(above(fit).max(66.0));
+        let (high, left) = whole_line(s, a, fit, above(fit).max(66.0));
+        (fit.above, fit.left) = (Some(high), left);
         fit
     }
+}
+/// How long a key is lent stands right above the answers of a low window, where it is always in sight.
+/// This is what it takes there.
+fn held(s: &State, a: &Ask, tight: bool) -> f32 {
+    let line = match tight {
+        _ if s.in_browser(a) => 20.0,
+        true => 52.0,
+        false => 28.0,
+    };
+    match a.kind {
+        AskKind::Keys => line + 12.0,
+        AskKind::Handoff if !a.key.is_empty() => line + 29.0,
+        _ => 0.0,
+    }
+}
+fn high(text: &str, style: TextStyle, room: f32) -> f32 {
+    let how = RichLayoutOptions::new().wrap_anywhere();
+    measure_with(text, &[], style, Some(room), how).1
+}
+/// The most of `room` in which the fade at its end begins below a line and never inside one, and what
+/// is left of it. Text that fits has no fade.
+fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
+    if a.suggested.is_some() {
+        return (room, 0.0);
+    }
+    let lines = |text: &str, style, line: f32| match text {
+        "" => (line, 0.0),
+        text => (
+            line,
+            (high(&spelled(&whole(s, text)), style, fit.room) / line).round(),
+        ),
+    };
+    let (question, context) = (lines(&a.q, QUESTION, 26.0), lines(&a.cx, CONTEXT, 22.0));
+    // The space above some lines of one height, their height and how many there are.
+    let mut all = match fit.short {
+        true => vec![(8.0, question), (6.0, (24.0, 1.0)), (4.0, context)],
+        false => vec![(16.0, (24.0, 1.0)), (14.0, question), (6.0, context)],
+    };
+    match a.kind {
+        AskKind::Keys => all.push((19.0, (40.0, a.keys.len() as f32))),
+        AskKind::Handoff if !a.key.is_empty() => {
+            all.push((26.5, (20.0, 1.0)));
+            all.push((0.0, (18.0, a.keys.len() as f32)));
+        }
+        _ => {}
+    }
+    let (mut end, mut best) = (0.0, room);
+    for (space, (line, n)) in all {
+        end += space;
+        for _ in 0..n as usize {
+            end += line;
+            if end + FADE <= room {
+                best = end + FADE;
+            }
+        }
+    }
+    let left = room - end - 10.5;
+    if left >= 0.0 {
+        (room, left)
+    } else {
+        (best, room - best)
+    }
+}
+/// Below the answers of a low window. What does not fit whole begins below the edge, so no line of it
+/// stands in the fade there.
+fn after(e: El, high: f32, left: &mut f32) -> El {
+    let space = match *left >= 16.0 + high + FADE {
+        true => 16.0,
+        false => *left + 20.0,
+    };
+    *left = (*left - space - high).max(0.0);
+    e.mt(space)
 }
 /// The height of the answers as they are drawn, with the space above them.
 fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
     let (least, space) = step(fit);
-    let high = |x: &str, style, room| {
-        let how = RichLayoutOptions::new().wrap_anywhere();
-        measure_with(x, &[], style, Some(room), how).1
-    };
     let ticks = a.kind == AskKind::Multi && !s.cut(a);
     let (room, more) = match ticks {
         true => (fit.room - TICKS, 48.0),
@@ -282,26 +355,12 @@ fn foot(s: &State, fit: Fit, more: bool) -> El {
 /// What Enter does while some of the question has not been in sight. The answers may be out of sight
 /// themselves, so it stands below the pane.
 fn read_on(t: &Tokens) -> El {
-    let line = row()
-        .key("read-on")
-        .h(32.0)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .radius(8.0)
-        .border(1.0, t.line2)
-        .hover_fill(t.hover)
-        .child(cap(t, Cap::T("Enter"), false))
-        .child(txt("Read on", MEDIUM, t.ink));
-    focusable(
-        line.role("button")
-            .label("Read on")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                tx.instant();
-                s.read_on(tx);
-            }),
-        t,
-    )
+    let press = |s: &mut State, tx: &mut Tx| {
+        tx.instant();
+        s.read_on(tx);
+    };
+    let e = button_press(t, Kind::Secondary, None, "Read on", "ret", press);
+    e.key("read-on").h(32.0).radius(8.0)
 }
 
 /// The questions that are behind you, folded away until you want them.
@@ -519,15 +578,23 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     .child(match &a.suggested {
         Some(x) => changes(upper, x, room),
+        None if a.cx.is_empty() => el(),
         None => upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
     });
+    let mut time = None;
     top = match a.kind {
+        AskKind::Handoff if low => {
+            let access = || vec![("Access", access(sheet, a, false, tight))];
+            time = (!a.key.is_empty()).then(|| table(t, access()).mt(8.0));
+            top.children(facts(upper, a, room, false))
+        }
         AskKind::Handoff => top
             .child(route(upper, a, room))
-            .children(facts(upper, a, room, !low)),
-        AskKind::Keys => top
-            .child(keys(upper, a, room))
-            .child(access(upper, a, true, tight)),
+            .children(facts(upper, a, room, true)),
+        AskKind::Keys => {
+            time = Some(access(sheet, a, true, tight));
+            top.child(keys(upper, a, room))
+        }
         _ => top,
     };
     if let Some(h) = fit.above {
@@ -547,7 +614,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             (_, true) => top.pt(8.0),
             (true, _) => top.pt(16.0),
             _ => top,
-        });
+        })
+        .children(time);
     body = match a.kind {
         AskKind::Multi if !s.cut(a) => body.child(ticks(sheet, a, fit)).child(confirm(s, a, room)),
         AskKind::Notice => body,
@@ -601,12 +669,14 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             let key = if focused { "cmd ret" } else { "R" };
             field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(7.0)
-                .children(caps(t, key))
+                .children(caps(t, key, false))
         });
         body = body.child(input.mt(12.0));
     }
     if low && a.kind == AskKind::Handoff {
-        body = body.children(progress(sheet, a));
+        let mut left = fit.left;
+        body = body.child(after(route(sheet, a, room), 40.0, &mut left));
+        body = body.children(progress(sheet, a).map(|e| after(e, 80.0, &mut left)));
     }
     let mut foot = footer(s)
         .child(
@@ -685,8 +755,8 @@ fn interrupted(s: &State, tight: bool) -> Option<El> {
         "Your reply was interrupted."
     };
     let hint = |keys, what: &str| {
-        let caps = row().gap(6.0).items_center().children(caps(t, keys));
-        caps.child(txt(what, META, t.ink3))
+        let words = row().gap(6.0).items_center().child(txt(what, META, t.ink3));
+        words.children(caps(t, keys, false))
     };
     let mut keys = row().gap(12.0).pr(4.0).child(hint("Esc", "Go on"));
     let mut words = what.to_string();
@@ -696,7 +766,7 @@ fn interrupted(s: &State, tight: bool) -> Option<El> {
         } else {
             " Your text is kept."
         };
-        let copy = hint("copy", "Copy").key("copy-reply").role("button");
+        let copy = hint("cmd C", "Copy").key("copy-reply").role("button");
         keys = keys.child(copy.label("Copy").on_press(|s: &mut State, tx: &mut Tx| {
             tx.instant();
             s.held_back(true, tx);
@@ -828,12 +898,6 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
                     .child(sheet.text("key", &a.key, name, t.ink))
                     .child(sheet.text("scope", scope, what, t.ink2)),
             )
-            .child(sheet.text(
-                "value",
-                &format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
-                META,
-                t.ink3,
-            ))
             .children(a.keys.iter().enumerate().map(|(n, k)| {
                 let text = match a.keys.len() {
                     1 => k.right.clone(),
@@ -842,7 +906,9 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
                 sheet.text(&format!("right-{n}"), &text, META, t.ink3)
             }));
         rows.push(("Key", key));
-        rows.push(("Access", access(sheet, a, false, room < TIGHT)));
+        if all {
+            rows.push(("Access", access(sheet, a, false, room < TIGHT)));
+        }
     }
     if all {
         rows.extend(stand(sheet, a));
@@ -993,7 +1059,7 @@ fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, act: Act) -> El {
             .held(t.pressed)
     };
     e = e
-        .child(cap(t, Cap::T(&(n + 1).to_string()), a.filled))
+        .child(cap(t, [Cap::T(&(n + 1).to_string())], a.filled))
         .child(pair(
             sheet,
             &format!("option-{n}"),
@@ -1002,7 +1068,7 @@ fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, act: Act) -> El {
             fit.room - OPTION,
         ));
     if a.filled && !s.unread() {
-        e = e.child(cap(t, Cap::I(&icons::REPLY), true));
+        e = e.child(cap(t, [Cap::I(&icons::REPLY)], true));
     }
     let name = if a.note.is_empty() {
         a.label.clone()
@@ -1086,7 +1152,7 @@ fn ticks(sheet: &Sheet, a: &Ask, fit: Fit) -> El {
                 e.fill(t.control).border(1.0, t.line2).hover_fill(t.hover)
             };
             let e = e
-                .child(cap(t, Cap::T(&(n + 1).to_string()), false))
+                .child(cap(t, [Cap::T(&(n + 1).to_string())], false))
                 .child(checkbox(t, o.on))
                 .child(pair(
                     sheet,

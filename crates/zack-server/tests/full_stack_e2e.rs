@@ -723,7 +723,7 @@ async fn a_key_with_a_host_stays_on_the_server() {
     let batch = agent.data(&ask, "").await;
     let path = format!("/approve/{}", text(&batch["id"]));
     let page = stack.get(&path).await.is(200);
-    let says = "It may call api.pay.invalid. It never sees this key.";
+    let says = "Codex can call api.pay.invalid without seeing the key.";
     assert!(page.body.contains(says), "{}", page.body);
     let press = [
         ("csrf", page.hidden("csrf")),

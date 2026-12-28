@@ -32,7 +32,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if room.covered > 0.0 && room.list() < TIGHT {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
-    if !my && tight {
+    // The tools give up their words before a tab leaves the strip.
+    let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
+    if !my && !words {
         tools.push(icon_button(t, &icons::FILTER, "Filter", Act::FilterMenu).key("filter"));
     } else if !my {
         tools.push(
@@ -62,11 +64,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         part(&icons::LIST, "List", false),
         part(&icons::BOARD, "Board", true),
     ];
-    tools.extend(layouts(s, tight, parts));
+    tools.extend(layouts(s, tight, words, parts));
     let title = if my { "My Issues" } else { "All Issues" };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
-        (false, _) => 426.0,
+        _ if words => WORDS,
+        (false, _) => 280.0,
         (true, false) => 240.0,
         (true, true) => 180.0,
     };
@@ -141,18 +144,22 @@ fn arrange(s: &State) -> El {
     icon_press(&s.t, &icons::ARROWDOWN, "Group and sort", menu).key("arrange")
 }
 
-/// List or board. With little room only their icons, and beside an open issue its names come first.
+/// List or board. Without room for `words` only their icons, and beside an open issue its names come
+/// first.
 pub(super) fn layouts(
     s: &State,
     tight: bool,
+    words: bool,
     parts: Vec<(Option<El>, String, bool, Act)>,
 ) -> Option<El> {
-    match (tight, s.open.is_some()) {
-        (false, _) => Some(segment(&s.t, "Layout", parts)),
-        (true, false) => Some(segment_icons(&s.t, "Layout", parts)),
-        (true, true) => None,
+    match words {
+        true => Some(segment(&s.t, "Layout", parts)),
+        false if tight && s.open.is_some() => None,
+        false => Some(segment_icons(&s.t, "Layout", parts)),
     }
 }
+/// What stands beside the views of a list while its tools have their words.
+const WORDS: f32 = 426.0;
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
@@ -258,7 +265,7 @@ impl Line {
 }
 const HEAD: f32 = 32.0;
 /// The air above every group but the first.
-const SPACE: f32 = 12.0;
+pub(super) const SPACE: f32 = 12.0;
 
 /// A long list. Rune builds the lines in sight and half a view around them, so a key press costs
 /// the same with fifty issues and with five thousand. `of` is how many issues a screen reader hears.

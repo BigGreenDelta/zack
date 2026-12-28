@@ -3241,7 +3241,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 name: name.into(),
                 right: match access["says"][n].as_str() {
                     Some(says) => says.into(),
-                    None => zack_proto::release_says(None),
+                    None => zack_proto::release_says(&to, None),
                 },
                 on: true,
             });
@@ -3277,7 +3277,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             ),
             AskKind::Keys => (
                 s(&card["summary"]),
-                format!("{to} {}.", zack_proto::may_use(refs().count())),
+                String::new(),
                 vec![
                     opt("Approve".into(), ""),
                     opt("Decline".into(), "The issue stays blocked"),

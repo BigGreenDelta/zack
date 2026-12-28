@@ -1,7 +1,6 @@
 //! The roadmap from quarters down to days, driven with real pinches, wheels, keys and drags.
 use rune::{Env, Key, KeyEvent, MagnifyEvent, Mods, Runtime, WheelEvent};
-use zack_app::model::*;
-use zack_app::state::{Act, Overlay, PTab, Screen, State};
+use zack_app::state::{Act, PTab, Screen, State};
 use zack_app::{keys, views};
 
 const SIZES: [(f32, f32); 3] = [(960.0, 600.0), (1280.0, 800.0), (1440.0, 900.0)];
@@ -40,6 +39,13 @@ impl Ui {
         let all = self.0.elements();
         let e = all.iter().find(|e| e.key.as_deref() == Some(key));
         e.unwrap_or_else(|| panic!("no {key}")).rect
+    }
+    fn words(&self, text: &str) {
+        let all = self.0.elements();
+        assert!(
+            all.iter().any(|e| e.text.as_deref() == Some(text)),
+            "no {text}"
+        );
     }
     fn labels(&self) -> Vec<String> {
         self.0
@@ -194,65 +200,6 @@ fn escape_leaves_the_date_alone() {
     assert_eq!((ui.target(), &ui.0.state.drag), (before, &None));
 }
 
-/// Two issues on Dec 30 and one on Dec 31.
-fn crowded(s: &mut State) {
-    let mut todo =
-        s.db.issues
-            .iter()
-            .filter(|i| i.st == St::Todo && !i.draft && i.id != "Z-58");
-    let more = [59, 60].map(|day| (todo.next().unwrap().id.clone(), day));
-    for (id, day) in more {
-        let i = s.db.issue_mut(&id).unwrap();
-        i.project = "checkout".into();
-        i.due = Some(Due {
-            label: "".into(),
-            day,
-        });
-    }
-}
-
-#[test]
-fn crowded_due_issues_share_a_dot_that_lets_you_choose() {
-    for size in SIZES {
-        let mut ui = Ui::with(size, crowded);
-        let dots = |ui: &Ui| {
-            let of = |l: &String| l.contains(", Dec 3") && !l.starts_with("Webhooks");
-            ui.labels().into_iter().filter(of).collect::<Vec<_>>()
-        };
-        assert_eq!(dots(&ui), ["3 issues, Dec 30 to Dec 31"], "{size:?}");
-        let key = ui.0.elements().iter().find_map(|e| {
-            let key = e.key.clone()?;
-            key.starts_with("due-").then_some(key)
-        });
-        let [x, y, w, h] = ui.rect(&key.unwrap());
-        ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
-        ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
-        ui.frames();
-        let Some(Overlay::Menu(m)) = &ui.0.state.ov else {
-            panic!("no choice")
-        };
-        let Act::Open(second) = m.items[1].act.clone() else {
-            panic!("{:?}", m.items[1])
-        };
-        assert_eq!(m.items.len(), 3);
-        (0..30).for_each(|_| ui.frames());
-        ui.keys("2");
-        assert_eq!(ui.0.state.open, Some(second), "{size:?}");
-        // Day by day only those of one day still share a dot.
-        ui.0.update(|s, tx| {
-            tx.instant();
-            s.apply(Act::Close);
-            s.show_span(Span {
-                from: 57.0,
-                days: 7.0,
-            });
-        });
-        ui.frames();
-        let seen = dots(&ui);
-        assert!(seen.len() == 2 && seen[0] == "2 issues, Dec 30", "{seen:?}");
-    }
-}
-
 #[test]
 fn a_target_that_is_due_or_over_can_still_be_moved() {
     // Without a start sync counts from today.
@@ -273,17 +220,21 @@ fn a_target_that_is_due_or_over_can_still_be_moved() {
     }
 }
 
+/// Marks and words say all of it: how much is done as on Overview, and nothing that nobody can explain.
 #[test]
-fn a_gap_ends_where_something_is_due() {
-    let gap = "Nothing due, Jan 23 to Feb 20";
-    let mut ui = Ui::new(SIZES[1]);
-    assert!(ui.labels().iter().any(|l| l == gap), "{:?}", ui.labels());
-    ui.0.update(|s, tx| {
-        tx.instant();
-        let i = s.db.issue_mut("Z-58").unwrap();
-        i.project = "mobile".into();
-        i.due.as_mut().unwrap().day = 97;
-    });
-    ui.frames();
-    assert!(!ui.labels().iter().any(|l| l == gap));
+fn a_bar_carries_milestones_and_its_share_stands_in_words() {
+    for size in SIZES {
+        let ui = Ui::new(size);
+        let all = ui.0.elements();
+        for p in &ui.0.state.db.projects {
+            let (done, n) = ui.0.state.db.progress(&p.id);
+            let words = format!("{done} of {n} done");
+            let shown = all.iter().any(|e| e.text.as_deref() == Some(&*words));
+            assert_eq!(shown, n > 0, "{size:?}: {words}");
+        }
+        let key = |k: &str| k.starts_with("due-") || k.starts_with("gap-");
+        assert!(!all.iter().any(|e| e.key.as_deref().is_some_and(key)));
+        assert!(!ui.labels().iter().any(|l| l.contains("Nothing due")));
+        ui.words("Open milestone");
+    }
 }

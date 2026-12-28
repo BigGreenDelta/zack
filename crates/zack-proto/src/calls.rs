@@ -350,12 +350,12 @@ pub fn caller_may_set(name: &str) -> bool {
             .any(|p| name.starts_with(p))
 }
 
-/// What approving means for one key, after a sentence that names the agent. The host is there
-/// when Zack makes the calls.
-pub fn release_says(host: Option<&Host>) -> String {
+/// What approving means for one key, the same words on every card. The host is there when Zack makes
+/// the calls.
+pub fn release_says(who: &str, host: Option<&Host>) -> String {
     match host {
-        Some(host) => format!("It may call {host}. It never sees this key."),
-        None => "It receives this value.".into(),
+        Some(host) => format!("{who} can call {host} without seeing the key."),
+        None => format!("{who} receives the key."),
     }
 }
 

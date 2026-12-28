@@ -22,6 +22,7 @@ fn palette(s: &mut State, q: &str) {
     issues(s);
     at(s, [Act::Palette]);
     s.query = TextEdit::new(q);
+    s.palette_typed();
 }
 /// The open handoff, with nothing over it. The launch film cuts between these.
 fn theme(s: &mut State, t: Theme) {
@@ -137,8 +138,8 @@ fn agents(note: Option<&str>) -> Step {
         ok: true,
     };
     let found = vec![
-        agent("Claude Code", "connected, 13 old entries removed"),
-        agent("Codex", "connected, 7 old entries removed"),
+        agent("Claude Code", "connected"),
+        agent("Codex", "connected"),
         agent("Cursor", "already connected"),
         agent("OpenCode", "connected"),
     ];

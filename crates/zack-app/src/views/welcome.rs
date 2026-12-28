@@ -128,7 +128,10 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         Step::Agents(found, note) => (
             words(
                 t,
-                "Connecting your agents",
+                match !found.is_empty() && found.iter().all(|a| a.ok) {
+                    true => "Agents connected",
+                    false => "Connecting your agents",
+                },
                 note.as_deref().unwrap_or_default(),
             ),
             col().gap(6.0).min_h(132.0).children(found.iter().map(|a| {

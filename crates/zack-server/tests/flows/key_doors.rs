@@ -630,27 +630,22 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, may use these keys.",
+            "For <b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop.",
             Some("agent"),
         ),
         (
             &own,
             &one,
-            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, may use this key.",
+            "For <b>deploy-bot</b> (@deploy-bot), your agent on studio.",
             Some("agent"),
         ),
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on alice-laptop, may use this key.",
+            "For <b>Codex</b> (@codex), bob's agent on alice-laptop.",
             None,
         ),
-        (
-            &like,
-            &one,
-            "bob's agent on alice-laptop, may use this key.",
-            Some("person"),
-        ),
+        (&like, &one, "bob's agent on alice-laptop.", Some("person")),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);

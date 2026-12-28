@@ -327,24 +327,70 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
 #[test]
 fn glass_moves_with_keys_and_pointer() {
     let mut ui = Ui::new();
-    ui.keys("V2");
+    ui.keys("V4");
     assert!(!ui.has("glass"), "nothing to turn where the system cannot");
     for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
         ui.0.set_window_backdrop_supported(kind, true);
     }
-    // Closed and opened again, now with the slider.
-    ui.keys("VV");
-    assert_eq!(ui.s().t.glass, 0, "Obsidian Dark starts solid");
+    // Closed and opened again.
+    ui.keys("VV2");
     ui.key(Key::Up);
-    assert_eq!(ui.s().t.glass, 10);
-    ui.key(Key::Down);
-    ui.key(Key::Down);
+    assert!(!ui.has("glass"), "Obsidian Dark has no glass to turn");
     assert_eq!(ui.s().t.glass, 0);
+    ui.keys("4");
+    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    ui.key(Key::Up);
+    assert_eq!(ui.s().t.glass, 70);
     // The middle of the slider is half.
     ui.click("glass");
     assert_eq!(ui.s().t.glass, 50);
-    ui.keys("4");
-    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    (0..6).for_each(|_| ui.key(Key::Down));
+    assert_eq!(ui.s().t.glass, 0);
+    assert!(
+        ui.has("glass"),
+        "what was turned off can be turned on again"
+    );
+}
+
+/// Every hint names its key after the words, and what is pressed together is one pill.
+#[test]
+fn a_key_stands_after_its_words() {
+    let ui = scene("peek-dark");
+    for (words, key) in [("Next", "J"), ("Previous", "K"), ("Close", "Space")] {
+        let [x, y, w, h] = ui.words(words);
+        let after = |e: &rune::ElementInfo| {
+            let same = e.rect[1] < y + h && e.rect[1] + e.rect[3] > y;
+            e.text.as_deref() == Some(key) && same && (0.0..24.0).contains(&(e.rect[0] - x - w))
+        };
+        assert!(ui.0.elements().iter().any(after), "{words}, then {key}");
+    }
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Wiki));
+    ui.keys("?");
+    let all = ui.0.elements();
+    let bold = all.iter().find(|e| e.text.as_deref() == Some("B")).unwrap();
+    let pill = bold.path.rsplit_once('/').unwrap().0;
+    let ctrl = |e: &rune::ElementInfo| {
+        e.text.as_deref() == Some("Ctrl") && e.path.rsplit_once('/').is_some_and(|p| p.0 == pill)
+    };
+    assert!(cfg!(target_os = "macos") || all.iter().any(ctrl));
+}
+
+/// What Enter opens in the still pictures is marked like in the window.
+#[test]
+fn the_palette_marks_what_enter_opens() {
+    for name in ["palette-1", "palette-2", "palette-3"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let rows = all
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("pal-")));
+        assert_eq!(
+            rows.filter(|e| e.fill == ui.s().t.selected).count(),
+            1,
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -553,6 +599,9 @@ fn every_scene_renders_named_and_without_warnings() {
             "{name}"
         );
         assert!(ui.0.duplicate_keys().is_empty(), "{name}");
+        // A key is drawn, the same on every screen.
+        let spelled = |e: &&rune::ElementInfo| e.text.as_deref() == Some("Enter");
+        assert_eq!(ui.0.elements().iter().filter(spelled).count(), 0, "{name}");
         for e in ui.0.elements().iter().filter(|e| e.focusable) {
             assert!(
                 e.accessible_name.as_ref().is_some_and(|n| !n.is_empty()),
@@ -809,9 +858,9 @@ fn the_facts_scene_shows_superseded_facts() {
 }
 
 #[test]
-fn what_a_key_may_do_starts_under_where() {
+fn what_a_key_may_do_starts_under_its_machine() {
     let ui = scene("vault-dark");
-    let x = ui.words("Where")[0];
+    let x = ui.words("Machine")[0];
     for words in ["Mac Studio", "Test mode", "Never used"] {
         assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
     }
@@ -1267,6 +1316,7 @@ fn every_step_of_the_sign_in_names_the_way_on() {
     let ui = show(Step::Agents(vec![], Some(note.into())), None);
     ui.words("Connecting your agents");
     ui.words(note);
+    scene("welcome-agents").words("Agents connected");
 
     // Somebody who had a workspace here gets no sample.
     let ui = show(Step::Ready, Some("profile.json: broken"));
@@ -2091,7 +2141,7 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
         assert!(!left, "{id}: {}", ui.said());
     }
     assert!(ui.label("presence").contains(" 0 waiting for you"));
-    ui.words("2 active");
+    ui.words("2 working");
 }
 
 fn cmd(cmd: bool) -> Mods {
@@ -2148,7 +2198,9 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     let other = ui.s().db.who.iter().find(|w| !ui.s().db.is_mine(&w.id));
     let other = other.unwrap().id.clone();
     ui.run(Act::DraftSet(Prop::Who, other));
+    ui.words("Team");
     ui.click("private");
+    ui.words("Private");
     assert!(ui.s().draft.private && ui.s().draft.who == ui.s().db.me);
     // An agent may not be allowed to read it, and only the server knows.
     let only_me = |ui: &Ui| {

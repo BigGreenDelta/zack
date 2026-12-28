@@ -38,11 +38,11 @@ fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
     if s.sure.as_ref() == Some(&id) {
         vec![
             ghost(t, "Revoke now", t.needs.ink, act).key("revoke-now"),
-            ghost(t, "Keep", t.ink2, Act::Sure(None)).key("keep"),
+            ghost(t, "Keep", t.ink, Act::Sure(None)).key("keep"),
         ]
     } else {
         vec![
-            ghost(t, "Revoke", t.ink2, Act::Sure(Some(id.clone())))
+            ghost(t, "Revoke", t.ink, Act::Sure(Some(id.clone())))
                 .label(format!("Revoke {what}"))
                 .key(format!("revoke-{id}")),
         ]
@@ -147,14 +147,14 @@ fn agents(s: &State) -> El {
     outer.child(inner)
 }
 
-/// Only Claude Code tells what it asks in its own window. Silence about the others would look like
+/// Only Claude Code tells that it waits in its own window. Silence about the others would look like
 /// good news.
 fn window_note(t: &Tokens) -> El {
-    let note = "When Claude Code asks something in its own window, a card appears here. Codex and OpenCode do not tell Zack, so look there yourself.";
+    let note = "When Claude Code waits for you in its own window, the Inbox says so. Other agents do not tell Zack, so look there yourself.";
     para(note, BODY, t.ink3).px(8.0).py(12.0)
 }
 
-/// Columns of the vault. What a key may do starts exactly under "Where".
+/// Columns of the vault. What a key may do starts exactly under "Machine".
 const KEY_W: f32 = 0.32;
 const AGENT_W: f32 = 0.38;
 const WHERE_W: f32 = 0.3;
@@ -172,7 +172,7 @@ fn named() -> El {
         .gap(8.0)
         .items_center()
 }
-/// What is said about a key or a collection. It starts at "Where", runs on under "Ends in" and ends
+/// What is said about a key or a collection. It starts at "Machine", runs on under "Ends in" and ends
 /// where the row ends.
 fn about(t: &Tokens, words: &str) -> [El; 2] {
     let more = ENDS_W + ACTS_W;
@@ -196,7 +196,7 @@ fn vault(s: &State) -> El {
     let heads = [
         ("Key", KEY_W),
         ("Agent", AGENT_W),
-        ("Where", WHERE_W),
+        ("Machine", WHERE_W),
         ("Ends in", ENDS_W),
         ("", ACTS_W),
     ];

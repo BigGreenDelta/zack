@@ -158,7 +158,7 @@ pub fn view(s: &State) -> El {
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(input.py(7.0).children(caps(t, "cmd ret")));
+        .child(input.py(7.0).children(caps(t, "cmd ret", false)));
     let foot = foot.children(mentions(s));
     let label = format!("{} {}", i.number(), i.title);
     drawer(s, "inspector", label, [head, body, foot])

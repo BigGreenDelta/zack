@@ -1645,7 +1645,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, IDEM, e.request())
         .await
         .unwrap();
-    let says = "It may call api.a.test. It never sees this key.";
+    let says = "member can call api.a.test without seeing the key.";
     assert_eq!(batch.says, [says]);
     let change = &batch.card.as_ref().unwrap().changes[0];
     assert_eq!(change.after.as_ref().unwrap()["says"][0], says);
@@ -1676,7 +1676,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, "vault-test-00000002", ask)
         .await
         .unwrap();
-    assert_eq!(batch.says, ["It receives this value."]);
+    assert_eq!(batch.says, ["member receives the key."]);
     // The person approved exactly what the card said.
     sqlx::query("UPDATE key_batches SET show=false WHERE workspace_id=$1 AND id=$2")
         .bind(e.owner.workspace)

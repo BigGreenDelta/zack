@@ -445,7 +445,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .pl(9.0)
             .pr(7.0)
             .child(txt("Search or run", BODY, t.ink3).grow(1.0))
-            .children(caps(t, "cmd"))
+            .children(caps(t, "cmd K", false))
     };
     let find = find
         .key("search")
@@ -545,7 +545,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         Act::ThemePicker,
     );
     if !mini {
-        theme = theme.children(caps(t, "Shift V"));
+        theme = theme.children(caps(t, "Shift V", false));
     }
     let more = [agents, theme, presence(s, mini)];
     let low = height < 520.0;
@@ -653,7 +653,12 @@ fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
     let (wait, work) = (d.waiting().count(), d.working().count());
-    let shown = if mini { 1 } else { 3 };
+    // Both numbers need the room of a badge.
+    let shown = match (wait, work) {
+        _ if mini => 1,
+        (0, _) | (_, 0) => 3,
+        _ => 2,
+    };
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
     let mut badges = row().gap(3.0).items_center();
     for a in &lead {
@@ -682,8 +687,8 @@ fn presence(s: &State, mini: bool) -> El {
     let words = match (wait, work) {
         (0, 0) => "All quiet".to_string(),
         (w, 0) => format!("{w} waiting"),
-        (0, w) => format!("{w} active"),
-        (a, b) => format!("{a} waiting · {b} active"),
+        (0, w) => format!("{w} working"),
+        (a, b) => format!("{a} waiting · {b} working"),
     };
     let mut e = row()
         .key("presence")

@@ -139,7 +139,9 @@ fn a_list_ends_where_the_panel_over_it_begins() {
             assert!((end(area) - left).abs() <= 1.5, "{what}: {area:?}, {left}");
             for t in rt.elements().iter().filter(|e| e.role == "tab") {
                 let strip = by_key(&rt, "tabs");
-                assert!(end(t.rect) <= end(strip) + 0.5, "{what}: {:?}", t.label);
+                let next = t.rect[0] >= end(strip) - 0.5;
+                let whole = end(t.rect) <= end(strip) + 0.5;
+                assert!(next || whole, "{what}: {:?}", t.label);
             }
             if list.ends_with("board") {
                 // Its columns go on sideways.
@@ -234,40 +236,112 @@ fn how_to_connect_an_agent_is_never_cut() {
     }
 }
 
-/// A long name of a view ends with an ellipsis. With many views the others are reached sideways.
+/// A tab is there with all of its name or not at all. The others are on the next page of the strip.
 #[test]
 fn a_view_is_never_cut_inside_its_name() {
     let beside = [(SIZES[1], 0, true), (SIZES[2], 0, true)];
     let alone = ZOOMED.map(|(size, steps)| (size, steps, false));
     for (size, steps, open) in alone.into_iter().chain(beside) {
-        let mut acts = vec![Act::Go(Screen::Issues)];
-        acts.extend(open.then(|| Act::Open("Z-42".into())));
-        let rt = zoomed(size, steps, go(acts));
-        let strip = by_key(&rt, "tabs");
-        let all = rt.elements();
-        let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
-        assert_eq!(tabs.len(), 2 + rt.state.db.views.len());
-        for t in tabs {
-            assert!(end(t.rect) <= end(strip) + 0.5, "{size:?}: {:?}", t.label);
-        }
-        for short in ["All", "Active"] {
-            let is = rune::text::measure(short, &[], MEDIUM, None).0;
-            assert!(words(&rt, short)[2] >= is - 0.5, "{size:?}: {short} is cut");
+        for more in [0, 12] {
+            let mut acts = vec![Act::Go(Screen::Issues)];
+            acts.extend(open.then(|| Act::Open("Z-42".into())));
+            let mut rt = zoomed(size, steps, |s| {
+                for n in 0..more {
+                    let mut v = s.db.views[0].clone();
+                    v.name = format!("Customer view {n}");
+                    s.db.views.push(v);
+                }
+                go(acts)(s);
+            });
+            let whole = |rt: &Runtime<State>, on: &str| {
+                let strip = by_key(rt, "tabs");
+                let what = format!("{size:?} {steps} open {open}: {on} in {strip:?}");
+                let all = rt.elements();
+                let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
+                let mut seen = vec![];
+                for t in tabs {
+                    let name = t.label.as_deref().unwrap();
+                    let is = rune::text::measure(name, &[], MEDIUM, None).0;
+                    let out = t.rect[0] >= end(strip) - 0.5 || end(t.rect) <= strip[0] + 0.5;
+                    let inside = t.rect[0] >= strip[0] - 0.5 && end(t.rect) <= end(strip) + 0.5;
+                    assert!(t.rect[2] >= is, "{what}: {name} is cut");
+                    assert!(out || inside, "{what}: {name} at {:?}", t.rect);
+                    seen.extend(inside.then(|| name.to_owned()));
+                }
+                assert!(seen.iter().any(|n| n == on), "{what}: {seen:?}");
+            };
+            whole(&rt, "Active");
+            if more > 0 && !open {
+                // Chosen from elsewhere, its page comes into sight.
+                rt.update(|s, tx| s.run(Act::View("Customer view 11".into()), tx));
+                (0..90).for_each(|n| {
+                    rt.frame(f64::from(n) / 60.0);
+                });
+                whole(&rt, "Customer view 11");
+            }
         }
     }
-    let rt = ui(SIZES[0], |s| {
-        for n in 0..12 {
-            let mut v = s.db.views[0].clone();
-            v.name = format!("Customer view number {n}");
-            s.db.views.push(v);
-        }
-        s.apply(Act::Go(Screen::Issues));
-    });
+}
+
+/// The words of the tools go before a view does.
+#[test]
+fn the_views_stand_in_the_smallest_window() {
+    let rt = ui(SIZES[0], go([Act::Go(Screen::Issues)]));
+    let strip = by_key(&rt, "tabs");
     let all = rt.elements();
-    let strip = all.iter().find(|e| e.key.as_deref() == Some("tabs"));
-    assert!(strip.unwrap().scroll_axes[0], "it scrolls");
-    let last = words(&rt, "Customer view number 11");
-    assert!(last[2] >= 50.0, "{last:?}: nothing of the name is left");
+    let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
+    assert_eq!(tabs.len(), 2 + rt.state.db.views.len());
+    assert!(tabs.iter().all(|t| end(t.rect) <= end(strip) + 0.5));
+    assert!(!all.iter().any(|e| e.text.as_deref() == Some("Filter")));
+    let agents = all
+        .iter()
+        .find(|e| e.text.as_deref() == Some("3 waiting · 2 working"));
+    assert!(!agents.unwrap().text_cut, "the line of the agents is cut");
+}
+
+/// For how long a key is lent stands above the answers, however long the question is.
+#[test]
+fn the_access_time_is_always_in_sight() {
+    for (size, steps) in ZOOMED {
+        for (item, long) in [("i1", false), ("i1", true), ("i3", false), ("i3", true)] {
+            let rt = zoomed(size, steps, |s| {
+                let one = s.db.inbox.iter_mut().find(|a| a.id == item).unwrap();
+                if long {
+                    one.cx = [LONG; 8].join(". ");
+                }
+                go([Act::Go(Screen::Inbox), Act::Item(item.into())])(s);
+            });
+            if steps > 0 {
+                // The whole card scrolls where the letters are this large.
+                continue;
+            }
+            let what = format!("{size:?} {item} long {long}");
+            let all = rt.elements();
+            let time = all
+                .iter()
+                .find(|e| e.label.as_deref() == Some("Access time"));
+            let time = time.unwrap_or_else(|| panic!("{what}: no time")).rect;
+            let (first, foot) = (by_key(&rt, "option-1"), by_key(&rt, "foot"));
+            assert!(time[1] + time[3] <= first[1], "{what}: {time:?} {first:?}");
+            assert!(first[1] + first[3] <= foot[1], "{what}: {first:?} {foot:?}");
+        }
+    }
+}
+
+/// Groups of contacts stand apart like groups of issues.
+#[test]
+fn groups_of_contacts_stand_apart() {
+    let rt = ui(SIZES[1], go(contacts([])));
+    let all = rt.elements();
+    let groups = all.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        key.starts_with("contacts-")
+    });
+    let groups: Vec<_> = groups.map(|e| e.rect).collect();
+    assert!(groups.len() > 1);
+    for two in groups.windows(2) {
+        assert_eq!(two[1][1] - two[0][1] - two[0][3], 12.0, "{groups:?}");
+    }
 }
 
 /// Today never covers the name of another month, and its own month is always named by one of both.

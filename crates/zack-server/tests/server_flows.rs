@@ -3980,8 +3980,8 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "<b>Codex</b> (@codex), your agent on Codex, may use this key.",
-        "<code>STRIPE_RESTRICTED_KEY</code><small>It receives this value.</small>",
+        "For <b>Codex</b> (@codex), your agent on Codex.",
+        "<code>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
