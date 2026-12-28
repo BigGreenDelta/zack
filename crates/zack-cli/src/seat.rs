@@ -222,8 +222,14 @@ impl Seat {
             path.extension().filter(|end| *end == "json")?;
             let pid = path.file_stem()?.to_str()?.parse().ok()?;
             let at = file.metadata().and_then(|meta| meta.modified()).ok()?;
-            let runs = !matches!(started(pid), Started::No);
-            (runs && entry(&path).is_none()).then(|| at.elapsed().unwrap_or(Duration::MAX))
+            if entry(&path).is_some() || matches!(started(pid), Started::No) {
+                return None;
+            }
+            // Claude Code writes its own entry. A process that began later only has its number, for
+            // example after the computer was switched off in the middle of a write.
+            let age = at.elapsed().unwrap_or_default();
+            let theirs = lived(pid).is_none_or(|lived| lived + Duration::from_secs(10) > age);
+            theirs.then_some(age)
         });
         ages.min()
     }
@@ -599,6 +605,23 @@ fn ps(pid: u32, what: &str) -> Option<String> {
     let out = Command::new("ps").args(args).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
+}
+/// For how long this process has been running.
+fn lived(pid: u32) -> Option<Duration> {
+    let seconds = if cfg!(target_os = "linux") {
+        let uptime = fs::read_to_string("/proc/uptime").ok()?;
+        let uptime: f64 = uptime.split(' ').next()?.parse().ok()?;
+        // In hundredths of a second since the start of the computer.
+        uptime - stat(pid)?.get(19)?.parse::<f64>().ok()? / 100.0
+    } else {
+        // Days, hours, minutes and seconds: 2-03:04:05.
+        let since = ps(pid, "etime=")?;
+        let (days, time) = since.split_once('-').unwrap_or(("0", &since));
+        let mut parts = time.split(':').map(|n| n.parse::<f64>().ok());
+        let time = parts.try_fold(0.0, |all, n| Some(all * 60.0 + n?))?;
+        days.parse::<f64>().ok()? * 86_400.0 + time
+    };
+    Duration::try_from_secs_f64(seconds.max(0.0)).ok()
 }
 fn parent(pid: u32) -> Option<u32> {
     let id = match cfg!(target_os = "linux") {

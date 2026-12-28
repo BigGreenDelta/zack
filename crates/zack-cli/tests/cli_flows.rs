@@ -5429,7 +5429,8 @@ async fn replies(output: &mut (impl AsyncRead + Unpin), last: u32) -> Vec<String
     }
 }
 /// The client gives up while the reply waits, behind another one or because the pipe is full to the
-/// last byte. It is not written, so nobody read it.
+/// last byte. It is not written, so nobody read it. A ping in between changes nothing: its reply waits
+/// too, and the program still hears what comes after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_reply_does_not_go_out() {
     use tokio::net::unix::pipe;
@@ -5459,6 +5460,9 @@ async fn a_cancelled_reply_does_not_go_out() {
         say(&mut input, &list(4, &request)).await;
         until("the answer", || asked() == 1).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
+        let ping = json!({"jsonrpc":"2.0","id":"ping","method":"ping"});
+        say(&mut input, &ping).await;
+        say(&mut input, &json!("no message at all")).await;
         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
             "params":{"requestId":4}});
         say(&mut input, &cancel).await;
@@ -5558,17 +5562,33 @@ async fn nothing_starts_while_the_list_of_open_sessions_is_half_written() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_session_that_nobody_can_read_gets_a_card() {
     let desk = Desk::new(CLAUDE_LINE).await;
-    let list = format!("claude/sessions/{}.json", std::process::id());
-    let list = desk.bench.home.write(&list, "{\"pid\":");
-    let old = std::time::SystemTime::now() - Duration::from_secs(101);
-    let list = fs::File::options().write(true).open(list).unwrap();
-    list.set_modified(old).unwrap();
+    // The first process of all runs for longer than that.
+    unreadable(&desk, 1, 101);
     let request = desk.answered(628, true, desk.seat(1));
     let (mut child, _) = listener(&desk.bench).await;
     until("the card", || desk.told(&request, "open_session")).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     child.kill().await.unwrap();
     assert!(desk.starts().is_empty() && !desk.told(&request, "resumed"));
+}
+fn unreadable(desk: &Desk, pid: u32, seconds: u64) {
+    let list = format!("claude/sessions/{pid}.json");
+    let list = desk.bench.home.write(&list, "{\"pid\":");
+    let old = std::time::SystemTime::now() - Duration::from_secs(seconds);
+    let list = fs::File::options().write(true).open(list).unwrap();
+    list.set_modified(old).unwrap();
+}
+/// The computer was switched off in the middle of that, and now another program has the number. It
+/// says nothing about any session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_entry_of_a_program_that_is_gone_stands_in_nobodys_way() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    unreadable(&desk, std::process::id(), 86_400);
+    let request = desk.answered(630, true, desk.seat(1));
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the start", || desk.told(&request, "resumed")).await;
+    child.kill().await.unwrap();
+    assert_eq!(desk.starts().len(), 1);
 }
 /// A reply on its way only delays the next try. Only one that arrived says that an answer is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
