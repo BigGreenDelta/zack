@@ -588,7 +588,8 @@ fn board(s: &State, width: f32) -> El {
         let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
         let deck = format!("deck-{st:?}");
         let cards = rows(deck, cards.collect(), of, 120.0, move |s, l| match l {
-            Line::Issue(at, _) => s.db.issues.get(*at).map_or_else(el, |i| card(s, i, line)),
+            // The card's own margin becomes part of the row.
+            Line::Issue(at, _) => col().children(s.db.issues.get(*at).map(|i| card(s, i, line))),
             _ => el(),
         });
         let cards = scroll(&format!("cards-{st:?}")).child(cards);
