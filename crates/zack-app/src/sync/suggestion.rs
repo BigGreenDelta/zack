@@ -89,6 +89,7 @@ pub(super) fn card(
         opts: suggested.options(),
         suggested: Some(suggested),
         keys: vec![],
+        facts: vec![],
         minutes: None,
         remote: Some(Remote {
             id: r.id.clone(),

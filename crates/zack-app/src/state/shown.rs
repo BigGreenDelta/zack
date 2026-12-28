@@ -166,6 +166,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         collection,
         opts,
         keys,
+        facts,
         minutes,
         remote,
         suggested,
@@ -181,6 +182,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         cx,
         key,
         collection,
+        facts,
         minutes,
     )
         .hash(&mut h);
@@ -196,6 +198,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         let rev = remote.as_ref().map(|r| &r.rev);
         (rev, s.full, format!("{:?}", s.card)).hash(&mut h);
     }
+    db.readers(a).hash(&mut h);
     db.name(from).hash(&mut h);
     // Where the key goes and what it may do there.
     for who in [from, to] {
@@ -204,7 +207,7 @@ fn card(db: &Db, a: &Ask) -> Card {
     let vault = db.vault.iter().filter(|c| c.name == *collection);
     let scope = vault.flat_map(|c| &c.keys).find(|k| k.0 == *key);
     scope.hash(&mut h);
-    if *kind == AskKind::Handoff {
+    if matches!(kind, AskKind::Handoff | AskKind::Review) {
         let stand = db.issue(issue).and_then(|i| i.stand.as_ref());
         stand.map(|s| (&s.done, &s.next)).hash(&mut h);
     }

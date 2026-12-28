@@ -630,6 +630,10 @@ pub struct State {
     closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
     typed_last: Option<Value>,
+    /// The card each sentence of a send-back was written on, by the key of its comment.
+    sent_back: HashMap<String, String>,
+    /// The refused sentence that stands in the field of a card again.
+    resend: HashMap<String, String>,
     editing_comment: Option<String>,
     /// Server typed into the connect sheet.
     pub server: TextEdit,
@@ -809,6 +813,8 @@ impl State {
             drafts_last: None,
             closing: None,
             typed_last: None,
+            sent_back: HashMap::new(),
+            resend: HashMap::new(),
             editing_comment: None,
             server: TextEdit::default(),
             current: false,
@@ -970,6 +976,10 @@ impl State {
     }
     pub fn ask(&self, id: &str) -> Option<&Ask> {
         self.db.inbox.iter().find(|a| a.id == id)
+    }
+    /// Whether this card is finished work. It stays until it is accepted or sent back.
+    fn reviews(&self, id: &str) -> bool {
+        self.ask(id).is_some_and(|a| a.kind == AskKind::Review)
     }
     /// Access time picked on a card: 8 h for a handoff, 1 h for a key request.
     pub fn access_of(&self, a: &Ask) -> u16 {
@@ -1337,6 +1347,22 @@ impl State {
     }
 
     fn send_answer(&mut self, ask: &Ask, choice: usize, text: Option<&str>, min: u16) {
+        if ask.kind == AskKind::Review {
+            let Some(issue) = ask.remote.clone() else {
+                return;
+            };
+            let Some(text) = text else {
+                return self.send("issue.transition", Some(issue), json!({"status": "done"}));
+            };
+            if let Some(live) = &mut self.live {
+                let keys = live.send_back(&issue, text, self.resend.remove(&ask.id));
+                self.sent_back.insert(keys[0].clone(), ask.id.clone());
+                if let Some(step) = self.undo.last_mut() {
+                    step.2.extend(keys);
+                }
+            }
+            return;
+        }
         let reply = match (text, ask.kind, choice) {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
             (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
@@ -1362,13 +1388,15 @@ impl State {
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
             // `resolve` and `renew` answer these.
-            (_, AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => return,
+            (_, AskKind::Proposal | AskKind::Notice | AskKind::Review | AskKind::Backlog, _) => {
+                return;
+            }
         };
-        self.send(
-            "request.answer",
-            ask.remote.clone(),
-            json!({"reply": reply}),
-        );
+        let mut input = json!({"reply": reply});
+        if self.db.readers(ask).is_some() {
+            input["told"] = json!(true);
+        }
+        self.send("request.answer", ask.remote.clone(), input);
     }
 
     /// One field on one or many issues, as one undo step. Those that `has` it already stay as they
@@ -1672,6 +1700,17 @@ impl State {
     /// It asks which of two versions stays. Closing it is an answer, so only a person does that.
     pub(crate) fn deciding(&self) -> bool {
         matches!(self.ov, Some(Overlay::Conflict(_)))
+    }
+    /// The workspace is there, and nothing in it has to be finished or decided first.
+    pub(crate) fn free(&self) -> bool {
+        use Overlay::*;
+        let passing = matches!(
+            self.dialog(),
+            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Theme | Keys)
+        );
+        let here = self.live.is_none() || !self.db.who.is_empty();
+        let shut = self.welcome.is_some() || self.locked.is_some();
+        passing && here && !shut && self.broken().is_none()
     }
     /// What came from a menu, a dialog, a link or a draft names an issue by its lasting ID. From here on
     /// it has the one of this moment.
@@ -2561,6 +2600,15 @@ impl State {
                         {
                             self.toast = None;
                         }
+                    } else if let Some(ask) = self.sent_back.remove(&write.key) {
+                        // The move went with it, so the card is there again, and so are its words.
+                        let body = write.input["body"].as_str().unwrap_or_default();
+                        let reply = self.reply.entry(ask.clone()).or_default();
+                        if reply.text.is_empty() {
+                            *reply = TextEdit::new(body);
+                        }
+                        self.resend.insert(ask, write.key);
+                        self.say(text, ToastAct::None);
                     } else if write.op == "issue.comment" {
                         if self.db.issues.iter().any(|i| {
                             i.remote
@@ -3058,6 +3106,8 @@ impl State {
                     .unwrap_or_default();
                 if !text.is_empty() {
                     self.decide(&id, 0, Some(text));
+                } else if self.reviews(&id) {
+                    self.say("Say in one sentence what is missing.", ToastAct::None);
                 }
             }
             Act::Tick(id, n) => {
@@ -3084,6 +3134,12 @@ impl State {
             }
             Act::Access(id, min) => {
                 self.access.insert(id, min);
+            }
+            Act::SnoozeMenu(id) | Act::Dismiss(id) if self.reviews(&id) => {
+                self.say(
+                    "Accept it, or send it back with one sentence.",
+                    ToastAct::None,
+                );
             }
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Proposal) =>
@@ -3151,7 +3207,7 @@ impl State {
                         },
                     );
                     match a.kind {
-                        AskKind::Single | AskKind::Multi => self.send(
+                        AskKind::Single | AskKind::Multi | AskKind::Review => self.send(
                             "request.stop",
                             a.remote,
                             json!({"reason":"Closed without an answer"}),
@@ -3400,6 +3456,7 @@ impl State {
                     rev: "0".into(),
                 };
                 let ask = Ask {
+                    facts: vec![],
                     minutes: None,
                     id: match issue {
                         Some(_) => new.id.clone(),
@@ -4634,7 +4691,19 @@ fn answer(
     let mut stand: Option<Change> = None;
     let mut grant = false;
     let (msg, result, note);
-    if let Some(t) = text {
+    if a.kind == AskKind::Review {
+        if let Some(t) = text {
+            stored = Some(Stored::Todo);
+            msg = format!("Sent {} back.", a.issue);
+            result = format!("You sent it back: “{t}”");
+            note = format!("sent it back: “{t}”");
+        } else {
+            stored = Some(Stored::Done);
+            msg = format!("Accepted. {} is done.", a.issue);
+            result = "You accepted it.".into();
+            note = "accepted the work".into();
+        }
+    } else if let Some(t) = text {
         msg = if a.from == me {
             "Answered.".into()
         } else {
@@ -4742,7 +4811,7 @@ fn answer(
             (AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => {
                 return String::new();
             }
-            (AskKind::Multi, _) => {
+            (AskKind::Multi | AskKind::Review, _) => {
                 let on: Vec<&str> = a
                     .opts
                     .iter()

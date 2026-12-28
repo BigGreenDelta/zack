@@ -207,6 +207,8 @@ jobs:
         run: |
           cargo install $RUNE rune-cli
           cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
+      # Only a real Windows knows what its keyboards write.
+      - run: cargo test --locked -p zack-app --lib platform::anywhere
       # The second one ends as soon as it starts.
       - name: Three versions, signed with a throwaway key
         run: |
