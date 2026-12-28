@@ -118,7 +118,7 @@ def plan(body):
     step = scripted(body, seen)
     if step is not None:
         time.sleep(step.get("think", 0))
-        return named(body, step) if step.get("name") else None, seen[0][1]
+        return named(body, step) if step.get("name") else None, seen[0][1], False
     said = ""
     for role, text, result in reversed(seen):
         if result:

@@ -27,6 +27,8 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Notify,
 };
+#[cfg(unix)]
+use zack_cli::runner::Runner;
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
     asks::{self, Asks, Left, Noted, Role, What},
@@ -41,7 +43,6 @@ use zack_cli::{
     profile::{Profile, Store},
     proof::ProofKey,
     receipt::{Gone, Receipt},
-    runner::Runner,
     seat,
     terms::Terms,
     wake,
@@ -4467,6 +4468,7 @@ struct Desk {
     /// The server is older and does not know this reason.
     old: Arc<Mutex<Option<&'static str>>>,
     /// How the issue stands that the runner has at work. Without it the server cannot say.
+    #[cfg_attr(windows, allow(dead_code))]
     known: Arc<Mutex<Value>>,
 }
 /// Returns a request that only this one page of signals has something about.
@@ -4822,6 +4824,8 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
             .spawn()
             .unwrap();
         let born = seat::born(client.id().unwrap()).unwrap();
+        // Whoever started it waits for it. Until then its group is still there.
+        let client = tokio::spawn(async move { client.wait().await });
         let file = desk.runs(&desk.seat(1));
         let run = fs::read_to_string(&file).unwrap();
         fs::write(&file, run.replace("999999999 1", &born)).unwrap();
@@ -4839,7 +4843,7 @@ async fn a_stop_holds_for_every_profile_of_the_computer() {
             );
             assert!(!said.contains(PROFILE), "{said}");
         }
-        let ended = tokio::time::timeout(Duration::from_secs(5), client.wait()).await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), client).await;
         assert!(ended.is_ok(), "the agent of the other profile goes on");
         let told = desk.mock.to("/api/v1/runner/stop");
         assert_eq!(told.len(), 1 + usize::from(reachable));

@@ -251,7 +251,10 @@ async fn replicas_learn_what_became_ready_without_a_write_of_its_own() {
         assert_eq!(w.is_ready(w.bob, &outside).await, archived);
     }
     w.patch(w.ada, &task, json!({"archived":true})).await;
-    all.follow("the blocker is archived").await;
+    // A replica that follows keeps the relation of an archived issue. Only the flag counts here.
+    for (who, replica) in &mut all.all {
+        *replica = delta(&w, *who, replica).await.unwrap();
+    }
     assert!(!blocked(&all) && w.is_ready(w.bob, &outside).await);
     w.to(w.ada, &outside, "in_progress").await;
 }
