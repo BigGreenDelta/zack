@@ -11,12 +11,10 @@ pub(crate) struct Revision {
 impl State {
     fn own_comment(&self, id: &str) -> Option<&Activity> {
         let issue = self.db.issue(self.open.as_ref()?)?;
-        issue.act.iter().find(|a| {
-            a.who == self.db.me
-                && a.comment
-                    .as_ref()
-                    .is_some_and(|c| c.id == id && c.rev != "0")
-        })
+        issue
+            .act
+            .iter()
+            .find(|a| a.comment.as_ref().is_some_and(|c| c.id == id))
     }
 
     pub(super) fn revise(&mut self, id: String) {

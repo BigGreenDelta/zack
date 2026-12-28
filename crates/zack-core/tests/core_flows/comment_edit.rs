@@ -9,6 +9,7 @@ async fn one_writer_wins_and_readers_keep_the_history() {
     let first = w.ok(w.ada, "issue.comment", said).await;
     assert!(first.get("edited_at").is_none());
     let posted = w.last_event(w.ada, "issue.comment").await;
+    let tablet = w.connect(w.ada.actor).await;
     let before = snapshot(&w, w.bob, 100).await;
     let edit = |body: &str| json!({"id":comment,"expected":"1","body":body});
     for other in [w.bob, w.bob_agent, w.ada_agent] {
@@ -17,7 +18,6 @@ async fn one_writer_wins_and_readers_keep_the_history() {
     for body in ["   ", &"x".repeat(4001)] {
         assert_eq!(w.err(w.ada, "comment.edit", edit(body)).await, InvalidInput);
     }
-    let tablet = w.connect(w.ada.actor).await;
     let (a, b) = tokio::join!(
         w.call(w.ada, "comment.edit", edit("From the desk")),
         w.call(tablet, "comment.edit", edit("From the tablet"))
@@ -38,6 +38,34 @@ async fn one_writer_wins_and_readers_keep_the_history() {
     assert_eq!(w.undo(w.ada, &posted).await, Err(StaleRevision));
     let after = delta(&w, w.bob, &before).await.unwrap();
     assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+}
+
+#[tokio::test]
+async fn editing_and_replaying_a_comment_respect_the_source_of_a_quote() {
+    let w = World::new().await;
+    let page = id();
+    w.page(w.ada, &page, "0", "Notes", "workspace").await;
+    let issue = w.issue(w.ada, "Review").await;
+    let comment = id();
+    let quote = json!({"note":"See","source_ref":format!("page:{page}"),"quote":"Quoted words"});
+    let said = json!({"id":comment,"issue":issue["id"],"body":"Draft","evidence":quote});
+    w.ok(w.bob, "issue.comment", said).await;
+    let key = id();
+    let edit = json!({"id":comment,"expected":"1","body":"First"});
+    let save = async || w.again(w.bob, "comment.edit", &key, &edit).await.unwrap();
+    assert_eq!(save().await["evidence"], quote);
+    w.page(w.ada, &page, "1", "Notes", "private").await;
+    assert!(save().await.get("evidence").is_none());
+    let edit = json!({"id":comment,"expected":"2","body":"Second"});
+    let saved = w.ok(w.bob, "comment.edit", edit).await;
+    assert!(saved.get("evidence").is_none());
+    assert_eq!(
+        w.get(w.ada, "Z-1").await["comments"]["items"][0]["evidence"],
+        quote
+    );
+    let history = json!({"subject":format!("comment:{comment}")});
+    let events = w.ok(w.bob, "event.list", history).await;
+    assert!(!events.to_string().contains("Quoted words"));
 }
 
 #[tokio::test]

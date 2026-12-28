@@ -3768,11 +3768,18 @@ fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
             "comment",
             id,
             "3",
-            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT}),
+            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT,
+                "evidence":{"note":"See","source_ref":format!("page:{G1}"),"quote":"Only in the source"}}),
         )
     };
-    fake.lock().unwrap().more = vec![comment(C1, U1), comment(I9, A1)];
     let device = Device::new(&origin);
+    let ids = [1, U1.parse::<uuid::Uuid>().unwrap().as_u128(), 3];
+    device.sign_in_as(&origin, "old-token", ids);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), ids);
+        f.more = vec![comment(C1, U1), comment(I9, A1)];
+    }
     let mut ui = window(&device);
     wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
     ui.update(|s, tx| {
@@ -3784,6 +3791,8 @@ fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
         let edit = s.revisions.get_mut(C1).unwrap();
         assert_eq!(edit.text.text, "Original");
         edit.text = rune::TextEdit::new("Correction");
+        let base = s.live.as_ref().unwrap().seen("comment.edit", C1).written();
+        assert_eq!(base["row"]["data"], json!({"body":"Original"}));
     });
     assert!(on_screen(&mut ui, "Edit comment"));
     ui.update(|s, tx| s.run(Act::SaveComment(C1.into()), tx));
@@ -4552,6 +4561,11 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
             "issue.comment",
             json!({"id":R1,"issue":I1,"body":"Comment"}),
             Some("1"),
+        ),
+        (
+            "comment.edit",
+            json!({"id":R1,"expected":"1","body":"Revised"}),
+            Some("2"),
         ),
         (
             "issue.relate",

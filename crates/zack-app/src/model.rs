@@ -135,6 +135,7 @@ pub struct Activity {
     pub text: String,
     pub at: String,
     pub say: bool,
+    /// Only a comment the signed-in actor wrote and the server received.
     pub comment: Option<Remote>,
     pub edited: Option<String>,
     pub undo: Option<Change>,

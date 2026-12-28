@@ -283,8 +283,15 @@ impl Handle {
     /// The row `op` would write.
     pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
         let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
+        let mut row = row.cloned();
+        // Only the body is editable. Do not copy a quoted source into a draft.
+        if op == "comment.edit"
+            && let Some(comment) = &mut row
+        {
+            Arc::make_mut(comment).data = json!({"body":comment.data["body"]});
+        }
         Seen {
-            row: row.cloned(),
+            row,
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -3010,7 +3017,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             who: person(&c.data["author"]),
             text: s(&c.data["body"]),
             at: s(&c.data["at"]),
-            comment: remote(c),
+            comment: remote(c).filter(|r| {
+                r.rev != "0" && actor.is_some_and(|id| c.data["author"] == id.to_string())
+            }),
             edited: clock(&c.data["edited_at"]),
             say: true,
             ..Activity::default()

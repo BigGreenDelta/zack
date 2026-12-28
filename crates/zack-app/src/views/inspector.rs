@@ -382,10 +382,7 @@ fn comment(s: &State, a: &Activity, name: &str) -> El {
     if let Some(at) = &a.edited {
         words = words.child(txt(format!("Edited {at}"), META, t.ink3));
     }
-    if let Some(c) = &a.comment
-        && a.who == s.db.me
-        && c.rev != "0"
-    {
+    if let Some(c) = &a.comment {
         let id = c.id.clone();
         if let Some(edit) = s.revisions.get(&id) {
             let key = id.clone();
