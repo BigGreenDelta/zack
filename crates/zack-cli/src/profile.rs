@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-use zack_proto::{Id, Seq, Time};
+use zack_proto::{Id, Seq, Time, fork::Held};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Longer than one refresh with its retries, so waiters outlast a slow winner.
@@ -115,7 +115,7 @@ pub struct Store {
 }
 /// Released when dropped or when the process dies, so a crash never leaves it stale.
 pub struct Lock {
-    _file: File,
+    file: Held,
     dir: Dir,
 }
 impl Lock {
@@ -331,7 +331,7 @@ impl Store {
         let dir = self.make_profile_dir(id)?;
         let name = "daemon.lock";
         let lock = try_lock(&dir, dir.private_file(name, Access::Lock)?)?.ok();
-        Ok(lock.filter(|lock| dir.holds(name, &lock._file) && self.profiles.holds_dir(id, &dir)))
+        Ok(lock.filter(|lock| dir.holds(name, &lock.file) && self.profiles.holds_dir(id, &dir)))
     }
     /// Re-reads under the lock, so a cursor write cannot restore rotated tokens.
     pub async fn update(&self, id: &str, change: impl FnOnce(&mut Profile)) -> Result<Profile> {
@@ -371,7 +371,7 @@ impl Store {
 fn try_lock(dir: &Dir, file: File) -> Result<Result<Lock, File>> {
     match file.try_lock() {
         Ok(()) => Ok(Ok(Lock {
-            _file: file,
+            file: Held::new(file),
             dir: dir.clone(),
         })),
         Err(TryLockError::WouldBlock) => Ok(Err(file)),
@@ -384,7 +384,7 @@ async fn wait_lock(dir: &Dir, name: &str, wait: Duration) -> Result<Lock> {
     loop {
         file = match try_lock(dir, file)? {
             // A lock on a file that is no longer at its name excludes nobody.
-            Ok(lock) if dir.holds(name, &lock._file) => return Ok(lock),
+            Ok(lock) if dir.holds(name, &lock.file) => return Ok(lock),
             Ok(_) => dir.private_file(name, Access::Lock)?,
             Err(file) => file,
         };

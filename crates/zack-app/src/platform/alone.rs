@@ -50,15 +50,16 @@ mod door {
     #[cfg(target_os = "macos")]
     use std::sync::Mutex;
     use std::time::Duration;
+    use zack_proto::fork::Held;
 
     pub(super) enum Start {
         /// The lock lives as long as the process, the socket until somebody listens on it.
-        First(File, Option<UnixListener>),
+        First(Held, Option<UnixListener>),
         /// The first process has the links and brings its window forward.
         Handed,
     }
     #[cfg(target_os = "macos")]
-    static HELD: Mutex<Option<(File, Option<UnixListener>)>> = Mutex::new(None);
+    static HELD: Mutex<Option<(Held, Option<UnixListener>)>> = Mutex::new(None);
 
     #[cfg(target_os = "macos")]
     pub(super) fn open(
@@ -109,7 +110,7 @@ mod door {
                     file.set_len(0)
                         .and_then(|()| file.write_all(place.unwrap_or_default()))
                         .map_err(bad)?;
-                    return Ok(Start::First(file, door.map(|d| d.0)));
+                    return Ok(Start::First(Held::new(file), door.map(|d| d.0)));
                 }
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(bad(e)),
