@@ -172,14 +172,14 @@ async fn worker(app: Arc<App>, mut stop: watch::Receiver<bool>) -> Result<(), Wo
         }
         return Ok(());
     };
-    let mut cleanup = tokio::time::Instant::now();
+    let mut last_cleanup = tokio::time::Instant::now();
     loop {
         if *stop.borrow() {
             return Ok(());
         }
-        if cleanup.elapsed() >= Duration::from_secs(3600) {
+        if last_cleanup.elapsed() >= Duration::from_secs(3600) {
             cleanup(&app, ws).await;
-            cleanup = tokio::time::Instant::now();
+            last_cleanup = tokio::time::Instant::now();
         }
         crate::webhooks::recover_answer(&app, ws).await?;
         let sent = tick(&app, ws).await?;
@@ -247,7 +247,8 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
             && !job.uncertain
             && (job.event == "issue.assigned" || r.get::<bool, _>("delayed")))
     {
-        job.batch = summary::group(&mut tx, &job).await?;
+        let morning = r.get::<Option<&str>, _>("reason") == Some("quiet_hours");
+        job.batch = summary::group(&mut tx, &job, morning).await?;
     }
     tx.commit().await.map_err(db)?;
     Ok(Some(job))

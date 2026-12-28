@@ -2,7 +2,7 @@
 //! unknown outcomes stay independent. The group has one lease and marker.
 use super::*;
 
-pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
+pub(super) async fn group(tx: &mut Tx<'_>, j: &Job, morning: bool) -> Result<bool, ErrorCode> {
     if j.batch {
         sqlx::query("UPDATE notification_outbox SET lease=$3,claim_until=now()+interval '60 seconds',
             attempts=attempts+1 WHERE workspace_id=$1 AND slack_batch=$2 AND id<>$2 AND status='claimed'")
@@ -14,13 +14,19 @@ pub(super) async fn group(tx: &mut Tx<'_>, j: &Job) -> Result<bool, ErrorCode> {
             SELECT DISTINCT ON (item) id,status,available_at,slack_batch,uncertain,template_args,reason,attempts,created_at
             FROM notification_outbox WHERE workspace_id=$1 AND connector_id=$2 AND recipient=$3
               AND status IN ('pending','claimed') ORDER BY item,commit_seq,id)
-         SELECT id FROM first_per_item WHERE status='pending' AND available_at<=now()
+         SELECT id FROM first_per_item WHERE status='pending'
+          AND (available_at<=now() OR ($5 AND reason='quiet_hours'))
           AND slack_batch IS NULL AND NOT uncertain
-          AND template_args->>'event'<>'edit' AND reason IS DISTINCT FROM 'quiet_hours'
-          AND (attempts>0 OR created_at<=now()-interval '5 minutes'
+          AND template_args->>'event'<>'edit'
+          AND (template_args->>'event'='request.opened')=$6
+          AND (reason IS DISTINCT FROM 'quiet_hours' OR NOT $6)
+          AND (reason='quiet_hours' OR attempts>0 OR created_at<=now()-interval '5 minutes'
                OR ($4 AND template_args->>'event'='issue.assigned'))")
-        .bind(j.ws).bind(j.connector).bind(j.person).bind(j.event=="issue.assigned").fetch_all(&mut **tx).await.map_err(db)?;
-    if ids.len() < 2 {
+        .bind(j.ws).bind(j.connector).bind(j.person).bind(j.event=="issue.assigned").bind(morning).bind(j.event=="request.opened").fetch_all(&mut **tx).await.map_err(db)?;
+    // A due quiet-hours row releases the whole recipient's deferred work.
+    // The local schedule is checked again before sending. Even a pair
+    // should wake someone only once. Questions keep their own buttons.
+    if ids.is_empty() || (!morning && ids.len() < 2) {
         return Ok(false);
     }
     sqlx::query(

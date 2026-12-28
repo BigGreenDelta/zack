@@ -425,3 +425,44 @@ async fn locked_cleanup_does_not_prevent_delivery_on_start() {
     prune(&l.app, l.ws).await.unwrap();
     assert_eq!(l.count("status='skipped'").await, 0);
 }
+
+#[tokio::test]
+async fn morning_has_one_work_card_and_individual_questions() {
+    for count in [2, 25] {
+        let l = setup().await;
+        l.quiet().await;
+        for _ in 0..count {
+            l.issue(l.b.actor).await;
+            l.drain().await;
+        }
+        for _ in 0..3 {
+            l.op(l.a,"request.ask",json!({"id":Id::new_v4(),"to":l.b.actor,"question":"Morning?","options":["Yes"],"deadline":soon()})).await;
+        }
+        l.drain().await;
+        assert!(l.fake.lock().unwrap().posts.is_empty());
+        l.sql("UPDATE actors SET slack_start=slack_end WHERE workspace_id=$1")
+            .await;
+        // The separate timers may straddle a second at the end of quiet hours.
+        l.sql(
+            "UPDATE notification_outbox SET available_at=now() WHERE workspace_id=$1 AND
+          (template_args->>'event'='request.opened' OR id=(SELECT id FROM notification_outbox
+           WHERE workspace_id=$1 AND template_args->>'event'='issue.assigned' LIMIT 1))",
+        )
+        .await;
+        l.drain().await;
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.posts.len(), 4);
+        assert_eq!(
+            f.posts
+                .iter()
+                .filter(|(_, m)| m.to_string().contains("zack.answer"))
+                .count(),
+            3
+        );
+        assert!(
+            f.posts
+                .iter()
+                .any(|(_, m)| m.to_string().contains(&format!("{count} work updates")))
+        );
+    }
+}

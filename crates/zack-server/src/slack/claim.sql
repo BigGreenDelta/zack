@@ -26,7 +26,8 @@ WHERE o.workspace_id=$1 AND o.id=c.id
   AND ((o.status='pending' AND o.available_at<=now()) OR (o.status='claimed' AND o.claim_until<=now()))
   AND (o.slack_batch IS NULL OR o.slack_batch=o.id)
 RETURNING o.*,
-   (o.attempts>1 OR o.created_at<=now()-interval '5 minutes') AND o.reason IS DISTINCT FROM 'quiet_hours' AS delayed,
+   CASE WHEN o.reason='quiet_hours' THEN o.template_args->>'event'<>'request.opened'
+        ELSE o.attempts>1 OR o.created_at<=now()-interval '5 minutes' END AS delayed,
    (extract(epoch from coalesce(post_started_at,o.created_at))-300)::text AS oldest,
    o.created_at<=now()-interval '24 hours' AND o.template_args->>'event' IS DISTINCT FROM 'edit'
    AND NOT EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND o.item LIKE 'request:%' AND r.id=split_part(o.item,':',2)::uuid
