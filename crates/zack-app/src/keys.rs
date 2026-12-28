@@ -114,6 +114,16 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // News took the field away in which somebody was writing. What they go on typing is no command.
+    let chord = e.mods.cmd || e.mods.ctrl || e.mods.alt;
+    let letter = matches!(k, K::Char(_));
+    if !matches!(k, K::Other)
+        && !chord
+        && !passes(e, tx)
+        && s.astray(letter, matches!(k, K::Esc), tx)
+    {
+        return true;
+    }
     // A menu went away under the finger: the key that was meant for it lands nowhere. A key that is
     // still held does not count as that one.
     if s.menu_lost && !matches!(k, K::Other) && !passes(e, tx) {
