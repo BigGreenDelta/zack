@@ -112,7 +112,7 @@ fn projects(s: &mut State, t: PTab) {
 
 /// The first screen, without a workspace behind it.
 fn welcome(s: &mut State, step: Step) {
-    let t = s.t;
+    let t = s.t.clone();
     *s = State::welcome(Some("https://zack.example".into()), None);
     s.t = t;
     if let Some(w) = &mut s.welcome {

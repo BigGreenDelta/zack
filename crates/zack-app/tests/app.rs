@@ -1,5 +1,5 @@
 //! The app driven like a person drives it: real key events through a headless Rune runtime.
-use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, WindowBackdrop};
 use zack_app::model::*;
 use zack_app::signin::Step;
 use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
@@ -248,6 +248,29 @@ fn shift_v_changes_theme_and_accent_live() {
     assert_eq!(ui.s().t.accent_name, Accent::Indigo);
     ui.key(Key::Escape);
     assert!(!ui.has("theme-popover"));
+}
+
+#[test]
+fn glass_moves_with_keys_and_pointer() {
+    let mut ui = Ui::new();
+    ui.keys("V2");
+    assert!(!ui.has("glass"), "nothing to turn where the system cannot");
+    for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
+        ui.0.set_window_backdrop_supported(kind, true);
+    }
+    // Closed and opened again, now with the slider.
+    ui.keys("VV");
+    assert_eq!(ui.s().t.glass, 0, "Obsidian Dark starts solid");
+    ui.key(Key::Up);
+    assert_eq!(ui.s().t.glass, 10);
+    ui.key(Key::Down);
+    ui.key(Key::Down);
+    assert_eq!(ui.s().t.glass, 0);
+    // The middle of the slider is half.
+    ui.click("glass");
+    assert_eq!(ui.s().t.glass, 50);
+    ui.keys("4");
+    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
 }
 
 #[test]
