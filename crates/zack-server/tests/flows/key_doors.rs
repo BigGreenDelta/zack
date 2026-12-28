@@ -761,6 +761,10 @@ async fn one_press_connects_only_the_program_on_this_computer() {
     let page = lab.get(&link(&asked), &mara.cookie).await.is(200);
     check_page("connect, one press", &page);
     assert!(page.body.contains("studio") && !page.body.contains("name=\"code\""));
+    assert!(
+        page.body
+            .contains("<a href=\"/connect\">Type its code instead.</a>")
+    );
     let user = asked["user_code"].as_str().unwrap();
     assert!(!page.body.contains(user), "the page gives the code away");
 

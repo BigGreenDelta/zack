@@ -763,7 +763,12 @@ async fn consent(
         ),
         (Some(_), None) => None,
     };
-    let ask = why.map_or(String::new(), |why| {
+    let elsewhere = if why.is_none() && p.back.is_some() && !typed(app, parts, device.id) {
+        "<p class=\"fine\">Not at that computer? <a href=\"/connect\">Type its code instead.</a></p>"
+    } else {
+        ""
+    };
+    let ask = why.map_or(elsewhere.into(), |why| {
         format!(
             "<p>{why} If you cannot see its screen, press Deny.</p><label class=\"f\">Code<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"BCDF-1234\"></label>"
         )

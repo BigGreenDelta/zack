@@ -892,7 +892,7 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
         .to_string()
     } else if std::io::stdout().is_terminal() && !options.homes.isolated && open_browser(&link) {
         let typed = format!(
-            "If your browser shows nothing, open this link on any device:\n  {link}\nIt asks for this code: {code}"
+            "If your browser shows nothing, open this page on any device:\n  {origin}/connect\nIt asks for this code: {code}"
         );
         let start =
             "Your browser shows the sign-in page. Approve there. This continues on its own.";
