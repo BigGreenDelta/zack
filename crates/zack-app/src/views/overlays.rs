@@ -94,18 +94,19 @@ fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     layer(size, scrim)
 }
 
-/// The open layer. A menu that belongs to a dialog stands above it, beside the control that asked.
+/// What floats, from the bottom up. A menu hangs on a chip of the dialog it was opened from, so that
+/// dialog stays underneath.
 pub fn view(s: &State, size: (f32, f32)) -> Vec<El> {
-    let Some(ov) = &s.ov else {
-        return vec![];
-    };
-    let below = match ov {
-        Overlay::Menu(m) => m.back.as_deref().and_then(|b| one(s, size, b)),
-        _ => None,
-    };
-    below.into_iter().chain(one(s, size, ov)).collect()
+    match &s.ov {
+        Some(Overlay::Menu(m)) => match m.back.as_deref().and_then(|b| sheet(s, size, b)) {
+            Some(under) => vec![under, menu(s, m).raise()],
+            None => vec![menu(s, m)],
+        },
+        Some(o) => sheet(s, size, o).into_iter().collect(),
+        None => vec![],
+    }
 }
-fn one(s: &State, size: (f32, f32), ov: &Overlay) -> Option<El> {
+fn sheet(s: &State, size: (f32, f32), ov: &Overlay) -> Option<El> {
     Some(match ov {
         Overlay::Palette { sel } => palette(s, size, *sel),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
@@ -311,17 +312,18 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
 
 fn menu(s: &State, m: &Menu) -> El {
     let t = &s.t;
-    let mut e = col()
+    let e = col()
         .key("menu")
         .min_w(200.0)
         .max_w(300.0)
         .padding(4.0)
         .max_h(360.0)
         .scroll(ScrollSpec::default());
+    let mut held = col();
     if !m.title.is_empty() {
-        e = e.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
+        held = held.child(txt(&m.title, META, t.ink3).px(8.0).pt(6.0).pb(4.0));
     }
-    e = e.children(m.items.iter().enumerate().map(|(n, i)| {
+    held = held.children(m.items.iter().enumerate().map(|(n, i)| {
         let mut r = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
         r = if n == m.sel {
             r.fill(t.selected)
@@ -342,6 +344,7 @@ fn menu(s: &State, m: &Menu) -> El {
             .label(&*i.text)
             .on_press(on(Act::MenuRun(n)))
     }));
+    let e = e.child(motion::pop(s.pointer, held, motion::Corner::TopLeft));
     let e = overlay(t, e)
         .no_focus_ring()
         .role("menu")
@@ -350,12 +353,8 @@ fn menu(s: &State, m: &Menu) -> El {
         } else {
             m.title.clone()
         });
-    motion::pop(
-        s.pointer,
-        e.modal_tx(true, close)
-            .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0),
-        motion::Corner::TopLeft,
-    )
+    e.modal_tx(true, close)
+        .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0)
 }
 
 /// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
@@ -472,12 +471,7 @@ fn theme(s: &State) -> El {
         focusable(e.on_press(on(Act::Accent(a))), t)
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
-    let e = col()
-        .key("theme-popover")
-        .w(204.0)
-        .padding(7.0)
-        .role("dialog")
-        .label("Theme")
+    let held = col()
         .child(
             group(col(), "Theme").gap(2.0).role("radiogroup").children(
                 Theme::ALL
@@ -521,15 +515,18 @@ fn theme(s: &State) -> El {
                 .on_press(on(Act::Sounds)),
             t,
         ));
-    let e = sheen(t, overlay(t, e))
+    let e = col()
+        .key("theme-popover")
+        .w(204.0)
+        .padding(7.0)
+        .role("dialog")
+        .label("Theme")
+        .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
+    sheen(t, overlay(t, e))
         .raise()
         .no_focus_ring()
-        .modal_tx(true, close);
-    motion::pop(
-        s.pointer,
-        e.pin(Some(8.0), None, None, Some(90.0)),
-        motion::Corner::BottomLeft,
-    )
+        .modal_tx(true, close)
+        .pin(Some(8.0), None, None, Some(90.0))
 }
 
 fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
@@ -686,12 +683,25 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
 fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
     let t = &s.t;
     let patch = &p.input["patch"];
+    let current =
+        s.db.issues
+            .iter()
+            .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id));
+    let stale = current
+        .and_then(|i| i.remote.as_ref())
+        .is_some_and(|r| r.rev != p.base_rev);
+    let heading = if stale {
+        "This issue changed"
+    } else {
+        "Edit not saved"
+    };
     let mut body = pane("conflict-text")
         .max_h(size.1 * 0.52)
         .px(20.)
         .pt(18.)
         .pb(14.)
-        .gap(8.);
+        .gap(8.)
+        .child(txt(heading, SECTION, t.ink).role("heading"));
     let mut bar = foot(s).child(button(
         t,
         Kind::Quiet,
@@ -700,16 +710,98 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
         "",
         Act::CloseOverlay,
     ));
-    let current = s.db.issues.iter().find(|i| {
-        i.remote
-            .as_ref()
-            .is_some_and(|r| p.input["id"] == r.id && r.rev != p.base_rev)
-    });
-    let name = current.map_or("It", |i| i.id.as_str());
-    let what = format!("{name} changed while you were editing. The words that differ are marked.");
-    body = body
-        .child(txt("This issue changed", SECTION, t.ink).role("heading"))
-        .child(para(what, BODY, t.ink2));
+    let draft = p.draft_text();
+    if draft.is_some() {
+        bar = bar.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Copy draft",
+            "",
+            Act::CopyDraft,
+        ));
+    }
+    if p.op != "issue.update" || (patch.get("title").is_none() && patch.get("body").is_none()) {
+        if let Some(text) = draft {
+            body = body
+                .child(para("Your draft", BODY, t.ink3))
+                .child(para(text, SECTION, t.ink));
+        } else {
+            // Several writes can be refused by a single restore. Give each
+            // one a decision, even if it has no editable text.
+            let action = match p.op.as_str() {
+                "issue.transition" => format!(
+                    "Change status to {}",
+                    p.input["status"]
+                        .as_str()
+                        .and_then(Stored::parse)
+                        .map_or("another status", |s| s.plain().name())
+                ),
+                "issue.update" if patch["priority"].is_string() => format!(
+                    "Change priority to {}",
+                    patch["priority"].as_str().unwrap_or_default()
+                ),
+                "issue.update" if patch.get("assignee").is_some() => "Change assignee".into(),
+                "issue.update" => "Change project".into(),
+                "issue.relate" => "Link issues".into(),
+                "event.undo" => "Undo a change".into(),
+                "view.save" => "Save view".into(),
+                "proposal.resolve" => "Resolve proposal".into(),
+                "request.answer" => "Answer request".into(),
+                "key.grant" => "Review access request".into(),
+                "key.extend" => "Extend access".into(),
+                "key.revoke" => "Revoke access".into(),
+                _ => "Retry unsaved change".into(),
+            };
+            body = body
+                .child(para("Workspace restored", BODY, t.ink3))
+                .child(para(action, SECTION, t.ink));
+            if let Some(i) =
+                s.db.issues
+                    .iter()
+                    .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
+            {
+                body = body.child(para(format!("{}  {}", i.id, i.title), BODY, t.ink));
+            }
+        }
+        if p.op == "page.save"
+            && let Some(page) =
+                s.db.pages
+                    .iter()
+                    .find(|page| page.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
+        {
+            body = body.child(para("Current page", BODY, t.ink3)).child(para(
+                markdown(page),
+                SECTION,
+                t.ink,
+            ));
+        }
+        bar = bar.child(button(
+            t,
+            Kind::Primary,
+            None,
+            if p.op == "page.save" {
+                "Use mine"
+            } else {
+                "Retry"
+            },
+            "",
+            Act::Retry(p.key.clone()),
+        ));
+        return dialog(
+            s,
+            size,
+            "Edit not saved",
+            560.,
+            col().child(body).child(bar),
+        );
+    }
+    if stale {
+        let name = current.map_or("It", |i| i.id.as_str());
+        let what =
+            format!("{name} changed while you were editing. The words that differ are marked.");
+        body = body.child(para(what, BODY, t.ink2));
+    }
     // What differs is dark and heavy, what both have steps back.
     let words = |s: &str, style: TextStyle, new: Vec<std::ops::Range<usize>>| {
         let mark =
@@ -747,13 +839,7 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
             Act::Retry(p.key.clone()),
         ));
     }
-    dialog(
-        s,
-        size,
-        "This issue changed",
-        560.,
-        col().child(body).child(bar),
-    )
+    dialog(s, size, heading, 560., col().child(body).child(bar))
 }
 
 /// The changes that wait for evidence, one line each.
@@ -805,7 +891,7 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         ))
         .children(waits(s).into_iter().map(|x| cut(x, MEDIUM, t.ink)))
         .children(
-            s.proof_refused
+            s.proof_note
                 .as_ref()
                 .map(|why| para(why, BODY, t.blocked.ink).role("alert")),
         )
@@ -1105,7 +1191,20 @@ pub fn team(s: &State) -> El {
                 Some(line(&w.id, &i.id, Some(Act::Open(i.id.clone()))))
             }),
     );
-    let mut e = col()
+    let mut held = col();
+    for (title, rows) in [
+        ("Waiting for you", agents(AgentState::Waiting)),
+        ("Working", working),
+        ("Handing off", agents(AgentState::HandingOff)),
+        ("Idle", agents(AgentState::Idle)),
+    ] {
+        if !rows.is_empty() {
+            held = held
+                .child(txt(title, META, t.ink3).px(14.0).pt(8.0).pb(4.0))
+                .children(rows);
+        }
+    }
+    let e = col()
         .key("team")
         .w(320.0)
         .max_h(630.0)
@@ -1114,28 +1213,13 @@ pub fn team(s: &State) -> El {
         .role("dialog")
         .label("Team")
         .focus_group()
-        .no_focus_ring();
-    for (title, rows) in [
-        ("Waiting for you", agents(AgentState::Waiting)),
-        ("Working", working),
-        ("Handing off", agents(AgentState::HandingOff)),
-        ("Idle", agents(AgentState::Idle)),
-    ] {
-        if !rows.is_empty() {
-            e = e
-                .child(txt(title, META, t.ink3).px(14.0).pt(8.0).pb(4.0))
-                .children(rows);
-        }
-    }
+        .no_focus_ring()
+        .child(motion::pop(s.pointer, held, motion::Corner::BottomLeft));
     let e = overlay(t, e).raise().modal_tx(true, |s: &mut State, tx| {
         tx.instant();
         if s.team {
             s.run(Act::Team, tx);
         }
     });
-    motion::pop(
-        s.pointer,
-        e.pin(Some(8.0), None, None, Some(58.0)),
-        motion::Corner::BottomLeft,
-    )
+    e.pin(Some(8.0), None, None, Some(58.0))
 }

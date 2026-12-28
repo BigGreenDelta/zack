@@ -102,7 +102,11 @@ fn a_problem_stays_until_somebody_closes_it() {
 fn a_sync_problem_goes_when_sync_works_again() {
     let mut ui = Ui::of(State::mock(), (1440.0, 900.0));
     let bad = || News::Sync("Sync refused: too many requests".into());
-    let link = |offline| News::Link { offline, queued: 0 };
+    let link = |offline| News::Link {
+        offline,
+        queued: 0,
+        unconfirmed: false,
+    };
     ui.say(vec![bad(), link(true)]);
     ui.say(vec![bad(), link(true)]);
     assert_eq!(
@@ -218,8 +222,12 @@ fn late(title: &str) -> (State, Pending) {
 fn a_conflict_says_what_happened_and_marks_the_words() {
     let (s, write) = late("Verify all webhooks before the demo");
     let mut ui = Ui::of(s, (1440.0, 900.0));
-    let (text, stale) = ("Someone changed this first".into(), true);
-    ui.say(vec![News::Rejected { write, stale, text }]);
+    ui.say(vec![News::Rejected {
+        write,
+        text: "Someone changed this first".into(),
+        stale: true,
+        restored: false,
+    }]);
     ui.0.update(|s, tx| {
         let now = tx.clock();
         s.poll(now, tx);
@@ -248,12 +256,17 @@ fn a_conflict_says_what_happened_and_marks_the_words() {
 
 #[test]
 fn evidence_says_what_waits_and_why() {
-    let (mut s, p) = late("Verify all webhooks");
-    s.awaiting_proof = vec![(p.op, p.base_rev, p.input)];
-    s.proof_refused = Some("Not saved: the source is unknown".into());
-    s.ov = Some(Overlay::Evidence);
+    let (s, mut write) = late("Verify all webhooks");
+    write.input["evidence"] = json!({"source_ref": "a call", "note": ""});
     let mut ui = Ui::of(s, (1440.0, 900.0));
+    ui.say(vec![News::Rejected {
+        write,
+        text: "Not saved: the source is unknown".into(),
+        stale: false,
+        restored: false,
+    }]);
     ui.settle();
+    assert!(matches!(ui.0.state.ov, Some(Overlay::Evidence)));
     let words = ui.words();
     for w in [
         "Add evidence",
@@ -264,5 +277,5 @@ fn evidence_says_what_waits_and_why() {
         assert!(words.contains(w), "{w}");
     }
     ui.key(Key::Escape);
-    assert!(ui.0.state.ov.is_none() && ui.0.state.proof_refused.is_none());
+    assert!(ui.0.state.ov.is_none() && ui.0.state.proof_note.is_none());
 }

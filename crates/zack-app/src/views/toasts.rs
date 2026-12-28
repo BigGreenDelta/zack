@@ -93,11 +93,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, size: (f32, f32)) -> Option<El> {
         .max_w(WIDTH.min(size.0 - 2.0 * EDGE))
         .gap(8.0)
         .children(rest)
-        .children(
-            all[more..]
-                .iter()
-                .map(|x| motion::rise(s.pointer, card(s, x))),
-        )
+        .children(all[more..].iter().map(|x| card(s, x)))
         .on_hover_change(|s: &mut State, over, tx| {
             tx.instant();
             s.over_toasts(over, tx);
@@ -154,7 +150,8 @@ fn card(s: &State, x: &ToastEntry<Toast>) -> El {
             .role("status")
     };
     // The shell has a name of its own, or the next toast would grow out of this one.
-    overlay(t, col().child(e.label(&**text))).key(format!("toast-{}", x.id))
+    overlay(t, col().child(motion::rise(s.pointer, e.label(&**text))))
+        .key(format!("toast-{}", x.id))
 }
 
 #[cfg(test)]
