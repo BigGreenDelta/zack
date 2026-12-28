@@ -682,7 +682,8 @@ fn an_app_that_moves_in_takes_the_place_of_the_old_one() {
     // Half an app.
     let half = life.home.join("half/Zack.app");
     fs::create_dir_all(half.join("Contents")).unwrap();
-    fs::write(half.join("Contents/Info.plist"), version_1()).unwrap();
+    let list = plist("io.github.duozokker.zack");
+    fs::write(half.join("Contents/Info.plist"), list).unwrap();
     assert!(!place(&mut life, &half));
     assert_eq!(super::home::tree(&life.home.join(APP)), old);
     fs::remove_dir_all(life.home.join("half")).unwrap();
