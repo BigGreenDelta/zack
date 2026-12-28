@@ -143,7 +143,8 @@ async fn open_post(State(app): AppRef, Path(token): Path<String>, request: Reque
         let email = email.unwrap_or_default();
         match team::join(&app, &parts, &token, name, &email, pre).await {
             Ok(cookie) => {
-                let mut reply = redirect("/");
+                // Whoever is new has no app yet, and that page leads to it.
+                let mut reply = redirect("/download");
                 reply.headers_mut().insert(header::SET_COOKIE, cookie);
                 Ok(reply)
             }

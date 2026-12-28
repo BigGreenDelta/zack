@@ -19,10 +19,8 @@ use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tower::ServiceExt;
 use zack_core::Core;
-use zack_proto::Id;
-use zack_server::{
-    ServerConfig, auth::proof_message, build_router_with, html::PAGE_LIMIT, keys, people,
-};
+use zack_proto::{Id, proof};
+use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, people};
 use zack_vault::VaultRoot;
 
 const ORIGIN: &str = "http://127.0.0.1:3000";
@@ -333,7 +331,7 @@ impl Lab {
             chrono::Utc::now().timestamp().to_string(),
             keys::b64(&keys::random::<16>()),
         );
-        let message = proof_message("POST", target, body.as_bytes(), token, &time, &nonce);
+        let message = proof::message("POST", target, body.as_bytes(), token, &time, &nonce);
         let mut request = Request::post(target)
             .header(header::CONTENT_TYPE, kind)
             .header("x-zack-timestamp", time)
@@ -440,7 +438,7 @@ async fn whoever_opens_the_start_link_is_the_owner() {
     let page = lab.get(&path, "").await.is(200);
     check_page("start", &page);
     let done = lab.join_from(&page, &path, &ME).await.is(303);
-    assert_eq!(done.header("location"), "/");
+    assert_eq!(done.header("location"), "/download");
     let set = done.header("set-cookie");
     assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"));
     let cookie = done.cookie("zack_session");
@@ -702,7 +700,7 @@ async fn a_colleague_joins_with_one_link() {
         .join_from(&page, &path, &[("email", "noor@example.test")])
         .await
         .is(303);
-    assert_eq!(done.header("location"), "/");
+    assert_eq!(done.header("location"), "/download");
     let cookie = done.cookie("zack_session");
     lab.get("/", &cookie).await.is(200).says("Call the bakery");
     lab.get(&path, "").await.is(404).says(GONE);
