@@ -19,6 +19,7 @@ struct Faults {
     lose_titles: bool,
     pause: Option<(&'static str, Arc<tokio::sync::Notify>)>,
     page_posts: usize,
+    note_bases: Vec<String>,
     hold_updates: Option<Arc<tokio::sync::Notify>>,
     hold_pull: Option<Arc<tokio::sync::Notify>>,
     waiting: usize,
@@ -61,6 +62,11 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     let mut r = rules.lock().unwrap();
                     if path.ends_with("/page.save") {
                         r.page_posts += 1;
+                    }
+                    if path.ends_with("/note.save") {
+                        let input: zack_proto::NoteSaveInput =
+                            serde_json::from_slice(&body).unwrap();
+                        r.note_bases.push(input.expected.to_string());
                     }
                     if r.block.is_some_and(|op| path.ends_with(op)) {
                         return StatusCode::BAD_GATEWAY.into_response();

@@ -222,7 +222,7 @@ impl Pending {
     }
 
     pub(crate) fn patch(&self) -> Option<serde_json::Map<String, Value>> {
-        let kind = replacement(&self.op)?;
+        replacement(&self.op)?;
         if self.input.get("evidence").is_some() {
             return None;
         }
@@ -233,8 +233,51 @@ impl Pending {
             .as_object()?
             .clone();
         fields.retain(|k, _| !matches!(k.as_str(), "id" | "expected"));
-        if kind == "issue" && self.op == "issue.transition" {
-            fields.retain(|k, _| k == "status");
+        // Match the values stored by the server, both when comparing a
+        // receipt and when applying it locally. Keep the POST bytes intact.
+        match self.op.as_str() {
+            "issue.transition" => fields.retain(|k, _| k == "status"),
+            "issue.update" => {
+                // A command that changes expires_at, never a row field.
+                fields.remove("renew_backlog");
+                if let Some(labels) = fields.get_mut("labels")
+                    && labels.is_array()
+                {
+                    let mut ids =
+                        serde_json::from_value::<Vec<zack_proto::Id>>(labels.clone()).ok()?;
+                    ids.sort_unstable();
+                    ids.dedup();
+                    *labels = serde_json::json!((!ids.is_empty()).then_some(ids));
+                }
+            }
+            "contact.save" => {
+                for key in ["name", "company", "email", "phone"] {
+                    if let Some(value) = fields.get_mut(key)
+                        && let Some(text) = value.as_str().map(str::trim)
+                    {
+                        *value = serde_json::json!((!text.is_empty()).then_some(text));
+                    }
+                }
+            }
+            "note.save" => {
+                if let Some(at) = fields.get_mut("at") {
+                    // UTC +00:00 and Z denote the same instant. Postgres
+                    // timestamps have microsecond precision.
+                    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
+                    *at = serde_json::json!(zack_proto::Time::from_timestamp_micros(
+                        time.timestamp_micros()
+                    )?);
+                }
+                if let Some(names) = fields.get_mut("attendees") {
+                    let all = names
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str);
+                    *names = serde_json::json!(all.map(str::trim).collect::<Vec<_>>());
+                }
+            }
+            _ => {}
         }
         Some(fields)
     }

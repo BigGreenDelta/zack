@@ -921,3 +921,66 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND goal='Their goal' AND name='My shop' AND health='at_risk'").await, 1);
     assert_eq!(stack.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND name='Their name' AND company='My company' AND phone='555123'").await, 1);
 }
+
+#[tokio::test]
+async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
+    let stack = Stack::new().await;
+    let (project, contact) = (Id::new_v4(), Id::new_v4());
+    stack
+        .op(
+            "project.save",
+            json!({"id":project,"expected":"0","name":"Shop","slug":"shop",
+        "tier":"firma","health":"unknown","archived":false}),
+        )
+        .await;
+    stack
+        .op(
+            "contact.save",
+            json!({"id":contact,"expected":"0","name":"Alex","project":project}),
+        )
+        .await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    let id = contact.to_string();
+    until(&mut ui, "contact", |s| s.db.contact(&id).is_some()).await;
+    let gate = Arc::new(Notify::new());
+    rules.lock().unwrap().pause = Some(("/note.save", gate.clone()));
+    ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
+    ui.state.apply(Act::Contact(ContactAct::Meeting(true)));
+    ui.state.apply(Act::Contact(ContactAct::Day(1)));
+    ui.state.contacts.note.text = "Call".into();
+    ui.state.apply(Act::Contact(ContactAct::SaveNote));
+    until(&mut ui, "sending meeting", |_| {
+        rules.lock().unwrap().waiting > 0
+    })
+    .await;
+    let note = ui.state.db.contact(&id).unwrap().notes[0].id.clone();
+    ui.state.apply(Act::Contact(ContactAct::FixNote(note)));
+    ui.state.contacts.words.text = "Call in May".into();
+    ui.state.apply(Act::Contact(ContactAct::Close));
+    let cache = Store::open(Some(&file)).unwrap();
+    until(&mut ui, "both edits", |_| {
+        cache.pending().unwrap().len() == 2
+    })
+    .await;
+    let pending = cache.pending().unwrap();
+    assert!(pending[0].input["at"].as_str().unwrap().ends_with("+00:00"));
+    assert_eq!(pending[1].base_rev, "0");
+    rules.lock().unwrap().pause = None;
+    gate.notify_one();
+    until(&mut ui, "corrected meeting", |s| {
+        assert!(!matches!(s.ov, Some(Overlay::Conflict(_))));
+        s.queued == 0
+            && s.db
+                .contact(&id)
+                .unwrap()
+                .notes
+                .first()
+                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.meeting)
+    })
+    .await;
+    assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);
+    assert_eq!(stack.count("SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND kind='meeting' AND text='Call in May' AND rev=2").await, 1);
+}
