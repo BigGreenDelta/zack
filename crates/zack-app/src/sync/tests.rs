@@ -750,6 +750,7 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         device.sign_in_as(&origin, "foreign-token", ids);
         h.send("issue.update", "4".into(), edit("Typed afterwards"));
         until(&mut h, &mut rest, said);
+        until(&mut h, &mut rest, |n| queued(n, 1));
         // No round of the old login is under way any more. The server would take everything now.
         let foreign = |s: &&Seen| s.head["authorization"] != "Bearer old-token";
         {
@@ -758,7 +759,6 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
             f.down = false;
             f.seen.clear();
         }
-        until(&mut h, &mut rest, |n| queued(n, 1));
         let value = Secret::new("canary-4714".into()).unwrap();
         h.save_key("payments/MAIL_KEY".parse().unwrap(), value);
         until(&mut h, &mut rest, said);
