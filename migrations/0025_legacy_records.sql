@@ -8,6 +8,10 @@ SET LOCAL statement_timeout = '5min';
 -- A record without a person is for the owners of the workspace. One that was private in v1, or
 -- belongs to a page or request of one person, is for that person alone, not for other owners.
 -- Agents read none of it.
+--
+-- `private_to` is what was right on the day of the import. Something can turn private in v2 later. So
+-- whoever builds a way to read this also asks `zack_memory::scope::standing` about the subject and
+-- everything the record names, at the moment of reading.
 CREATE TABLE legacy_records (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL,

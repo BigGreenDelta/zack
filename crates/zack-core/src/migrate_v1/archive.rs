@@ -6,7 +6,9 @@
 //! else there is, or nobody can tell, is left out and counted. See [`Plan::owners`].
 
 use super::rest::{Archived, RestReport};
-use super::{Item, Mapper, READ, Source, derived, digest, fail, list, of_contacts, time, uuid};
+use super::{
+    Item, Mapper, READ, Source, code, derived, digest, fail, list, of_contacts, time, uuid,
+};
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -88,10 +90,17 @@ fn kept() -> impl Iterator<Item = &'static str> {
     let tables = KINDS.iter().map(|(table, _)| *table);
     tables.filter(|t| !READ.contains(t))
 }
-/// What the history of v1 may tell about. It tells nothing about keys.
+/// May the history of v1 tell about this kind? It tells nothing about keys.
+fn tells(kind: &str) -> bool {
+    rule(kind).is_some() && !kind.starts_with("key_")
+}
 fn told_kinds() -> Vec<&'static str> {
     let kinds = KINDS.iter().map(|(kind, _)| *kind);
-    kinds.filter(|k| !k.starts_with("key_")).collect()
+    kinds.filter(|k| tells(k)).collect()
+}
+/// A kind the import knows and leaves behind, a notification for example.
+fn stays(kind: &str) -> bool {
+    left_out(kind).is_some() || READ.contains(&kind)
 }
 
 /// The owners of what others could not see in v1, by its id. A meeting covers its recording too.
@@ -517,6 +526,7 @@ type Nobody = &'static str;
 const GONE: Nobody = "nobody who may read it is left";
 const SEVERAL: Nobody = "it holds private things of more than one person";
 const UNKNOWN: Nobody = "nothing in it proves whose it is";
+const STRANGE: Nobody = "it tells of a kind of thing that this version does not know";
 const NO_ID: &str = "a row without an id";
 struct Record {
     table: &'static str,
@@ -532,19 +542,18 @@ pub(super) struct Plan<'a> {
     source: &'a Source,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
-    /// The humans whose private pages, drafts, meetings and so on these are.
-    private: HashMap<Id, BTreeSet<Option<Id>>>,
+    /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.
+    private: HashMap<Id, BTreeSet<Result<Id, Nobody>>>,
     /// The owner of each page, as v2 has them.
     pages: HashMap<Id, Id>,
     /// The people who are still there, in v1 and in v2.
     people: HashSet<Id>,
-    fields: Vec<Record>,
+    /// The columns that go to the archive, with the row they are from.
+    fields: Vec<(Record, &'a Value)>,
     /// How many imported rows say something in each column that the archive keeps.
     columns: BTreeMap<String, u64>,
     /// What stays in v1 of the tables that were imported, by reason and name.
     left: BTreeMap<(&'static str, String), u64>,
-    /// Records without a reader, by table and reason.
-    unread: BTreeMap<(&'static str, Nobody), u64>,
     contacts_only: bool,
 }
 pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
@@ -552,13 +561,16 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
         let owner = mapper.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
         Some((uuid(d, "id")?, owner.unwrap_or(mapper.lead)))
     });
-    let mut private: HashMap<Id, BTreeSet<Option<Id>>> = HashMap::new();
+    let mut private: HashMap<Id, BTreeSet<Result<Id, Nobody>>> = HashMap::new();
     for (id, owners) in &source.private {
-        let humans = owners.iter().map(|o| mapper.human(Some(*o)));
+        let humans = owners.iter().map(|o| mapper.human(Some(*o)).ok_or(GONE));
         private.entry(*id).or_default().extend(humans);
     }
     for (task, reviewer) in &mapper.drafts {
-        private.entry(*task).or_default().insert(*reviewer);
+        private
+            .entry(*task)
+            .or_default()
+            .insert(reviewer.ok_or(GONE));
     }
     let people = source.rows("actor").iter();
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
@@ -571,14 +583,13 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
         fields: vec![],
         columns: BTreeMap::new(),
         left: BTreeMap::new(),
-        unread: BTreeMap::new(),
         contacts_only: false,
     };
     plan.leftovers(&mapper.items);
     plan
 }
 
-impl Plan<'_> {
+impl<'a> Plan<'a> {
     /// The owners of everything a row or a change of this kind is and names. `sides` is the row, or
     /// what stood there before and after. Nobody private: everybody who owns the workspace.
     fn owners(
@@ -588,7 +599,10 @@ impl Plan<'_> {
         sides: &[&Value],
         out: &mut BTreeSet<Id>,
     ) -> Result<(), Nobody> {
-        let rule = rule(kind).ok_or(UNKNOWN)?;
+        // What stays in v1 is not shown to anybody, but it can name something private too.
+        let rule = rule(kind)
+            .or(stays(kind).then_some(Shared))
+            .ok_or(STRANGE)?;
         let mut named = vec![];
         for side in sides {
             ids(side, "", &mut named);
@@ -606,7 +620,7 @@ impl Plan<'_> {
                 return Err(UNKNOWN);
             }
             for owner in self.private.get(id).into_iter().flatten() {
-                out.insert(owner.ok_or(GONE)?);
+                out.insert((*owner)?);
             }
             let here = |column: &str| field == column;
             match rule {
@@ -640,6 +654,36 @@ impl Plan<'_> {
         } else {
             Err(UNKNOWN)
         }
+    }
+    /// What somebody made private in v2 since the import is private in the archive as well.
+    async fn closed_in_v2(&mut self, tx: &mut crate::Tx<'_>, workspace: Id) -> Result<(), String> {
+        let what = "looking for what is private in v2";
+        // Rows with a `#` came beside the one that stands for the v1 row.
+        let imported: Vec<(String, String, Id)> = sqlx::query_as(
+            "SELECT source_id,split_part(target_ref,':',1),split_part(target_ref,':',2)::uuid FROM migration_map
+             WHERE workspace_id=$1 AND strpos(source_table,'#')=0 AND source_table NOT LIKE 'legacy:%'
+                AND target_ref ~ '^[a-z_]+:[0-9a-f]{8}-[0-9a-f-]{27}$'",
+        )
+        .bind(workspace)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| fail(what, &e))?;
+        let mut from: HashMap<Id, Vec<Id>> = HashMap::new();
+        let mut records = vec![];
+        for (source, kind, id) in imported {
+            if let Ok(source) = source.parse() {
+                from.entry(id).or_default().push(source);
+                records.push((kind, id));
+            }
+        }
+        let closed = zack_memory::scope::closed(tx, workspace, &records);
+        for (id, owner) in closed.await.map_err(code(what))? {
+            for source in &from[&id] {
+                let owners = self.private.entry(*source).or_default();
+                owners.insert(owner.ok_or(UNKNOWN));
+            }
+        }
+        Ok(())
     }
     fn reader(&self, table: &str, row: &Value) -> Result<Reader, Nobody> {
         let mut owners = BTreeSet::new();
@@ -716,24 +760,19 @@ impl Plan<'_> {
                 let at = ["at", "occurred_at", "created_at"]
                     .iter()
                     .find_map(|f| time(row, f));
-                let reader = match self.reader(table, row) {
-                    Ok(reader) => reader,
-                    Err(why) => {
-                        *self.unread.entry((table, why)).or_default() += 1;
-                        continue;
-                    }
-                };
-                out.push(Record {
+                let record = Record {
                     table,
                     subject: Some(subject(table, &id)),
                     id,
-                    reader,
+                    // Known once v2 was asked.
+                    reader: None,
                     at,
                     actor: ["actor_id", "author_id", "created_by", "creator_id"]
                         .iter()
                         .find_map(|f| uuid(row, f)),
                     data: data.into(),
-                });
+                };
+                out.push((record, row));
             }
         }
         self.fields = out;
@@ -741,8 +780,7 @@ impl Plan<'_> {
     /// Contacts can come alone. Then the archive takes nothing else either.
     pub fn keep_contacts(&mut self) {
         self.contacts_only = true;
-        self.fields.retain(|f| of_contacts(f.table));
-        self.unread.retain(|(table, _), _| of_contacts(table));
+        self.fields.retain(|(f, _)| of_contacts(f.table));
         self.columns.retain(|note, _| of_contacts(note));
         self.left.clear();
     }
@@ -800,6 +838,7 @@ pub(super) async fn write(
     .await
     .map_err(|e| fail("looking for the people", &e))?;
     plan.people.retain(|p| active.contains(p));
+    plan.closed_in_v2(tx, workspace).await?;
     let mut out = Writer {
         workspace,
         known,
@@ -821,10 +860,14 @@ pub(super) async fn write(
     for ((why, name), rows) in std::mem::take(&mut plan.left) {
         out.report.impossible(why, &name, rows);
     }
-    for ((table, why), rows) in std::mem::take(&mut plan.unread) {
-        out.report.impossible(why, table, rows);
-    }
-    for record in std::mem::take(&mut plan.fields) {
+    for (mut record, row) in std::mem::take(&mut plan.fields) {
+        match plan.reader(record.table, row) {
+            Ok(reader) => record.reader = reader,
+            Err(why) => {
+                out.report.impossible(why, record.table, 1);
+                continue;
+            }
+        }
         out.push(tx, record).await?;
     }
     if plan.contacts_only {
@@ -985,7 +1028,7 @@ async fn events(
     }
     let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
             'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
-            'changes',(SELECT coalesce(jsonb_agg(c.value),'[]') FROM jsonb_array_elements(e.changes) c WHERE c.value->>'entity'=ANY($1)))
+            'changes',e.changes)
         FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
     let mut blocks = Blocks::open(snapshot, "event", sql, &told_kinds()).await?;
     loop {
@@ -1015,7 +1058,8 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
 
     let mut private = BTreeSet::new();
     let changes: Vec<_> = event["changes"].as_array().into_iter().flatten().collect();
-    if changes.is_empty() && !matches!(rule(entity), Some(Shared)) {
+    let says = |c: &&Value| tells(c["entity"].as_str().unwrap_or_default());
+    if !changes.iter().any(says) && !matches!(rule(entity), Some(Shared)) {
         return Err(UNKNOWN);
     }
     let own = uuid(&event, "entity_id");
@@ -1049,6 +1093,9 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
     }
     if let Some(fields) = event.as_object_mut() {
         fields.remove("open");
+    }
+    if let Some(changes) = event["changes"].as_array_mut() {
+        changes.retain(|c| tells(c["entity"].as_str().unwrap_or_default()));
     }
     Ok(readers
         .into_iter()

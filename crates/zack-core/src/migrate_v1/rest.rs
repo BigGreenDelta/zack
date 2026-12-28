@@ -107,7 +107,8 @@ pub struct Copy {
 }
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct RestReport {
-    pub workspace: Id,
+    /// Nobody knows it before v1 was read.
+    pub workspace: Option<Id>,
     pub dry_run: bool,
     pub target: Option<Target>,
     pub copy: Option<Copy>,
@@ -525,7 +526,7 @@ pub async fn migrate_v1_rest(
     let go = Sha256::digest(format!("{}|{}|{workspace}", copy.digest, target.database));
     let go = go.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut report = RestReport {
-        workspace,
+        workspace: Some(workspace),
         dry_run,
         target: Some(target),
         copy: Some(copy.clone()),

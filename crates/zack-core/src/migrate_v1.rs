@@ -1537,7 +1537,7 @@ async fn run(
     };
     let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys), contacts_only)?;
     let workspace = report.workspace;
-    report.rest.workspace = workspace;
+    report.rest.workspace = Some(workspace);
     report.rest.dry_run = dry_run;
     // Contacts may follow from a newer v1 at any time. They say nothing about the copy of the rest.
     if !contacts_only {

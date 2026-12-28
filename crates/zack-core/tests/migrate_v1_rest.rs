@@ -1647,6 +1647,28 @@ async fn says_no(w: World, repaired: bool) {
             "all event meeting",
             after("meeting", SHARED, json!({"title":"Talk"})),
         ),
+        // A kind nobody knows takes the whole event along. One that stays in v1 is only cut out, but
+        // what it names counts.
+        (
+            "project",
+            PLAN,
+            "no alien",
+            after("alien_widget", NOWHERE, json!({"docId":QUIET})),
+        ),
+        (
+            "task",
+            "30000000-0000-4000-8000-000000000001",
+            "all event notice",
+            json!([
+            {"entity":"task","id":"30000000-0000-4000-8000-000000000001","before":null,"after":{"title":"Doing"}},
+            {"entity":"inbox_item","id":NOWHERE,"before":null,"after":{"actorId":BOB,"taskId":"30000000-0000-4000-8000-000000000001","kind":"cut out"}}]),
+        ),
+        (
+            "project",
+            PLAN,
+            "bob event notice",
+            after("inbox_item", NOWHERE, json!({"actorId":BOB,"taskId":DRAFT})),
+        ),
         (
             "doc_link",
             NOWHERE,
@@ -1693,8 +1715,8 @@ async fn says_no(w: World, repaired: bool) {
     .await;
     let left = w.archive_only(repaired).await;
     // Who reads what is the first word of each text.
-    for (word, ada, bob) in [("no", 0, 0), ("ada", 1, 0), ("bob", 0, 9), ("all", 2, 2)] {
-        let found = format!("data::text ~ '\"{word} (row|event|change|page|task|meeting)'");
+    for (word, ada, bob) in [("no", 0, 0), ("ada", 1, 0), ("bob", 0, 10), ("all", 3, 3)] {
+        let found = format!("data::text ~ '\"{word} (row|event|change|page|task|meeting|alien)'");
         let seen = (
             w.archive("ada", &found).await,
             w.archive("bob", &found).await,
@@ -1715,6 +1737,16 @@ async fn says_no(w: World, repaired: bool) {
         number(&left) - number(&without)
     };
     assert_eq!((more(UNKNOWN, "event"), more(SEVERAL, "event")), (9, 4));
+    assert_eq!(
+        more(
+            "it tells of a kind of thing that this version does not know",
+            "event"
+        ),
+        1
+    );
+    let cut =
+        "SELECT count(*) FROM legacy_records WHERE data::text ~ 'inbox_item|cut out|alien_widget'";
+    assert_eq!(count(&w.v2, cut).await, 0);
     for table in ["doc_link", "doc_suggestion", "task_link"] {
         assert_eq!(
             (more(UNKNOWN, table), more(SEVERAL, table)),
@@ -1722,6 +1754,61 @@ async fn says_no(w: World, repaired: bool) {
             "{table}"
         );
     }
+}
+
+#[tokio::test]
+async fn what_turned_private_in_v2_is_private_in_the_archive() {
+    between_databases(async |w: World| {
+        const EVE: &str = "66000000-0000-4000-8000-000000000001";
+        const OTHER: &str = "69000000-0000-4000-8000-000000000001";
+        const TASK: &str = "30000000-0000-4000-8000-000000000002";
+        const THEIRS: &str = "40000000-0000-4000-8000-000000000004";
+        run(
+            &w.v1,
+            &format!(
+                "UPDATE actor SET role='owner' WHERE id='{BOB}'; UPDATE doc SET owner_id='{BOB}' WHERE id='{THEIRS}';
+                 UPDATE task SET title=repeat('T',190)||'bob title',creator_id='{BOB}' WHERE id='{TASK}';
+                 UPDATE crm_contact SET role='ada role' WHERE id='{EVE}';
+                 INSERT INTO doc_link(from_doc_id,target_kind,target_doc_id,raw_target) VALUES('{PLAN}','doc','{THEIRS}','no link')"
+            ),
+        )
+        .await;
+        let after = |entity: &str, id: &str, after: Value| json!([{"entity":entity,"id":id,"before":null,"after":after}]);
+        told(&w.v1, "task", TASK, "bob event", after("task", TASK, json!({"title":"x"}))).await;
+        told(&w.v1, "comment", OTHER, "bob comment", after("comment", OTHER, json!({"taskId":TASK}))).await;
+        told(&w.v1, "crm_contact", EVE, "ada event", after("crm_contact", EVE, json!({"role":"x"}))).await;
+        told(&w.v1, "crm_interaction", OTHER, "ada talk", after("crm_interaction", OTHER, json!({"contactId":EVE}))).await;
+        told(&w.v1, "project", PLAN, "no two", json!([
+            {"entity":"task","id":TASK,"before":null,"after":{}},{"entity":"crm_contact","id":EVE,"before":null,"after":{}}])).await;
+        w.earlier().await;
+        let contacts = migrate_v1_contacts(&w.source, Some(&w.v2), false).await.unwrap();
+        assert!(contacts.applied);
+        let seen = async |word: &str| {
+            let found = format!("data::text ~ '{word} (title|role|event|comment|talk|link|two)'");
+            (w.archive("ada", &found).await, w.archive("bob", &found).await)
+        };
+        // The contacts brought their part of the archive. Here it was still for both.
+        assert_eq!(seen("ada").await, (1, 1));
+        run(&w.v2, "DELETE FROM legacy_records; DELETE FROM migration_map WHERE source_table LIKE 'legacy:%'").await;
+        run(
+            &w.v2,
+            &format!(
+                "UPDATE issues SET scope='private',rev=rev+1 WHERE id='{TASK}'; UPDATE contacts SET scope='private',rev=rev+1 WHERE id='{EVE}';
+                 UPDATE pages SET scope='private',rev=rev+1 WHERE id='{THEIRS}'; DELETE FROM contacts WHERE name='Frank Moor'"
+            ),
+        )
+        .await;
+        let report = w.rest(false).await;
+        assert_eq!(report["applied"], true, "{report}");
+        assert_eq!(seen("ada").await, (3, 0));
+        assert_eq!(seen("bob").await, (0, 3));
+        assert_eq!(seen("no").await, (0, 0));
+        let left = &report["not_possible"];
+        assert_eq!((&left[SEVERAL]["event"], &left[SEVERAL]["doc_link"]), (&json!(1), &json!(1)));
+        // Gone in v2, so nobody can say whether it was hidden.
+        assert_eq!(left[UNKNOWN]["crm_contact"], 1);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1868,7 +1955,12 @@ async fn only_the_database_that_was_named_is_touched() {
                 let report = migrate_v1_rest(&w.source, &w.v2, &other, run)
                     .await
                     .unwrap();
-                assert!(!report.applied && report.copy.is_none() && report.apply_with.is_none());
+                assert!(
+                    !report.applied
+                        && report.workspace.is_none()
+                        && report.copy.is_none()
+                        && report.apply_with.is_none()
+                );
                 assert!(
                     report.blockers[0].contains(&here)
                         && report.blockers[0].contains("which was named")
