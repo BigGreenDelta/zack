@@ -51,6 +51,12 @@ if ./restore.sh --replace "$backup"; then fail "a restore, although what is here
 docker compose up -d --wait zack
 people Cleo || fail "Zack does not run any more after that"
 unset ZACK_IMAGE # The backup names its own.
+mv ../scripts/restore-epoch.sql "$dir"
+since() { docker inspect --format '{{.State.StartedAt}}' "$(docker compose ps --quiet zack)"; }
+running=$(since)
+if ./restore.sh --replace "$backup"; then fail "a restore without one of its files"; fi
+[ "$running" = "$(since)" ] || fail "a missing file, and Zack was stopped"
+mv "$dir/restore-epoch.sql" ../scripts
 # Nobody may write any more while what is here gets saved.
 printf '#!/bin/sh\n! curl -s "%s/api/health" && exec ./real.sh "$@"\n' "$url" > backup.sh
 ZACK_NAME=another DB_PASSWORD=another ./restore.sh --replace "$backup" > "$dir/restored" || fail "the restore"
@@ -68,4 +74,15 @@ echo broken > "$backup/zack.dump"
 for file in zack.dump .env; do sha256sum < "$backup/$file"; done > "$backup/zack.dump.sha256"
 if ./restore.sh --replace "$backup"; then fail "a backup that is no good"; fi
 people Cleo || fail "what was here does not run again"
+# Not even what was here comes back. Then the last line has the command for it.
+mv ../scripts/restore-v2.sh "$dir" && echo 'exit 1' > ../scripts/restore-v2.sh
+if ./restore.sh --replace "$saved" 2> "$dir/said"; then fail "a restore that cannot work"; fi
+mv "$dir/restore-v2.sh" ../scripts
+# The data comes back, only the last start fails. Then the data stays.
+mv up.sh real-up.sh && printf '#!/bin/sh\nexit 1\n' > up.sh && chmod +x up.sh
+again=$(tail -1 "$dir/said" | sed 's/.*: //')
+if sh -c "$again" 2> "$dir/said"; then fail "a start that cannot work"; fi
+mv real-up.sh up.sh
+sh -c "$(tail -1 "$dir/said" | sed 's/.*: //')" || fail "no command to start it: $(cat "$dir/said")"
+people Cleo || fail "the data did not stay"
 echo "up.sh, backup.sh and restore.sh work"

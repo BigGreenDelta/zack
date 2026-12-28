@@ -26,6 +26,9 @@ elif [ -e .env ] || docker volume inspect "${name}_db" >/dev/null 2>&1; then
 fi
 
 # Everything that can be missing or damaged, before anything here changes.
+for file in backup.sh up.sh ../scripts/restore-v2.sh ../scripts/restore-epoch.sql; do
+  [ -r "$file" ] || stop "$(pwd)/$file is missing. Get it again with git."
+done
 docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null ||
   stop "The version of the backup is not to be had: $image"
 for file in zack.dump .env; do
@@ -42,12 +45,14 @@ if [ -n "$replace" ]; then
 fi
 
 # The certificate stays, only the database goes.
-clear() { docker compose down; docker volume rm "${name}_db"; rm -f .env; }
+clear() { docker compose down && docker volume rm --force "${name}_db" && rm -f .env; }
 failed() {
   set +e
   clear >/dev/null 2>&1
   echo "Nothing was restored.${saved:+ Bringing back what was here, from $saved}" >&2
-  [ -z "$saved" ] || ./restore.sh "$saved" >&2 || echo "That did not work. Try again with: $0 $saved" >&2
+  # 3: the data is back, and it has said what to do.
+  [ -z "$saved" ] || ./restore.sh "$saved" >&2 || [ $? = 3 ] ||
+    echo "That did not work. Everything that was here is in $saved. Bring it back with: $(pwd)/restore.sh $saved" >&2
   exit 1
 }
 trap failed EXIT
@@ -64,5 +69,6 @@ db psql -q -c 'CREATE ROLE zack_runtime NOLOGIN'
 # It writes all of it or nothing.
 db bash /tmp/restore/restore-v2.sh /tmp/restore/zack.dump > /dev/null
 db rm -r /tmp/restore
-trap - EXIT
+trap 'echo "The data is back, but Zack does not run yet. Start it with: $(pwd)/up.sh" >&2; exit 3' EXIT
 ./up.sh
+trap - EXIT
