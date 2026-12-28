@@ -315,6 +315,8 @@ pub struct State {
     pub pointer: bool,
     /// The card in the hand.
     pub lift: Option<String>,
+    /// The issue that was just dropped, and the column it was dropped on.
+    pub landing: Option<(String, St)>,
     pub drop_on: Option<St>,
     pub contacts: Contacts,
 
@@ -441,6 +443,7 @@ impl State {
             toast: None,
             pointer: false,
             lift: None,
+            landing: None,
             drop_on: None,
             contacts: Contacts::default(),
             reply: HashMap::new(),
@@ -551,12 +554,26 @@ impl State {
     pub fn pool(&self) -> Vec<&Issue> {
         self.db.issues.iter().filter(|i| self.shows(i)).collect()
     }
+    /// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
+    pub fn by_state(&self) -> [Vec<usize>; 6] {
+        let mut out: [Vec<usize>; 6] = Default::default();
+        let all = self.db.issues.iter().enumerate();
+        for (n, i) in all.filter(|(_, i)| self.shows(i)) {
+            if let Some(at) = St::ORDER.iter().position(|st| *st == i.st) {
+                out[at].push(n);
+            }
+        }
+        out
+    }
     /// Issues in the order they are drawn, folded groups left out.
     pub fn ordered(&self) -> Vec<&Issue> {
-        let mut pool = self.pool();
-        pool.retain(|i| !(self.fold.contains(&i.st) && (!self.is_board() || i.st == St::Done)));
-        pool.sort_by_key(|i| St::ORDER.iter().position(|s| *s == i.st));
-        pool
+        let folds = |st: St| self.fold.contains(&st) && (!self.is_board() || st == St::Done);
+        let groups = St::ORDER.into_iter().zip(self.by_state());
+        groups
+            .filter(|(st, _)| !folds(*st))
+            .flat_map(|(_, group)| group)
+            .map(|n| &self.db.issues[n])
+            .collect()
     }
     /// The IDs of [`State::ordered`].
     pub fn order(&self) -> Vec<String> {
@@ -1180,6 +1197,10 @@ impl State {
     /// The live replica changed underneath us. Keeps every bit of view state that still makes sense.
     pub fn replace_db(&mut self, mut db: Db) {
         shown::keep_ticks(&self.db, &mut db);
+        // A new agent goes below the ones you look at, so their rows stay where they are.
+        let old = &self.db.agents;
+        db.agents
+            .sort_by_key(|a| old.iter().position(|b| b.id == a.id).unwrap_or(old.len()));
         // Sync already replaced any local-only changes. Z must never restore a
         // snapshot that predates a live update, or undo the preceding write.
         if self.live.is_some() {
@@ -1296,6 +1317,7 @@ impl State {
             _ => None,
         };
         self.apply(act);
+        self.landed();
         // Only rows in sight are built, and a menu needs its row to stand beside.
         if let Some(Overlay::Menu(m)) = &self.ov
             && m.anchor.starts_with("row-")
@@ -1322,6 +1344,18 @@ impl State {
             tx.scroll_key_to(k, 20.0);
         }
         self.arm(tx);
+    }
+    /// A dropped card is heard once it stands in its new column. Some columns ask something first.
+    fn landed(&mut self) {
+        if self.ov.is_some() {
+            return;
+        }
+        let Some((id, st)) = self.landing.take() else {
+            return;
+        };
+        if self.db.issue(&id).is_some_and(|i| i.st == st) {
+            self.sound(Sound::Drop);
+        }
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -1353,13 +1387,13 @@ impl State {
             tx.scroll_key_to(k, 20.0);
             changed = true;
         }
-        let (due, later) = std::mem::take(&mut self.timers)
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
             .into_iter()
             .partition(|t| t.0 <= now);
         self.timers = later;
         if !due.is_empty() {
             let before = self.known();
-            for (_, t) in Vec::<(f64, Timer)>::from_iter(due as Vec<_>) {
+            for (_, t) in due {
                 changed |= self.fire(t);
             }
             self.arrived(&before, now);
@@ -1481,7 +1515,7 @@ impl State {
         let agents = self.db.agents.iter().map(|a| a.id.clone());
         [asks.collect(), agents.collect()]
     }
-    /// Say what came in by itself: an agent that waits for you, an agent that connected.
+    /// Say what came in by itself: a question somebody else asks you, an agent that connected.
     fn arrived(&mut self, [asks, agents]: &[HashSet<String>; 2], now: f64) {
         if self.db.who.is_empty() {
             return;
@@ -1496,7 +1530,9 @@ impl State {
             self.newcomer = Some(a.id.clone());
             self.sound(Sound::Connected);
         }
-        let waits = self.db.inbox.iter().any(|a| !asks.contains(&a.id));
+        let me = &self.db.me;
+        let mut new = self.db.inbox.iter().filter(|a| !asks.contains(&a.id));
+        let waits = new.any(|a| a.asked == *me && a.from != *me);
         if waits && self.rang.is_none_or(|at| now >= at + RING) {
             self.rang = Some(now);
             self.sound(Sound::Waiting);
@@ -1584,7 +1620,7 @@ impl State {
                     access: "issues".into(),
                     target: None,
                 };
-                db.agents.insert(0, a);
+                db.agents.push(a);
             }
         });
         self.guard = guard;
@@ -1959,6 +1995,7 @@ impl State {
                     kind: AskKind::Single,
                     from: me.clone(),
                     to: String::new(),
+                    asked: me.clone(),
                     at: "now".into(),
                     q: text.clone(),
                     cx: "You parked this question here. The issue continues once you answer it."

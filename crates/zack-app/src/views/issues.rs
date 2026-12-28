@@ -2,7 +2,6 @@
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::sound::Sound;
 use crate::state::{Act, Prop, Screen, State};
 use crate::theme::Tokens;
 use rune::{Cx, El, GrowthSpec, col, el, row};
@@ -114,7 +113,7 @@ const BAR: f32 = 52.0;
 pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
     let height = cx.window_size().1;
-    let pool = by_state(s);
+    let pool = s.by_state();
     if pool.iter().all(Vec::is_empty) {
         let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
@@ -173,17 +172,6 @@ fn state_head(t: &Tokens, st: St, count: usize) -> Head {
         count,
         fold: Act::Fold(st),
     }
-}
-
-/// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
-fn by_state(s: &State) -> [Vec<usize>; 6] {
-    let mut out: [Vec<usize>; 6] = Default::default();
-    for (n, i) in s.db.issues.iter().enumerate().filter(|(_, i)| s.shows(i)) {
-        if let Some(at) = St::ORDER.iter().position(|st| *st == i.st) {
-            out[at].push(n);
-        }
-    }
-    out
 }
 
 /// One line of a long list. An issue is its place in the database and its place in the list.
@@ -497,7 +485,7 @@ pub(super) fn columns(key: &str) -> El {
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
     let line = title_width(s, width, St::ORDER.len(), s.fold.contains(&St::Done));
-    columns("board").children(St::ORDER.into_iter().zip(by_state(s)).map(|(st, list)| {
+    columns("board").children(St::ORDER.into_iter().zip(s.by_state()).map(|(st, list)| {
         let over = s.drop_on == Some(st);
         let head = state_head(t, st, list.len());
         let mut e = col().key(format!("col-{st:?}")).radius(8.0);
@@ -519,7 +507,7 @@ fn board(s: &State, width: f32) -> El {
                 s.pointer = true;
                 tx.instant();
                 if s.db.issue(id).is_some_and(|i| i.st != st) {
-                    s.sound(Sound::Drop);
+                    s.landing = Some((id.clone(), st));
                     s.run(Act::Status(vec![id.clone()], st), tx);
                     // It lands where you see it, also in a column that is scrolled.
                     tx.scroll_into_view_in(format!("cards-{st:?}"), format!("row-{id}"));
@@ -569,6 +557,27 @@ pub(super) fn blank_card(t: &Tokens) -> El {
         .fill(t.elevated)
 }
 
+/// A card that can be dragged. In the hand it is solid, and the place it left is a hollow.
+pub(super) fn lifts(s: &State, e: El, id: &str) -> El {
+    let own = id.to_string();
+    let e = e
+        .drag_payload(own.clone())
+        .drag_preview_opacity(1.0)
+        .on_payload_drag_start(move |s: &mut State, _, tx| {
+            tx.instant();
+            s.lift = Some(own.clone());
+        })
+        .on_payload_drag_end(|s: &mut State, _, tx| {
+            tx.instant();
+            s.lift = None;
+        });
+    if s.lift.as_deref() == Some(id) {
+        e.opacity(0.4)
+    } else {
+        e
+    }
+}
+
 fn card(s: &State, i: &Issue, line: f32) -> El {
     let t = &s.t;
     let mut foot = row().h(22.0).gap(7.0).items_center().child(prio(t, i.prio));
@@ -606,22 +615,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
         e.border(1.0, edge)
     };
     if !i.draft {
-        // The card in the hand is solid, and the place it left is a hollow.
-        let id = i.id.clone();
-        e = e
-            .drag_payload(i.id.clone())
-            .drag_preview_opacity(1.0)
-            .on_payload_drag_start(move |s: &mut State, _, tx| {
-                tx.instant();
-                s.lift = Some(id.clone());
-            })
-            .on_payload_drag_end(|s: &mut State, _, tx| {
-                tx.instant();
-                s.lift = None;
-            });
-        if s.lift.as_ref() == Some(&i.id) {
-            e = e.opacity(0.4);
-        }
+        e = lifts(s, e, &i.id);
     }
     e.key(format!("row-{}", i.id))
         .role("option")

@@ -2195,6 +2195,7 @@ pub fn project(rows: Vec<Row>, today: NaiveDate, actor: Option<Id>) -> Db {
             kind,
             from,
             to,
+            asked: person(&card["recipient"]),
             // The contract sends no creation time for requests.
             at: String::new(),
             q,
