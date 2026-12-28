@@ -1,15 +1,16 @@
 //! Finds and removes what version 1 of `zack connect` left in the files of agent clients. Its
-//! hooks start a Node program that no longer answers. Only entries in the exact shape that
-//! version 1 wrote count. Everything else keeps its bytes.
+//! hooks start a Node program that no longer answers. Only what has the exact shape that version 1
+//! wrote, at the exact place where it wrote it, counts. Everything else keeps its bytes.
 use crate::{
-    adapters::{Copies, Edit, Homes, Launch, Outcome, edit_file},
+    adapters::{Homes, Launch, Outcome},
     dir::{Dir, effective_uid},
+    door::{Edit, Form, Rules, edit_file},
     error::{Context, Error, Result},
     jsonc,
+    receipt::{Receipt, digest},
 };
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -27,19 +28,27 @@ pub struct Cleaned {
     pub kept: Vec<String>,
 }
 
-/// `node …/zack <verb>`, the way version 1 started itself.
-fn started<'a>(words: &[&'a str]) -> Option<&'a str> {
-    let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let [runtime, script, verb, ..] = words else {
+/// What follows `node …/zack`, the way version 1 started itself.
+fn started<'a, 'b>(line: &'b [&'a str]) -> Option<&'b [&'a str]> {
+    let name = |path: &'a str| path.rsplit('/').next().unwrap_or_default();
+    let [runtime, script, rest @ ..] = line else {
         return None;
     };
-    (matches!(&*name(runtime), "node" | "bun") && matches!(&*name(script), "zack" | "zack.mjs"))
-        .then_some(verb)
+    (matches!(name(runtime), "node" | "bun") && matches!(name(script), "zack" | "zack.mjs"))
+        .then_some(rest)
 }
 pub fn is_server(launch: &Launch) -> bool {
-    let mut words = vec![&*launch.command];
-    words.extend(launch.args.iter().map(String::as_str));
-    started(&words) == Some("mcp")
+    let mut line = vec![&*launch.command];
+    line.extend(launch.args.iter().map(String::as_str));
+    matches!(
+        started(&line),
+        Some(
+            ["mcp"]
+                | ["mcp", "--code"]
+                | ["mcp", "--profile", _]
+                | ["mcp", "--code", "--profile", _]
+        )
+    )
 }
 /// Splits a plain command. Anything a shell would interpret is not from version 1.
 fn words(command: &str) -> Option<Vec<String>> {
@@ -66,7 +75,92 @@ fn words(command: &str) -> Option<Vec<String>> {
     }
     (!quoted).then_some(words)
 }
-fn is_hook(value: &Value) -> bool {
+/// A client's name, its names in the arguments, and what version 1 ran on which event there.
+type Hooks = (
+    &'static str,
+    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
+);
+const HOOKS: [Hooks; 5] = [
+    (
+        "Claude Code",
+        &["claude-code", "claude"],
+        &[
+            ("SessionStart", "session-start"),
+            ("UserPromptSubmit", "prompt"),
+            ("Stop", "stop"),
+            ("PreCompact", "pre-compact"),
+            ("SessionEnd", "session-end"),
+            ("SubagentStart", "subagent-start"),
+            ("PreToolUse", REQUEST),
+            ("PermissionRequest", REQUEST),
+            ("Notification", REQUEST),
+            ("Stop", IDLE),
+        ],
+    ),
+    (
+        "Codex",
+        &["codex"],
+        &[
+            ("SessionStart", "session-start"),
+            ("UserPromptSubmit", "prompt"),
+            ("Stop", "stop"),
+            ("SubagentStart", "subagent-start"),
+            ("PermissionRequest", REQUEST),
+        ],
+    ),
+    (
+        "Gemini CLI",
+        &["gemini"],
+        &[
+            ("SessionStart", "session-start"),
+            ("BeforeAgent", "prompt"),
+            ("SessionEnd", "session-end"),
+            ("AfterAgent", "stop"),
+            ("Notification", REQUEST),
+        ],
+    ),
+    (
+        "Antigravity",
+        &["antigravity"],
+        &[
+            ("SessionStart", "session-start"),
+            ("PreInvocation", "prompt"),
+            ("Stop", "stop"),
+        ],
+    ),
+    (
+        "Cursor",
+        &["cursor"],
+        &[
+            ("sessionStart", "session-start"),
+            ("beforeSubmitPrompt", "prompt"),
+            ("stop", "stop"),
+        ],
+    ),
+];
+const REQUEST: &str = "__zack-request-hook";
+const IDLE: &str = "__zack-idle-claude";
+/// Every field that version 1 gave to a hook.
+const FIELDS: [&str; 7] = [
+    "type",
+    "command",
+    "args",
+    "timeout",
+    "name",
+    "asyncRewake",
+    "loop_limit",
+];
+
+/// Whether version 1 wrote this handler for this event.
+fn is_hook((_, names, events): &Hooks, event: &str, value: &Value) -> bool {
+    let known = |(key, _): (&String, _)| FIELDS.contains(&key.as_str());
+    if !value.as_object().is_some_and(|v| v.iter().all(known)) {
+        return false;
+    }
+    if !matches!(value["type"].as_str(), None | Some("command")) {
+        return false;
+    }
     let Some(command) = value["command"].as_str() else {
         return false;
     };
@@ -76,43 +170,63 @@ fn is_hook(value: &Value) -> bool {
             .ok()
             .map(|args| std::iter::once(command.to_owned()).chain(args).collect()),
     };
-    line.is_some_and(|line| {
-        let line: Vec<&str> = line.iter().map(String::as_str).collect();
-        matches!(
-            started(&line),
-            Some("hook" | "__zack-request-hook" | "__zack-idle-claude")
-        )
-    })
-}
-/// Antigravity's hooks have a named set per tool. True when all of this one is ours.
-fn only_hooks(set: &Value) -> bool {
-    let Some(set) = set.as_object() else {
+    let line = line.unwrap_or_default();
+    let line: Vec<&str> = line.iter().map(String::as_str).collect();
+    let Some(rest) = started(&line) else {
         return false;
     };
-    let mut handlers = set
-        .iter()
-        .filter(|(key, _)| *key != "enabled")
-        .flat_map(|(_, groups)| groups.as_array().into_iter().flatten())
-        .flat_map(|group| match group["hooks"].as_array() {
-            Some(hooks) => hooks.iter().collect(),
-            None => vec![group],
-        })
-        .peekable();
-    handlers.peek().is_some() && handlers.all(is_hook)
-}
-pub fn old_hooks(path: &[&str], value: &Value) -> bool {
-    match path {
-        [.., "[]"] => is_hook(value),
-        ["zack"] => only_hooks(value),
+    let runs = |verb: &str| events.contains(&(event, verb));
+    match rest {
+        ["hook", verb, name] | ["hook", verb, name, "--profile", _] => {
+            runs(verb) && names.contains(name)
+        }
+        [REQUEST, name] | [REQUEST, name, _] | [REQUEST, name, _, "connect"] => {
+            runs(REQUEST) && names.contains(name)
+        }
+        [IDLE] | [IDLE, "--profile", _] => runs(IDLE),
         _ => false,
     }
+}
+/// The places where version 1 put hooks into the file of this client.
+pub fn old_hooks(client: &str) -> impl Fn(&[&str], &Value) -> bool {
+    let hooks = HOOKS.iter().find(|(name, ..)| *name == client);
+    let hooks = hooks.expect("a client of version 1");
+    let named = client == "Antigravity";
+    move |path, value| match path {
+        ["hooks", event, "[]"] if client_is_flat(hooks) => is_hook(hooks, event, value),
+        ["hooks", event, "[]", "hooks", "[]"] if !named && !client_is_flat(hooks) => {
+            is_hook(hooks, event, value)
+        }
+        // A named set per tool. It goes as a whole when all of it is ours.
+        ["zack"] if named => {
+            let mut rest = value.clone();
+            let ours = |at: &[&str], value: &Value| match at {
+                ["enabled"] => value.is_boolean(),
+                [event, "[]", "hooks", "[]"] => is_hook(hooks, event, value),
+                _ => false,
+            };
+            let sets = value.as_object().map_or(0, serde_json::Map::len);
+            sets > 1 && jsonc::prune_value(&mut rest, &mut vec![], &ours)
+        }
+        ["zack", event, "[]", "hooks", "[]"] if named => is_hook(hooks, event, value),
+        _ => false,
+    }
+}
+/// Cursor has its handlers directly below the event.
+fn client_is_flat(hooks: &Hooks) -> bool {
+    hooks.0 == "Cursor"
 }
 
 /// Removes the standing instructions between version 1's markers.
 fn without_blocks(text: &str) -> (String, usize) {
+    let begins = |line: &str| {
+        let version = line.strip_prefix("<!-- zack:begin v");
+        let digit = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
+        version.is_some_and(digit) && line.ends_with("-->")
+    };
     let (mut out, mut count) = (text.to_owned(), 0);
     let mut from = 0;
-    while let Some(start) = line_start(&out, from, |l| l.starts_with("<!-- zack:begin v")) {
+    while let Some(start) = line_start(&out, from, begins) {
         let body = start + out[start..].find('\n').map_or(0, |n| n + 1);
         let end = line_start(&out, body, |l| l == "<!-- zack:end -->");
         let next = line_start(&out, body, |l| l.starts_with("<!-- zack:begin"));
@@ -193,8 +307,7 @@ fn clean_skills(root: &Path, cleaned: &mut Cleaned) {
                 file == Path::new(LEDGER)
                     || file == Path::new(".zack-skill.json")
                     || files.get(file).is_some_and(|hash| {
-                        fs::read(dir.join(file))
-                            .is_ok_and(|bytes| hex::encode(Sha256::digest(bytes)) == *hash)
+                        fs::read(dir.join(file)).is_ok_and(|bytes| digest(&bytes) == *hash)
                     })
             };
             let same = real && files_below(&dir).is_some_and(|found| found.iter().all(own));
@@ -214,10 +327,6 @@ fn clean_skills(root: &Path, cleaned: &mut Cleaned) {
     }
 }
 
-enum Form {
-    Hooks,
-    Text,
-}
 /// Where version 1 wrote for one client.
 struct Place {
     name: &'static str,
@@ -231,7 +340,7 @@ fn places(homes: &Homes) -> [Place; 5] {
         Place {
             name: "Claude Code",
             files: vec![
-                (homes.claude.join("settings.json"), Form::Hooks),
+                (homes.claude.join("settings.json"), Form::Json),
                 (homes.claude.join("CLAUDE.md"), Form::Text),
             ],
             skills: vec![homes.claude.join("skills")],
@@ -239,7 +348,7 @@ fn places(homes: &Homes) -> [Place; 5] {
         Place {
             name: "Codex",
             files: vec![
-                (homes.codex.join("hooks.json"), Form::Hooks),
+                (homes.codex.join("hooks.json"), Form::Json),
                 (homes.codex.join("AGENTS.md"), Form::Text),
                 (homes.codex.join("AGENTS.override.md"), Form::Text),
             ],
@@ -251,20 +360,20 @@ fn places(homes: &Homes) -> [Place; 5] {
         Place {
             name: "Cursor",
             files: vec![
-                (cursor.join("hooks.json"), Form::Hooks),
+                (cursor.join("hooks.json"), Form::Json),
                 (cursor.join("rules/zack.mdc"), Form::Text),
             ],
             skills: vec![cursor.join("skills")],
         },
         Place {
             name: "Antigravity",
-            files: vec![(gemini.join("config/hooks.json"), Form::Hooks)],
+            files: vec![(gemini.join("config/hooks.json"), Form::Json)],
             skills: vec![gemini.join("config/skills")],
         },
         Place {
             name: "Gemini CLI",
             files: vec![
-                (gemini.join("settings.json"), Form::Hooks),
+                (gemini.join("settings.json"), Form::Json),
                 (gemini.join("GEMINI.md"), Form::Text),
             ],
             skills: vec![gemini.join("skills")],
@@ -272,7 +381,7 @@ fn places(homes: &Homes) -> [Place; 5] {
     ]
 }
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
-pub fn clean(homes: &Homes, copies: &Copies) -> Vec<Cleaned> {
+pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
     let mut all = vec![];
     for Place {
         name,
@@ -286,11 +395,27 @@ pub fn clean(homes: &Homes, copies: &Copies) -> Vec<Cleaned> {
             kept: vec![],
         };
         for (path, form) in files {
+            if !path.exists() {
+                continue;
+            }
             let count = Cell::new(0);
-            let edited = edit_file(&path, Some(copies), |text| {
+            let hooks = old_hooks(name);
+            let rules = Rules {
+                form,
+                without: &|data| {
+                    if jsonc::prune_value(data, &mut vec![], &hooks) {
+                        *data = Value::Null;
+                    }
+                },
+                ready: &|text| {
+                    let place = fs::canonicalize(&path).at(path.display())?;
+                    receipt.copy(&place, text.unwrap_or_default().as_bytes())
+                },
+            };
+            let edited = edit_file(&path, &rules, |text, _| {
                 let (text, n) = match form {
-                    Form::Hooks => jsonc::prune(text, &old_hooks)?,
                     Form::Text => without_blocks(text),
+                    _ => jsonc::prune(text, &hooks)?,
                 };
                 count.set(n);
                 Ok(Edit::Write(text, Outcome::Updated))
@@ -432,7 +557,8 @@ fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
 /// Copies a file into the private folder. Whatever is there already stays.
 fn keep(home: &Dir, path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    home.private_child(KEPT)?.keep(&name, bytes).map(drop)
+    let dir = home.private_child(KEPT)?;
+    dir.keep(&name, bytes, |_| Ok(())).map(drop)
 }
 /// `ops-<key>.json` and `version-<key>-<day>`, where a key is 24 hex digits.
 fn is_cache(name: &str) -> bool {
@@ -466,25 +592,49 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn knows_only_what_version_one_wrote() {
-        for (command, ours) in [
+    fn knows_only_what_version_one_wrote_at_its_place() {
+        let ours = |client: &str, path: &[&str], hook: &Value| old_hooks(client)(path, hook);
+        let stop = ["hooks", "Stop", "[]", "hooks", "[]"];
+        for (command, is_ours) in [
             ("'/a b/node' '/x/bin/zack' 'hook' 'stop' 'claude'", true),
             ("/usr/bin/bun /x/zack.mjs hook stop claude", true),
-            (
-                "'/n/node' '/x/zack' '__zack-request-hook' 'codex' 'p'",
-                true,
-            ),
-            ("'/n/node' '/x/zack' 'mcp'", false),
-            ("'/n/node' '/x/zack' 'hook' 'stop'; rm x", false),
-            ("'/n/node' '/x/zack' 'hook' \"$HOME\"", false),
-            ("'/n/node' '/x/zack-notes' 'hook'", false),
+            ("/n/node /x/zack __zack-idle-claude", true),
+            // Another event, another client, more or fewer words, another program.
+            ("/n/node /x/zack hook session-end claude", false),
+            ("/n/node /x/zack hook stop codex", false),
+            ("/n/node /x/zack hook stop claude now", false),
+            ("/n/node /x/zack hook stop", false),
+            ("/n/node /x/zack mcp", false),
+            ("/n/node /x/zack hook stop claude; rm x", false),
+            ("/n/node /x/zack hook \"$HOME\"", false),
+            ("/n/node /x/zack-notes hook stop claude", false),
             ("zack hook stop claude", false),
-            ("echo zack is my cat", false),
         ] {
-            assert_eq!(is_hook(&json!({ "command": command })), ours, "{command}");
+            let hook = json!({"type":"command","command":command});
+            assert_eq!(ours("Claude Code", &stop, &hook), is_ours, "{command}");
         }
-        let idle = json!({"command":"/n/node","args":["/x/zack","__zack-idle-claude"]});
-        assert!(is_hook(&idle));
+        let hook = json!({"command":"/n/node","args":["/x/zack","__zack-idle-claude"]});
+        assert!(ours("Claude Code", &stop, &hook));
+        let mut more = hook.clone();
+        more["note"] = json!("mine");
+        assert!(
+            !ours("Claude Code", &stop, &more),
+            "a field that is not ours"
+        );
+        for path in [
+            &["mine", "Stop", "[]", "hooks", "[]"][..],
+            &["hooks", "Stop", "[]"],
+            &["a", "hooks", "Stop", "[]", "hooks", "[]"],
+        ] {
+            assert!(!ours("Claude Code", path, &hook), "{path:?}");
+        }
+        let hook = json!({"command":"/n/node /x/zack hook stop cursor"});
+        assert!(ours("Cursor", &["hooks", "stop", "[]"], &hook));
+        assert!(!ours("Cursor", &stop, &hook));
+        let hook = json!({"command":"/n/node /x/zack hook stop antigravity"});
+        let set = json!({"enabled":true,"Stop":[{"hooks":[hook]}]});
+        assert!(ours("Antigravity", &["zack"], &set));
+        assert!(!ours("Antigravity", &["mine"], &set));
     }
     #[test]
     fn blocks_go_and_neighbours_stay() {

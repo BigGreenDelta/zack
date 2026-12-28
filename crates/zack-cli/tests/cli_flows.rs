@@ -18,7 +18,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use zack_cli::{
-    adapters::{self, Copies, Homes, Launch, Outcome},
+    adapters::{self, Homes, Launch, Outcome},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
@@ -27,6 +27,7 @@ use zack_cli::{
     keys::{Scrubber, dangerous_env},
     profile::{Profile, Store},
     proof::ProofKey,
+    receipt::{Gone, Receipt},
 };
 use zack_proto::{Id, Secret, SecretMap, Seq};
 
@@ -1024,7 +1025,13 @@ async fn writes_keep_one_key_through_retries() {
 // Client configuration
 
 fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<adapters::Report> {
-    adapters::install_clients(homes, store, &Copies::of(store), launch)
+    adapters::install_clients(homes, &Receipt::of(store).unwrap(), launch)
+}
+fn install_skills(homes: &Homes, store: &Store) -> Vec<adapters::Report> {
+    adapters::install_skills(homes, &Receipt::of(store).unwrap())
+}
+fn remove_clients(store: &Store) -> Vec<Gone> {
+    adapters::remove_clients(&Receipt::of(store).unwrap()).unwrap()
 }
 /// Where the file is as it was before Zack.
 fn copy_of(bench: &Bench, path: &Path) -> PathBuf {
@@ -1197,7 +1204,7 @@ fn a_link_to_a_missing_file_stops_only_its_own_client() {
     assert_eq!(why(&reports, "OpenCode"), text);
     let codex = fs::read_to_string(home.0.join(".codex/config.toml")).unwrap();
     assert!(codex.contains(PROFILE), "the others go on");
-    let skills = adapters::install_skills(&homes, &bench.store);
+    let skills = install_skills(&homes, &bench.store);
     assert_eq!(why(&skills, "Codex skill"), text);
     for link in [&cursor, &opencode.join("opencode.jsonc"), &skill] {
         assert_eq!(fs::read_link(link).unwrap(), missing);
@@ -1225,8 +1232,8 @@ fn a_read_only_file_stops_only_its_own_client() {
     set(0o644);
     install();
     set(0o444);
-    let gone = adapters::remove_clients(&homes, &bench.store);
-    let codex_stays = |g: &adapters::Gone| g.stays && g.text.starts_with("Codex still has");
+    let gone = remove_clients(&bench.store);
+    let codex_stays = |g: &Gone| g.stays && g.text.starts_with("Codex still has");
     assert_eq!(
         gone.iter().filter(|g| codex_stays(g)).count(),
         1,
@@ -1234,7 +1241,7 @@ fn a_read_only_file_stops_only_its_own_client() {
     );
     assert_eq!(fs::read_to_string(&cursor).unwrap(), CURSOR);
     set(0o644);
-    adapters::remove_clients(&homes, &bench.store);
+    remove_clients(&bench.store);
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX);
 }
 
@@ -1289,7 +1296,7 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
                     assert!(!bare, "only its own line endings: {now:?}");
                 }
             }
-            adapters::remove_clients(&homes, &bench.store);
+            remove_clients(&bench.store);
             for (path, before) in files.iter().zip(&text) {
                 assert_eq!(fs::read_to_string(path).unwrap(), *before);
                 assert!(!copy_of(&bench, path).exists());
@@ -1308,7 +1315,7 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
     let text = fs::read_to_string(&path).unwrap();
     let more = text.replace("\"mcpServers\"", "\"theme\": 1,\n  \"mcpServers\"");
     fs::write(&path, more).unwrap();
-    adapters::remove_clients(&homes, &bench.store);
+    remove_clients(&bench.store);
     let text = fs::read_to_string(&path).unwrap();
     assert_eq!(text, "{\n  \"theme\": 1,\n  \"mcpServers\": {\n  }\n}\n");
 }
@@ -1328,7 +1335,7 @@ fn the_comment_of_version_one_goes_with_its_table() {
         let homes = Homes::at(&bench.home.0);
         let path = bench.home.write(".codex/config.toml", &ends(&text));
         install_clients(&homes, &bench.store, &launch(PROFILE, false));
-        adapters::remove_clients(&homes, &bench.store);
+        remove_clients(&bench.store);
         let left = fs::read_to_string(&path).unwrap();
         assert_eq!(left, ends("# top\nmodel = \"o3\"\n"));
     }
@@ -1382,10 +1389,7 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
             .outcome
     };
     assert_eq!(cursor(false), Outcome::Installed);
-    assert_eq!(
-        mode(&bench.store.root().join("installed-clients.json")),
-        0o600
-    );
+    assert_eq!(mode(&bench.store.root().join("receipt.json")), 0o600);
     assert_eq!(cursor(true), Outcome::Updated);
     let ours = fs::read_to_string(&files[2]).unwrap();
     fs::write(
@@ -1427,13 +1431,13 @@ fn base_skill_is_installed_byte_for_byte() {
     let home = &bench.home;
     let homes = Homes::at(&home.0);
     assert!(
-        adapters::install_skills(&homes, &bench.store).is_empty(),
+        install_skills(&homes, &bench.store).is_empty(),
         "no client, no files"
     );
     home.write(".claude/settings.json", "{}");
     home.write(".gemini/x", "");
     let mine = home.write(".codex/skills/zack/SKILL.md", "my own skill");
-    let reports = adapters::install_skills(&homes, &bench.store);
+    let reports = install_skills(&homes, &bench.store);
     assert_eq!(
         reports
             .iter()
@@ -1453,7 +1457,7 @@ fn base_skill_is_installed_byte_for_byte() {
         assert_eq!(bytes.len(), 847);
         assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
     }
-    let again = adapters::install_skills(&homes, &bench.store);
+    let again = install_skills(&homes, &bench.store);
     assert_eq!(
         again
             .iter()
@@ -1463,7 +1467,7 @@ fn base_skill_is_installed_byte_for_byte() {
     );
     // A copy the user edited after installation is theirs.
     fs::write(&claude, "edited").unwrap();
-    adapters::install_skills(&homes, &bench.store);
+    install_skills(&homes, &bench.store);
     assert_eq!(fs::read_to_string(&claude).unwrap(), "edited");
 }
 
@@ -3581,8 +3585,8 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let homes = Homes::at(home);
     let run = || {
         let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
-        let cleaned = zack_cli::legacy::clean(&homes, &Copies::of(&bench.store));
-        let skills = adapters::install_skills(&homes, &bench.store);
+        let cleaned = zack_cli::legacy::clean(&homes, &Receipt::of(&bench.store).unwrap());
+        let skills = install_skills(&homes, &bench.store);
         (reports, cleaned, skills)
     };
     let (reports, cleaned, skills) = run();
@@ -3610,8 +3614,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
     }
     // Every changed file is in Zack's own folder as it was, and nothing is next to it.
     let root = bench.store.root();
-    let names = fs::read(root.join("config-backup.json")).unwrap();
-    let names: BTreeMap<PathBuf, String> = serde_json::from_slice(&names).unwrap();
+    let names = Receipt::of(&bench.store).unwrap().list().copies.clone();
     assert!(names.len() > 7, "{names:?}");
     let real = fs::canonicalize(home).unwrap();
     for (place, name) in &names {
@@ -3677,8 +3680,8 @@ fn a_version_one_home_is_cleaned_and_connected() {
     assert_eq!(tree(home), after);
 
     // Taking everything back leaves the person's files and nothing of ours.
-    let reports = adapters::remove_clients(&homes, &bench.store);
-    let gone = |g: &&adapters::Gone| g.text.contains(" disconnected");
+    let reports = remove_clients(&bench.store);
+    let gone = |g: &&Gone| g.text.contains(" disconnected");
     assert_eq!(reports.iter().filter(gone).count(), 7, "{reports:?}");
     assert!(reports.iter().all(|g| !g.stays), "{reports:?}");
     let left = tree(home);
@@ -3716,7 +3719,7 @@ fn an_edited_old_skill_and_a_foreign_hook_stay() {
         .home
         .write(".agents/skills/.zack-skills-ledger.json", ledger);
     let work = bench.home.write("work/a", "mine");
-    let cleaned = zack_cli::legacy::clean(&Homes::at(home), &Copies::of(&bench.store));
+    let cleaned = zack_cli::legacy::clean(&Homes::at(home), &Receipt::of(&bench.store).unwrap());
     let claude = cleaned.iter().find(|c| c.name == "Claude Code").unwrap();
     assert!(claude.kept[0].contains("zack-handoff") && claude.kept[0].contains("changed"));
     assert_eq!(fs::read_to_string(skill).unwrap(), "my own version");
@@ -3852,6 +3855,22 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
     let text = run(&["disconnect"]).await;
     assert!(text.contains("Files of version 1 stay in"), "{text}");
     assert!(copy.exists());
+}
+
+/// Without a refresh token the access token still works until it expires, so it ends as well.
+#[tokio::test]
+async fn disconnect_also_ends_a_sign_in_that_has_only_an_access_token() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| Answer::Json(200, json!({}))).await;
+    bench.sign_in(&mock.origin, 900);
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.refresh_token.clear();
+    bench.store.save(&profile).unwrap();
+    let output = bench.zack(&["disconnect"], "").await;
+    assert!(output.status.success(), "{}", err(&output));
+    let sent = mock.to("/oauth/revoke");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].form()["token"], profile.access_token);
 }
 
 /// Uses the launchd of this Mac, with a label of its own, and cleans up.
