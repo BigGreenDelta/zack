@@ -1227,18 +1227,17 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
     };
     let here = actions::rows(s, &issue);
-    let keys = |rows: &'_ [actions::Row], to: bool| -> Vec<(String, &'static str)> {
+    let all = |rows: &'_ [actions::Row]| -> Vec<_> {
         let rows = rows.iter().filter(|r| !r.keys.is_empty());
-        let rows = rows.filter(|r| r.keys.starts_with("G ") == to);
-        rows.map(|r| (r.name.clone(), r.keys.trim_start_matches("G ")))
-            .collect()
+        rows.map(|r| (r.name.clone(), r.keys)).collect()
     };
-    let mut every = vec![("Search or run".into(), "cmd")];
-    every.extend(keys(&app, false));
+    let (mut go, mut every): (Vec<_>, Vec<_>) =
+        all(&app).into_iter().partition(|r| r.1.starts_with("G "));
+    go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
+    every.insert(0, ("Search or run".into(), "cmd"));
     every.push(("Close".into(), "Esc"));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
-        let rows = rows.iter().map(|(l, k)| (l.to_string(), *k));
-        (title, rows.collect::<Vec<_>>())
+        (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())
     };
     let group = |(title, rows): (&str, Vec<(String, &str)>)| {
         col()
@@ -1263,11 +1262,8 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         .py(20.0)
         .gap(20.0)
         .children(wiki)
-        .child(both(
-            ("Everywhere", every),
-            ("Press G first", keys(&app, true)),
-        ))
-        .child(both(fixed(INBOX), (issue.title(), keys(&here, false))));
+        .child(both(("Everywhere", every), ("Press G first", go)))
+        .child(both(fixed(INBOX), (issue.title(), all(&here))));
     dialog(s, size, "Keyboard shortcuts", 680.0, body)
 }
 

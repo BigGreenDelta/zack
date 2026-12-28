@@ -129,7 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
 fn arrange(s: &State) -> El {
     let menu = |s: &mut State, tx: &mut rune::Tx| {
         let all = |now, act: fn(By) -> Act| {
-            By::ALL.map(|by| Entry::act(by.name(), act(by)).checked(by == now))
+            By::ALL.map(|(by, name)| Entry::act(name, act(by)).checked(by == now))
         };
         let menu = vec![
             Entry::more("Group by", all(s.group, Act::GroupBy).into()),

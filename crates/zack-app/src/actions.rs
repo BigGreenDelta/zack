@@ -6,7 +6,6 @@ use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
-use crate::theme::{Accent, Theme};
 use rune::{El, Icon};
 
 /// What an action is about.
@@ -56,22 +55,20 @@ fn row(icon: &'static Icon, name: &str, keys: &'static str, group: u8, act: Act)
     }
 }
 
+fn away(name: &str, act: Act) -> Row {
+    Row {
+        also: "delete remove",
+        ..row(&icons::X, name, "", AWAY, act)
+    }
+}
+
 /// The first row of a thing opens it.
 pub fn rows(s: &State, on: &On) -> Vec<Row> {
     match on {
         On::Issues(ids) => issues(s, ids),
         On::Project(id) => vec![
             row(&icons::PROJECT, "Open", "", 0, Act::OpenProject(id.clone())),
-            Row {
-                also: "delete remove",
-                ..row(
-                    &icons::X,
-                    "Archive project",
-                    "",
-                    AWAY,
-                    Act::ArchiveProject(id.clone()),
-                )
-            },
+            away("Archive project", Act::ArchiveProject(id.clone())),
         ],
         On::Page(id) => page(s, id),
         On::Contact(id) => contact(s, id),
@@ -94,17 +91,9 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             out.push(row(&icons::CHECK, "Select", "X", 0, Act::Pick(id.clone())));
         }
         if i.draft {
-            out.push(row(
-                &icons::CHECK,
-                "Approve",
-                "",
-                1,
-                Act::Approve(id.clone()),
-            ));
-            out.push(Row {
-                also: "delete remove",
-                ..row(&icons::X, "Discard draft", "", AWAY, Act::Discard(id))
-            });
+            let yes = Act::Approve(id.clone());
+            out.push(row(&icons::CHECK, "Approve", "", 1, yes));
+            out.push(away("Discard draft", Act::Discard(id)));
         }
         let link = Act::CopyLink(i.id.clone());
         out.push(row(&icons::LINK, "Copy link", "", 2, link));
@@ -131,10 +120,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
             1 => "Cancel issue".into(),
             n => format!("Cancel {n} issues"),
         };
-        out.push(Row {
-            also: "delete remove",
-            ..row(&icons::X, &name, "", AWAY, Act::Cancel(ids))
-        });
+        out.push(away(&name, Act::Cancel(ids)));
     }
     out.sort_by_key(|r| r.group);
     out
@@ -152,17 +138,10 @@ fn page(s: &State, id: &str) -> Vec<Row> {
         act("Rename", &icons::PAGE, 1, Do::Rename(id())),
     ];
     if p.parent.is_some() {
-        out.push(act(
-            "Move to the top",
-            &icons::PAGE,
-            1,
-            Do::Move(id(), None),
-        ));
+        let top = Do::Move(id(), None);
+        out.push(act("Move to the top", &icons::PAGE, 1, top));
     }
-    out.push(Row {
-        also: "delete remove",
-        ..act("Archive", &icons::X, AWAY, Do::Archive(id()))
-    });
+    out.push(away("Archive", Act::Wiki(Do::Archive(id()))));
     out
 }
 
@@ -188,10 +167,7 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
         };
         out.push(act(name, &icons::LOCK, "", 2, Private(id(), !c.private)));
     }
-    out.push(Row {
-        also: "delete",
-        ..act("Remove from project", &icons::X, "", AWAY, Archive(id()))
-    });
+    out.push(away("Remove from project", Act::Contact(Archive(id()))));
     out
 }
 
@@ -199,6 +175,7 @@ fn app(s: &State) -> Vec<Row> {
     use Screen::*;
     let c = |icon, name: &str, keys, act| row(icon, name, keys, 0, act);
     let go = |icon, name: &str, keys, to| c(icon, &format!("Go to {name}"), keys, Act::Go(to));
+    let roadmap = Act::ProjectTab(PTab::Roadmap);
     let mut v = vec![
         c(&icons::PLUS, "New issue", "C", Act::New(String::new())),
         go(&icons::INBOX, "Inbox", "G I", Inbox),
@@ -208,12 +185,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
-        c(
-            &icons::CAL2,
-            "Open roadmap",
-            "",
-            Act::ProjectTab(PTab::Roadmap),
-        ),
+        c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];
     if s.proj.is_some() {
@@ -241,38 +213,29 @@ fn app(s: &State) -> Vec<Row> {
         v.push(c(icon, name, "V", act));
     }
     if matches!(s.screen, Issues | My) {
-        v.extend(By::ALL.map(|by| {
-            let name = format!("Group by {}", by.name().to_lowercase());
-            c(&icons::LIST, &name, "", Act::GroupBy(by))
-        }));
-        v.extend(By::ALL.map(|by| {
-            let name = format!("Sort by {}", by.name().to_lowercase());
-            c(&icons::ARROWDOWN, &name, "", Act::SortBy(by))
-        }));
+        let by = |icon, verb, act: fn(By) -> Act| {
+            By::ALL.map(|(by, name)| {
+                c(
+                    icon,
+                    &format!("{verb} by {}", name.to_lowercase()),
+                    "",
+                    act(by),
+                )
+            })
+        };
+        v.extend(by(&icons::LIST, "Group", Act::GroupBy));
+        v.extend(by(&icons::ARROWDOWN, "Sort", Act::SortBy));
     }
+    let theme = Act::ThemePicker;
+    let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
     v.extend([
         c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt),
-        c(
-            &icons::PALETTE,
-            "Theme and accent",
-            "Shift V",
-            Act::ThemePicker,
-        ),
+        Row {
+            also: "light dark color",
+            ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)
+        },
+        c(&icons::PALETTE, &sounds, "", Act::Sounds),
     ]);
-    let sounds = if s.sounds {
-        "Turn sounds off"
-    } else {
-        "Turn sounds on"
-    };
-    v.push(c(&icons::PALETTE, sounds, "", Act::Sounds));
-    v.extend(Theme::ALL.map(|t| {
-        let name = format!("Theme: {}", t.name());
-        c(&icons::PALETTE, &name, "", Act::Theme(t))
-    }));
-    v.extend(Accent::ALL.map(|a| {
-        let name = format!("Accent: {}", a.name());
-        c(&icons::PALETTE, &name, "", Act::Accent(a))
-    }));
     if s.demo {
         v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
     }
@@ -283,19 +246,10 @@ fn app(s: &State) -> Vec<Row> {
         c(&icons::CYCLE, "Check for updates", "", Act::CheckUpdates),
     ]);
     if s.live.is_none() {
+        let (offline, reset) = (Act::ToggleOffline, Act::ResetDemo);
         v.extend([
-            c(
-                &icons::OFF,
-                "Demo: toggle offline state",
-                "",
-                Act::ToggleOffline,
-            ),
-            c(
-                &icons::UNDO,
-                "Demo: reset the sample data",
-                "",
-                Act::ResetDemo,
-            ),
+            c(&icons::OFF, "Demo: toggle offline state", "", offline),
+            c(&icons::UNDO, "Demo: reset the sample data", "", reset),
         ]);
     }
     v

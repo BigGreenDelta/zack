@@ -171,15 +171,16 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The names under an "@" take these keys before the comment does.
     if tx.focused() == Some("comment")
-        && matches!(k, K::Down | K::Up | K::Enter | K::Tab)
+        && matches!(k, K::Down | K::Up | K::Enter | K::Tab | K::Esc)
         && !chord
         && let Some((_, who)) = s.mentions()
     {
         let n = who.len();
-        let at = s.mention.min(n - 1);
+        let at = s.mention.unwrap_or(0).min(n - 1);
         match k {
-            K::Down => s.mention = (at + 1) % n,
-            K::Up => s.mention = (at + n - 1) % n,
+            K::Down => s.mention = Some((at + 1) % n),
+            K::Up => s.mention = Some((at + n - 1) % n),
+            K::Esc => s.mention = None,
             _ => s.run(Act::Mention(at), tx),
         }
         tx.instant();

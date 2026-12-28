@@ -282,7 +282,7 @@ fn lines(
                 high += 28.0;
                 let ink = match (i.is_enabled(), i.is_destructive()) {
                     (false, _) => t.ink3,
-                    (_, true) => t.blocked.glyph,
+                    (_, true) => t.needs.ink,
                     _ => t.ink,
                 };
                 let mut r = line(i.id(), i.title(), ink, i.is_enabled()).checked(i.is_checked());

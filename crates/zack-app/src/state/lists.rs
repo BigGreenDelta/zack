@@ -12,16 +12,13 @@ pub enum By {
     Due,
 }
 impl By {
-    pub const ALL: [By; 5] = [By::Status, By::Priority, By::Who, By::Project, By::Due];
-    pub fn name(self) -> &'static str {
-        match self {
-            By::Status => "Status",
-            By::Priority => "Priority",
-            By::Who => "Assignee",
-            By::Project => "Project",
-            By::Due => "Due date",
-        }
-    }
+    pub const ALL: [(By, &str); 5] = [
+        (By::Status, "Status"),
+        (By::Priority, "Priority"),
+        (By::Who, "Assignee"),
+        (By::Project, "Project"),
+        (By::Due, "Due date"),
+    ];
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum When {
@@ -109,10 +106,9 @@ impl State {
         let d = &self.db;
         let all = d.issues.iter().enumerate();
         let mut pool: Vec<_> = all.filter(|(_, i)| self.shows(i)).collect();
-        // From the workspace they come by priority.
         match self.sort {
-            By::Priority => {}
             _ if !self.arranged() => {}
+            By::Priority => pool.sort_by_key(|(_, i)| std::cmp::Reverse(i.prio)),
             By::Status => pool.sort_by_key(|(_, i)| i.st as u8),
             By::Who => pool.sort_by_cached_key(|(_, i)| d.name(&i.who).to_lowercase()),
             By::Project => pool.sort_by_cached_key(|(_, i)| {

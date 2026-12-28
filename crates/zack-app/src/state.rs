@@ -548,7 +548,7 @@ pub struct State {
     full: Option<(String, Card)>,
     pub comment: TextEdit,
     /// The marked name under the "@" of a comment.
-    pub mention: usize,
+    pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
     comment_on: String,
     comments: HashMap<String, TextEdit>,
@@ -735,7 +735,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
-            mention: 0,
+            mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
             query: TextEdit::default(),
@@ -1830,14 +1830,17 @@ impl State {
     }
     /// Whom the "@" before the caret of the comment can mean, and where it stands.
     pub fn mentions(&self) -> Option<(usize, Vec<&Who>)> {
+        self.mention?;
         let c = Some(&self.comment).filter(|c| c.focused)?;
         let before = c.text.get(..c.focus)?;
         let (head, name) = before.rsplit_once('@')?;
         let starts = head.is_empty() || head.ends_with(char::is_whitespace);
-        if !starts || name.ends_with(char::is_whitespace) {
+        let name = name.to_lowercase();
+        // A whole name and a space: that one is written.
+        let whole = |w: &Who| name.starts_with(&format!("{} ", w.name.to_lowercase()));
+        if !starts || name.starts_with(char::is_whitespace) || self.helpers().any(whole) {
             return None;
         }
-        let name = name.to_lowercase();
         let who = self.helpers();
         let who = who.filter(|w| w.name.to_lowercase().contains(&name));
         let who: Vec<_> = who.take(6).collect();
@@ -1854,7 +1857,7 @@ impl State {
             .text
             .replace_range(at..self.comment.focus, &name);
         self.comment.set_caret(at + name.len());
-        self.mention = 0;
+        self.mention = Some(0);
     }
     /// Drop references to things that no longer exist.
     fn repair(&mut self) {
@@ -2972,7 +2975,7 @@ impl State {
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
-                if self.open.is_none() || self.open.as_ref() != ids.first() {
+                if ids.len() != 1 || self.open.as_ref() != ids.first() {
                     self.apply(Act::Close);
                     self.sel.clear();
                     match &ids[..] {
@@ -3997,7 +4000,9 @@ impl State {
         let actions::On::Issues(ids) = actions::current(self) else {
             return None;
         };
-        let d = contacts::day(q.strip_prefix("due ")?, self.today())?;
+        let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
+        let ids: Vec<_> = ids.into_iter().filter(ready).collect();
+        let d = contacts::day(q.strip_prefix("due ")?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
             text: d.format("Due %A, %b %-d %Y").to_string(),
@@ -4132,14 +4137,13 @@ impl State {
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
-        group(
-            "Create",
-            vec![plain(
-                Glyph::Icon(&icons::PLUS),
-                &format!("New issue “{raw}”"),
-                Act::New(raw.into()),
-            )],
-        );
+        // "Other date…" starts with this word, and a mistyped day is no title.
+        let day =
+            raw.starts_with("due ") && matches!(actions::current(self), actions::On::Issues(_));
+        if !day {
+            let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
+            group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
+        }
         out
     }
 

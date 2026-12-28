@@ -142,7 +142,7 @@ pub fn view(s: &State) -> El {
         .placeholder("Comment, or @ an agent to wake it", t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
-        .on_input_change(|s: &mut State, _| s.mention = 0)
+        .on_input_change(|s: &mut State, _| s.mention = Some(0))
         .on_submit(|s: &mut State, tx| {
             tx.instant();
             s.pointer = false;
@@ -164,7 +164,7 @@ fn mentions(s: &State) -> Option<El> {
     let (_, who) = s.mentions()?;
     let rows = who.into_iter().enumerate().map(|(n, w)| {
         let e = row().h(32.0).px(8.0).gap(10.0).items_center().radius(6.0);
-        let e = if n == s.mention {
+        let e = if Some(n) == s.mention {
             e.fill(t.selected)
         } else {
             e.hover_fill(t.hover)
@@ -174,7 +174,7 @@ fn mentions(s: &State) -> Option<El> {
             .key(format!("mention-{n}"))
             .role("option")
             .label(&*w.name)
-            .checked(n == s.mention)
+            .checked(Some(n) == s.mention)
             .preserve_focus_on_press(true)
             .on_press(on(Act::Mention(n)))
     });

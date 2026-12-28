@@ -116,6 +116,38 @@ fn a_due_date_is_set_with_one_key_typed_and_taken_away() {
 }
 
 #[test]
+fn another_date_goes_to_everything_selected_while_one_of_it_is_open() {
+    let mut ui = Ui::new();
+    let ids = vec!["Z-38".to_string(), "Z-42".to_string()];
+    ui.act(Act::Open(ids[0].clone()));
+    ids.iter().for_each(|id| ui.act(Act::Pick(id.clone())));
+    ui.act(Act::OtherDay(ids.clone()));
+    ui.keys("fridai");
+    ui.key(Key::Enter);
+    assert!(matches!(ui.s().ov, Some(Overlay::Palette { .. })));
+    ui.act(Act::OtherDay(ids.clone()));
+    ui.keys("jan 8");
+    ui.key(Key::Enter);
+    for id in &ids {
+        let due = ui.issue(id).due.as_ref();
+        assert_eq!(due.map(|d| d.label.as_str()), Some("Jan 8"), "{id}");
+    }
+}
+
+#[test]
+fn sorted_by_priority_an_edited_issue_moves_to_its_place() {
+    let mut ui = Ui::new();
+    ui.act(Act::GroupBy(By::Project));
+    ui.act(Act::Priority(vec!["Z-48".into()], 4));
+    ui.act(Act::SortBy(By::Who));
+    ui.act(Act::SortBy(By::Priority));
+    for (g, list) in ui.s().groups() {
+        let prio = |n: &usize| ui.s().db.issues[*n].prio;
+        assert!(list.iter().map(prio).is_sorted_by(|a, b| a >= b), "{g:?}");
+    }
+}
+
+#[test]
 fn a_list_and_a_board_are_grouped_and_sorted_by_a_field() {
     let mut ui = Ui::new();
     ui.act(Act::GroupBy(By::Priority));
@@ -166,4 +198,19 @@ fn enter_takes_the_name_after_an_at_and_sends_nothing() {
     assert_eq!(ui.s().comment.text, format!("Ask @{name} "));
     assert!(ui.0.find("mentions").is_none());
     assert_eq!(ui.issue("Z-38").act.len(), said);
+    // Esc only puts the names away, and a name that is written offers no longer one.
+    ui.keys("@");
+    ui.key(Key::Escape);
+    assert!(ui.s().mentions().is_none() && ui.s().comment.focused);
+    ui.0.update(|s, _| {
+        let long = Who {
+            name: format!("{name} Lee"),
+            ..s.db.who[0].clone()
+        };
+        s.db.who.push(long);
+    });
+    ui.keys(&name);
+    assert!(ui.s().mentions().unwrap().1.len() > 1);
+    ui.keys(" l");
+    assert!(ui.s().mentions().is_none());
 }
