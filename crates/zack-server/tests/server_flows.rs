@@ -1497,6 +1497,19 @@ async fn mcp_keeps_reads_apart_and_private_operations_out() {
     assert!(error);
     let next = wrong["error"]["next_step"].as_str().unwrap();
     assert!(next.contains("zack_write"), "{wrong}");
+    // The tool list does not hold every name, so a guess is told where they are.
+    for tool in ["zack_read", "zack_write"] {
+        let args =
+            json!({ "op": "issue.close", "input": {}, "idempotency_key": "a-guess-0000000001" });
+        let (guess, error) = device.tool(&lab, "/mcp", tool, args).await;
+        assert!(error);
+        assert_eq!(
+            guess["error"]["message"],
+            "issue.close is not an operation."
+        );
+        let next = guess["error"]["next_step"].as_str().unwrap();
+        assert!(next.starts_with("Read ops"), "{guess}");
+    }
     let labels = "SELECT count(*) FROM labels WHERE workspace_id=$1";
     assert_eq!(lab.count(labels).await, 0);
     for (op, input) in [

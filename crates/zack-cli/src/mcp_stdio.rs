@@ -494,9 +494,11 @@ fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = described()
-        .find(|op| op.name == name)
-        .ok_or_else(|| Error::invalid(format!("Unknown operation {name:?}.")))?;
+    let op = described().find(|op| op.name == name).ok_or_else(|| {
+        Error::invalid(format!(
+            "Unknown operation {name:?}. zack_read op ops lists them."
+        ))
+    })?;
     match map.get("input") {
         None => Ok((op, json!({}))),
         Some(input) if input.is_object() => Ok((op, input.clone())),
