@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, watch};
 use zack_proto::{
@@ -265,8 +265,11 @@ impl Runner {
     }
     /// Ends the client and all it started, politely first. It is over when this returns.
     async fn end(&self, run: &Run) -> Result<()> {
+        let begun = Instant::now();
         for n in 0..40 {
-            let signal = ["TERM", "0", "KILL"][usize::from(n > 0) + usize::from(n >= 20)];
+            // By the clock: with many turns the search itself takes time.
+            let late = begun.elapsed() >= 2 * LOOK;
+            let signal = ["TERM", "0", "KILL"][usize::from(n > 0) + usize::from(late)];
             let mut runs = self.waker.halt(&run.seat, signal).await?;
             if let Some(client) = &run.client {
                 runs |= wake::sweep(client, &run.seat.session, signal).await;
