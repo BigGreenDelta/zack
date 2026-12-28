@@ -16,32 +16,38 @@ const password = `(?:(?<!1)password|passwd|passphrase|passcode|passwort|pwd|acce
 const short = "(?<![a-z])(?:pass|pw)";
 const key = String.raw`(?:secret(?!s\b)|token(?!s)|credential|(?:api|access|private|signing|encryption|account|auth|session)[_ -]?key|токен(?!ы|ов|ам|ах)|ключ(?!и|ей|ев|ам|ах)|секрет(?!ы|ов|н))`;
 const quotes = "[\"'`*_\\\\]*";
+const sign = String.raw`(?:=>|->|\u2192|[:=|]|(?<=\s)[-\u2013\u2014](?=\s))`;
 const separator =
-  String.raw`[ \t]*(?:=>|->|\u2192|[:=|]|(?<=\s)[-\u2013\u2014](?=\s))[ \t]*` +
+  String.raw`[^\S\n]*` +
+  sign +
+  String.raw`[^\S\n]*` +
   quotes +
-  String.raw`[ \t]*(?:\n[ \t]*)?` +
+  String.raw`[^\S\n]*(?:\n[^\S\n]*)?` +
   quotes;
 const words = String.raw`[^\n:=|\[]{0,40}?`;
 const value =
   "(?!\\[|<|\\{|/|\\||~|\\$[\\w{(]|op://|\\*{3}|\\.{3}|(?:null|none|nil|true|false|undefined|string|str|bool|required|optional|1password)\\b)";
 const word = "[^\\s\"'`,;|]";
-const mixed = `(?=${word}*\\d)(?=${word}*[a-z])`;
+const plain = "[^\\s\"'`,;]";
+const mixed = `(?=${plain}*\\d)(?=${plain}*[a-z])`;
 
-// After a password label punctuation belongs to the password. Only a
-// complete placeholder is public. Check before replacing individual tokens.
+// Punctuation can be part of a password. Take the whole value before
+// the single-word rules can split it. Leave nested JSON objects for their
+// own fields. A quote followed by punctuation inside a word may be literal.
 const passwordValue = new RegExp(
-  "((?:(?<!1)password|passwd|passcode|passwort|pwd|access[_ -]?code|парол[а-я]*|" +
-    short +
-    "(?![a-z]))" +
-    words +
-    "(?:=>|->|\\u2192|[:=|]|(?<=\\s)[-\\u2013\\u2014](?=\\s))(?:[*_]+(?=\\s))?\\s*)" +
-    "(\\[secret removed\\]|([\\x60'\"])[^\\n]{1,300}?\\3(?=\\s|$)|\\S+)",
+  `((?:${password}${words}|${short}${quotes}[^\\S\\n]*)${sign}(?:[*_]+(?=\\s))?\\s*)(?!\\{\\s*["'][^"'\\n]{1,100}["']\\s*:)` +
+    "(\\[secret removed\\]|([\\x60'\"])(?:\\\\[^\\n]|(?!\\3)[^\\n\\\\]){1,300}\\3(?=[\\s,;.)\\]}]|$)(?:[,;.)\\]}](?![\"']|\\w+=)\\S+)?|\\S+)",
+  "gi",
+);
+const shortLabel = new RegExp(`^${short}${quotes}[^\\S\\n]*${sign}`, "i");
+const sentence = new RegExp(
+  `(${password}\\s+(?:is|was|это)\\s+)(["'\x60*]*)((?!\\*)${value}${plain}{4,})`,
   "gi",
 );
 const placeholder = /^(?:\$(?:[A-Z_][A-Z_0-9]*|\{\w+\})|<[\w-]+>|op:\/\/\S+)$/;
 
 // Keep group one (the label), redact the rest.
-const labelled = [
+const structured = [
   /((?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|discord(?:app)?\.com\/api\/webhooks\/))[\w/-]{12,}/gi,
   /(\bauthorization["'`*_\\]*\s*[:=]\s*["'`*_\\]*(?:(?:bearer|basic|token|digest)\s+)?)(?!\[|op:\/\/|\$)[^\s"'`,;]{8,}/gi,
   /(\b(?:bearer|basic)\s+)(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{12,}/gi,
@@ -52,7 +58,7 @@ const labelled = [
   /((?:\s-u|--user)[ =]?["']?(?!\d+:\d+\b)[^\s:"'/]+:)(?!\/\/|\[)[^\s"']{3,}/g,
   /(\b(?:sshpass|mysql\w*|mariadb[\w-]*|7z)\b[^\n|;]*?\s-p\s?["']?)(?!\[|\$|op:\/\/)[^\s"'-][^\s"']{2,}/g,
   new RegExp(
-    `((?:${password}|${short}|${key})[\\w-]{0,40}["'*\`]*\\s*[:=]\\s*(["'\`]))${value}[^\\s"'\`][^\\n"'\`]{3,200}(?=\\2)`,
+    `(--?(?:${password}|${short}|${key})[\\w-]{0,20}\\s+${quotes})${value}(?:${mixed}|(?=\\S{12}))[^\\s"'\`]{6,}`,
     "gi",
   ),
   new RegExp(
@@ -64,10 +70,17 @@ const labelled = [
       '[^\\s"\'`*_\\\\][^\\n"`]{3,300}',
     "gi",
   ),
+];
+
+const labelled = [
+  new RegExp(
+    `((?:${password}|${short}|${key})[\\w-]{0,40}["'*\`]*\\s*[:=]\\s*(["'\`]))${value}[^\\s"'\`][^\\n"'\`]{3,200}(?=\\2)`,
+    "gi",
+  ),
   new RegExp(
     "(" +
       password +
-      "[^\\n\\[]{0,40}?[\\s\"'`*(])" +
+      "[^\\n]{0,40}?[\\s\"'`*(])" +
       value +
       mixed +
       word +
@@ -95,23 +108,7 @@ const labelled = [
     "gi",
   ),
   new RegExp(
-    "(" +
-      password +
-      "\\s+(?:is|was|это)\\s+[\"'`*]*)" +
-      value +
-      "(?=" +
-      word +
-      "*[\\d!@#$%^&+=])" +
-      word +
-      "{4,}",
-    "gi",
-  ),
-  new RegExp(
-    `(${key}[\\w-]{0,40}${quotes}[ \\t]*(?:=>|[:=]|\\bis\\b)[ \\t]*${quotes})${value}(?:${mixed}(?=${word}{8})|(?=[\\w+/=.~-]{20}))${word}+`,
-    "gi",
-  ),
-  new RegExp(
-    `(--?(?:${password}|${short}|${key})[\\w-]{0,20}\\s+${quotes})${value}(?:${mixed}|(?=\\S{12}))${word}{6,}`,
+    `(${key}[\\w-]{0,40}${quotes}[^\\S\\n]*(?:=>|[:=]|\\bis\\b)[^\\S\\n]*${quotes})${value}(?:${mixed}(?=${plain}{8})|(?=[\\w+/=.~-]{20}))${plain}+`,
     "gi",
   ),
 ];
@@ -170,17 +167,25 @@ export function redactor() {
         .toString("utf8")
         // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control bytes before storage
         .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
+      for (const shape of shapes) text = text.replace(shape, hide);
+      for (const secret of known) text = text.replaceAll(secret, hide);
+      for (const pattern of structured)
+        text = text.replace(pattern, (_, label) => label + hide());
+      text = text.replace(sentence, (match, label, quote, token) =>
+        quote || /\d|[a-z][A-Z]|[!@#$%^&+=]/.test(token)
+          ? label + quote + hide()
+          : match,
+      );
       text = text.replace(passwordValue, (match, label, token) => {
         if (
           token === mark ||
+          (token.length < 4 && shortLabel.test(label)) ||
           placeholder.test(token) ||
           (/^PWD=$/.test(label) && token.startsWith("/"))
         )
           return match;
         return label + hide();
       });
-      for (const secret of known) text = text.replaceAll(secret, hide);
-      for (const shape of shapes) text = text.replace(shape, hide);
       for (const pattern of labelled)
         text = text.replace(pattern, (_, label) => label + hide());
       return text.replace(

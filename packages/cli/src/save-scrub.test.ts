@@ -3,7 +3,50 @@ import { redactor } from "./save-scrub.ts";
 
 // Synthetic examples only.
 const sample = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zA2bC3d";
+const block = [
+  "-----BEGIN OPENSSH PRIVATE KEY-----",
+  "madeUpBody",
+  "-----END OPENSSH PRIVATE KEY-----",
+].join("\n");
+const hex = "0123456789abcdef".repeat(2);
 const secrets = [
+  ...[
+    `The deploy key (no password):\n${block}`,
+    `Pass this key: ${block}`,
+    `SSH_PASS=${block}`,
+    JSON.stringify({ password: block }),
+  ].map((text) => [text, "madeUpBody"]),
+  ["Pass it like this: sshpass -p Blue42Sky ssh nas", "Blue42Sky"],
+  ["Pass it as: mysql -u root -pBlue42Sky db", "Blue42Sky"],
+  ["Pass this header: Cookie: sid=abcdefgh; x=1", "abcdefgh"],
+  [
+    "Pass this header: Authorization: Bearer abcdefghijklmnop",
+    "abcdefghijklmnop",
+  ],
+  ['{"password": "blue sky 42"}', "sky 42"],
+  ["connect(password='blue sky 42')", "sky 42"],
+  ['password: "blue sky 42".', "sky 42"],
+  ['password: "blue sky 42", next', "sky 42"],
+  ['password: "blue sky 42";', "sky 42"],
+  ['password: "blue sky 42"]', "sky 42"],
+  [JSON.stringify({ password: 'ab"c d,e;f|gh' }), "d,e;f|gh"],
+  ["passphrase for the NAS: Blue!Sky", "Blue!Sky"],
+  ["Passphrase (ssh): correcthorse", "correcthorse"],
+  ['the password is "hunter"', "hunter"],
+  ["the password is **swordfish**", "swordfish"],
+  ["the password is BlueSky", "BlueSky"],
+  ['пароль это "сезам"', "сезам"],
+  [`API key:\r\n${hex}`, hex],
+  [`Token:\r\n${hex}`, hex],
+  ["passphrase:\r\ncorrect horse battery", "horse battery"],
+  [`API key:\u00a0${hex}`, hex],
+  ["--password abc,defghijklmno", "defghijklmno"],
+  ["--passphrase abc;defghijklmno", "defghijklmno"],
+  ["--token abcdefghi|jklmnop", "jklmnop"],
+  ['password: "two words",next', "words"],
+  ['SSH_PASS={"password": "demo mixed words 123"}', "mixed words 123"],
+  ["password: x hunter2A", "hunter2A"],
+  ["password: <your-password>, real one Blue42Sky", "Blue42Sky"],
   ...[
     "key sk-ant-api03-",
     "OPENAI sk-proj-",
@@ -109,6 +152,9 @@ const secrets = [
   [`GOCSPX-${sample}`, sample],
 ];
 const harmless = [
+  "Tests pass: 25",
+  "Pass the checks: everything looks good",
+  "Pass the value | unchanged",
   "commit 251bffd0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6 is good",
   "source 730c3964-72e8-47d7-af09-6d506f6e8dde",
   "max_output_tokens: 20000 and tokens: 154M",
