@@ -17,6 +17,7 @@ pub mod export;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
+pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
 mod migrate;

@@ -345,9 +345,9 @@ impl Lab {
         let path = link(&asked);
         let page = self.get(&path, cookie).await.is(200);
         let csrf = page.hidden("csrf");
-        self.submit(&path, cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        self.submit(&path, cookie, &press).await.is(303);
         let code = asked["device_code"].as_str().unwrap();
         let tokens = self.poll(&key, client, code, VERIFIER).await.is(200).json();
         Device { key, tokens }
@@ -1901,10 +1901,14 @@ async fn device_grant_needs_approval_pkce_and_proof() {
     assert!(!page.body.contains("MacBook") && !page.body.contains(user));
     assert!(!page.body.contains("Approve connection"));
     let page = lab.get(&path, &cookie).await.is(200);
-    assert!(page.body.contains("Mara&#39;s MacBook") && page.body.contains(user));
+    assert!(page.body.contains("Mara&#39;s MacBook") && !page.body.contains(user));
     assert!(page.body.contains("Approve connection") && page.body.contains(">Deny<"));
     let csrf = page.hidden("csrf");
-    let approve = [("csrf", csrf.as_str()), ("action", "approve")];
+    let approve = [
+        ("csrf", csrf.as_str()),
+        ("action", "approve"),
+        ("code", user),
+    ];
     // A forged token and a foreign origin decide nothing.
     let forged = [("csrf", "AAAA"), ("action", "approve")];
     lab.submit(&path, &cookie, &forged).await.is(403);
@@ -2058,7 +2062,12 @@ async fn one_approval_connects_the_app_and_the_agents() {
         }
         assert_eq!(page.body.matches("class=\"p\"").count(), 1);
         let csrf = page.hidden("csrf");
-        let mut press = vec![("csrf", csrf.as_str()), ("action", "approve")];
+        let user = asked["user_code"].as_str().unwrap();
+        let mut press = vec![
+            ("csrf", csrf.as_str()),
+            ("action", "approve"),
+            ("code", user),
+        ];
         press.extend(private.then_some(("private", "1")));
         // A second tap changes nothing.
         let (a, b) = tokio::join!(
@@ -2574,9 +2583,9 @@ async fn sign_ins_wait_without_holding_a_family() {
         let asked = lab.request_device(&device.key, step, "zack-cli").await;
         let path = link(&asked);
         let csrf = lab.get(&path, &cookie).await.is(200).hidden("csrf");
-        lab.submit(&path, &cookie, &[("csrf", &csrf), ("action", "approve")])
-            .await
-            .is(303);
+        let user = asked["user_code"].as_str().unwrap();
+        let press = [("csrf", &*csrf), ("action", "approve"), ("code", user)];
+        lab.submit(&path, &cookie, &press).await.is(303);
         let mut held = lab.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
             .bind(lab.ws)
