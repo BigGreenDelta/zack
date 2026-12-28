@@ -1086,7 +1086,7 @@ impl Worker {
         let who = self.login.identity();
         match self.store.needs_recovery(&who.connection_id) {
             Ok(true) => {
-                if let Err(e) = self.pull().await {
+                if let Err(e) = self.pull_all().await {
                     return self.failed(e);
                 }
                 if let Err(e) = self.store.reconcile(&who) {
@@ -1101,22 +1101,7 @@ impl Worker {
             Err(e @ (Fail::No(_) | Fail::Lost(_))) => return self.failed(e),
             done => done,
         };
-        let mut pulled = self.pull().await;
-        if matches!(pulled, Err(Fail::Reset)) {
-            // Start at zero. The old rows stay on screen until the new ones are complete. Rows this
-            // login was never confirmed for are not on screen, and stay as they are until then.
-            match self.confirmed() {
-                Ok(true) => {
-                    self.own_revs.clear();
-                    if let Err(e) = self.store.refresh_snapshot() {
-                        return self.failed(sql(e));
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => return self.failed(e),
-            }
-            pulled = self.pull().await;
-        }
+        let pulled = self.pull_all().await;
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
@@ -1347,10 +1332,12 @@ impl Worker {
             }) = self.store.next_write(&blocked).map_err(sql)?
         {
             let id = p.input["id"].as_str().unwrap_or_default();
-            if !self
+            let connection = self.login.identity().connection_id;
+            if self
                 .store
-                .sending(&p, &attempt, &self.login.identity().connection_id)
+                .sending(&p, &attempt, &connection)
                 .map_err(sql)?
+                .is_none()
             {
                 if !self.owned() {
                     return Err(Fail::Lost(MISMATCH));
@@ -1365,13 +1352,22 @@ impl Worker {
                 }
                 continue;
             }
-            let fresh = self.uncertain.insert(p.key.clone());
+            self.uncertain.insert(p.key.clone());
             let response = self.call(&p, &attempt, restores.as_deref()).await;
             if !self.owned() {
                 return Err(Fail::Lost(MISMATCH));
             }
-            if fresh && !matches!(response, Err(Fail::Uncertain)) {
+            if matches!(response, Err(Fail::Later(_) | Fail::No(_))) {
                 self.uncertain.remove(&p.key);
+                if self
+                    .store
+                    .not_sent(&p.key, &attempt, &connection)
+                    .map_err(sql)?
+                    && matches!(response, Err(Fail::Later(_)))
+                {
+                    self.publish();
+                    self.tell(News::Say("Unsent changes cancelled".into()));
+                }
             }
             match response {
                 Ok(v) => {
@@ -1448,7 +1444,7 @@ impl Worker {
                             && store::replacement(&p.op).is_some()
                     });
                     if rev.is_some() {
-                        self.pull().await?;
+                        self.pull_all().await?;
                     }
                     match self.store.resolve(&p, rev).map_err(sql)? {
                         store::Resolution::Done(successor) => {
@@ -1569,6 +1565,21 @@ impl Worker {
     fn confirmed(&self) -> Res<bool> {
         let proven = self.store.is_proven(&self.login.installation());
         proven.map_err(sql)
+    }
+
+    /// Recovery needs the same fallback as an ordinary sync. Keep the old
+    /// rows until the entire replacement snapshot has arrived.
+    async fn pull_all(&mut self) -> Res<bool> {
+        match self.pull().await {
+            Err(Fail::Reset) => {
+                if self.confirmed()? {
+                    self.own_revs.clear();
+                    self.store.refresh_snapshot().map_err(sql)?;
+                }
+                self.pull().await
+            }
+            done => done,
+        }
     }
 
     /// True when rows changed. For a store this login is not confirmed for, `Ok` always means that a

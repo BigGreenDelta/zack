@@ -3565,3 +3565,67 @@ fn comparisons_name_references_and_show_only_what_the_answer_changes() {
             .any(|s| s == "Current page" || s == "Your draft")
     );
 }
+
+/// A single round at a time, so automatic retries cannot hide a stuck queue.
+async fn recovery_worker() -> (Device, Arc<Mutex<Fake>>, Worker, Pending) {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let login = device.login();
+    let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    let mut worker = Worker::new(
+        login,
+        http_client(&origin).unwrap(),
+        store,
+        mpsc::channel().0,
+        Box::new(|| {}),
+        chan::unbounded_channel().1,
+        Arc::new(Notify::new()),
+    );
+    assert!(worker.round().await);
+    let write = Pending {
+        key: "offline-change".into(),
+        op: "issue.update".into(),
+        input: edit("Mine"),
+        base_rev: "4".into(),
+    };
+    worker.store.push(&write).unwrap();
+    (device, fake, worker, write)
+}
+
+#[tokio::test]
+async fn recovery_refreshes_an_expired_cursor_before_replaying() {
+    let (device, fake, mut worker, _) = recovery_worker().await;
+    // A previous connection's queue was found after this installation
+    // had already opened its replica. The server retired that cursor.
+    rusqlite::Connection::open(device.0.join("replica.sqlite3"))
+        .unwrap()
+        .execute("UPDATE pending SET sent_on='previous'", [])
+        .unwrap();
+    fake.lock().unwrap().seen.clear();
+    deny(&fake, "since=4", 410, "cursor_expired");
+    assert!(worker.round().await);
+    let calls = asked(&fake, "old-token");
+    assert!(
+        calls[0].contains("since=4") && calls[1].contains("since=0"),
+        "{calls:?}"
+    );
+    assert_eq!(fake.lock().unwrap().title, "Mine");
+    assert!(worker.store.pending().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
+    let (_device, fake, mut worker, write) = recovery_worker().await;
+    deny(&fake, UPDATE, 429, "rate_limited");
+    assert!(!worker.round().await);
+    assert_eq!(
+        worker.store.pending().unwrap().as_slice(),
+        std::slice::from_ref(&write)
+    );
+    worker.undo(vec![write.key]);
+    assert!(worker.store.pending().unwrap().is_empty());
+    fake.lock().unwrap().denied.clear();
+    assert!(worker.round().await);
+    assert_eq!(fake.lock().unwrap().title, "Verify webhooks");
+}
