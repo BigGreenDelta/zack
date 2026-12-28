@@ -4,11 +4,10 @@ const view = name => page.querySelectorAll("[data-view]").forEach(part => part.h
 const canvas = page.querySelector("canvas"), draw = canvas.getContext("2d", { alpha: false });
 const copy = find("copy"), link = find("link").textContent;
 const copied = () => navigator.clipboard.writeText(link).then(() => copy.textContent = "Link copied", () => {});
-let socket, until = 0, over = false, failed = 0, drawn = Promise.resolve();
+let socket, given = false, until = 0, over = false, failed = 0, drawn = Promise.resolve();
 if (navigator.clipboard) {
   copy.hidden = false;
   copy.onclick = copied;
-  copied();
 }
 
 const paint = async data => {
@@ -50,6 +49,9 @@ const connect = () => {
       // Nothing of it stays on our side either.
       canvas.width = canvas.height = 1;
     }
+    // Once, as soon as the link is good for something. Some browsers want a click for it.
+    if (now.stage === "invited" && !given && navigator.clipboard) copied();
+    given = true;
     document.body.classList.toggle("screen", now.stage === "live");
     view(now.stage);
   };

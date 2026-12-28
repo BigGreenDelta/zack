@@ -2,9 +2,9 @@
 // browser slows a page down as soon as another window covers it.
 const EVERY = 250, LOST = 20_000, TILE = 128, WIDEST = 2560, FOR_AGENTS = 2000, MOST = 240;
 let url, hello, socket, tried = 0, live = false, over = false;
-let wall, clock, before = Date.now(), total, heard, beat = 0, told;
+let wall, clock, before = Date.now(), total, heard, beat = 0, told, since = 0;
 let watching = 0, agents = false, whole = true, looking = false, busy = false;
-let frame, asks = false, grabbing = false, known;
+let frame, got = false, asks = false, grabbing = false, known;
 const canvas = new OffscreenCanvas(1, 1), draw = canvas.getContext("2d", { willReadFrequently: true, alpha: false });
 
 const say = message => socket?.readyState === 1 && socket.send(JSON.stringify(message));
@@ -40,7 +40,7 @@ const connect = () => {
       postMessage({ away: false });
     }
     if ("watching" in news) {
-      if (news.watching > watching) whole = true;
+      if (news.watching > watching) whole = true, since = performance.now();
       postMessage({ watching: watching = news.watching });
     }
     if (news.whole) whole = true;
@@ -145,7 +145,8 @@ const tick = () => {
   }
   // Nobody looks, or the line is slower than the screen.
   if (busy || !watching && !looking || socket.bufferedAmount > 1_000_000) return;
-  if (asks && !grabbing) {
+  // A screen on which nothing moves may give no picture on its own.
+  if ((asks || !got && here - since > 700) && !grabbing) {
     grabbing = true;
     postMessage({ grab: true });
   }
@@ -161,6 +162,7 @@ const take = async frames => {
     frame?.close();
     if (over) return value.close();
     frame = value;
+    got = true;
   }
 };
 
@@ -180,6 +182,7 @@ onmessage = ({ data }) => {
     if (data.picture) {
       frame?.close();
       frame = data.picture;
+      got = true;
     }
   }
   if ("agents" in data && !data.code) {

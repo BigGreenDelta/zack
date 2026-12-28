@@ -25,16 +25,17 @@ const show = async minutes => {
   track.contentHint = "detail";
   const start = { code: words.code, minutes, agents: !!find("agents")?.checked, url: words.socket };
   let video;
-  if (window.MediaStreamTrackProcessor) {
-    start.frames = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable;
-    worker.postMessage(start, [start.frames]);
-  } else {
-    video = document.createElement("video");
-    video.muted = true;
-    video.srcObject = stream;
-    await video.play();
-    worker.postMessage(start);
-  }
+  const grab = async () => {
+    if (!video) {
+      video = document.createElement("video");
+      video.muted = true;
+      video.srcObject = stream;
+      await video.play();
+    }
+    return createImageBitmap(video);
+  };
+  if (window.MediaStreamTrackProcessor) start.frames = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable;
+  worker.postMessage(start, start.frames ? [start.frames] : []);
   const end = () => worker.postMessage({ end: true });
   track.onended = end;
   find("end").onclick = end;
@@ -47,7 +48,7 @@ const show = async minutes => {
   worker.onmessage = async ({ data }) => {
     if (data.live) view("live");
     if (data.grab) {
-      const picture = await createImageBitmap(video).catch(() => null);
+      const picture = await grab().catch(() => null);
       worker.postMessage({ picture }, picture ? [picture] : []);
     }
     if ("watching" in data) {

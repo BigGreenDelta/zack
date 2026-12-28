@@ -7,7 +7,7 @@ Needs target/debug (or ZACK_BIN_DIR), `pip install playwright` with its Chromium
 machine with HELP_TEST_CHANNEL=chrome. The screen that is shown is a tab with a pattern, so the test
 can read on our side whether the picture is right. The cases run side by side, in about a minute.
 """
-import argparse, asyncio, base64, json, os, pathlib, re, shutil, signal, socket, subprocess, sys, tempfile, time, traceback, urllib.parse, uuid
+import argparse, asyncio, base64, contextlib, json, os, pathlib, re, shutil, signal, socket, subprocess, sys, tempfile, time, traceback, urllib.parse, uuid
 from playwright.async_api import async_playwright
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -67,6 +67,7 @@ class World:
 
     def __init__(self, play, lab, shots):
         self.play, self.lab, self.shots, self.browsers = play, lab, shots, []
+        self.said = []
         self.origin = lab["origin"]
         self.channel = os.environ.get("HELP_TEST_CHANNEL", "chromium")
 
@@ -98,12 +99,17 @@ class World:
         await shows(page, "invited")
         return page, await page.inner_text("[data-link]")
 
-    async def customer(self, link, browser=None, language="de-DE", **options):
+    async def customer(self, link, browser=None, language="de-DE", script="", **options):
         browser = browser or await self.browser()
         context = await browser.new_context(locale=language, **{"viewport": {"width": 1100, "height": 760}, **options})
         screen = await context.new_page()
         await screen.set_content(SCREEN)
         page = await context.new_page()
+        page.on("console", lambda message: self.said.append(message.text))
+        page.on("worker", lambda worker: worker.on("console", lambda message: self.said.append(message.text)))
+        page.on("requestfailed", lambda request: self.said.append(f"{request.url} {request.failure}"))
+        page.on("pageerror", lambda error: self.said.append(str(error)))
+        await page.add_init_script(script)
         await page.goto(link)
         return page, screen
 
@@ -118,6 +124,12 @@ class World:
         if self.shots:
             await page.screenshot(path=self.shots / f"{name}.png")
 
+    async def failed(self, name):
+        """What every page showed, for whoever looks into it."""
+        for n, page in enumerate(p for b in self.browsers for c in b.contexts for p in c.pages):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.picture(page, f"FAIL-{name}-{n}"), 5)
+
     def visit(self, page):
         found = rows("SELECT * FROM visits WHERE id=:'id'", id=page.url.rsplit("/", 1)[1])
         return found[0] if found else {}
@@ -129,7 +141,11 @@ async def begin(page, minutes=30):
 
 
 async def sees(look, value=0xA5C3, seconds=15):
-    await until(f"the picture {value:x}", lambda: look.evaluate(f"(n) => ({READ})() === n", value), seconds)
+    try:
+        await until(f"the picture {value:x}", lambda: look.evaluate(f"(n) => ({READ})() === n", value), seconds)
+    except Wrong as why:
+        size = await look.evaluate("(({ hidden, width, height }) => ({ hidden, width, height }))(document.querySelector('canvas'))")
+        raise Wrong(f"{why} but {await look.evaluate(f'({READ})()')} in {size}") from None
 
 
 # What a visit is
@@ -139,7 +155,7 @@ async def sees(look, value=0xA5C3, seconds=15):
 async def a_visit_from_the_link_to_the_note(world):
     lab = world.lab
     contact = lab_env["new"]()
-    lab.owner("contact.save", {"id": contact, "expected": "0", "name": CUSTOMER})
+    lab.owner("contact.save", {"id": contact, "expected": "0", "name": CUSTOMER, "project": lab["project"]})
     look, link, page, screen = await world.both(contact=f"?contact={contact}")
     words = await page.inner_text("main")
     for word in ("möchte Ihren Bildschirm sehen", "Example Software GmbH", urllib.parse.urlsplit(world.origin).netloc, "Dann schließen Sie diese Seite"):
@@ -165,7 +181,7 @@ async def a_visit_from_the_link_to_the_note(world):
     check("our page keeps no picture", await look.evaluate("document.querySelector('canvas').width") == 1)
     row = await until("the end", lambda: (r := world.visit(look))["ended_at"] and r)
     check("who ended it", row["ended_by"] == "customer" and not row["agents"], row)
-    note = await until("the note", lambda: rows("SELECT * FROM notes WHERE contact_id=:'id'", id=contact))
+    note = await until("the note", lambda: rows("SELECT * FROM contact_notes WHERE contact_id=:'id'", id=contact))
     check("the note", "They ended it." in json.dumps(note), note)
     check("the link is used up", (await page.context.request.get(link)).status == 404)
 
@@ -198,11 +214,14 @@ async def closing_the_page_ends_it(world):
     look, _, page, _ = await world.both()
     await begin(page)
     await sees(look)
-    began = time.monotonic()
     await page.close()
-    await shows(look, "ended", 25)
-    print(f"     over after {time.monotonic() - began:.1f} s")
-    await until("written down", lambda: world.visit(look)["ended_by"] in ("customer", "lost"))
+    await shows(look, "ended", 5)
+    await until("written down", lambda: world.visit(look)["ended_by"] == "customer")
+    # The same when they leave the page or load it again.
+    look, link, page, _ = await world.both()
+    await begin(page)
+    await page.reload()
+    await shows(look, "ended", 5)
 
 
 @case
@@ -239,14 +258,14 @@ async def a_scanner_and_a_second_browser(world):
 async def a_guessed_code(world):
     context = await (await world.browser()).new_context(locale="en-US")
     ask = context.request
-    pages = [await (await ask.get(f"{world.origin}/{code}")).text() for code in ("BCDF-GHJK", "bcdfghjk", "ZZZZ-ZZZZ")]
-    check("all the same", len(set(pages)) == 1 and "no longer works" in pages[0])
+    pages = [await (await ask.get(f"{world.origin}/{code}")).text() for code in ("BCDF-1234", "bcdf1234", "ZZZZ-0000")]
+    check("all the same", len(set(pages)) == 1 and "no longer works" in pages[0], [p[-300:] for p in pages])
     # The socket behind the page says the same. Four hours at once, or somebody else's visit, do not exist either.
     page = await context.new_page()
-    await page.goto(f"{world.origin}/BCDF-GHJK")
+    await page.goto(f"{world.origin}/BCDF-1234")
     look, link = await world.link(await world.ours(await world.browser(False)))
     code = link.rsplit("/", 1)[1]
-    hellos = [{"code": "BCDF-GHJK", "minutes": 30}, {"code": code, "minutes": 9999}, {"code": code}, {"anything": 1},
+    hellos = [{"code": "BCDF-1234", "minutes": 30}, {"code": code, "minutes": 9999}, {"code": code}, {"anything": 1},
               {"visit": look.url.rsplit("/", 1)[1], "token": "x"}]
     answers = await asyncio.to_thread(raw_hellos, world.lab, hellos)
     check("no way in", answers == [{"end": "gone"}] * len(hellos), answers)
@@ -286,6 +305,21 @@ async def the_line_breaks_and_comes_back(world):
 
 
 @case
+async def a_browser_without_a_stream_of_pictures(world):
+    """Firefox has none, and in Chrome a screen on which nothing moves may give nothing."""
+    for script in ("delete window.MediaStreamTrackProcessor",
+                   "window.MediaStreamTrackProcessor = class { readable = new ReadableStream() }"):
+        look, _, page, screen = await world.both(script=script)
+        await begin(page)
+        await sees(look)
+        await screen.evaluate("show(0x3C5A)")
+        if script.startswith("delete"):
+            await sees(look, 0x3C5A)
+        await page.click("[data-end]")
+        await shows(look, "ended")
+
+
+@case
 async def a_laptop_sleeps(world):
     look, _, page, _ = await world.both()
     await begin(page)
@@ -314,19 +348,14 @@ def family(browser):
 
 @case
 async def the_time_runs_out(world):
-    ours, theirs = await asyncio.gather(world.browser(False), world.browser())
-    look, link = await world.link(await world.ours(ours))
-    # A minute lasts a third of a second on their page. It ends on its own, whatever the server says.
-    page, _ = await world.customer(link, theirs)
-
-    async def fast(route):
-        reply = await route.fetch()
-        await route.fulfill(response=reply, body=(await reply.text()).replace("60_000", "300"))
-    await page.context.route("**/help/show.js", fast)
+    look, _, page, _ = await world.both()
     await begin(page)
-    await shows(page, "ended")
+    await sees(look)
+    # Their page ends it on its own, whatever the server says. Its clock is moved to the last second.
+    await page.workers[0].evaluate("wall = Date.now() + 1000")
+    await until("a minute left", lambda: page.evaluate("document.querySelector('[data-left]').textContent === 'noch 1 Minute'"))
+    await asyncio.gather(shows(page, "ended"), shows(look, "ended"))
     check("the reason", "Zeit ist abgelaufen" in await page.inner_text("main"))
-    await shows(look, "ended")
 
 
 @case
@@ -425,6 +454,10 @@ async def the_server_stops(world):
     print(f"     over after {time.monotonic() - began:.1f} s")
     await until("the process is gone", lambda: not running(world.lab))
     check("written down before it left", world.visit(look)["ended_by"] == "server", world.visit(look))
+    # After a crash nobody was there to write it down. The next start does.
+    lab_env["sql"]("UPDATE visits SET ended_at=NULL,ended_by=NULL WHERE id=:'id';", id=look.url.rsplit("/", 1)[1])
+    await asyncio.to_thread(lab_env["boot"], world.lab)
+    check("a crash is written down, too", world.visit(look)["ended_by"] == "server", world.visit(look))
 
 
 async def main():
@@ -452,7 +485,8 @@ async def main():
                         print(f"ok   {name} ({time.monotonic() - began:.0f} s)", flush=True)
                         return 0
                     except Exception as why:
-                        print(f"FAIL {name}: {why!r}\n{traceback.format_exc(limit=-3)}", flush=True)
+                        await world.failed(name)
+                        print(f"FAIL {name}: {why!r}\n{traceback.format_exc(limit=-3)}{world.said}", flush=True)
                         return 1
                     finally:
                         for browser in world.browsers:
@@ -462,7 +496,7 @@ async def main():
             if not ask.cases or "the_server_stops" in ask.cases:
                 failed += await one("the_server_stops", the_server_stops)
         if failed:
-            print((pathlib.Path(path) / ".operator/server.log").read_text()[-3000:])
+            print((pathlib.Path(path) / ".operator/server.log").read_text()[-4000:])
     finally:
         lab_env["stop"](path)
         shutil.rmtree(folder)

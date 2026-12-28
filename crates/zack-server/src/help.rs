@@ -110,6 +110,28 @@ pub(crate) struct Now {
     /// The way back in for the page that shared, after a short break. A digest.
     token: [u8; 32],
 }
+impl Now {
+    /// Whether the clocks say that it is over.
+    fn over(&self, now: Time, silent: Duration) -> Option<By> {
+        if self.until <= now {
+            Some(By::Time)
+        } else if silent > LOST {
+            Some(By::Lost)
+        } else {
+            None
+        }
+    }
+    /// Half an hour more, as long as there is some left to give.
+    fn longer(&mut self) -> bool {
+        let most = self.since.map(|since| since + TimeDelta::minutes(MOST));
+        let longer = self.until + TimeDelta::minutes(MORE);
+        let may = self.stage == Stage::Live && most.is_some_and(|most| longer <= most);
+        if may {
+            self.until = longer;
+        }
+        may
+    }
+}
 pub(crate) struct Visit {
     pub id: Id,
     /// As people read it: `BCDF-1234`.
@@ -382,11 +404,12 @@ async fn keep(app: Arc<App>, visit: Arc<Visit>) {
             },
             _ = now.changed() => {}
             _ = tick.tick() => {
-                let (until, heard) = { let now = visit.now.borrow(); (now.until, now.heard) };
-                if until <= Utc::now() {
-                    visit.end(By::Time);
-                } else if heard.elapsed() > LOST {
-                    visit.end(By::Lost);
+                let over = {
+                    let now = visit.now.borrow();
+                    now.over(Utc::now(), now.heard.elapsed())
+                };
+                if let Some(by) = over {
+                    visit.end(by);
                 }
             }
         }
@@ -544,6 +567,11 @@ async fn relay(visit: &Visit, own: u64, now: &mut watch::Receiver<Now>, socket: 
             () = visit.whole.notified() => say(socket, json!({ "whole": true })).await,
             () = visit.look.notified() => say(socket, json!({ "look": true })).await,
             message = socket.recv() => match message {
+                // A browser says goodbye when its page is closed. A broken line says nothing.
+                Some(Ok(Message::Close(_))) => {
+                    visit.end(By::Customer);
+                    return;
+                }
                 Some(Ok(message)) => {
                     visit.now.send_if_modified(|now| {
                         now.heard = Instant::now();
@@ -591,15 +619,7 @@ fn hear(visit: &Visit, message: Message) -> Heard {
         Message::Text(text) => match serde_json::from_str(&text) {
             Ok(Said::Here) => return Heard::Asks,
             Ok(Said::Longer) => {
-                visit.now.send_if_modified(|now| {
-                    let most = now.since.map(|since| since + TimeDelta::minutes(MOST));
-                    let longer = now.until + TimeDelta::minutes(MORE);
-                    let may = now.stage == Stage::Live && most.is_some_and(|most| longer <= most);
-                    if may {
-                        now.until = longer;
-                    }
-                    may
-                });
+                visit.now.send_if_modified(Now::longer);
                 true
             }
             Ok(Said::Agents { may }) => {
@@ -619,8 +639,7 @@ fn hear(visit: &Visit, message: Message) -> Heard {
             }
             Err(_) => false,
         },
-        Message::Close(_) => false,
-        Message::Ping(_) | Message::Pong(_) => true,
+        Message::Ping(_) | Message::Pong(_) | Message::Close(_) => true,
     };
     if fine { Heard::Fine } else { Heard::Strange }
 }
@@ -811,9 +830,36 @@ mod tests {
         );
     }
     #[test]
+    fn the_clocks_end_it_and_four_hours_are_the_most() {
+        let start = Utc::now();
+        let mut now = Now {
+            stage: Stage::Live,
+            until: start + TimeDelta::minutes(60),
+            since: Some(start),
+            agents: false,
+            agents_ever: false,
+            watching: 0,
+            socket: 1,
+            heard: Instant::now(),
+            token: [0; 32],
+        };
+        let at = |minutes| start + TimeDelta::minutes(minutes);
+        assert_eq!(now.over(at(59), LOST), None);
+        assert_eq!(now.over(at(60), Duration::ZERO), Some(By::Time));
+        assert_eq!(
+            now.over(at(1), LOST + Duration::from_secs(1)),
+            Some(By::Lost)
+        );
+        let times = std::iter::from_fn(|| now.longer().then_some(())).count();
+        assert_eq!((times, now.until), (6, at(240)));
+        // Nothing wakes an ended one.
+        now.stage = Stage::Ended(By::Customer);
+        now.until = at(60);
+        assert!(!now.longer());
+    }
+    #[test]
     fn only_four_messages_exist_and_one_prolongs() {
         for bad in [
-            r#"{"say":"longer","minutes":600}"#,
             r#"{"say":"until","at":"2030-01-01T00:00:00Z"}"#,
             r#"{"say":"agents"}"#,
             "{}",
@@ -821,9 +867,9 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Said>(bad).is_err(), "{bad}");
         }
-        assert!(matches!(
-            serde_json::from_str(r#"{"say":"longer"}"#),
-            Ok(Said::Longer)
-        ));
+        // How much longer is not for the page to say.
+        for longer in [r#"{"say":"longer"}"#, r#"{"say":"longer","minutes":600}"#] {
+            assert!(matches!(serde_json::from_str(longer), Ok(Said::Longer)));
+        }
     }
 }

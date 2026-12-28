@@ -330,6 +330,8 @@ pub enum Act {
     RevokeAgent(String),
     Revoke(String),
     AddKey,
+    /// Help somebody outside who shows us their screen: this contact, or nobody we know.
+    Help(String),
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -1006,6 +1008,14 @@ impl State {
             .filter(|a| !self.offline && self.in_browser(a))?;
         let request = &ask.remote.as_ref()?.id;
         Some(format!("{}/approve/{request}", self.live.as_ref()?.origin))
+    }
+    /// Where a link for somebody outside is made. Needs a server that can be reached.
+    pub fn help_page(&self, contact: &str) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = self.db.contact(contact).and_then(|c| c.remote.as_ref());
+        let known = known.filter(|r| !r.id.is_empty());
+        let whom = known.map_or(String::new(), |r| format!("?contact={}", r.id));
+        Some(format!("{}/help{whom}", live.origin))
     }
     pub fn can_undo(&self) -> bool {
         self.kept.is_some() || !self.undo.is_empty()
@@ -2264,6 +2274,7 @@ impl State {
                 let live = self.live.as_ref();
                 live.map(|l| format!("{}/keys", l.origin))
             }
+            Act::Help(contact) => self.help_page(contact),
             _ => None,
         };
         if let Some(url) = page {
@@ -3014,6 +3025,7 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Help(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -4057,7 +4069,7 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) => {}
+            Act::OpenUrl(_) | Act::Help(_) => {}
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

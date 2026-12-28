@@ -7,6 +7,7 @@ use qrcode::{Color, QrCode};
 use zack_core::access::open_sql;
 
 const PATH: &str = "/help";
+const CSS: &str = include_str!("help/help.css");
 const GUEST: &str = include_str!("help/guest.js");
 const OURS: &str = include_str!("help/ours.js");
 const SHOW: &str = include_str!("help/show.js");
@@ -38,13 +39,26 @@ fn host(app: &App) -> &str {
     let origin = &app.core.public_origin;
     origin.split_once("://").map_or(origin, |(_, host)| host)
 }
-fn with_script(app: &App, mut reply: Response, script: &str) -> Response {
-    let policy = policy_with(script);
-    let policy = format!(
-        "{}; worker-src 'self'; connect-src {}",
-        policy.to_str().expect("policy characters"),
+/// A page with the looks of its own and, if it has one, its script. The policy names both.
+fn dressed(
+    app: &App,
+    status: u16,
+    title: &str,
+    attributes: &str,
+    main: &str,
+    script: Option<&str>,
+) -> Response {
+    let head = format!("<style>{CSS}</style>");
+    let mut reply = document(status, title, attributes, &head, main);
+    let policy = script.map_or_else(|| POLICY.clone(), policy_with);
+    let policy = policy.to_str().expect("policy characters");
+    let looks = STANDARD.encode(sha256(CSS.as_bytes()));
+    let policy = policy.replacen("style-src ", &format!("style-src 'sha256-{looks}' "), 1);
+    let own = format!(
+        "; worker-src 'self'; connect-src {}; script-src ",
         sockets(app)
     );
+    let policy = policy.replacen("; script-src ", &own, 1);
     reply.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         policy.parse().expect("policy characters"),
@@ -114,11 +128,11 @@ async fn open(State(app): AppRef, Path(code): Path<String>, request: Request) ->
     match app.help.invited(&code) {
         Some(visit) => {
             let main = guest(&app, &visit, t);
-            with_script(&app, layout(200, title, t.attributes(), &main), GUEST)
+            dressed(&app, 200, title, t.attributes(), &main, Some(GUEST))
         }
         None => {
             let main = format!("<article class=\"card\">{}</article>", gone(t));
-            layout(404, title, t.attributes(), &main)
+            dressed(&app, 404, title, t.attributes(), &main, None)
         }
     }
 }
@@ -524,7 +538,7 @@ async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respo
         };
         let main = format!(
             "<article class=\"card\" data-socket=\"{}/api/v1/help/{}/watch\"><div class=\"note\" data-away hidden>Connecting again</div>
-<section data-view=\"invited\"><h1>Send this link</h1><p>{whom} opens it on a computer and presses “Show my screen”. You see it here.</p><pre class=\"line\" data-link>{}</pre><button class=\"p\" data-copy hidden>Copy link</button><div class=\"say\"><p>Or on the phone: open <b>{}</b> and type</p><p class=\"code\">{}</p></div>{}<p class=\"fine\">Works for {} minutes, on one computer. <span data-left></span></p></section>
+<section data-view=\"invited\"><h1>Send this link</h1><p>{whom} opens it on a computer and presses “Show my screen”. You see it here.</p><pre class=\"line\" data-link>{}</pre><button class=\"p\" data-copy hidden>Copy link</button><div class=\"say\"><p>On a call? They open <b>{}</b> and type</p><p class=\"code\">{}</p></div>{}<p class=\"fine\">Works for {} minutes, on one computer. <span data-left></span></p></section>
 <section data-view=\"live\" hidden><div class=\"bar\"><p><b>{whom}</b> <span data-left></span> <span class=\"chip\" data-agents hidden>AI agents may look</span></p><button data-end>End</button></div><p data-wait role=\"status\">The first picture is on its way</p><div class=\"seen\"><canvas hidden width=\"1\" height=\"1\" title=\"Click for the actual size\" aria-label=\"The screen of the customer\"></canvas></div></section>
 <section data-view=\"ended\" hidden><h1 role=\"status\">It is over</h1>{}{kept}<p class=\"more\"><a href=\"{PATH}\">New link</a></p></section></article><script>{OURS}</script>",
             sockets(&app),
@@ -536,8 +550,7 @@ async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respo
             INVITED.num_minutes(),
             ends.concat()
         );
-        let reply = layout(200, "Help a customer", "", &main);
-        Ok(with_script(&app, reply, OURS))
+        Ok(dressed(&app, 200, "Help a customer", "", &main, Some(OURS)))
     };
     run.await.unwrap_or_else(failed)
 }
@@ -561,7 +574,7 @@ mod tests {
         ] {
             assert_eq!(tongue(german), Tongue::De, "{german}");
         }
-        for english in ["en-GB,en;q=0.9,de;q=0.8", "fr", "", "*", "é"] {
+        for english in ["en-GB,en;q=0.9,de;q=0.8", "fr", "", "*", "d"] {
             assert_eq!(tongue(english), Tongue::En, "{english}");
         }
     }
