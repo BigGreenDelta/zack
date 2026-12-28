@@ -79,6 +79,9 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
     }
 }
 
+fn lasting<'a>(all: impl Iterator<Item = &'a &'a Issue>) -> Vec<String> {
+    all.map(|i| i.lasting().into()).collect()
+}
 fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     let found: Vec<&Issue> = ids.iter().filter_map(|i| s.db.issue(i)).collect();
     let mut out = vec![];
@@ -107,10 +110,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         out.push(row(&icons::LINK, "Copy link", "", 2, link));
     }
     // A draft only waits for a yes or a no.
-    let lasting = |all: &mut dyn Iterator<Item = &&Issue>| -> Vec<String> {
-        all.map(|i| i.lasting().into()).collect()
-    };
-    let ids = lasting(&mut found.iter().filter(|i| !i.draft));
+    let ids = lasting(found.iter().filter(|i| !i.draft));
     if !ids.is_empty() {
         let prop = |glyph, name, keys, p| Row {
             glyph,
@@ -125,7 +125,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         ]);
     }
     let running = |i: &&&Issue| !i.draft && i.stored.plain() != St::Done;
-    let ids = lasting(&mut found.iter().filter(running));
+    let ids = lasting(found.iter().filter(running));
     if !ids.is_empty() {
         let name = match ids.len() {
             1 => "Cancel issue".into(),

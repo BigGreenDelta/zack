@@ -3918,7 +3918,7 @@ impl State {
             return out;
         }
         cmds.truncate(7);
-        if raw == "due" && !here.is_empty() {
+        if q == "due" && !here.is_empty() {
             this = "Type a day: friday, jan 8, in 2 weeks";
         }
         here.splice(0..0, self.due_typed(&q));

@@ -208,7 +208,11 @@ impl State {
         let done = self.set(&ids, verb, |_, _| note.clone(), |i| i.due.clone_from(&due));
         for id in done {
             let r = self.remote(&id);
-            self.send("issue.update", r, json!({"patch": {"due_on": to}}));
+            self.send(
+                "issue.update",
+                r,
+                json!({"patch": {"due_on": to.map(|d| d.to_string())}}),
+            );
         }
     }
 }
