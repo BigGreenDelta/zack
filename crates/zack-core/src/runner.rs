@@ -223,14 +223,14 @@ async fn offers(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Offer>, ErrorCod
 
 /// How a computer names the claims it makes by itself.
 const CLAIM: &str = "run:";
-/// The caller begins this issue. It starts with the files of the last departure, and if there was
-/// none, where the one before it did.
+/// The caller begins this issue. It starts with the files of the last one that was at work on it and
+/// left, and if there was none, where the one before it did.
 pub(crate) async fn begin(tx: &mut Tx<'_>, call: Call<'_>, issue: Id) -> Result<(), ErrorCode> {
     let seq = sync::pending_seq(tx, call.auth.workspace).await?;
     let claim = call.idempotency_key.filter(|key| key.starts_with(CLAIM));
     sqlx::query(
         "INSERT INTO runs(workspace_id,issue_id,actor_id,connection_id,seq,claim,source_id,arrived_at)
-         SELECT $1,$2,$3,$4,$5,$6,CASE WHEN p.left_at IS NULL THEN p.source_id ELSE p.id END,
+         SELECT $1,$2,$3,$4,$5,$6,CASE WHEN p.left_at IS NULL OR p.arrived_at IS NULL THEN p.source_id ELSE p.id END,
            CASE WHEN $6::text IS NULL OR p.left_at IS NULL AND p.actor_id=$3 AND p.connection_id=$4 AND p.arrived_at IS NOT NULL
              THEN clock_timestamp() END
          FROM (SELECT) one LEFT JOIN LATERAL (SELECT r.* FROM runs r WHERE r.workspace_id=$1 AND r.issue_id=$2
@@ -311,7 +311,8 @@ impl Core {
         let found = found.iter().find(fits).filter(|_| !viewer.human);
         let given = found.ok_or(ErrorCode::InvalidTransition)?.by;
         sqlx::query(
-            "UPDATE runs SET left_at=clock_timestamp(),given_by=$3,commit=$4,noted=$5 WHERE workspace_id=$1 AND id=$2",
+            "UPDATE runs SET left_at=clock_timestamp(),given_by=$3,commit=$4,noted=$5,
+               arrived_at=CASE WHEN $4 IS NOT NULL OR $5 THEN COALESCE(arrived_at,clock_timestamp()) ELSE arrived_at END WHERE workspace_id=$1 AND id=$2",
         )
         .bind(who.workspace)
         .bind(input.run)
@@ -367,9 +368,9 @@ pub(crate) async fn tasks(
         last_run!(),
         // Whose files it goes on with, and who was at work on it last.
         " run ON true LEFT JOIN LATERAL (SELECT r.id,r.commit,r.left_at,r.noted,a.name FROM runs r JOIN actors a ON a.workspace_id=$1 AND a.id=r.actor_id
-             WHERE r.workspace_id=$1 AND r.id=CASE WHEN run.left_at IS NULL THEN run.source_id ELSE run.id END) source ON true
+             WHERE r.workspace_id=$1 AND r.id=CASE WHEN run.left_at IS NULL OR run.arrived_at IS NULL THEN run.source_id ELSE run.id END) source ON true
          LEFT JOIN LATERAL (SELECT r.id,a.name FROM runs r JOIN actors a ON a.workspace_id=$1 AND a.id=r.actor_id
-             WHERE r.workspace_id=$1 AND r.issue_id=i.id AND COALESCE(r.arrived_at,r.left_at) IS NOT NULL
+             WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.arrived_at IS NOT NULL
              ORDER BY r.seq DESC LIMIT 1) at_work ON true
          WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL AND ",
         issue_visible!(),
@@ -486,7 +487,7 @@ pub async fn places(
              WHEN s.busy THEN 'working' ELSE 'ready' END AS state,s.seen
            FROM one CROSS JOIN connections c JOIN actors a ON a.workspace_id=$1 AND a.id=c.actor_id AND a.kind='agent' AND a.enabled AND a.archived_at IS NULL
            LEFT JOIN LATERAL (SELECT max(s.last_seen) AS seen,bool_or(n.here AND (s.listener OR s.state<>'idle')) AS here,
-               bool_or(n.here AND s.state<>'idle') AS busy
+               COALESCE(bool_or(n.here AND s.state<>'idle') FILTER (WHERE s.session_id=c.id),bool_or(n.here AND s.state<>'idle')) AS busy
              FROM agent_sessions s CROSS JOIN LATERAL (SELECT s.last_seen>now()-interval '90 seconds' AS here) n
              WHERE s.workspace_id=$1 AND s.connection_id=c.id AND s.archived_at IS NULL) s ON true
            WHERE c.workspace_id=$1 AND c.revoked_at IS NULL AND c.archived_at IS NULL AND $5::uuid IS NOT NULL),

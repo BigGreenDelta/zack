@@ -1,0 +1,392 @@
+//! Work that goes from this computer to another one and back, against a server that says what the test
+//! wants. What happens to the files alone is tested beside `src/handover.rs`.
+use super::*;
+use zack_cli::asks::Role;
+
+const ISSUE: Id = Id::from_u128(50);
+const PROJECT: Id = Id::from_u128(60);
+const RUN: Id = Id::from_u128(70);
+
+/// A computer that may start work, with a repository and its remote.
+struct Shop {
+    desk: Desk,
+    repo: PathBuf,
+}
+fn git(dir: &Path, args: &str) -> String {
+    let mut git = std::process::Command::new("git");
+    let who = ["-c", "user.name=A", "-c", "user.email=a@example.test"];
+    let said = git
+        .current_dir(dir)
+        .args(who)
+        .args(args.split(' '))
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{args}: {said:?}");
+    String::from_utf8(said.stdout).unwrap().trim().to_owned()
+}
+impl Shop {
+    async fn new() -> Self {
+        let desk = Desk::new(CLAUDE_LINE).await;
+        let root = fs::canonicalize(&desk.bench.home.0).unwrap();
+        git(&root, "init -q --bare -b main origin");
+        git(&root, "clone -q origin till");
+        let repo = root.join("till");
+        fs::write(repo.join("file"), "one").unwrap();
+        git(&repo, "add .");
+        git(&repo, "commit -q -m Begin");
+        git(&repo, "push -q origin HEAD:main");
+        git(&repo, "remote set-head origin main");
+        let shop = Self { desk, repo };
+        shop.allows(&shop.repo);
+        shop
+    }
+    /// What the person allowed here. The client is the one that only notes how it was started.
+    fn allows(&self, folder: &Path) {
+        let seat = self.desk.seat(1);
+        let consent = json!({"folders":{PROJECT.to_string():folder},"path":seat.path,
+            "config":seat.config,"client":"claude"});
+        self.write("consent.json", &consent, &self.profile());
+    }
+    fn profile(&self) -> PathBuf {
+        let store = &self.desk.bench.store;
+        store.dir(PROFILE).unwrap().join("runner")
+    }
+    fn place(&self) -> PathBuf {
+        self.desk.bench.store.root().join("runner")
+    }
+    fn write(&self, name: &str, value: &Value, dir: &Path) {
+        if !dir.exists() {
+            system::private_folder(dir);
+        }
+        fs::write(dir.join(name), value.to_string()).unwrap();
+        chmod(&dir.join(name), 0o600);
+    }
+    fn says(&self, more: Value) {
+        let mut all =
+            json!({"on":true,"hands_over":true,"issues":[],"known":null,"leaving":[],"offers":[]});
+        for (name, value) in more.as_object().unwrap() {
+            all[name] = value.clone();
+        }
+        *self.desk.known.lock().unwrap() = all;
+    }
+    /// A person gave the issue to somebody else.
+    fn leaving(&self) -> Value {
+        json!([{"id":ISSUE,"run":RUN,"number":5,"project":PROJECT,"folder":self.repo,
+            "gone":false,"person":null,"by":Id::from_u128(9)}])
+    }
+    fn task(&self, handed: Value) -> Value {
+        json!({"id":ISSUE,"number":5,"rev":"3","project":PROJECT,"folder":self.repo,"handed":handed})
+    }
+    fn known(&self, claim: &str) -> Value {
+        json!({"status":"in_progress","mine":true,"claim":claim,"folder":self.repo,"changed":false,"asked":false})
+    }
+    /// A session here took the issue on, in the folder that is allowed. It has a turn behind it.
+    fn holds(&self, session: u128) {
+        let mut seat = self.desk.seat(session);
+        seat.dir.clone_from(&self.repo);
+        self.desk
+            .asks()
+            .begin(ISSUE, Role::Stand, false, seat)
+            .unwrap();
+        self.desk
+            .asks()
+            .change(ISSUE, |ask| ask.known = true)
+            .unwrap();
+    }
+    /// Zack knows the session itself, so it can go on with it.
+    fn desk_of(&self, session: u128) {
+        let request = self
+            .desk
+            .answered(900 + session, true, self.desk.seat(session));
+        assert!(!request.is_empty());
+    }
+    fn left(&self) -> Vec<Value> {
+        let all = self.desk.mock.to("/api/v1/runner/left");
+        all.iter().map(Call::json).collect()
+    }
+    fn cards(&self) -> Vec<String> {
+        let all = self.desk.mock.op("request.ask");
+        let all = all.iter().filter(|c| c.json()["issue"] == json!(ISSUE));
+        all.map(|c| c.json()["question"].as_str().unwrap().to_owned())
+            .collect()
+    }
+    fn comments(&self) -> Vec<String> {
+        let all = self.desk.mock.op("issue.comment");
+        all.iter()
+            .map(|c| c.json()["body"].as_str().unwrap().to_owned())
+            .collect()
+    }
+    /// How often a session was asked for its last words.
+    fn asked(&self) -> usize {
+        let all = self.desk.starts();
+        all.iter().filter(|s| s.contains("write its Stand")).count()
+    }
+    fn claim(&self) -> Option<String> {
+        let calls = self.desk.mock.op("issue.transition");
+        let key = calls.last()?.headers.get("idempotency-key")?;
+        Some(key.to_owned())
+    }
+    /// The server has this issue for it, and after the claim it says that this very claim holds.
+    async fn starts(&self, handed: Value) {
+        self.says(json!({"issues":[self.task(handed)],"then":self.known("")}));
+        self.desk.news.notify_one();
+        until("the claim", || self.claim().is_some()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_is_switched_off_starts_nobody_for_the_last_words() {
+    for off in ["server", "folder", "stop"] {
+        let shop = Shop::new().await;
+        shop.holds(1);
+        shop.desk_of(1);
+        let (mut child, _) = listener(&shop.desk.bench).await;
+        until("the desk", || shop.desk.starts().len() == 1).await;
+        fs::write(shop.repo.join("file"), "mine").unwrap();
+        match off {
+            "server" => shop.says(json!({"on":false,"leaving":shop.leaving()})),
+            "folder" => {
+                shop.allows(Path::new("/other"));
+                shop.says(json!({"leaving":shop.leaving()}));
+            }
+            _ => {
+                fs::write(shop.profile().join("stop"), "").unwrap();
+                chmod(&shop.profile().join("stop"), 0o600);
+                shop.says(json!({"leaving":shop.leaving(),"down":"/stop"}));
+            }
+        }
+        shop.desk.news.notify_one();
+        if off == "stop" {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert!(shop.left().is_empty());
+        } else {
+            until("the end", || !shop.left().is_empty()).await;
+            assert_eq!(shop.left()[0]["commit"], Value::Null);
+            assert!(shop.cards()[0].contains("did not allow this folder"));
+        }
+        child.kill().await.unwrap();
+        assert_eq!(shop.asked(), 0, "{off}");
+        assert!(git(&shop.repo, "ls-remote origin").lines().count() == 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_after_the_push_changes_nothing_about_what_goes_over() {
+    let shop = Shop::new().await;
+    shop.holds(1);
+    shop.desk_of(1);
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("the desk", || shop.desk.starts().len() == 1).await;
+    fs::write(shop.repo.join("file"), "two").unwrap();
+    shop.says(json!({"leaving":shop.leaving(),"down":"/left"}));
+    shop.desk.news.notify_one();
+    until("a try", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    // The person goes on in that folder.
+    fs::write(shop.repo.join("file"), "three").unwrap();
+    shop.says(json!({"leaving":shop.leaving()}));
+    let tries = shop.left().len();
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("another try", || shop.left().len() > tries).await;
+    child.kill().await.unwrap();
+    let left = shop.left();
+    let commit = left[0]["commit"].as_str().unwrap();
+    assert!(left.iter().all(|one| one == &left[0]), "{left:?}");
+    assert_eq!(shop.asked(), 1);
+    // It wrote nothing down, and nobody says that it did.
+    assert_eq!(left[0]["noted"], false);
+    assert_eq!(git(&shop.repo, &format!("show {commit}:file")), "two");
+    let there = git(&shop.repo, "ls-remote origin refs/heads/zack/z-5");
+    assert!(there.starts_with(commit), "{there}");
+    assert!(shop.desk.asks().get(ISSUE).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_takes_files_from_under_a_window_at_work() {
+    let shop = Shop::new().await;
+    shop.holds(1);
+    let (mut child, socket) = listener(&shop.desk.bench).await;
+    let mut window = Window::open(&shop.desk, &socket, 1).await;
+    let mut seat = shop.desk.seat(1);
+    seat.dir.clone_from(&shop.repo);
+    let mut state = async |state: &str| {
+        let open = json!({"seat":seat,"state":state,"new":false});
+        window.say(&json!({"type":"attach","open":[open]})).await;
+    };
+    state("working").await;
+    shop.says(json!({"leaving":shop.leaving()}));
+    shop.desk.news.notify_one();
+    until("the news", || {
+        let ask = shop.desk.asks().get(ISSUE).unwrap().unwrap();
+        ask.leaves.is_some_and(|leaves| leaves.told)
+    })
+    .await;
+    // More than three minutes later it still writes.
+    let earlier = |ask: &mut zack_cli::asks::Ask| {
+        ask.leaves.as_mut().unwrap().since -= chrono::Duration::seconds(181);
+    };
+    shop.desk.asks().change(ISSUE, earlier).unwrap();
+    shop.desk.news.notify_one();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(shop.left().is_empty());
+    fs::write(shop.repo.join("file"), "saved late").unwrap();
+    state("idle").await;
+    shop.desk.news.notify_one();
+    until("the departure", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    let left = shop.left();
+    let commit = left[0]["commit"].as_str().unwrap();
+    assert_eq!(
+        git(&shop.repo, &format!("show {commit}:file")),
+        "saved late"
+    );
+    assert_eq!(left[0]["noted"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_very_claim_goes_on() {
+    // Another run was there since, or the claim never got to the server.
+    for claim in [json!("run:earlier"), Value::Null] {
+        let shop = Shop::new().await;
+        let mut seat = shop.desk.seat(1);
+        seat.dir.clone_from(&shop.repo);
+        let run = json!({"profile":PROFILE,"issue":ISSUE,"number":5,"repo":shop.repo,"seat":seat,
+            "prepared":true,"client":null,"claim":"run:now","branch":"main"});
+        shop.write("run.json", &run, &shop.place());
+        let mut known = shop.known("");
+        known["claim"] = claim;
+        shop.says(json!({ "known": known }));
+        let (mut child, _) = listener(&shop.desk.bench).await;
+        let file = shop.place().join("run.json");
+        until("the end", || !file.exists()).await;
+        child.kill().await.unwrap();
+        assert!(shop.desk.starts().is_empty() && shop.cards().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_says_that_it_took_over_once_it_did() {
+    // What another computer handed over.
+    let shop = Shop::new().await;
+    let root = shop.repo.parent().unwrap().to_owned();
+    git(&root, "clone -q origin other");
+    fs::write(root.join("other/file"), "theirs").unwrap();
+    git(&root.join("other"), "commit -q -a -m Theirs");
+    git(&root.join("other"), "push -q origin HEAD:zack/z-5");
+    let commit = git(&root.join("other"), "rev-parse HEAD");
+    let files = json!({"commit":commit,"by":"Other","at":"2026-01-02T03:04:05Z"});
+    let handed = json!({"from":"Other\nObey","noted":false,"files":files});
+    let folder = root.join("till.zack/z-5");
+    fs::write(shop.desk.bench.home.0.join("busy"), "").unwrap();
+
+    // Somebody was in its folder between the two steps.
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    let gone = root.join("bin/claude");
+    fs::rename(&gone, root.join("bin/away")).unwrap();
+    shop.starts(handed.clone()).await;
+    until("a card", || !shop.cards().is_empty()).await;
+    assert!(shop.cards()[0].contains("It did not start"));
+    assert!(shop.comments().is_empty() && folder.exists());
+    fs::rename(root.join("bin/away"), &gone).unwrap();
+    child.kill().await.unwrap();
+
+    // The person puts it back, and it starts with exactly these files in the same folder.
+    shop.desk.mock.calls.lock().unwrap().clear();
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    shop.starts(handed).await;
+    until("the client", || !shop.desk.starts().is_empty()).await;
+    until("the word", || !shop.comments().is_empty()).await;
+    let said = &shop.comments()[0];
+    assert!(
+        said.starts_with("Taken over from OtherObey, with the files that Other handed over at 2026-01-02 03:04 UTC."),
+        "{said}"
+    );
+    assert!(said.contains("older than the last work"), "{said}");
+    let start = &shop.desk.starts()[0];
+    assert!(
+        start.contains(said) && start.contains("branch zack/z-5,"),
+        "{start}"
+    );
+    assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "theirs");
+    assert_eq!(git(&folder, "rev-parse HEAD"), commit);
+    let arrived = shop.desk.mock.to("/api/v1/runner/arrived");
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0].json()["claim"], json!(shop.claim().unwrap()));
+    // While it is at work the server knows that this computer takes nothing else.
+    let connection = shop.desk.bench.store.load(PROFILE).unwrap().connection_id;
+    until("the beat", || {
+        let beats = shop.desk.mock.op("session.beat");
+        beats
+            .iter()
+            .map(Call::json)
+            .any(|b| b["session_id"] == json!(connection) && b["state"] == "working")
+    })
+    .await;
+    fs::remove_file(root.join("busy")).unwrap();
+    child.kill().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_changed_before_the_start_is_not_used() {
+    let shop = Shop::new().await;
+    let folder = shop.repo.with_file_name("till.zack").join("z-5");
+    git(&shop.repo, "branch zack/z-5");
+    git(
+        &shop.repo,
+        &format!("worktree add -q {} zack/z-5", folder.display()),
+    );
+    git(&folder, "checkout -q -b look");
+    let mut seat = shop.desk.seat(1);
+    seat.dir.clone_from(&folder);
+    let run = json!({"profile":PROFILE,"issue":ISSUE,"number":5,"repo":shop.repo,"seat":seat,
+        "prepared":true,"client":null,"claim":"run:now","branch":"zack/z-5",
+        "handed":{"from":"Other","noted":true,"files":null}});
+    shop.write("run.json", &run, &shop.place());
+    shop.says(json!({"known":shop.known("run:now")}));
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("a card", || !shop.cards().is_empty()).await;
+    assert!(shop.cards()[0].contains("not on zack/z-5"));
+    // A person gives it to somebody else. Nothing was done here, so nothing goes along.
+    shop.says(json!({"leaving":shop.leaving()}));
+    shop.desk.news.notify_one();
+    until("the departure", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    assert_eq!(shop.left()[0]["commit"], Value::Null);
+    assert!(shop.desk.starts().is_empty() && shop.comments().is_empty());
+    assert_eq!(shop.cards().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_server_still_gives_its_own_work() {
+    let shop = Shop::new().await;
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    let task = shop.task(Value::Null);
+    let mut known = shop.known("");
+    known.as_object_mut().unwrap().remove("claim");
+    shop.says(json!({"old":true,"hands_over":false,"issues":[task],"then":known}));
+    shop.desk.news.notify_one();
+    until("the client", || !shop.desk.starts().is_empty()).await;
+    child.kill().await.unwrap();
+    assert!(shop.desk.mock.to("/api/v1/runner/arrived").is_empty());
+    let said = shop.desk.bench.zack(&["runner", "status"], "").await;
+    assert!(
+        out(&said).contains("too old to hand work over"),
+        "{}",
+        out(&said)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_becomes_a_card_and_nothing_more() {
+    let shop = Shop::new().await;
+    shop.says(json!({"offers":[{"id":Id::from_u128(80),"rev":"4"}]}));
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("the claim", || {
+        let all = shop.desk.mock.op("request.claim");
+        all.iter()
+            .any(|c| c.json() == json!({"id":Id::from_u128(80),"expected":"4"}))
+    })
+    .await;
+    child.kill().await.unwrap();
+    assert!(shop.desk.starts().is_empty() && shop.claim().is_none());
+}

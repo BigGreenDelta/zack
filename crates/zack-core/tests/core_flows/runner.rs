@@ -785,6 +785,15 @@ async fn a_failed_start_changes_nothing_about_the_source() {
         w.to(shop.ada, &issue, "todo").await;
         assert_eq!(shop.handed(other, &issue).await, handed);
     }
+    // Nor does whoever gets it instead of it.
+    let third = w.actor("third", Some(w.ada.actor), &[]).await;
+    shop.allow(third).await;
+    shop.claims(other, &issue).await;
+    shop.moves(other, &issue, third, None).await;
+    assert_eq!(shop.handed(third, &issue).await, handed);
+    shop.claims(third, &issue).await;
+    shop.moves(third, &issue, other, None).await;
+    assert_eq!(shop.handed(other, &issue).await, handed);
     // From the moment it is at work the files are in its own folder.
     let claim = shop.claims(other, &issue).await;
     shop.arrives(other, &issue, &claim).await.unwrap();
@@ -956,6 +965,10 @@ async fn ready_is_who_may_and_can_take_this_issue_now() {
     is(Offline, &["Studio"]).await;
     let beat = |state: &str| json!({"session_id":other.connection,"state":state,"listener":true});
     w.ok(other, "session.beat", beat("idle")).await;
+    is(Ready, &["Studio"]).await;
+    // A person in a window of it does not hold it up.
+    let window = json!({"session_id":id(),"state":"working","listener":true});
+    w.ok(other, "session.beat", window).await;
     is(Ready, &["Studio"]).await;
     w.ok(other, "session.beat", beat("working")).await;
     is(Working, &["Studio"]).await;

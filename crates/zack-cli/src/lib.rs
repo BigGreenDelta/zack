@@ -13,6 +13,7 @@ pub mod document;
 pub mod door;
 pub mod error;
 pub mod export_workspace;
+mod git;
 pub mod handover;
 pub mod jsonc;
 pub mod keys;

@@ -2,6 +2,9 @@
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
 #[cfg(unix)]
+#[cfg(unix)]
+#[path = "common/handover.rs"]
+mod handover;
 #[path = "common/script.rs"]
 mod script;
 // `way_out` needs some more of it.
@@ -4181,11 +4184,33 @@ impl Desk {
                         ids if ids.is_empty() => ok(json!({"id":Id::from_u128(7)})),
                         ids => ok(json!({"id":Id::from_u128(7),"undecided":ids})),
                     },
-                    "/api/v1/runner/stop" => ok(json!({"on":false})),
+                    "/api/v1/runner/stop" if stands.lock().unwrap()["down"] != "/stop" => {
+                        ok(json!({"on":false}))
+                    }
                     at if at.starts_with("/api/v1/runner") => match &*stands.lock().unwrap() {
                         Value::Null => refused(503, "unavailable"),
+                        // All that this server says, and what it does not take at the moment.
+                        all if all["down"].as_str().is_some_and(|down| at.contains(down)) => {
+                            refused(503, "unavailable")
+                        }
+                        all if all["old"] == true && at.contains("held") => {
+                            refused(400, "invalid_input")
+                        }
+                        all if all["issues"].is_array() => Answer::Json(200, all.clone()),
                         known => Answer::Json(200, json!({"on":true,"issues":[],"known":known})),
                     },
+                    "/api/v1/op/issue.transition" | "/api/v1/op/issue.comment"
+                        if stands.lock().unwrap()["issues"].is_array() =>
+                    {
+                        let mut all = stands.lock().unwrap();
+                        if call.target.ends_with("transition") {
+                            (all["known"], all["issues"]) = (all["then"].take(), json!([]));
+                            if all["known"].get("claim").is_some() {
+                                all["known"]["claim"] = json!(call.headers["idempotency-key"]);
+                            }
+                        }
+                        ok(json!({"id":Id::from_u128(50)}))
+                    }
                     _ => refused(404, "not_found"),
                 }
             })
