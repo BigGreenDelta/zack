@@ -1929,7 +1929,7 @@ async fn links_follow_names_that_appear_move_and_change() {
 #[tokio::test]
 async fn backlinks_date_a_source_by_its_revision() {
     let w = World::new().await;
-    let hub = w.page(w.ada, "hub", "Hub", "").await;
+    w.page(w.ada, "hub", "Hub", "").await;
     let old = w.issue(1, "Old", "[[hub]]", "workspace", w.ada).await;
     let new = w.issue(2, "New", "[[hub]]", "workspace", w.ada).await;
     w.sql("UPDATE issues SET updated_at='2026-01-01'::timestamptz+number*interval '1 day' WHERE workspace_id=$1")
@@ -2378,12 +2378,4 @@ async fn a_hidden_fact_id_is_no_obstacle_and_stays_untouched() {
         );
     }
     w.done().await;
-}
-
-async fn index_page(w: &World, id: Id) {
-    let mut tx = w.begin(w.ada, false).await;
-    index::refresh(&mut tx, w.workspace, EntityKind::Page, id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
 }

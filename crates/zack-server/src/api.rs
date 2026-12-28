@@ -2,9 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, Needs},
-    db, is_json, json,
-    keys::{b64, sha256, unb64},
-    not_json, problem, read, text,
+    db, is_json, json, not_json, problem, read, text,
 };
 use axum::{
     Router,

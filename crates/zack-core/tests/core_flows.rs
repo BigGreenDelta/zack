@@ -4321,11 +4321,7 @@ async fn private_edges_tell_nobody_else() {
     let w = World::new().await;
     w.trust(w.ada_agent, true).await;
     let (diary, a, b) = (id(), id(), id());
-    let (at_diary, at_a, at_b) = (
-        format!("page:{diary}"),
-        format!("page:{a}"),
-        format!("page:{b}"),
-    );
+    let (at_diary, at_a) = (format!("page:{diary}"), format!("page:{a}"));
     for (page, slug, scope) in [
         (&diary, "diary", "private"),
         (&a, "page-a", "workspace"),
@@ -5082,8 +5078,8 @@ async fn what_rests_on_a_contact_hides_with_it() {
     // One fact cites the contact, the next one only cites that fact.
     let first = fact(&at_anna, "Obsidian pays yearly").await;
     let second = fact(&format!("fact:{first}"), "Vermilion therefore too").await;
-    let drawn = [&at_anna, &format!("page:{page}"), &at_anna].map(String::as_str);
-    w.draw(drawn, None).await;
+    let at_page = format!("page:{page}");
+    w.draw([&at_anna, &at_page, &at_anna], None).await;
     // Notes cannot be cited by a fact today. An import or a later version may still bring one.
     let third = fact(&at_anna, "Celadon was imported").await;
     let on_note = format!("contact_note:{}", s(&said["id"]));

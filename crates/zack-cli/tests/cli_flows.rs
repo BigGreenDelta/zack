@@ -25,7 +25,7 @@ use tokio::{
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
     asks::{self, Asks, Left, Noted, Role, What},
-    client::{Client, REFRESH_BUDGET, Reply},
+    client::{Client, REFRESH_BUDGET},
     connect, daemon,
     dir::{Access, Accounts, Dir},
     door,

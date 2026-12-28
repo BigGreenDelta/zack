@@ -264,21 +264,6 @@ pub(crate) async fn refresh(
     around.stage(tx, origin, false).await
 }
 
-/// Name the pages at the ends of one edge for those who may know the edge.
-pub(crate) async fn ends(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    frame: &mut Frame,
-    ends: [&Ref; 2],
-    audience: &Audience,
-) -> Result<(), ErrorCode> {
-    let mut told = HashMap::new();
-    for id in ends.into_iter().filter_map(page) {
-        tell(&mut told, id, audience);
-    }
-    name(tx, workspace, frame, told).await
-}
-
 /// Pages other than `except` with one of these patterns inside a link, and where they lead. It may
 /// find too many of them: whether anything changed is compared.
 async fn naming(

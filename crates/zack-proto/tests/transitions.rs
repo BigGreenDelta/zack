@@ -308,7 +308,7 @@ fn nobody_opens_a_takeover_any_more() {
 #[test]
 fn handoff_claim_release_proof_and_credential_revocation() {
     use RequestState::{Delivered, PendingRelease, Released, Revoked};
-    use request::{Effect, Event::*, step};
+    use request::{Event::*, step};
     for form in [Form::Text, Form::Credential] {
         let mut c = participant();
         let mut s = step(None, open(RequestKind::Handoff), c).unwrap().0;
