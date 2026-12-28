@@ -254,6 +254,20 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.on_contacts() && s.open.is_none() {
         return contacts(s, &k, tx);
     }
+    if s.on_roadmap() && s.open.is_none() {
+        let to = match k {
+            K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
+            K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
+            K::Left | K::Right => {
+                let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
+                s.span.pan(by)
+            }
+            _ => return false,
+        };
+        s.show_span(to);
+        tx.instant();
+        return true;
+    }
     if s.is_list() {
         return list(s, &k, e.mods.shift, tx);
     }
@@ -560,7 +574,12 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    issue(s, k, tx)
+    // These are about the view, so they work without a row.
+    match k {
+        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
+        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
+        _ => issue(s, k, tx),
+    }
 }
 
 /// The keys for one issue: the open one, else the row under the cursor.
@@ -593,8 +612,6 @@ fn issue(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("s" | "S") => go(s, Act::PropMenu(Prop::Status, cur)),
         K::Char("p" | "P") => go(s, Act::PropMenu(Prop::Priority, cur)),
         K::Char("a" | "A") => go(s, Act::PropMenu(Prop::Who, cur)),
-        K::Char("f" | "F") if s.screen == Screen::Issues => go(s, Act::FilterMenu),
-        K::Char("v" | "V") if s.screen != Screen::Projects => go(s, Act::Board(!s.board)),
         _ => false,
     }
 }

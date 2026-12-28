@@ -544,6 +544,9 @@ pub(super) fn columns(key: &str) -> El {
         .padding(12.0)
         .gap(8.0)
         .scroll_x()
+        // Only an edge with more columns behind it is soft. A card brought into view stops before it.
+        .scroll_edge_fade(48.0)
+        .scroll_margin(48.0)
         .child(several_lists())
 }
 
