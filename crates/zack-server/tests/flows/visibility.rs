@@ -518,6 +518,14 @@ async fn no_way_out_tells_what_is_hidden() {
                         "replay fact.record",
                     ]);
                 }
+                // Bob was asked. His agent has no part in that, so it does not hear of it even now.
+                if kind == "request" {
+                    let agents = |way: &str| way.starts_with("mcp") || way.starts_with("file");
+                    told.retain(|way| !agents(way));
+                    for (way, body) in before.iter().filter(|w| agents(&w.0)) {
+                        assert!(!body.contains(&cell.quote), "{way}: {body}");
+                    }
+                }
                 for way in told {
                     let tells = |(w, body): &(String, String)| {
                         w.starts_with(way) && body.contains(&cell.quote)
@@ -762,7 +770,11 @@ async fn a_name_goes_on_meaning_the_page_it_meant() {
         (format!("fact:{fact}"), format!("fact:{fact}")),
     ] {
         let own = Id::new_v4();
-        let proof = json!({"note":"Said in the review","source_ref":source,"quote":secret});
+        let mut proof = json!({"note":"Said in the review","source_ref":source});
+        // A contact is cited as a whole.
+        if !source.starts_with("contact:") {
+            proof["quote"] = json!(secret);
+        }
         noor.save(
             &lab,
             "issue.create",
@@ -850,7 +862,18 @@ async fn a_request_on_an_issue_stays_between_those_who_take_part() {
     does("issue.comment", said).await.is(200);
     let mut change = area("1", "Q");
     change["evidence"] = proof.clone();
+    // With the approval of its person required, the change waits for her.
+    let policy = async |policy: &str| {
+        sqlx::query("UPDATE actors SET policy=$2::jsonb WHERE id=$1")
+            .bind(ada.agent.id("actor_id"))
+            .bind(policy)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    };
+    policy(r#"{"commit":false}"#).await;
     let card = does("project.save", change).await;
+    policy("{}").await;
     let card = card.is(202).json()["data"]["id"].clone();
     let done = json!({"id":task,"expected":"1","status":"done","evidence":proof});
     does("issue.transition", done).await.is(200);

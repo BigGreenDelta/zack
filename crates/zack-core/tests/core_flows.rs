@@ -1497,6 +1497,12 @@ async fn whoever_works_on_a_request_may_cite_it() {
         .await;
     // Between two others, so the requester could never check it.
     let other = w.handoff(w.bob_agent, json!({"target":w.bob.actor})).await;
+    // By the requester, but on an issue that became private to Bob.
+    let shut = w.issue(w.bob, "Payroll").await;
+    let on = json!({"target":w.bob.actor,"issue":shut["id"]});
+    let hidden = w.handoff(w.ada_agent, on).await;
+    let hide = json!({"id":shut["id"],"expected":"1","patch":{"scope":"private"}});
+    w.ok(w.bob, "issue.update", hide).await;
     for on in [json!({}), json!({"issue":task["id"]})] {
         let mut extra = on.clone();
         extra["target"] = json!(w.bob.actor);
@@ -1507,10 +1513,12 @@ async fn whoever_works_on_a_request_may_cite_it() {
         let comment = json!({"id":id(),"issue":task["id"],"body":"Sent","evidence":cites(&made)});
         w.ok(w.bob, "issue.comment", comment).await;
         let deliver = |cited: &Value| json!({"id":made["id"],"expected":"2","result":{"type":"text","text":"It is out"},"evidence":cites(cited)});
-        assert_eq!(
-            w.err(w.bob, "request.deliver", deliver(&other)).await,
-            InvalidInput
-        );
+        for cited in [&other, &hidden] {
+            assert_eq!(
+                w.err(w.bob, "request.deliver", deliver(cited)).await,
+                InvalidInput
+            );
+        }
         let done = w.ok(w.bob, "request.deliver", deliver(&made)).await;
         assert_eq!(done["state"], "delivered");
         let seen = w.request(w.ada_agent, &made).await;
@@ -1644,6 +1652,11 @@ async fn only_whose_it_is_changes_who_may_see_it() {
                     let sent = w.call(who, op, input("1", to)).await;
                     // At most a question to a person comes of it.
                     assert_eq!(now().await, from, "{what}: {sent:?}");
+                }
+                // A view that an agent keeps for itself is not even shown to its person.
+                if op == "view.save" && from == "private" && maker.actor == w.ada_agent.actor {
+                    assert_eq!(w.err(w.ada, op, input("1", to)).await, NotFound);
+                    continue;
                 }
                 w.ok(w.ada, op, input("1", to)).await;
                 assert_eq!(now().await, to, "{what}");

@@ -1,8 +1,8 @@
 //! Questions, handoffs, takeovers and the inbox that carries them.
 
 use crate::access::{
-    Cursor, Get, Viewer, actor_sees_issue, check_proof, db, json, now, object, page_size, person,
-    redact, resolve, total, unjson, visible, wire, withheld,
+    Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
+    object, page_size, person, redact, resolve, total, unjson, visible, wire, withheld,
 };
 use crate::auth::{mac, process_key};
 use crate::ready::issues_waiting;
@@ -1942,14 +1942,19 @@ pub async fn request_deliver(
     ctx.pending_child = pending_child(tx, viewer.workspace, r.id).await?;
     ctx.proof_valid =
         check_proof(tx, &viewer, Some(&mut input.evidence), private).await? == Some(true);
-    // The proof is for whoever asked. A request between others tells them nothing.
+    // The proof is for whoever asked, or the person behind them. Another request they may not read
+    // tells them nothing.
     if let Ref::Object { kind, id } = &input.evidence.source_ref
         && kind == "request"
         && *id != r.id
     {
-        let other = one(tx, viewer.workspace, *id).await?;
-        ctx.proof_valid &= other.audience().actors.contains(&r.requester)
-            || other.audience().owners.contains(&r.requester);
+        let asked = Viewer {
+            actor: r.requester,
+            owner: accountable(tx, viewer.workspace, r.requester).await?,
+            delegated: true,
+            ..viewer.clone()
+        };
+        ctx.proof_valid &= !concealed(tx, &asked, &input.evidence.source_ref).await?;
     }
     let form = match input.result {
         Delivery::Text { .. } => Form::Text,

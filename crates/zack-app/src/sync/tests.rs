@@ -7,6 +7,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 
+mod shown;
+
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";
 const A1: &str = "00000000-0000-4000-8000-000000000002";
@@ -708,6 +710,23 @@ impl Fake {
                     std::mem::swap(&mut from, &mut to);
                 }
                 json!({"from":from,"to":to,"relation":input["relation"],"removed":input["remove"]})
+            }
+            // The proposal itself. The app takes only the receipt from it.
+            "proposal.resolve" => {
+                let mut held = self.more.iter().filter(|r| r.kind == "proposal");
+                let mut p = held
+                    .find(|r| input["id"] == r.id.as_str())
+                    .unwrap()
+                    .data
+                    .clone();
+                let approved = input["decision"] == "approve";
+                p["state"] = json!(if approved { "accepted" } else { "rejected" });
+                p["rev"] = json!("8");
+                let mut data = json!({"proposal":p});
+                if approved {
+                    data["applied"] = json!({"ref":format!("issue:{I1}"),"rev":"5"});
+                }
+                data
             }
             _ => self.saved_object(op, input, actor),
         };
@@ -3128,7 +3147,22 @@ fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let device = Device::new(&origin);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
+    face(&mut ui);
     (fake, device, ui)
+}
+/// The person walks to the finished work and has it before them for a moment.
+fn face(ui: &mut Window) {
+    ui.update(|s, tx| s.run(Act::Item(I1.into()), tx));
+    for secs in [0.0, 1.0 / 60.0, 0.0, 0.5, 0.0] {
+        ui.frame(secs);
+    }
+}
+fn say_what_is_missing(ui: &mut Window) {
+    ui.update(|s, tx| {
+        let card = s.card(s.ask(I1).unwrap());
+        s.write(&card).insert("The test is missing");
+        s.run(Act::Reply(I1.into()), tx);
+    });
 }
 /// Address and body of the writes that arrived.
 fn wrote(f: &Mutex<Fake>) -> Vec<(String, Value)> {
@@ -3186,18 +3220,33 @@ fn accept_moves_finished_work_to_done() {
 }
 
 #[test]
+fn accept_counts_only_for_the_proof_that_was_read() {
+    let (fake, _device, mut ui) = finished_window();
+    {
+        let mut f = fake.lock().unwrap();
+        f.cards[0]["changes"][2]["after"]["note"] = json!("Half of the checks pass");
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "the new proof", |s| {
+        s.ask(I1)
+            .is_some_and(|a| a.facts[0].1 == "Half of the checks pass")
+    });
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    assert!(toasted(&ui.state, "just changed"));
+    assert!(wrote(&fake).is_empty());
+    face(&mut ui);
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    wait(&mut ui, "the write", |_| !wrote(&fake).is_empty());
+}
+
+#[test]
 fn work_goes_back_with_the_sentence_first() {
     let (fake, _device, mut ui) = finished_window();
     // Without a sentence it stays.
     ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
     assert!(toasted(&ui.state, "one sentence") && ui.state.ask(I1).is_some());
-    ui.update(|s, tx| {
-        s.reply
-            .entry(I1.into())
-            .or_default()
-            .insert("The test is missing");
-        s.run(Act::Reply(I1.into()), tx);
-    });
+    say_what_is_missing(&mut ui);
     wait(&mut ui, "both writes", |_| wrote(&fake).len() > 1);
     let all = wrote(&fake);
     let names: Vec<&str> = all.iter().map(|w| w.0.as_str()).collect();
@@ -3216,13 +3265,7 @@ fn work_goes_back_with_the_sentence_first() {
 fn work_never_goes_back_without_its_sentence() {
     let (fake, device, mut ui) = finished_window();
     deny(&fake, "/op/issue.comment", 400, "invalid_input");
-    ui.update(|s, tx| {
-        s.reply
-            .entry(I1.into())
-            .or_default()
-            .insert("The test is missing");
-        s.run(Act::Reply(I1.into()), tx);
-    });
+    say_what_is_missing(&mut ui);
     wait(&mut ui, "the refusal", |s| toasted(s, "Not saved"));
     wait(&mut ui, "the card again", |s| s.ask(I1).is_some());
     round_now(&mut ui);
@@ -3233,6 +3276,7 @@ fn work_never_goes_back_without_its_sentence() {
     // The words stand in the field again, and sending them once more takes the work along.
     assert_eq!(ui.state.reply[I1].text, "The test is missing");
     fake.lock().unwrap().denied.clear();
+    face(&mut ui);
     ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
     wait(&mut ui, "both writes", |_| {
         wrote(&fake).len() > all.len() + 1
