@@ -52,13 +52,16 @@
     if (form.dataset.busy) return event.preventDefault();
     form.dataset.busy = "1";
     event.submitter?.setAttribute("aria-busy", "true");
+    // Without a connection some browsers stay on this page. The same write sent again is safe.
+    setTimeout(free, 5000);
     if (form.getAttribute("action") === "/logout" || event.submitter?.value === "signout") store.clear();
   });
-  // Back from the next page, the form can be used again.
-  addEventListener("pageshow", () => {
+  const free = () => {
     for (const form of document.querySelectorAll("form[data-busy]")) delete form.dataset.busy;
     for (const e of document.querySelectorAll("[aria-busy]")) e.removeAttribute("aria-busy");
-  });
+  };
+  // Back from the next page, the form can be used again.
+  addEventListener("pageshow", free);
 
   // Notifications. Only the browser can ask for them, and only in answer to a tap.
   const push = document.querySelector("form[data-push]");
