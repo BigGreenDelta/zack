@@ -82,3 +82,21 @@ hr{border:0;border-top:1px solid var(--line);margin-top:16px}
 ol{padding-left:24px;margin-top:8px;color:var(--ink2)}
 li,blockquote{overflow-wrap:anywhere}
 blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;color:var(--ink2)}
+.mk{display:inline-block;width:16px;height:16px;margin-right:6px;vertical-align:-3px}
+.mk.one{background:currentColor;-webkit-mask:var(--mk) center/contain no-repeat;mask:var(--mk) center/contain no-repeat}
+.mk-agent{--mk:url(/marks/agent.svg)}
+.mk-claudecode{--mk:url(/marks/claudecode.svg)}
+.mk-codex{--mk:url(/marks/codex.svg)}
+.mk-cursor{--mk:url(/marks/cursor.svg)}
+.mk-opencode{--mk:url(/marks/opencode.svg)}
+.mk-antigravity{--mk:url(/marks/antigravity.svg)}
+.mk-gemini{--mk:url(/marks/gemini.svg)}
+.mk-grok{--mk:url(/marks/grok.svg)}
+.mk-kimi{--mk:url(/marks/kimi.svg)}
+.mk-qwen{--mk:url(/marks/qwen.svg)}
+.mk-githubcopilot{--mk:url(/marks/githubcopilot.svg)}
+.mk-windsurf{--mk:url(/marks/windsurf.svg)}
+.mk-zed{--mk:url(/marks/zed.svg)}
+.mk-hermesagent{--mk:url(/marks/hermesagent.svg)}
+.mk-github{--mk:url(/marks/github.svg)}
+.mk-slack{--mk:url(/marks/slack.svg)}

@@ -2965,7 +2965,9 @@ async fn a_handoff_is_released_with_its_key() {
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
     // The agent carries the name of its machine, so the route says it once.
-    assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
+    assert!(page.body.contains(
+        "<span>to</span><b><i class=\"mk one mk-claudecode\" aria-hidden=\"true\"></i>Claude</b></div>"
+    ));
     lab.get(&path, &noor).await.is(404);
     // The key card itself defers to the handoff.
     let batch = "SELECT key_batch_id FROM requests WHERE workspace_id=$1 AND kind='handoff'";

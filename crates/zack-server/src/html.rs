@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod home;
+pub(crate) mod mark;
 
 use crate::{
     App, AppRef, Problem,
@@ -68,6 +69,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(async || (StatusCode::FOUND, [(header::LOCATION, "/download")])),
         )
         .route("/icon.svg", routing::get(icon))
+        .route("/marks/{file}", routing::get(mark::file))
         .route("/favicon.ico", routing::get(icon))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
@@ -437,7 +439,7 @@ async fn device(app: &App, code: &str) -> Result<Option<Device>, ErrorCode> {
 fn device_intro(device: &Device) -> String {
     let p = &device.purpose;
     let acts = match &p.agent {
-        Some(agent) => format!("{}, your agent", cut(agent, 120)),
+        Some(agent) => format!("{}{}, your agent", mark::colored(agent), cut(agent, 120)),
         None => "You. It can approve and decide in your name".into(),
     };
     let scopes: Vec<&str> = p
@@ -668,6 +670,9 @@ struct Decision {
     context: Vec<String>,
     requester: String,
     receiver: Option<String>,
+    /// Which of the two is an agent and carries the logo of its tool.
+    requester_agent: bool,
+    receiver_agent: bool,
     machine: Option<String>,
     issue: Option<Issue>,
     keys: Vec<String>,
@@ -772,8 +777,9 @@ fn proposal_question(op: &str, title: &str) -> String {
         _ => format!("Publish the page “{title}”?"),
     }
 }
-async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, ErrorCode> {
-    sqlx::query_scalar("SELECT name FROM actors WHERE workspace_id=$1 AND id=$2")
+/// The name, and whether it is an agent's.
+async fn actor(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<(String, bool), ErrorCode> {
+    sqlx::query_as("SELECT name,kind='agent' FROM actors WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
         .bind(id)
         .fetch_one(&mut **tx)
@@ -848,7 +854,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         "key" => Kind::Key,
         _ => return Ok(None),
     };
-    let requester = actor_name(&mut tx, workspace, row.get("requester_id")).await?;
+    let (requester, requester_agent) = actor(&mut tx, workspace, row.get("requester_id")).await?;
     let worker: Option<Id> = row
         .get::<Option<Id>, _>("claimed_by")
         .or(row.get("target_id"));
@@ -862,7 +868,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         question: String::new(),
         context: vec![],
         requester,
+        requester_agent,
         receiver: None,
+        receiver_agent: false,
         machine: None,
         issue: None,
         keys: vec![],
@@ -882,7 +890,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         found.state = "fallback".into();
     }
     if let (Kind::Handoff, Some(worker)) = (kind, worker) {
-        found.receiver = Some(actor_name(&mut tx, workspace, worker).await?);
+        let (name, agent) = actor(&mut tx, workspace, worker).await?;
+        (found.receiver, found.receiver_agent) = (Some(name), agent);
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(concat!(
@@ -890,7 +899,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                       WHERE i.workspace_id=b.workspace_id AND i.id=b.issue_id AND NOT ",
             issue_visible!(),
             ") THEN 'For a private issue' ELSE b.reason END AS reason,b.target_actor_id,b.target_connection_id,
-                    a.name,c.device_label
+                    a.name,a.kind='agent' AS agent,c.device_label
              FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
              JOIN connections c ON c.workspace_id=b.workspace_id AND c.id=b.target_connection_id
              WHERE b.workspace_id=$1 AND b.id=$5"
@@ -922,6 +931,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 // key.grant compares against the batch, not its request row.
                 found.rev = batch.get("rev");
                 found.receiver = Some(batch.get("name"));
+                found.receiver_agent = batch.get("agent");
                 found.context.push(batch.get("reason"));
             }
         }
@@ -1066,7 +1076,8 @@ async fn proposal(
     id: Id,
 ) -> Result<Option<(Decision, Draft)>, ErrorCode> {
     let row = sqlx::query(
-        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author FROM proposals p
+        "SELECT p.*,p.expires_at<=now() AS due,a.name AS author,a.kind='agent' AS agent
+         FROM proposals p
          JOIN actors a ON a.workspace_id=p.workspace_id AND a.id=p.author_id
          WHERE p.workspace_id=$1 AND p.id=$2 AND p.reviewer_id=$3 AND p.archived_at IS NULL",
     )
@@ -1127,7 +1138,9 @@ async fn proposal(
         question: proposal_question(op, &title),
         context,
         requester: row.get("author"),
+        requester_agent: row.get("agent"),
         receiver: None,
+        receiver_agent: false,
         machine: None,
         issue,
         keys: vec![],
@@ -1158,6 +1171,10 @@ fn withheld(status: u16) -> Response {
         "You cannot read that issue, so this request is not shown and cannot be decided here. Nothing was changed.",
     )
 }
+/// An agent's name starts with the logo of its tool, a person's with nothing.
+fn logo(agent: bool, name: &str) -> String {
+    agent.then(|| mark::one(name)).unwrap_or_default()
+}
 fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
     if d.withheld {
         return withheld(status);
@@ -1171,7 +1188,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     };
     let _ = write!(
         out,
-        "<div class=\"top\"><b>{}</b><span>{why}</span>",
+        "<div class=\"top\"><b>{}{}</b><span>{why}</span>",
+        logo(d.requester_agent, &d.requester),
         cut(&d.requester, 80)
     );
     if let Some(issue) = &d.issue {
@@ -1189,8 +1207,10 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
             out,
-            "<div class=\"route\"><b>{}</b><span>to</span><b>{}</b>",
+            "<div class=\"route\"><b>{}{}</b><span>to</span><b>{}{}</b>",
+            logo(d.requester_agent, &d.requester),
             cut(&d.requester, 80),
+            logo(d.receiver_agent, receiver),
             cut(receiver, 80)
         );
         // Many agents are named after their machine. Once is enough then.
@@ -1677,7 +1697,9 @@ mod tests {
             question: String::new(),
             context: vec![],
             requester: String::new(),
+            requester_agent: false,
             receiver: None,
+            receiver_agent: false,
             machine: None,
             issue: None,
             keys: vec!["pay/KEY".into()],

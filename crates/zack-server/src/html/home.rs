@@ -263,12 +263,13 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let pages = recent_pages(&mut tx, &viewer).await?;
     drop(tx);
     let main = format!(
-        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/download\">Download</a><a href=\"/slack\">Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+        "<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/download\">Download</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\"><h1>Needs you</h1>{needs}</section>
 <section class=\"card\"><h2>Open issues</h2>{issues}</section>
 <section class=\"card\"><h2>Wiki</h2>{pages}</section>
 <section class=\"card\">{}</section>",
         cut(&caller.name, 80),
+        mark::one("slack"),
         csrf(app, &holder(caller), "/logout"),
         get_zack(app)
     );
@@ -286,12 +287,14 @@ fn list(rows: &[PgRow], limit: usize, empty: &str, item: impl Fn(&PgRow) -> Item
             href,
             title,
             detail,
+            from_agent,
             chip,
         } = item(row);
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
             esc(&href),
             cut(&title, 180),
+            from_agent.as_deref().map(mark::one).unwrap_or_default(),
             cut(&detail, 160),
             esc(&chip)
         );
@@ -312,6 +315,8 @@ struct Item {
     href: String,
     title: String,
     detail: String,
+    /// The agent the detail names first: its logo leads the line.
+    from_agent: Option<String>,
     chip: String,
 }
 fn joined(parts: &[Option<String>]) -> String {
@@ -335,6 +340,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     let rows = sqlx::query(concat!(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+                  who.kind='agent' AS agent,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
@@ -359,7 +365,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
              AND NOT (r.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1
                AND h.key_batch_id=r.id AND h.id<>r.id AND h.kind='handoff' AND h.state IN ('open','pending_release')))
            UNION ALL
-           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,0,
+           SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,who.kind='agent',0,
                   CASE p.op WHEN 'issue.create' THEN p.frozen_input->'fields'->>'title'
                     WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
            FROM proposals p
@@ -401,6 +407,10 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
+            from_agent: row
+                .get::<bool, _>("agent")
+                .then(|| text("requester"))
+                .flatten(),
             chip: chip.into(),
         }
     }))
@@ -429,6 +439,7 @@ async fn open_issues(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
             row.get("project"),
         ]),
+        from_agent: None,
         chip: words(row.get("status")),
     }))
 }
@@ -454,6 +465,7 @@ async fn recent_pages(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorC
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),
+        from_agent: None,
         chip: match row.get("scope") {
             "private" => "Private".into(),
             _ => "Shared".into(),
