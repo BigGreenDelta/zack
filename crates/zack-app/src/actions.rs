@@ -122,6 +122,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         };
         out.push(away(&name, Act::Cancel(ids)));
     }
+    if let [i] = found[..]
+        && !i.draft
+    {
+        out.push(away("Archive issue", Act::Archive(i.id.clone())));
+    }
     out.sort_by_key(|r| r.group);
     out
 }

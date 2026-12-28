@@ -254,6 +254,10 @@ pub(crate) async fn failure(
                     "Change the {field} of the sub-issues first, or take them out of this issue."
                 ),
             ),
+            Some(Why::Field("archived")) => (
+                "This issue belongs to an archived project.".into(),
+                "Bring back the project first.".into(),
+            ),
             Some(Why::Field(field)) => (
                 format!("{} does not accept this value for {field}.", op.name),
                 format!("Correct {field} and send the write again."),

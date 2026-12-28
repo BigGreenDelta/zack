@@ -682,6 +682,30 @@ pub struct Contact {
     pub remote: Option<Remote>,
 }
 
+/// One archived issue, or a project with what went along.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Archived {
+    pub project: Option<Project>,
+    pub issues: Vec<Issue>,
+    pub contacts: Vec<Contact>,
+}
+impl Row for Archived {
+    fn id(&self) -> &str {
+        match &self.project {
+            Some(p) => lasting(p.remote.as_ref(), &p.id),
+            None => self.issues.first().map_or("", Issue::lasting),
+        }
+    }
+}
+impl Archived {
+    pub fn name(&self) -> &str {
+        match &self.project {
+            Some(p) => &p.name,
+            None => self.issues.first().map_or("", |i| &i.title),
+        }
+    }
+}
+
 /// Every day is counted from `start`, the first of the month before this one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -742,6 +766,7 @@ pub struct Db {
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Page>,
     pub contacts: Table<Contact>,
+    pub archived: Table<Archived>,
     pub timeline: Timeline,
     pub cycle: Option<Cycle>,
     pub earlier: Vec<Cycle>,
@@ -768,7 +793,7 @@ named!(
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
-            leases views pages contacts)
+            leases views pages contacts archived)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -817,6 +842,7 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
+            archived: vec![].into(),
             timeline: Timeline {
                 start: NaiveDate::default(),
                 today: 0,
@@ -865,6 +891,37 @@ impl Db {
     pub fn project(&self, id: &str) -> Option<&Project> {
         let mut all = self.projects.iter();
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
+        let gone: Vec<Issue> = self.issues.iter().filter(|i| which(i)).cloned().collect();
+        self.issues.retain(|i| !which(i));
+        self.archived.extend(gone.into_iter().map(|i| Archived {
+            project: None,
+            issues: vec![i],
+            contacts: vec![],
+        }));
+    }
+    pub fn archive_project(&mut self, id: &str) {
+        let Some(n) = self.projects.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let (issues, contacts) = (self.issues.iter(), self.contacts.iter());
+        self.archived.push(Archived {
+            project: Some(self.projects[n].clone()),
+            issues: issues.filter(|i| i.project == id).cloned().collect(),
+            contacts: contacts.filter(|c| c.project == id).cloned().collect(),
+        });
+        self.projects.remove(n);
+        self.issues.retain(|i| i.project != id);
+        self.contacts.retain(|c| c.project != id);
+    }
+    pub fn bring_back(&mut self, id: &str) {
+        if let Some(n) = self.archived.iter().position(|a| a.id() == id) {
+            let back = self.archived.remove(n);
+            self.projects.extend(back.project);
+            self.issues.extend(back.issues);
+            self.contacts.extend(back.contacts);
+        }
     }
     /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
     pub fn lasting_issue(&self, id: &str) -> String {

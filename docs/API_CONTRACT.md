@@ -121,9 +121,9 @@ Filter = {project?:Id,assignee?:Id,parent?:Id,labels?:Id[],status?:Status[],prio
 Stand = {goal:str,done:str,next:str,where:str,open:str}
 Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee?:Id,parent?:Id,
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
-Patch = partial Fields + {renew_backlog?:bool}
+Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time}
+Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
@@ -141,6 +141,8 @@ Resolution = {proposal:Proposal,applied?:VersionedRef}
 ```
 
 A contact is a person or a company that a project talks to. `next` names the issue that is the next step, so its date and assignee are those of that issue. The step belongs to the project of the contact. A shared contact cannot be given a private issue, and when its step becomes private later, `next` is absent for everyone who may not see that issue, and their null leaves it alone. A private contact belongs to whoever added it, so nobody else can be its owner. Only a person or an agent that acts for one can add a private contact, and only the person whose contact it is changes its scope. No new contact goes into an archived project. An agent may add contacts and write notes wherever it can read, but it changes a contact only when that belongs to its own human or to nobody. In `contact.save` and `note.save` a field that is left out stays as it is and null clears it, so whoever knows only the stage sends only the stage. A new contact needs `project` and `name`, a new note `contact` and `text`. Without the rest a contact starts as a shared lead and a note as a plain one from now. `contact.list` carries the last note of each contact. With `id` it returns one contact, and `limit` and `cursor` page its notes, newest first. A note is as visible as its contact, holds up to 20,000 scalars, and `[[Z-12]]` or `[[page-name]]` in it are links. Only the author changes what a note says, where a person and their agents count as one. The author and the person who looks after the contact (its owner, without one whoever added it) may remove it. A removed note reaches nobody, comes back only as it was, and stays in the history. The author's side or whoever removed it brings it back. To undo the creation of a contact or note archives it under the same rules.
+
+`archived` puts an issue or a project aside, and only a person archives an issue. An archived project and its issues leave everything that shows work, such as lists, `prime` and blockers, but they are not locked: whoever opens one directly can read and comment on it, and search still finds it. The sweep cancels no backlog in an archived project and never wakes one, and backlog has a new week once its project is back. An issue that was archived by itself in an archived project comes back only after the project.
 
 `TypedInput` is the frozen input of the named op. A draft reserves its create ID. `Patch` allows null to clear optional fields except scope and priority. Defaults are workspace visibility, no labels and priority none. Each Stand field holds up to 300 scalars. Side is valid only on produkt projects. Cycle end is exclusive and after start. Project IDs on children, milestones and cycles must agree. Filters intersect across fields, OR inside status and priority, AND across labels. The view and supplied filter intersect. List issues by priority as declared, then number. Comments page by (at,id). Labels and saved views are available in the initial sync and delta stream. References on events and cards additionally allow the singular table object name plus UUID. Changes hold only safe fields projected from their named DTO.
 

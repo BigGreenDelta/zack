@@ -98,6 +98,9 @@ impl<T: Row> Table<T> {
         self.rows.remove(at)
     }
     pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        if self.watch.is_none() {
+            return self.rows.retain(keep);
+        }
         // From the end, so each place is the one the row goes back to.
         for at in (0..self.rows.len()).rev() {
             if !keep(&self.rows[at]) {

@@ -8,7 +8,7 @@ use crate::access::{
     resolve_many, unjson, visible, visible_facts, withheld,
 };
 use crate::backlinks::{self, Around};
-use crate::{Call, Output, Tx, human_of, issue_visible};
+use crate::{Call, Output, Tx, human_of, issue_live, issue_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -459,6 +459,11 @@ pub async fn pending_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCod
 
 /// Caller holds the workspace lock and has staged everything. Rollback also rolls back the increment.
 pub async fn next_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
+    crate::projects::wake(tx, workspace).await?;
+    swept_seq(tx, workspace).await
+}
+/// The same for the sweep. What ends by itself is no change that wakes a project.
+pub(crate) async fn swept_seq(tx: &mut Tx<'_>, workspace: Id) -> Result<Seq, ErrorCode> {
     let seq: i64 = sqlx::query_scalar(
         "UPDATE workspaces SET sync_seq=sync_seq+1 WHERE id=$1 RETURNING sync_seq",
     )
@@ -1318,7 +1323,7 @@ async fn rows(
             Cycle
         ),
         "saved_view" => each!(crate::projects::views(tx, viewer, ids).await?, View),
-        "issue" => each!(crate::issues::issues(tx, viewer, ids).await?, Issue),
+        "issue" => each!(crate::issues::kept(tx, viewer, ids).await?, Issue),
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
@@ -2045,7 +2050,12 @@ async fn project_signals(
             continue;
         }
         let lease_target = signal.connection.is_some();
-        if !lease_target && !visible(tx, viewer, kind, *id).await? {
+        // That an issue was archived is news as well.
+        let shown = match kind.as_str() {
+            "issue" => crate::issues::has(tx, viewer, *id).await?,
+            _ => lease_target || visible(tx, viewer, kind, *id).await?,
+        };
+        if !shown {
             continue;
         }
         let outcome = if kind == "request"
@@ -2483,6 +2493,7 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
             // An archived project is still a project, and so is a contact. Their rows carry the flag.
             // Removed notes stay out: this may be the first time that somebody sees the contact.
             "issue_relation" | "project" | "contact" => "",
+            "issue" => "AND NOT withdrawn",
             _ => "AND archived_at IS NULL",
         };
         let ids: Vec<Id> = sqlx::query_scalar(&format!(
@@ -2543,8 +2554,10 @@ pub async fn prime(
         return Err(CursorExpired);
     }
     let mut open: Vec<Id> = sqlx::query_scalar(concat!(
-        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL
+        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2
            AND i.status NOT IN ('done','canceled') AND ($5::uuid IS NULL OR i.project_id=$5) AND ",
+        issue_live!(),
+        " AND ",
         issue_visible!(),
         " ORDER BY array_position(ARRAY['in_progress','in_review','todo','triage','backlog'],i.status),
             array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT $6"
@@ -2670,8 +2683,10 @@ async fn lines(
     let issues: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(concat!(
         "SELECT 'Z-'||i.number,i.status,i.title,i.stand->>'next',i.id=ANY($6)
          FROM issues i
-         WHERE i.workspace_id=$1 AND i.archived_at IS NULL AND ($5::uuid IS NULL OR i.project_id=$5)
+         WHERE i.workspace_id=$1 AND ($5::uuid IS NULL OR i.project_id=$5)
            AND (i.id=ANY($6) OR i.status='todo' AND i.assignee_id IS NULL) AND ",
+        issue_live!(),
+        " AND ",
         issue_visible!(),
         " ORDER BY array_position($6,i.id),
             array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT 8"

@@ -5,7 +5,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 #[derive(Clone, Debug)]
 pub enum ContactAct {
-    /// The project's own menu, as long as it has no contact.
+    /// The project's own menu.
     ProjectMenu,
     /// Go to the contacts of the open project and start typing.
     Start,
@@ -1036,7 +1036,15 @@ impl State {
         };
         match act {
             ProjectMenu => {
-                let items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                let mut items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                if let Some(id) = &self.proj {
+                    items.push(MenuItem {
+                        glyph: Glyph::Icon(&icons::ARCHIVE),
+                        text: "Archive".into(),
+                        on: false,
+                        act: Act::ArchiveProject(self.db.lasting_project(id)),
+                    });
+                }
                 self.menu(About::Nothing, "", "project-menu", items);
             }
             Start => {
