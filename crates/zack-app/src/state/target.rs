@@ -57,6 +57,11 @@ impl State {
             .unwrap_or(self.cursor())
             .clone()
     }
+    /// A key or a press puts the cursor on an issue.
+    pub fn go_to(&mut self, id: String) {
+        self.from = id.clone();
+        self.cur = id;
+    }
     /// Key of the row or card under the keyboard cursor.
     pub(super) fn cursor_row(&self) -> Option<String> {
         let kind = match self.on_contacts() {

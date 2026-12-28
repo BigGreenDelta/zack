@@ -126,25 +126,27 @@ impl Desk {
     }
     /// A key held for two seconds.
     pub(super) fn hold(&mut self, code: PhysicalKeyCode, key: Key) {
-        for n in 0..60 {
-            let mods = Mods::default();
-            self.ui.physical_key_input(
-                PhysicalInput::Key {
-                    key: code,
-                    mods,
-                    pressed: true,
-                    repeat: n > 0,
-                    text: None,
-                    consumed_mods: mods,
-                },
-                KeyEvent {
-                    key: key.clone(),
-                    mods,
-                },
-                None,
-            );
-            self.next(1.0 / 30.0);
+        self.held(code, key.clone(), false);
+        for _ in 1..60 {
+            self.held(code, key.clone(), true);
         }
+    }
+    /// One press of a key, or one more from a key that is still down.
+    pub(super) fn held(&mut self, code: PhysicalKeyCode, key: Key, repeat: bool) {
+        let mods = Mods::default();
+        self.ui.physical_key_input(
+            PhysicalInput::Key {
+                key: code,
+                mods,
+                pressed: true,
+                repeat,
+                text: None,
+                consumed_mods: mods,
+            },
+            KeyEvent { key, mods },
+            None,
+        );
+        self.next(1.0 / 30.0);
     }
     /// Scrolls the card. There is more on it than fits. In a low window only the part above the answers
     /// scrolls, and the answers stay.

@@ -341,7 +341,11 @@ pub struct State {
     /// Selected inbox entry.
     pub item: Option<String>,
     /// Cursor in issue lists.
+    /// The row under the cursor. The pointer moves it too, so no change starts from here while
+    /// something is open: ask `meant`.
     pub cur: String,
+    /// Where a key or a press last put the cursor. A range starts there.
+    from: String,
     pub view: String,
     pub filter: Filter,
     pub board: bool,
@@ -507,6 +511,7 @@ impl State {
             t: Tokens::new(theme, accent),
             screen: Screen::Inbox,
             cur: String::new(),
+            from: String::new(),
             view: "All".into(),
             filter: Filter::default(),
             board: false,
@@ -2243,7 +2248,7 @@ impl State {
                     }
                     self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
-                self.cur = id.clone();
+                self.go_to(id.clone());
                 self.open = Some(id);
                 self.ov = None;
                 self.team = false;
@@ -2259,18 +2264,17 @@ impl State {
                 if !self.sel.remove(&id) {
                     self.sel.insert(id.clone());
                 }
-                self.cur = id;
+                self.go_to(id);
             }
             Act::PickTo(id) => {
                 let o = self.order();
-                let at = |x: &String| o.iter().position(|y| y == x).unwrap_or(0);
-                let (a, b) = (at(&self.cur), at(&id));
-                self.sel.extend(
-                    o[a.min(b)..=a.max(b).min(o.len().saturating_sub(1))]
-                        .iter()
-                        .cloned(),
-                );
-                self.cur = id;
+                let at = |x: &String| o.iter().position(|y| y == x);
+                let Some(b) = at(&id) else {
+                    return;
+                };
+                let a = at(self.open.as_ref().unwrap_or(&self.from)).unwrap_or(b);
+                self.sel.extend(o[a.min(b)..=a.max(b)].iter().cloned());
+                self.go_to(id);
             }
             Act::Unselect => self.sel.clear(),
             Act::BulkMenu(p) => {
@@ -2848,7 +2852,7 @@ impl State {
                     format!("{id} created")
                 };
                 self.change(msg, |db| db.issues.insert(0, issue));
-                self.cur = id;
+                self.go_to(id);
                 let mut fields = json!({
                     "title": title, "body": desc, "project": self.project_id(&d.project),
                     "priority": PRIORITY_WIRE[d.prio as usize], "assignee": self.person_id(&d.who),
@@ -3030,8 +3034,10 @@ impl State {
         if let Some(text) = self.comments.remove(id) {
             self.comments.insert(new.clone(), text);
         }
-        if self.cur == id {
-            self.cur = new.clone();
+        for at in [&mut self.cur, &mut self.from] {
+            if at == id {
+                *at = new.clone();
+            }
         }
         if self.sel.remove(id) {
             self.sel.insert(new);

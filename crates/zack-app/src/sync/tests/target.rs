@@ -4,7 +4,7 @@ use super::shown::Desk;
 use super::*;
 use crate::model::{Filter, Note, Remote, Side, Stage};
 use crate::state::{Overlay, Prop, Screen};
-use rune::{Key, TextEdit};
+use rune::{Key, Mods, PhysicalInput, PhysicalKeyCode, TextEdit};
 
 const LOST: &str = "no longer here";
 const OTHER: &str = "just changed";
@@ -65,7 +65,7 @@ impl Desk {
             if s.on_contacts() {
                 s.contacts.cur = id;
             } else {
-                s.cur = id;
+                s.go_to(id);
             }
         });
         self.wait(0.0);
@@ -451,60 +451,136 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.wrote("issue.update", &["Z-201"]);
 }
 
-#[test]
-fn a_dialog_that_closes_by_itself_takes_its_key_along() {
-    let stage = |s: &str| Row {
-        kind: "contact".into(),
-        id: "c3".into(),
-        rev: "2".into(),
-        data: json!({"stage": s}),
+/// A contact is open, or an issue on the board, and a dialog about the contact closes by itself. With
+/// `note`, somebody was writing a note there.
+fn dialog_closed(board: bool, note: bool) -> Desk {
+    let frame = |s: &str| {
+        let row = Row {
+            kind: "contact".into(),
+            id: "c3".into(),
+            rev: "2".into(),
+            data: json!({"stage": s}),
+        };
+        Frame {
+            confirmed: true,
+            rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
+            restores: None,
+        }
     };
-    let frame = |s: &str| Frame {
-        confirmed: true,
-        rows: HashMap::from([("c3".to_string(), Arc::new(stage(s)))]),
-        restores: None,
-    };
-    for key in [Key::Enter, Key::Escape, Key::Down] {
-        let mut d = Desk::issues(false);
+    let mut d = Desk::issues(board);
+    if board {
+        d.act(Act::Open("Z-203".into()));
+    } else {
         d.act(Act::OpenProject("checkout".into()));
         d.act(Act::Contact(ContactAct::Tab(true)));
         d.at("c3");
         d.act(Act::Contact(ContactAct::Open("c3".into())));
-        let write = Pending {
-            key: "one".into(),
-            op: "contact.save".into(),
-            input: json!({"id": "c3", "stage": "offer"}),
-            base_rev: "1".into(),
-        };
-        let refused = News::Rejected {
-            write,
-            before: Some(json!({"stage": "lead"})),
-            stale: true,
-            restored: false,
-            text: "Somebody was faster".into(),
-        };
-        let news = |d: &mut Desk, stage: &str| {
-            let db = News::Db(Box::new(d.ui.state.db.clone()));
-            d.tell_at(db, frame(stage));
-            d.ui.update(|s, tx| {
-                s.poll(tx.clock(), tx);
-            });
-            d.rest();
-        };
-        d.tell_at(refused, Frame::default());
-        news(&mut d, "won");
-        assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
-        // Somebody sets the same stage while the dialog is open.
-        news(&mut d, "offer");
-        assert!(d.ui.state.ov.is_none());
-        assert!(d.toast().contains("Dialog closed"), "“{}”", d.toast());
-        d.sent();
-        d.key(key);
-        assert_eq!(d.ui.state.contacts.open.as_deref(), Some("c3"));
-        assert_eq!(d.writes(), []);
-        d.key(Key::Escape);
-        assert_eq!(d.ui.state.contacts.open, None);
     }
+    d.rest();
+    if note {
+        d.click("contact-note");
+        d.keys("be");
+    }
+    let write = Pending {
+        key: "one".into(),
+        op: "contact.save".into(),
+        input: json!({"id": "c3", "stage": "offer"}),
+        base_rev: "1".into(),
+    };
+    let refused = News::Rejected {
+        write,
+        before: Some(json!({"stage": "lead"})),
+        stale: true,
+        restored: false,
+        text: "Somebody was faster".into(),
+    };
+    let news = |d: &mut Desk, stage: &str| {
+        let db = News::Db(Box::new(d.ui.state.db.clone()));
+        d.tell_at(db, frame(stage));
+        d.ui.update(|s, tx| {
+            s.poll(tx.clock(), tx);
+        });
+        d.rest();
+    };
+    d.tell_at(refused, Frame::default());
+    news(&mut d, "won");
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
+    // Somebody sets the same stage while the dialog is open.
+    news(&mut d, "offer");
+    assert!(d.ui.state.ov.is_none());
+    assert!(d.toast().contains("Dialog closed"), "“{}”", d.toast());
+    d.sent();
+    d
+}
+#[test]
+fn a_dialog_that_closes_by_itself_takes_its_key_along() {
+    // All four arrows alike: on a board, left and right go somewhere too.
+    for (board, key) in [
+        (false, Key::Enter),
+        (false, Key::Down),
+        (true, Key::Escape),
+        (true, Key::Up),
+        (true, Key::Left),
+        (true, Key::Right),
+    ] {
+        let mut d = dialog_closed(board, false);
+        let what = format!("board {board}, {key:?}");
+        let open = |d: &Desk| (d.ui.state.open.clone(), d.ui.state.contacts.open.clone());
+        let before = open(&d);
+        d.key(key);
+        assert_eq!(open(&d), before, "{what}");
+        assert_eq!(d.writes(), [], "{what}");
+        // The next one counts.
+        d.key(if board { Key::Right } else { Key::Down });
+        assert_ne!(open(&d), before, "{what}");
+        d.key(Key::Escape);
+        assert_eq!(open(&d), (None, None), "{what}");
+    }
+}
+#[test]
+fn a_dialog_that_closes_by_itself_loses_nothing_that_is_typed() {
+    // Whoever was writing goes on, or clicks into the field first. The first key may be any.
+    for (writing, text) in [
+        (true, "st 1"),
+        (true, "1st"),
+        (false, "1st"),
+        (false, "st 1"),
+    ] {
+        let mut d = dialog_closed(false, writing);
+        if !writing {
+            d.click("contact-note");
+        }
+        d.keys(text);
+        let all = format!("{}{text}", if writing { "be" } else { "" });
+        assert_eq!(d.ui.state.contacts.note.text, all);
+        d.enter();
+        let sent = d.sent();
+        assert_eq!(sent.len(), 1, "{all}: {sent:?}");
+        assert!(sent[0].1.to_string().contains(&all), "{sent:?}");
+        assert!(d.ui.state.ov.is_none(), "{all}");
+    }
+    // Enter may be the very next key.
+    let mut d = dialog_closed(false, true);
+    d.enter();
+    let sent = d.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+#[test]
+fn a_key_still_held_is_not_the_one_that_was_meant() {
+    let mut d = Desk::new("i3");
+    d.keys("h");
+    assert!(matches!(d.ui.state.ov, Some(Overlay::Menu(_))));
+    d.sync(|d| d.inbox[0].cx = "For production.".into());
+    assert!(d.ui.state.ov.is_none());
+    d.wait(0.5);
+    let two = || Key::Text("2".into());
+    for _ in 0..10 {
+        d.held(PhysicalKeyCode::Digit2, two(), true);
+    }
+    d.held(PhysicalKeyCode::Digit2, two(), false);
+    assert_eq!(d.sent(), []);
+    d.held(PhysicalKeyCode::Digit2, two(), false);
+    d.answered("i3");
 }
 
 /// The pointer passes over the left part of a row, which nothing covers.
@@ -578,6 +654,79 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
         passes_over(&mut d, row);
         d.keys("p1");
         d.wrote("issue.update", &["Z-203"]);
+    }
+}
+
+/// Shift is held while the pointer presses a row.
+fn shift_click(d: &mut Desk, key: &str) {
+    let all = d.ui.elements();
+    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
+    let shift = |shift| {
+        PhysicalInput::Modifiers(Mods {
+            shift,
+            ..Mods::default()
+        })
+    };
+    d.ui.physical_input(shift(true));
+    d.click_at(x + 70.0, y + h / 2.0);
+    d.ui.physical_input(shift(false));
+}
+/// What is marked is what a change is written to.
+#[track_caller]
+fn changes_exactly(d: &mut Desk, ids: &[&str], why: &str) {
+    assert_eq!(d.selected(), ids, "{why}");
+    // While an issue is open its menus are for that one alone.
+    if d.ui.state.open.is_some() {
+        d.key(Key::Escape);
+    }
+    d.sent();
+    d.keys("p1");
+    let mut wrote = d.writes();
+    wrote.sort();
+    let want = ids.iter().map(|i| ("issue.update".into(), i.to_string()));
+    assert_eq!(wrote, want.collect::<Vec<_>>(), "{why}");
+}
+#[test]
+fn a_range_starts_at_what_is_open_and_not_where_the_pointer_is() {
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let text = |c: &str| Key::Text(c.into());
+    let (down, up) = (["Z-203", "Z-204"], ["Z-202", "Z-203"]);
+    for (board, keys) in [
+        (false, [(Key::Down, down), (text("K"), up)]),
+        (true, [(text("J"), down), (Key::Up, up)]),
+    ] {
+        for (key, ids) in keys {
+            let why = format!("board {board}, {key:?}");
+            let mut d = Desk::issues(board);
+            d.at("Z-205");
+            d.act(Act::Open("Z-203".into()));
+            d.rest();
+            passes_over(&mut d, "row-Z-205");
+            assert_eq!(d.ui.state.cur, "Z-205", "{why}");
+            d.press(key, shift);
+            d.next(1.0 / 60.0);
+            changes_exactly(&mut d, &ids, &why);
+        }
+        // With the mouse alone. On its way to the last row the pointer passes the others.
+        let why = format!("board {board}, mouse");
+        for open in [true, false] {
+            let mut d = Desk::issues(board);
+            d.at("Z-205");
+            d.act(match open {
+                true => Act::Open("Z-202".into()),
+                false => Act::Pick("Z-202".into()),
+            });
+            d.rest();
+            for row in ["row-Z-203", "row-Z-204"] {
+                passes_over(&mut d, row);
+            }
+            shift_click(&mut d, "row-Z-204");
+            changes_exactly(&mut d, &["Z-202", "Z-203", "Z-204"], &why);
+        }
     }
 }
 

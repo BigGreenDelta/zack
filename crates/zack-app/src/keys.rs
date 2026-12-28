@@ -114,10 +114,12 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // A menu went away under the finger: the key that was meant for it lands nowhere.
+    // A menu went away under the finger: the key that was meant for it lands nowhere. A key that is
+    // still held does not count as that one.
     if s.menu_lost && !matches!(k, K::Other) && !passes(e, tx) {
-        s.menu_lost = false;
-        let aimed = matches!(k, K::Enter | K::Esc | K::Up | K::Down) || digit(&k).is_some();
+        s.menu_lost = tx.key_repeat();
+        let arrow = matches!(k, K::Up | K::Down | K::Left | K::Right);
+        let aimed = arrow || matches!(k, K::Enter | K::Esc) || digit(&k).is_some();
         if aimed && !tx.text_focused() {
             return true;
         }
@@ -298,7 +300,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                     let o = s.order();
                     let at = o.iter().position(|x| *x == id).map(|n| n as i32 + d);
                     if let Some(next) = at.and_then(|n| o.get(usize::try_from(n).ok()?)) {
-                        s.cur = next.clone();
+                        s.go_to(next.clone());
                         s.ov = Some(Overlay::Peek { id: next.clone() });
                         tx.instant();
                         tx.scroll_into_view(format!("row-{next}"));
@@ -478,21 +480,20 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
         if order.is_empty() {
             return true;
         }
-        let at = order
-            .iter()
-            .position(|x| *x == s.meant())
-            .map_or(-1, |n| n as i32);
+        let from = s.meant();
+        let at = order.iter().position(|x| *x == from);
+        let at = at.map_or(-1, |n| n as i32);
         let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].clone();
         if shift {
-            let cur = s.cur.clone();
-            s.sel.extend([cur, next.clone()]);
+            s.sel.extend((at >= 0).then_some(from));
+            s.sel.insert(next.clone());
         }
         let row = format!("row-{next}");
         if s.open.is_some() {
             go(s, Act::Open(next));
         } else {
             s.pointer = false;
-            s.cur = next;
+            s.go_to(next);
             tx.instant();
         }
         tx.scroll_into_view(row);
@@ -519,7 +520,7 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
             if s.open.is_some() {
                 go(s, Act::Open(id));
             } else {
-                s.cur = id;
+                s.go_to(id);
                 tx.instant();
             }
             tx.scroll_into_view(row);
