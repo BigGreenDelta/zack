@@ -68,6 +68,10 @@ fn agents(s: &State) -> El {
     let connect = table_title(t, "Connect an agent")
         .key("connect")
         .h(44.0)
+        .child(crate::marks::offered(
+            &["claude", "codex", "opencode", "hermes"],
+            t.ink,
+        ))
         .child(cut(note, BODY, t.ink2))
         .child(gap())
         .child(if s.conn == 1 {

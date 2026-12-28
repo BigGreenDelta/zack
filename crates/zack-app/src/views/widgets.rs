@@ -226,7 +226,7 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
 }
 
 // ── Badges ─────────────────────────────────────────────────────────────────
-/// Person: circle, one letter. Agent: square, two letters.
+/// Person: circle, one letter. Agent: square, the logo of its tool.
 pub fn badge(s: &State, who: &str) -> El {
     badge_sized(s, who, 18.0)
 }
@@ -237,9 +237,8 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
         None => (true, "–", "Nobody"),
     };
     let large = size > 20.0;
-    let font = TextStyle::new(if large { 12.0 } else { 9.5 }, 600.0)
-        .lh(if large { 14.0 } else { 11.0 })
-        .tracking(if human { 0.0 } else { -0.19 });
+    let font =
+        TextStyle::new(if large { 12.0 } else { 9.5 }, 600.0).lh(if large { 14.0 } else { 11.0 });
     let radius = match (human, large) {
         (true, _) => size / 2.0,
         (_, true) => 7.0,
@@ -251,7 +250,11 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
         .radius(radius)
         .fill(t.plate)
         .border(1.0, t.line2)
-        .child(txt(short, font, t.ink2))
+        .child(if human {
+            txt(short, font, t.ink2)
+        } else {
+            crate::marks::one(&[name, who], if large { 16.0 } else { 12.0 }, t.ink2)
+        })
         .role("image")
         .label(if human {
             name.to_string()
