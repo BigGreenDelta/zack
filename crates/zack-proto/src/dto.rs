@@ -1582,6 +1582,14 @@ pub struct Request {
     )]
     #[schemars(with = "Outcome")]
     pub outcome: Option<Outcome>,
+    /// When a person answered although the fallback already counted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Time")]
+    pub late_at: Option<Time>,
     pub url: String,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -198,7 +198,10 @@ fn an_answered_card_tells_what_became_of_the_answer() {
 /// hears the answer.
 #[test]
 fn an_answer_after_the_fallback_says_that_it_came_too_late() {
-    let db = |state: &str, read: bool, at: chrono::DateTime<Utc>| {
+    let db = |state: &str,
+              read: bool,
+              at: chrono::DateTime<Utc>,
+              answered: chrono::DateTime<Utc>| {
         let mut rows = rows();
         for r in &mut rows {
             match r.kind.as_str() {
@@ -211,6 +214,9 @@ fn an_answer_after_the_fallback_says_that_it_came_too_late() {
                     r.data["state"] = json!(state);
                     r.data["body"]["fallback"] = json!("Germany");
                     r.data["outcome"] = json!({"id": Q1, "state": state, "text": text});
+                    if state == "answered" {
+                        r.data["late_at"] = json!(answered);
+                    }
                 }
                 "agent_session" if read => {
                     r.data["receipts"] = json!([{"request": Q1, "state": "resumed", "at": at,
@@ -222,13 +228,13 @@ fn an_answer_after_the_fallback_says_that_it_came_too_late() {
         project(rows, today(), Some(U1.parse().unwrap()))
     };
     let now = Utc::now();
-    let open = db("fallback", false, now).inbox.remove(0);
+    let open = db("fallback", false, now, now).inbox.remove(0);
     assert!(
         open.cx.contains("so the agent goes on with: Germany"),
         "{}",
         open.cx
     );
-    let mut gone_on = db("fallback", true, now);
+    let mut gone_on = db("fallback", true, now, now);
     let open = gone_on.inbox.remove(0);
     assert!(
         open.cx.contains("already went on with “Germany” at ")
@@ -239,9 +245,19 @@ fn an_answer_after_the_fallback_says_that_it_came_too_late() {
     let quiet = gone_on.quiet.remove(0);
     assert!(quiet.went.contains("went on without an answer at ") && quiet.line.is_empty());
 
-    // Also days later, when the card of an answer in time is gone.
-    for at in [now, now - Duration::days(3)] {
-        let late = db("answered", true, at).quiet.remove(0);
+    // The card stays for a week from the answer, however old the fallback is.
+    let old = now - Duration::days(30);
+    assert!(
+        db("answered", true, old, now - Duration::days(8))
+            .quiet
+            .is_empty()
+    );
+    for (at, answered) in [(now, now), (old, now - Duration::days(6))] {
+        let late = db("answered", true, at, answered).quiet.remove(0);
+        assert_ne!(
+            late.id, quiet.id,
+            "dismissing the first hides only that one"
+        );
         assert!(
             late.went.starts_with("This answer came too late. The Codex session 7e309c4a on hetzner-01 went on with “Germany” at "),
             "{}",

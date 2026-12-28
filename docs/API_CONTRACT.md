@@ -163,7 +163,7 @@ Form = text | credential
 RequestState = pending | open | pending_release | released | fallback | answered | delivered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
-  to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,url:str,
+  to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time}
 RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)

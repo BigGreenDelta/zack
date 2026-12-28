@@ -3159,7 +3159,12 @@ async fn an_answer_by_the_deadline_counts_before_the_sweep() {
     // A person answers after that. Whatever is said later, the session has read the fallback.
     let rev = w.request(w.ada, &json!({"id":decided})).await["rev"].clone();
     let answer = json!({"id":decided,"expected":rev,"reply":{"type":"answer","text":"Yes"}});
-    w.ok(w.ada, "request.answer", answer).await;
+    let answered = w.ok(w.ada, "request.answer", answer).await;
+    assert!(answered["late_at"].is_string(), "{answered}");
+    assert!(
+        answered["outcome"].get("late_at").is_none(),
+        "older listeners refuse it"
+    );
     for state in ["working", "delivered"] {
         beat(&decided, state).await;
         let rows = snapshot(&w, w.ada, 100).await.rows;

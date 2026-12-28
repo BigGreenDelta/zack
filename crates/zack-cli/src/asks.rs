@@ -427,11 +427,7 @@ impl Asks {
     pub async fn read(&self, client: &Client, mut read: Read) {
         let at = crate::now();
         read.receipts.iter_mut().for_each(|r| r.at = at);
-        let name = read.receipts.first();
-        let name = name.map(|r| format!("{}{READ}", r.request));
-        let bytes = serde_json::to_vec(&read).unwrap_or_default();
-        // On a full disk only the word about it can get lost. The answer was read all the same.
-        let name = name.filter(|name| own::write(&self.0, name, &bytes).is_ok());
+        let name = self.note(&read);
         let ids = read.receipts.iter().map(|r| r.request);
         for id in ids.chain(read.also) {
             self.done(id);
@@ -442,6 +438,15 @@ impl Asks {
             Ok(()) => drop(name.map(|name| own::remove(&self.0, name))),
             Err(e) => eprintln!("Zack cannot report that the work goes on: {e}"),
         }
+    }
+    /// One file for all of it, before the first of them is over. Returns its name.
+    pub fn note(&self, read: &Read) -> Option<String> {
+        let first = read.receipts.iter().map(|r| r.request);
+        let first = first.chain(read.also.iter().copied()).next()?;
+        let name = format!("{first}{READ}");
+        let bytes = serde_json::to_vec(read).ok()?;
+        // On a full disk only the word about it can get lost. The answer was read all the same.
+        own::write(&self.0, &name, &bytes).ok().map(|()| name)
     }
     /// What another process has read and could not report. `take` keeps it before the note goes.
     /// Returns whether one is so new that the other process is probably at it right now.
@@ -465,7 +470,9 @@ impl Asks {
                 young = true;
                 continue;
             }
-            take(&read)?;
+            if !read.receipts.is_empty() {
+                take(&read)?;
+            }
             let _ = own::remove(&self.0, &name);
         }
         Ok(young)
@@ -507,8 +514,12 @@ impl Asks {
             false
         });
         if let Some(seat) = seat.filter(|_| shown.len() >= CUT) {
-            let asks = self.list().unwrap_or_default().into_iter().rev();
-            let other = asks.filter(|a| a.role.waits() && a.seat.same(seat));
+            let mut asks = self.list().unwrap_or_default();
+            asks.reverse();
+            // Those that the listener knows an answer of come first.
+            asks.sort_by_key(|a| a.answered.is_none());
+            let other = asks.iter();
+            let other = other.filter(|a| a.role.waits() && a.seat.same(seat));
             for ask in other.filter(|a| !shown.contains(&a.request)).take(2 * MOST) {
                 if mine.len() >= MOST {
                     break;

@@ -4047,6 +4047,8 @@ struct Desk {
     states: Arc<Mutex<BTreeMap<String, (String, String)>>>,
     /// The server takes no receipts for these yet.
     undecided: Arc<Mutex<Vec<String>>>,
+    /// The server has a signal about these whenever somebody asks.
+    signals: Arc<Mutex<Vec<String>>>,
 }
 impl Desk {
     /// `record` is the line that the client writes for a text it was given.
@@ -4056,6 +4058,8 @@ impl Desk {
         let shared = states.clone();
         let undecided: Arc<Mutex<Vec<String>>> = Default::default();
         let later = undecided.clone();
+        let signals: Arc<Mutex<Vec<String>>> = Default::default();
+        let told = signals.clone();
         let mock = bench
             .mock(move |call| {
                 let input = || call.json();
@@ -4065,7 +4069,15 @@ impl Desk {
                         ok(json!({"actor":Id::from_u128(2),"through":"5","open":[],
                         "unread":[],"changes":[],"more":false}))
                     }
-                    "/api/v1/op/request.wait" => ok(json!({"items":[],"cursor":"5","more":false})),
+                    "/api/v1/op/request.wait" => {
+                        let ids = told.lock().unwrap();
+                        let items = ids.iter().map(|id| {
+                            json!({"seq":"5","ordinal":0,"event_id":id,"kind":"handoff",
+                                "subject":format!("request:{id}")})
+                        });
+                        let items: Vec<Value> = items.collect();
+                        ok(json!({"items":items,"cursor":"5","more":false}))
+                    }
                     "/api/v1/op/request.list" => {
                         let id = input()["id"].as_str().unwrap().to_owned();
                         let states = shared.lock().unwrap();
@@ -4111,6 +4123,7 @@ impl Desk {
             mock,
             states,
             undecided,
+            signals,
         }
     }
     fn seat(&self, session: u128) -> seat::Seat {
@@ -5041,6 +5054,62 @@ async fn a_receipt_stays_until_the_server_takes_it() {
         (&receipt["session"], &receipt["why"]),
         (&json!("00000000"), &json!("hosted"))
     );
+}
+
+/// Released work of another version of Zack counts as decided here. The server knows better, and the
+/// card is said again when something happens to it, until the server takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_strange_question_is_said_until_the_server_takes_it() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let request = desk.answered(536, true, desk.seat(1));
+    let file = desk.bench.store.dir(PROFILE).unwrap();
+    let file = file.join(format!("asks/{request}.json"));
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"version\":1", "\"version\":2")).unwrap();
+    desk.undecided.lock().unwrap().push(request.clone());
+    desk.signals.lock().unwrap().push(request.clone());
+    let words = || {
+        let beats = desk.mock.op("session.beat");
+        let said = beats
+            .iter()
+            .filter(|b| b.json()["receipts"][0]["request"] == request);
+        said.count()
+    };
+    let (mut child, _) = listener(&desk.bench).await;
+    until("a second word", || words() > 1).await;
+    desk.undecided.lock().unwrap().clear();
+    let before = words();
+    until("the word that counts", || words() > before).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let last = words();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    child.kill().await.unwrap();
+    assert_eq!(words(), last);
+}
+
+/// Several things were decided in the reply itself, and the process ends before it could note them
+/// all. Nobody is woken for the rest.
+#[tokio::test]
+async fn what_was_decided_at_once_is_noted_together() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let (asks, seat) = (desk.asks(), desk.seat(1));
+    let ids = [Id::from_u128(537), Id::from_u128(538)];
+    let inputs = ids.map(|id| json!({"id":id}));
+    let data = ids.map(|id| json!({"id":id,"state":"released"}));
+    let writes = inputs.each_ref().map(|input| ("request.claim", input));
+    let noted = asks.sending(Some(seat.clone()), &writes);
+    assert_eq!(noted.begun, ids);
+    let replies = [0, 1].map(|n| ("request.claim", &inputs[n], &data[n]));
+    let who = std::future::ready(Some(seat));
+    let (read, _) = asks.after(noted, false, &replies, who).await;
+    assert!(asks.note(&read.unwrap()).is_some());
+    // It is killed here, and the listener looks.
+    let young = asks.unreported(|_| panic!("no card waits for a word about it"));
+    assert!(!young.unwrap());
+    assert!(asks.list().unwrap().is_empty());
+    for id in ids {
+        assert!(!asks.begin(id, Role::Claimed, true, desk.seat(1)).unwrap());
+    }
 }
 
 /// Two answers in one message, and the session reads one of them. When its window closes, the other

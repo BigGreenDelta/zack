@@ -16,6 +16,8 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
 const RELEASED: &str = "_released";
+/// Inside the stored outcome. An `Outcome` cannot carry it, older listeners refuse new fields there.
+const LATE: &str = "late_at";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
 /// `r` is the request.
@@ -743,6 +745,7 @@ pub(crate) async fn versioned(
             body: RequestBody::Restricted { capability },
             card: None,
             outcome: None,
+            late_at: None,
             ..saved
         });
     }
@@ -821,6 +824,10 @@ async fn whole(
             })
         } else {
             None
+        },
+        late_at: match r.outcome.as_ref().and_then(|o| o.get(LATE)) {
+            Some(at) if full => Some(unjson(at.clone())?),
+            _ => None,
         },
         url: format!("/requests/{}", r.id),
     })
@@ -1710,7 +1717,11 @@ pub async fn request_answer(
         r.body[RELEASED] = true.into();
     }
     if let Reply::Answer { text } = &input.reply {
-        r.outcome = Some(serde_json::json!({ "text": text }));
+        let mut outcome = serde_json::json!({ "text": text });
+        if before == RequestState::Fallback {
+            outcome[LATE] = json(&time)?;
+        }
+        r.outcome = Some(outcome);
     }
 
     let mut frame = Frame::default();

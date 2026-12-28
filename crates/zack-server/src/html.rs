@@ -987,6 +987,8 @@ struct Decision {
     stale: bool,
     /// What a question was answered with.
     said: Option<String>,
+    /// The agent read the fallback. An answer after that does not reach it by itself.
+    gone_on: bool,
     /// Who decided about the keys: this person, or the name of another approver.
     by: Option<Decider>,
     expires: Option<Time>,
@@ -1189,6 +1191,9 @@ impl Decision {
                 "The deadline has passed."
             }
             "released" => "You released this work.",
+            "answered" if self.gone_on => {
+                "This answer came too late, the agent does not hear of it by itself. Open the app: the card under Handled has a line that tells the agent."
+            }
             "answered" => "This is answered.",
             "delivered" => "This work was delivered.",
             "approved" | "accepted" => "This was approved.",
@@ -1284,7 +1289,10 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     let viewer = Viewer::load(&mut tx, caller.principal).await?;
     let row = sqlx::query(&format!(
         "SELECT r.id,r.kind,r.rev,r.state,r.deadline,r.requester_id,r.issue_id,r.claimed_by,
-                r.target_id,coalesce(r.key_batch_id,b.id) AS batch,coalesce(r.deadline<=now(),false) AS due,r.read_at IS NOT NULL AS read,
+                r.target_id,coalesce(r.key_batch_id,b.id) AS batch,coalesce(r.deadline<=now(),false) AS due,
+                r.kind='ask' AND EXISTS(SELECT FROM agent_sessions s WHERE s.workspace_id=r.workspace_id
+                  AND s.connection_id=r.requester_connection_id
+                  AND s.receipts @> jsonb_build_array(jsonb_build_object('request',r.id,'fallback',true))) AS gone_on,
                 hidden.issue AND r.kind<>'key' AS withheld,
                 CASE WHEN hidden.issue THEN '{{}}'::jsonb ELSE r.body END AS body,
                 CASE WHEN NOT hidden.issue AND r.kind='ask' THEN r.outcome->>'text' END AS said
@@ -1347,12 +1355,14 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         unseen: false,
         stale: false,
         said: row.get("said"),
+        gone_on: false,
         by: None,
         expires: row.get("deadline"),
     };
     if found.withheld {
         return Ok(Some(found));
     }
+    found.gone_on = row.get("gone_on");
     // Past its deadline an ask with a fallback stays answerable, even before the sweep.
     if kind == Kind::Ask && found.due && found.state == "pending" && field("fallback").is_some() {
         found.state = "fallback".into();
@@ -1428,10 +1438,11 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             if let Some(fallback) = field("fallback") {
                 found
                     .context
-                    .push(match (found.state.as_str(), row.get("read")) {
+                    .push(match (found.state.as_str(), found.gone_on) {
                         ("fallback", true) => format!(
                             "The agent already went on with “{fallback}”. An answer now does not reach it by itself. The app then shows how to tell it."
                         ),
+                        (_, true) => format!("The agent already went on with “{fallback}”."),
                         ("fallback", false) => {
                             format!("The deadline has passed, so the agent goes on with: {fallback}")
                         }
@@ -1688,6 +1699,7 @@ async fn proposal(
         unseen: false,
         stale: false,
         said: None,
+        gone_on: false,
         by: None,
         expires: row.get("expires_at"),
     };
@@ -1798,7 +1810,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         if let Some(said) = &d.said {
             let _ = write!(out, "<blockquote>{}</blockquote>", cut(said, 1500));
         }
-        let class = if d.agreed() { "ok" } else { "no" };
+        let class = if d.agreed() && !d.gone_on { "ok" } else { "no" };
         let _ = write!(
             out,
             "<p class=\"{class}\" role=\"status\">{}</p>{BACK}",
@@ -2347,6 +2359,7 @@ mod tests {
             unseen: false,
             stale: false,
             said: None,
+            gone_on: false,
             by: None,
             expires: None,
         };

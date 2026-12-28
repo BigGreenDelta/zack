@@ -515,8 +515,12 @@ impl Waker {
             }
             let input = json!({"session_id":known,"state":Presence::Idle,
                 "listener":false,"receipts":[receipt]});
-            self.client.call_op("session.beat", &input, None).await?;
-            held(&self.warned).insert(id);
+            let reply = self.client.call_op("session.beat", &input, None).await?;
+            // Not decided for the server yet. Its next signal about it brings us back here.
+            let owed = reply.data()["undecided"].as_array();
+            if !owed.is_some_and(|ids| ids.contains(&json!(id))) {
+                held(&self.warned).insert(id);
+            }
         }
         Ok(())
     }

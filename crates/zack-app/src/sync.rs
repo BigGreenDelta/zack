@@ -2129,16 +2129,19 @@ fn handled<'a>(
     for session in sessions {
         for receipt in session.data["receipts"].as_array().into_iter().flatten() {
             let request = receipt["request"].as_str().unwrap_or_default();
-            let at = word(&receipt["at"]);
-            let (Some(data), Ok(time)) = (requests.get(request), DateTime::parse_from_rfc3339(&at))
-            else {
+            let Some(data) = requests.get(request) else {
+                continue;
+            };
+            // An answer after the fallback can come days after the receipt, and counts from then.
+            let late = receipt["fallback"] == true && data["state"] == "answered";
+            let answered = Some(word(&data["late_at"])).filter(|at| late && !at.is_empty());
+            let at = answered.unwrap_or_else(|| word(&receipt["at"]));
+            let Ok(time) = DateTime::parse_from_rfc3339(&at) else {
                 continue;
             };
             // The one who asked, or for released work the one who took it over. The server takes a
             // receipt only from exactly that connection.
             let theirs = session.data["actor"] == data["from"] || data["kind"] == "handoff";
-            // An answer after the fallback can come days after its receipt.
-            let late = receipt["fallback"] == true && data["state"] == "answered";
             let days = if late { 7 } else { 1 };
             if !theirs || Utc::now() - time.to_utc() > Duration::days(days) {
                 continue;
@@ -2146,8 +2149,14 @@ fn handled<'a>(
             let (from, machine, issue) = names(data, &session.data);
             let first =
                 |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
+            // Whoever dismisses the card about the fallback has not seen the one about the answer.
+            let kind = if data["state"] == "fallback" {
+                "f"
+            } else {
+                "d"
+            };
             let quiet = Quiet {
-                id: format!("d-{request}"),
+                id: format!("{kind}-{request}"),
                 from,
                 at: ago(&at),
                 q: first(&data["body"]["question"], &data["card"]["summary"]),
