@@ -386,10 +386,14 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             if let Some(t) = digit(k).and_then(|n| Theme::ALL.get(n - 1)) {
                 return go(s, Act::Theme(*t));
             }
+            // They belong to the control that has the focus.
+            if matches!(k, K::Tab | K::Enter | K::Char(" ")) {
+                return false;
+            }
             let at = Accent::ALL
                 .iter()
                 .position(|a| *a == s.t.accent_name)
-                .unwrap_or(0);
+                .unwrap_or(4);
             match k {
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),

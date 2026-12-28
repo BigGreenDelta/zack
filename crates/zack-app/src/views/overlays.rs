@@ -3,11 +3,13 @@ use super::inspector::{prop_chip, stand};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
+use crate::look::file::Entry;
 use crate::model::*;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
 use rune::{Align, El, ScrollSpec, Side as Edge, col, el, row, text_input};
 use rune_headless::Slider;
+use std::sync::Arc;
 use zack_proto::card::spelled;
 
 const INBOX: (&str, &[(&str, &str)]) = (
@@ -81,7 +83,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Palette { pick } => palette(s, size, pick),
         Overlay::Peek { id } => peek(s, size, s.db.issue(id)?),
         Overlay::Menu(m) => menu(s, m),
-        Overlay::Theme => theme(s),
+        Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
         Overlay::Keys => shortcuts(s, size),
@@ -333,77 +335,117 @@ fn menu(s: &State, m: &Menu) -> El {
         .anchored(m.anchor.clone(), Edge::Bottom, Align::Start, 4.0)
 }
 
+/// The app in small, drawn from the tokens it stands for.
+fn preview(t: &Tokens, p: &Tokens) -> El {
+    let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
+    let bg = match p.ground {
+        Some([a, b]) => row().gradient(a, b),
+        None => row().fill(p.canvas),
+    };
+    let pane = col()
+        .grow(1.0)
+        .h_full()
+        .padding(4.0)
+        .gap(3.0)
+        .radius(3.0)
+        .fill(p.panel)
+        .border(1.0, p.line2)
+        .child(line(22.0, p.ink, 1.0))
+        .child(line(14.0, p.ink3, 1.0))
+        .child(
+            el().size(12.0, 5.0)
+                .mt(1.0)
+                .radius(2.0)
+                .fill(p.accent.solid),
+        );
+    bg.size(60.0, 36.0)
+        .radius(5.0)
+        .clip_rounded(5.0)
+        .py(4.0)
+        .pr(4.0)
+        .child(
+            col()
+                .w(15.0)
+                .px(4.0)
+                .py(2.0)
+                .gap(3.0)
+                .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
+        )
+        .child(pane)
+        // The thumbnail's own edge, or a black theme vanishes in a black popover.
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(5.0)
+                .border(1.0, t.line2)
+                .inert(),
+        )
+}
+/// Tab stops here, Enter and Space press it.
+fn stop(t: &Tokens, e: El) -> El {
+    focusable(e.focusable(true).press_on_return(), t)
+}
+/// Edge, name and press of one choice in the popover.
+fn choice(t: &Tokens, e: El, on_: bool, name: &str, act: Act) -> El {
+    let e = if on_ {
+        e.fill(t.selected).border(1.5, t.accent.mark)
+    } else {
+        e.hover_fill(t.hover)
+    };
+    let e = e.role("radio").checked(on_).label(name);
+    stop(t, e.on_press(on(act)))
+}
+/// Every look besides the four themes, and the ways one gets here and to somebody else.
+fn looks(s: &State) -> El {
+    let t = &s.t;
+    let tile = |e: &Arc<Entry>| {
+        let on_ = t.file.as_ref().is_some_and(|f| f.id == e.id);
+        let name = &*e.sheet.name;
+        let x = col()
+            .key(format!("look-{}", e.id))
+            .w(62.0)
+            .py(3.0)
+            .gap(2.0)
+            .items_center()
+            .radius(7.0)
+            .child(preview(t, &e.paint).size(54.0, 34.0))
+            .child(cut(name, META, if on_ { t.ink } else { t.ink3 }).max_w(56.0));
+        choice(t, x, on_, name, Act::Look(e.id.clone()))
+    };
+    let rows = t.shelf.looks.chunks(3);
+    let button = |l: &str, a| stop(t, ghost(t, l, t.ink2, a));
+    col()
+        .gap(5.0)
+        .child(
+            col()
+                .gap(2.0)
+                .children(rows.map(|r| row().gap(1.0).children(r.iter().map(tile))))
+                .children(t.shelf.broken.iter().map(|b| para(b, META, t.ink3).px(6.0))),
+        )
+        .child(
+            row()
+                .gap(5.0)
+                .child(button("Paste", Act::PasteLook))
+                .child(button("Folder", Act::LookFolder))
+                .children(t.file.as_ref().map(|_| button("Copy", Act::CopyLook))),
+        )
+}
+
 /// Theme and accent. As wide as the sidebar, so the screen it changes stays in full view.
-/// Each tile is drawn from the tokens of the theme it stands for.
-fn theme(s: &State) -> El {
+fn theme(s: &State, height: f32) -> El {
     let t = &s.t;
     let tile = |n: usize, th: Theme| {
-        let p = Tokens::new(th, t.accent_name);
-        let on_ = t.theme == th;
-        let line = |w: f32, c, o: f32| el().h(2.0).w(w).radius(1.0).fill(c).opacity(o);
-        let bg = match p.ground {
-            Some([a, b]) => row().gradient(a, b),
-            None => row().fill(p.canvas),
-        };
-        let pane = col()
-            .grow(1.0)
-            .px(5.0)
-            .py(5.0)
-            .gap(3.0)
-            .radius(3.0)
-            .fill(p.panel)
-            .border(1.0, p.line2)
-            .child(line(22.0, p.ink, 1.0))
-            .child(line(14.0, p.ink3, 1.0))
-            .child(
-                el().size(12.0, 5.0)
-                    .mt(1.0)
-                    .radius(2.0)
-                    .fill(p.accent.solid),
-            );
-        let preview = bg
-            .size(60.0, 36.0)
-            .radius(5.0)
-            .clip_rounded(5.0)
-            .py(4.0)
-            .pr(4.0)
-            .child(
-                col()
-                    .w(15.0)
-                    .px(4.0)
-                    .py(2.0)
-                    .gap(3.0)
-                    .children([1.0, 0.5, 0.5].map(|o| line(7.0, p.ink3, o))),
-            )
-            .child(pane)
-            // The thumbnail's own edge, or a black theme vanishes in a black popover.
-            .child(
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .radius(5.0)
-                    .border(1.0, t.line2)
-                    .inert(),
-            );
-        let mut e = row()
+        let on_ = t.file.is_none() && t.theme == th;
+        let e = row()
+            .key(format!("theme-{}", th.id()))
             .h(46.0)
-            .pl(5.0)
-            .pr(5.0)
+            .px(5.0)
             .gap(9.0)
             .items_center()
             .radius(8.0)
-            .child(preview)
+            .child(preview(t, &Tokens::new(th, t.family)))
             .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
             .child(cap(t, Cap::T(&(n + 1).to_string()), false));
-        e = if on_ {
-            e.fill(t.selected).border(1.5, t.accent.mark)
-        } else {
-            e.hover_fill(t.hover)
-        };
-        let e = e
-            .key(format!("theme-{}", th.id()))
-            .role("radio")
-            .checked(on_)
-            .label(th.name());
-        focusable(e.on_press(on(Act::Theme(th))), t)
+        choice(t, e, on_, th.name(), Act::Theme(th))
     };
     let swatch = |a: Accent| {
         let on_ = t.accent_name == a;
@@ -442,10 +484,12 @@ fn theme(s: &State) -> El {
                     s.accent_over = None;
                 }
             });
-        focusable(e.on_press(on(Act::Accent(a))), t)
+        stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
-    let held = col()
+    // It stands 90 above the lower edge, and a small or zoomed window has less room than it wants.
+    let held = pane("looks")
+        .max_h(height - 112.0)
         .child(
             col().gap(2.0).role("radiogroup").label("Theme").children(
                 Theme::ALL
@@ -454,6 +498,8 @@ fn theme(s: &State) -> El {
                     .map(|(n, th)| tile(n, th)),
             ),
         )
+        .child(hair(t.line).my(7.0))
+        .child(looks(s))
         .child(hair(t.line).my(7.0))
         .child(
             row()
@@ -471,7 +517,8 @@ fn theme(s: &State) -> El {
         )
         .children(s.shell.glass.can().then(|| glass(t, t.glass)))
         .child(hair(t.line).my(7.0))
-        .child(focusable(
+        .child(stop(
+            t,
             row()
                 .key("sounds")
                 .h(28.0)
@@ -489,7 +536,6 @@ fn theme(s: &State) -> El {
                 .checked(s.sounds)
                 .label("Sounds")
                 .on_press(on(Act::Sounds)),
-            t,
         ));
     let e = col()
         .key("theme-popover")
