@@ -1,0 +1,568 @@
+//! What a person does on the phone besides deciding: find things, write an issue, comment on it,
+//! close it and sort it. Every form is written once: a double tap repeats the same write, and the
+//! same words sent again after a lost connection lead to the first ones.
+use super::{home::*, *};
+use axum::extract::Query;
+use serde_json::json;
+use zack_core::access::{self, Why};
+use zack_proto::{
+    EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
+    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
+};
+
+const FIND: &str = "/find";
+const NEW: &str = "/issues/new";
+const TITLE: usize = 180;
+const TEXT: usize = 4_000;
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route(FIND, routing::get(find).post(find_post))
+        .route(NEW, routing::get(blank).post(create))
+        .route("/issues/{id}", routing::get(issue).post(issue_post))
+}
+
+/// A page with the bar at the bottom. `here` is the tab it belongs to, `extra` the bytes it may
+/// have beyond the limit, because somebody typed them or asked for all of a text.
+pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &str) -> Response {
+    let tabs = [("/", "Inbox"), (FIND, "Find"), (NEW, "New issue")].map(|(path, name)| {
+        let on = if path == here {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        format!("<a href=\"{path}\"{on}>{name}</a>")
+    });
+    let main = format!("{main}<nav>{}</nav>", tabs.concat());
+    let class = " class=\"wide tabs\"";
+    sized(PAGE_LIMIT + extra, status, title, class, "", &main)
+}
+
+// Find
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Look {
+    q: String,
+    show: String,
+    from: i64,
+}
+async fn find_post(State(app): AppRef, request: Request) -> Response {
+    enter(&app, FIND, request).await
+}
+async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(front(FIND).show(&app, &parts, 200, None));
+        };
+        let q: String = look.q.trim().chars().take(200).collect();
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let viewer = Viewer::load(&mut tx, p).await?;
+        if let Some(id) = numbered(&mut tx, &viewer, &q).await? {
+            return Ok(redirect(&format!("/issues/{id}")));
+        }
+        let lists = [
+            ("open", "Open"),
+            ("mine", "Mine"),
+            ("triage", "Triage"),
+            ("closed", "Closed"),
+            ("wiki", "Wiki"),
+        ];
+        let known = lists.iter().find(|(show, _)| *show == look.show);
+        let show = known.map_or("open", |(show, _)| show);
+        let found = if !q.is_empty() {
+            drop(tx);
+            hits(&app, &caller, &q).await?
+        } else if show == "wiki" {
+            pages(&mut tx, &viewer, look.from.max(0)).await?
+        } else {
+            issues(&mut tx, &viewer, show, look.from.max(0)).await?
+        };
+        let lists = lists.map(|(path, name)| {
+            let on = q.is_empty() && path == show;
+            let on = if on { " aria-current=\"page\"" } else { "" };
+            format!("<a href=\"{FIND}?show={path}\"{on}>{name}</a>")
+        });
+        let main = format!(
+            "<form class=\"find\" action=\"{FIND}\" role=\"search\"><input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search\" aria-label=\"Search\" enterkeyhint=\"search\"></form><div class=\"lists\">{}</div><section class=\"card\">{found}</section>",
+            tagless(&q),
+            lists.concat()
+        );
+        Ok(shell(200, "Find", FIND, 0, &main))
+    };
+    run.await.unwrap_or_else(failed)
+}
+/// The issue somebody means by `Z-12` or `12`.
+async fn numbered(tx: &mut Tx<'_>, viewer: &Viewer, q: &str) -> Result<Option<Id>, ErrorCode> {
+    let digits = q.trim_start_matches(['Z', 'z', '-', '#']);
+    let Ok(number) = digits.parse::<i64>() else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(&format!(
+        "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.number=$5 AND i.archived_at IS NULL AND {}",
+        open_sql("'issue'", "i.id")
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(number)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> {
+    let input = SearchInput {
+        query: q.into(),
+        project: None,
+        kinds: Some(vec![EntityKind::Issue, EntityKind::Page]),
+        as_of: None,
+        limit: Some(50),
+        cursor: None,
+    };
+    let found = fetch(app, caller, Input::Search(Box::new(input))).await?;
+    let found: SearchOutput = serde_json::from_value(found).map_err(|_| ErrorCode::Unavailable)?;
+    let more = "And # more. Search for more words.";
+    let total = found.items.len() as i64;
+    Ok(list(
+        &found.items,
+        total,
+        24_000,
+        "Nothing found.",
+        more,
+        |hit| {
+            let (path, chip) = match &hit.source.r#ref {
+                Ref::Object { kind, id } if kind == "issue" => (format!("/issues/{id}"), "Issue"),
+                Ref::Object { id, .. } => (format!("/wiki/{id}"), "Wiki"),
+                _ => (FIND.into(), ""),
+            };
+            Item {
+                href: path,
+                title: hit.title.clone(),
+                detail: hit.excerpt.replace("**", ""),
+                chip: match hit.found_by {
+                    FoundBy::Words => chip.into(),
+                    FoundBy::Similarity => format!("Related {}", chip.to_lowercase()),
+                },
+            }
+        },
+    ))
+}
+
+// Forms
+
+/// Who can take an issue and where it can go: the field, the id and the name. What is chosen now is always among it.
+async fn choices(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    chosen: [&str; 2],
+) -> Result<Vec<(String, Id, String)>, ErrorCode> {
+    sqlx::query_as(
+        "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'') AS name FROM actors a
+          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND a.kind='agent'
+          WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id::text=$3)
+          ORDER BY a.id::text=$3 DESC,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 50)
+         UNION ALL
+         (SELECT 'project',p.id,p.name FROM projects p
+          WHERE p.workspace_id=$1 AND (p.archived_at IS NULL OR p.id::text=$4)
+          ORDER BY p.id::text=$4 DESC,p.updated_at DESC,p.id LIMIT 50)",
+    )
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(chosen[0])
+    .bind(chosen[1])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// Assignee, project and priority, with what `form` has chosen.
+async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String, ErrorCode> {
+    let all = choices(tx, viewer, [&form.assignee, &form.project]).await?;
+    let select = |label: &str, field: &str, chosen: &str, options: &[(String, &str)]| {
+        let mut out = Bounded::new(3_500);
+        for (id, name) in options {
+            let on = if id == chosen { " selected" } else { "" };
+            out.push(&format!(
+                "<option value=\"{id}\"{on}>{}</option>",
+                cut(name, 60)
+            ));
+        }
+        format!(
+            "<label class=\"f\">{label}<select class=\"t\" name=\"{field}\">{}</select></label>",
+            out.html
+        )
+    };
+    let named = |field: &str, none| {
+        let of = all.iter().filter(|c| c.0 == field);
+        let of = of.map(|c| (c.1.to_string(), c.2.as_str()));
+        [(String::new(), none)].into_iter().chain(of).collect()
+    };
+    let (people, projects): (Vec<_>, Vec<_>) =
+        (named("assignee", "Nobody"), named("project", "None"));
+    let priorities = ["none", "urgent", "high", "medium", "low"];
+    let names = priorities.map(words);
+    let priorities: Vec<_> = priorities
+        .iter()
+        .zip(&names)
+        .map(|(code, name)| ((*code).to_owned(), name.as_str()))
+        .collect();
+    Ok(select("Assignee", "assignee", &form.assignee, &people)
+        + &select("Project", "project", &form.project, &projects)
+        + &select("Priority", "priority", &form.priority, &priorities))
+}
+fn opening(app: &App, caller: &Caller, path: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"by\" value=\"{}\">",
+        csrf(app, &holder(caller), path),
+        caller.principal.actor
+    )
+}
+/// The forms on the page of an issue: a comment, its status, and where it belongs.
+pub(super) async fn forms(
+    app: &App,
+    caller: &Caller,
+    (tx, viewer): (&mut Tx<'_>, &Viewer),
+    id: Id,
+    row: &sqlx::postgres::PgRow,
+    typed: &str,
+) -> Result<[String; 2], ErrorCode> {
+    let open = opening(app, caller, &format!("/issues/{id}"));
+    let form = format!(
+        "{open}<input type=\"hidden\" name=\"rev\" value=\"{}\">",
+        row.get::<i64, _>("rev")
+    );
+    let comment = format!(
+        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea><button name=\"action\" value=\"comment\">Send</button></form>",
+        tagless(typed)
+    );
+    let status: &str = row.get("status");
+    let button = |status: &str, class: &str, name: &str| {
+        format!(
+            "<button class=\"{class}\" name=\"action\" value=\"status:{status}\">{name}</button>"
+        )
+    };
+    if matches!(status, "done" | "canceled") {
+        return Ok([
+            format!("{form}{}</form>", button("todo", "", "Reopen")),
+            comment,
+        ]);
+    }
+    let text = |name| row.get::<Option<Id>, _>(name).map(|id| id.to_string());
+    let now = Form {
+        assignee: text("assignee_id").unwrap_or_default(),
+        project: text("project_id").unwrap_or_default(),
+        priority: row.get("priority"),
+        ..Form::default()
+    };
+    let moves = ["todo", "in_progress", "in_review", "backlog", "canceled"];
+    let moves = moves.into_iter().filter(|to| *to != status);
+    let moves: String = moves.map(|to| button(to, "", &words(to))).collect();
+    let sort = format!(
+        "{form}{}</form><details{}><summary>Sort</summary>{form}<div class=\"moves\">{moves}</div></form>{form}{}<button name=\"action\" value=\"save\">Save</button></form></details>",
+        button("done", "p", "Mark as done"),
+        if status == "triage" { " open" } else { "" },
+        fields(tx, viewer, &now).await?
+    );
+    Ok([sort, comment])
+}
+
+// Writing
+
+impl Form {
+    /// What somebody typed, for a form that comes back.
+    pub(super) fn kept(&self) -> String {
+        let fields = [
+            ("title", &self.title),
+            ("text", &self.text),
+            ("answer", &self.answer),
+            ("assignee", &self.assignee),
+            ("project", &self.project),
+            ("priority", &self.priority),
+            ("by", &self.by),
+        ];
+        let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+        fields.fold(String::new(), |out, (name, value)| {
+            out + &format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                tagless(value)
+            )
+        })
+    }
+}
+/// The sign-in below a form somebody has filled in. Then the form is there again, with all of it.
+pub(super) async fn back_in(
+    app: &Arc<App>,
+    parts: &mut Parts,
+    form: &Form,
+    door: SignIn<'_>,
+    draw: impl AsyncFnOnce(&Caller, &str) -> Result<Response, ErrorCode>,
+) -> Result<Response, ErrorCode> {
+    let reply = door.post(app, parts, form).await;
+    let cookie = reply.headers().get(header::SET_COOKIE).cloned();
+    let typed = [&form.title, &form.text, &form.answer];
+    let Some(cookie) =
+        cookie.filter(|_| reply.status() == 303 && typed.iter().any(|t| !t.is_empty()))
+    else {
+        return Ok(reply);
+    };
+    parts.headers.insert(header::COOKIE, cookie.clone());
+    match person(app, parts).await? {
+        // What somebody typed is for them, not for whoever signs in next.
+        Some(caller) if caller.principal.actor.to_string() == form.by => {
+            let message = "You are signed in again. Nothing was sent yet.";
+            let mut drawn = draw(&caller, message).await?;
+            drawn.headers_mut().insert(header::SET_COOKIE, cookie);
+            Ok(drawn)
+        }
+        _ => Ok(reply),
+    }
+}
+/// Runs what a form asks for. The same form is the same write.
+pub(super) async fn write(
+    app: &App,
+    caller: &Caller,
+    form: &Form,
+    input: Input,
+) -> Result<api::Reply, ErrorCode> {
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+    let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
+    let deadline = Deadline::now() + DEADLINE;
+    let source = api::Source::Rest(None);
+    api::run(app, caller, op, input, Some(key), deadline, source).await
+}
+/// The id of what this form creates.
+fn born(form: &Form) -> Id {
+    let digest = sha256(format!("born {}", form.csrf).as_bytes());
+    uuid::Builder::from_random_bytes(digest[..16].try_into().expect("32 bytes")).into_uuid()
+}
+pub(super) fn too_long(text: &str, limit: usize) -> Option<String> {
+    let count = text.chars().count();
+    (count > limit)
+        .then(|| format!("This is too long: {count} of {limit} characters. Nothing was saved."))
+}
+const OLD: &str = "This page was open too long. Send it again.";
+const APPROVAL: &str = "The owner of this agent has to agree first. Until then nothing changes.";
+fn refused(code: ErrorCode) -> &'static str {
+    match (code, access::why()) {
+        (ErrorCode::StaleRevision | ErrorCode::IdempotencyConflict, _) => {
+            "This issue changed while the page was open. Here is the current version, nothing was changed."
+        }
+        (_, Some(Why::Children(_))) => {
+            "Its sub-issues are in the other project. Nothing was changed."
+        }
+        (ErrorCode::InvalidTransition, _) => {
+            "Not possible now. Another issue blocks this one, or it needs a review first."
+        }
+        (ErrorCode::Forbidden, _) => "You may not do this. Nothing was changed.",
+        (ErrorCode::RateLimited, _) => "Too many changes. Wait a moment, then send it again.",
+        _ => "Zack could not save this. Send it again.",
+    }
+}
+
+async fn issue_post(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
+    let run = async {
+        let path = issue_path(&id).ok_or(ErrorCode::NotFound)?;
+        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
+        let (mut parts, form) = submitted(&app, request).await?;
+        let text = form.text.replace("\r\n", "\n");
+        let again = async |caller: &Caller, status, message: &str| {
+            issue_page(&app, caller, id, false, status, Some(message), &text).await
+        };
+        let Some(caller) = person(&app, &parts).await? else {
+            let door = SignIn {
+                kept: form.kept(),
+                ..front(&path)
+            };
+            let draw = async |caller: &Caller, message: &str| again(caller, 200, message).await;
+            return back_in(&app, &mut parts, &form, door, draw).await;
+        };
+        if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+            return again(&caller, 403, OLD).await;
+        }
+        let comments = format!("{path}#comments");
+        let expected = form.rev.ok_or(ErrorCode::InvalidInput);
+        let input = match form.action.as_str() {
+            "comment" => {
+                let body = text.trim();
+                if body.is_empty() {
+                    return again(&caller, 400, "Write a comment first.").await;
+                }
+                if let Some(wrong) = too_long(body, TEXT) {
+                    return again(&caller, 413, &wrong).await;
+                }
+                if said(&app, &caller, id, body).await? {
+                    return Ok(redirect(&comments));
+                }
+                Input::IssueComment(Box::new(IssueCommentInput {
+                    id: born(&form),
+                    issue: id,
+                    body: body.into(),
+                    evidence: None,
+                    link_pr: None,
+                }))
+            }
+            "save" => Input::IssueUpdate(Box::new(IssueUpdateInput {
+                id,
+                expected: expected?,
+                patch: serde_json::from_value(json!({
+                    "project": form.project.parse::<Id>().ok(),
+                    "assignee": form.assignee.parse::<Id>().ok(),
+                    "priority": form.priority()?,
+                }))
+                .map_err(|_| ErrorCode::InvalidInput)?,
+                evidence: None,
+            })),
+            action => {
+                let status = action.strip_prefix("status:").unwrap_or_default();
+                Input::IssueTransition(Box::new(IssueTransitionInput {
+                    id,
+                    expected: expected?,
+                    status: access::unwire::<Status>(status)
+                        .map_err(|_| ErrorCode::InvalidInput)?,
+                    evidence: None,
+                }))
+            }
+        };
+        match write(&app, &caller, &form, input).await {
+            Ok(reply) if reply.staged() => again(&caller, 200, APPROVAL).await,
+            Ok(_) if form.action == "comment" => Ok(redirect(&comments)),
+            Ok(_) => Ok(redirect(&path)),
+            Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
+            Err(code) => again(&caller, code.http_status(), refused(code)).await,
+        }
+    };
+    run.await.unwrap_or_else(unread)
+}
+/// Whether this person just wrote these words there. The answer to the first form may be lost.
+async fn said(app: &App, caller: &Caller, issue: Id, body: &str) -> Result<bool, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM comments WHERE workspace_id=$1 AND issue_id=$2 AND author_id=$3
+           AND body=$4 AND archived_at IS NULL AND created_at>now()-interval '10 minutes')",
+    )
+    .bind(p.workspace)
+    .bind(issue)
+    .bind(p.actor)
+    .bind(body)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)
+}
+
+async fn new_page(
+    app: &App,
+    caller: &Caller,
+    form: &Form,
+    status: u16,
+    message: Option<&str>,
+) -> Result<Response, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let main = format!(
+        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{}<button class=\"p\">Create</button></form></article>",
+        note(message),
+        opening(app, caller, NEW),
+        tagless(&form.title),
+        tagless(&form.text.replace("\r\n", "\n")),
+        fields(&mut tx, &viewer, form).await?
+    );
+    let extra = 6 * (form.title.len() + form.text.len());
+    Ok(shell(status, "New issue", NEW, extra, &main))
+}
+async fn blank(State(app): AppRef, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        match person(&app, &parts).await? {
+            Some(caller) => new_page(&app, &caller, &Form::default(), 200, None).await,
+            None => Ok(front(NEW).show(&app, &parts, 200, None)),
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+async fn create(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (mut parts, form) = submitted(&app, request).await?;
+        let again = async |caller: &Caller, status, message: &str| {
+            new_page(&app, caller, &form, status, Some(message)).await
+        };
+        let Some(caller) = person(&app, &parts).await? else {
+            let door = SignIn {
+                kept: form.kept(),
+                ..front(NEW)
+            };
+            let draw = async |caller: &Caller, message: &str| again(caller, 200, message).await;
+            return back_in(&app, &mut parts, &form, door, draw).await;
+        };
+        if !csrf_valid(&app, &holder(&caller), NEW, &form.csrf) {
+            return again(&caller, 403, OLD).await;
+        }
+        let text = form.text.replace("\r\n", "\n");
+        let (title, text) = (form.title.trim(), text.trim());
+        if title.is_empty() {
+            return again(&caller, 400, "Give the issue a title.").await;
+        }
+        if let Some(wrong) = too_long(title, TITLE).or_else(|| too_long(text, TEXT)) {
+            return again(&caller, 413, &wrong).await;
+        }
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        // The answer to the first form may be lost.
+        let first: Option<Id> = sqlx::query_scalar(
+            "SELECT id FROM issues WHERE workspace_id=$1 AND creator_id=$2 AND title=$3 AND coalesce(body,'')=$4
+               AND archived_at IS NULL AND created_at>now()-interval '10 minutes' LIMIT 1",
+        )
+        .bind(p.workspace)
+        .bind(p.actor)
+        .bind(title)
+        .bind(text)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        drop(tx);
+        if let Some(id) = first {
+            return Ok(redirect(&format!("/issues/{id}")));
+        }
+        let id = born(&form);
+        let input = IssueCreateInput {
+            id,
+            fields: Fields {
+                title: title.into(),
+                body: (!text.is_empty()).then(|| text.into()),
+                project: form.project.parse().ok(),
+                priority: Some(form.priority()?),
+                assignee: form.assignee.parse().ok(),
+                side: None,
+                parent: None,
+                labels: None,
+                milestone: None,
+                cycle: None,
+                scope: None,
+                stand: None,
+                due_on: None,
+                planned_on: None,
+            },
+            mode: Mode::Commit,
+            evidence: None,
+        };
+        match write(&app, &caller, &form, Input::IssueCreate(Box::new(input))).await {
+            Ok(reply) if reply.staged() => {
+                let done = format!("<h1>Sent</h1><p>{APPROVAL}</p>");
+                let card = format!("<article class=\"card\">{done}</article>");
+                Ok(shell(200, "Sent", NEW, 0, &card))
+            }
+            Ok(_) => Ok(redirect(&format!("/issues/{id}"))),
+            Err(code) => again(&caller, code.http_status(), refused(code)).await,
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+impl Form {
+    fn priority(&self) -> Result<Priority, ErrorCode> {
+        let code = Some(self.priority.as_str()).filter(|p| !p.is_empty());
+        access::unwire(code.unwrap_or("none")).map_err(|_| ErrorCode::InvalidInput)
+    }
+}

@@ -86,8 +86,8 @@ fn patches_distinguish_omission_and_clear() {
 #[test]
 fn registry_is_closed_and_complete() {
     let ops = list_ops(None, None, false);
-    assert_eq!(ops.len(), 57);
-    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 32), (Kind::Destructive, 4)] {
+    assert_eq!(ops.len(), 56);
+    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 31), (Kind::Destructive, 4)] {
         assert_eq!(ops.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in &ops {
@@ -106,7 +106,7 @@ fn registry_is_closed_and_complete() {
         );
     }
     let public = list_ops(None, None, true);
-    assert_eq!(public.len(), 54);
+    assert_eq!(public.len(), 53);
     let delivery = public.iter().find(|o| o.name == "request.deliver").unwrap();
     assert!(
         !to_string(&delivery.input_schema)

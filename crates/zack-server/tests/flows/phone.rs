@@ -1,0 +1,235 @@
+//! Finding, writing and sorting on the phone.
+use super::*;
+
+fn escaped(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let text = text.replace('>', "&gt;").replace('"', "&quot;");
+    text.replace('\'', "&#39;")
+}
+impl Lab {
+    /// How often anything was written through a form.
+    async fn writes(&self) -> i64 {
+        self.count(
+            "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op IN
+             ('issue.create','issue.update','issue.transition','issue.comment','request.answer')",
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn one_list_finds_issues_and_pages() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let (noor, _) = lab.human("noor", "member").await;
+    for n in 1..=34 {
+        lab.put_issue(mara, n, &format!("Invoice {n}."), "workspace")
+            .await;
+    }
+    let hidden = lab
+        .put_issue(noor, 40, "NOORSECRET invoice", "private")
+        .await;
+    lab.put_page(mara, "ops/printer", "Printer guide", "workspace", "Toner")
+        .await;
+    lab.exec("UPDATE issues SET status='triage' WHERE workspace_id=$1 AND number=3")
+        .await;
+    lab.exec("UPDATE issues SET status='done' WHERE workspace_id=$1 AND number=4")
+        .await;
+    lab.exec_with(
+        "UPDATE issues SET assignee_id=$2 WHERE workspace_id=$1 AND number=5",
+        mara,
+    )
+    .await;
+    let see = async |query: &str| {
+        let page = lab.get(&format!("/find{query}"), &cookie).await.is(200);
+        check_page("find", &page);
+        assert!(!page.body.contains("NOORSECRET"));
+        page.body
+    };
+    let rows = |body: &str| body.matches("<li>").count();
+    let first = see("").await;
+    assert_eq!(rows(&first), 30);
+    assert!(first.contains("href=\"/find?show=open&amp;from=30\""));
+    let rest = see("?show=open&from=30").await;
+    assert_eq!(rows(&rest), 3);
+    assert!(!rest.contains("Show more"));
+    for (show, title) in [
+        ("mine", "Invoice 5."),
+        ("triage", "Invoice 3."),
+        ("closed", "Invoice 4."),
+        ("wiki", "Printer guide"),
+    ] {
+        let body = see(&format!("?show={show}")).await;
+        assert!(body.contains(title) && rows(&body) == 1, "{show}");
+    }
+    let exact = see("?q=toner").await;
+    assert!(exact.contains("Printer guide") && !exact.contains("Related"));
+    let near = see("?q=printer+guides").await;
+    assert!(near.contains("Printer guide") && near.contains("Related wiki"));
+    assert!(see("?q=invoice").await.contains("Invoice 1"));
+    see(&format!("?q={}", "%22%3E%3Cscript%3E".repeat(40))).await;
+    for q in ["Z-7", "7"] {
+        let page = lab.get(&format!("/find?q={q}"), &cookie).await.is(303);
+        assert!(page.header("location").starts_with("/issues/"));
+    }
+    assert!(!see("?q=40").await.contains(&hidden.to_string()));
+}
+
+/// Every form that takes words: whatever goes wrong they come back whole, and they are written once.
+#[tokio::test]
+async fn words_are_written_once_and_never_lost() {
+    let lab = Lab::new().await;
+    let (mara, email) = lab.human("mara", "owner").await;
+    let cookie = lab.sign_in(&email).await;
+    let (_, other) = lab.human("noor", "member").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let issue = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    lab.exec("UPDATE workspaces SET next_issue_number=2 WHERE id=$1")
+        .await;
+    let ask = json!({ "id": Id::new_v4(), "to": mara, "question": "When?", "options": ["Now"],
+        "deadline": Utc::now() + TimeDelta::minutes(60) });
+    let asked = agent.op(&lab, "request.ask", ask.clone(), "ask-on-the-phone-1");
+    asked.await.is(200);
+    let forms = [
+        ("/issues/new".to_owned(), "text", ""),
+        (format!("/issues/{issue}"), "text", "comment"),
+        (
+            format!("/approve/{}", ask["id"].as_str().unwrap()),
+            "answer",
+            "answer",
+        ),
+    ];
+    for (path, name, action) in &forms {
+        let odd = "a \"b\" & <i>c</i> &amp; </textarea> é\n\n- one\n- two";
+        let me = mara.to_string();
+        let send = async |cookie: &str, csrf: &str, rev: &str, text: &str| {
+            let fields = [
+                ("csrf", csrf),
+                ("action", action),
+                ("rev", rev),
+                ("title", "My \"title\""),
+                ("by", &me),
+                (name, text),
+            ];
+            let left = if name == &"answer" { 3 } else { 9 };
+            let fields: Vec<_> = fields
+                .into_iter()
+                .enumerate()
+                .filter(|(n, _)| *n != left)
+                .map(|(_, field)| field)
+                .collect();
+            lab.submit(path, cookie, &fields).await
+        };
+        let whole = |page: &Res, text: &str| {
+            assert!(!page.body.contains("page is too large"), "{path}");
+            assert!(page.body.contains(&escaped(text)), "{path}: {}", page.body);
+        };
+        let page = lab.get(path, &cookie).await.is(200);
+        check_page("a form", &page);
+        let rev = if name == &"answer" {
+            page.hidden("rev")
+        } else {
+            "1".into()
+        };
+        let csrf = page.hidden("csrf");
+        let start = lab.writes().await;
+        whole(&send(&cookie, "AAAA", &rev, odd).await.is(403), odd);
+        let long = odd.repeat(100);
+        whole(&send(&cookie, &csrf, &rev, &long).await, &long);
+
+        // Signed out while writing: the words wait behind the sign-in, for the same person only.
+        for (who, back) in [(&other, false), (&email, true)] {
+            let door = send("", &csrf, &rev, odd).await;
+            whole(&door, odd);
+            let kept = [("title", "My \"title\""), (name, odd), ("by", &me)];
+            let kept = &kept[usize::from(name == &"answer")..];
+            let (pre, csrf) = (door.cookie(), door.hidden("csrf"));
+            let mut mail = vec![("csrf", csrf.as_str()), ("action", "email"), ("email", who)];
+            mail.extend(kept);
+            let code = lab.submit(path, &pre, &mail).await.is(200);
+            whole(&code, odd);
+            let magic = keys::b64(&keys::random::<32>());
+            lab.plant(&json!(code.hidden("challenge")), &magic).await;
+            let csrf = code.hidden("csrf");
+            let mut press = vec![
+                ("csrf", csrf.as_str()),
+                ("action", "verify"),
+                ("magic", &magic),
+            ];
+            press.extend(kept);
+            let done = lab.submit(path, &pre, &press).await;
+            assert!(done.cookie().starts_with("zack_session="));
+            if back {
+                whole(&done.is(200), odd);
+            } else {
+                assert_eq!(done.is(303).header("location"), path);
+            }
+        }
+        assert_eq!(lab.writes().await, start, "{path}");
+
+        // Two taps at once, the same request again, and the same words from a fresh page.
+        let (a, b) = tokio::join!(
+            send(&cookie, &csrf, &rev, odd),
+            send(&cookie, &csrf, &rev, odd)
+        );
+        a.is(303);
+        b.is(303);
+        send(&cookie, &csrf, &rev, odd).await.is(303);
+        if name != &"answer" {
+            let fresh = lab.get(path, &cookie).await.is(200).hidden("csrf");
+            send(&cookie, &fresh, &rev, odd).await.is(303);
+        }
+        assert_eq!(lab.writes().await, start + 1, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_issue_is_sorted_and_closed_on_the_phone() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "member").await;
+    let theirs = lab.sign_in(&email).await;
+    let agent = lab.connect(&theirs, "Codex", "zack-cli").await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let path = format!("/issues/{id}");
+    let now = async || -> (String, String, Option<Id>) {
+        sqlx::query_as("SELECT status,priority,assignee_id FROM issues WHERE id=$1")
+            .bind(id)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap()
+    };
+    let press = async |action: &str, who: &str| {
+        let page = lab.get(&path, &cookie).await.is(200);
+        let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("rev", &rev),
+            ("action", action),
+            ("assignee", who),
+            ("priority", "high"),
+        ];
+        lab.submit(&path, &cookie, &fields).await
+    };
+    press("save", &mara.to_string()).await.is(303);
+    assert_eq!(now().await, ("todo".into(), "high".into(), Some(mara)));
+    // Somebody else decides about their agent.
+    let codex = agent.id("actor_id").to_string();
+    let page = press("save", &codex).await.is(200);
+    assert!(page.body.contains("The owner of this agent has to agree"));
+    assert_eq!(now().await.2, Some(mara));
+    let page = press("save", &Id::new_v4().to_string()).await;
+    assert!(page.status.is_client_error());
+    for status in [
+        "in_progress",
+        "in_review",
+        "backlog",
+        "done",
+        "todo",
+        "canceled",
+    ] {
+        press(&format!("status:{status}"), "").await.is(303);
+        assert_eq!(now().await.0, status);
+    }
+    press("status:nonsense", "").await.is(400);
+}

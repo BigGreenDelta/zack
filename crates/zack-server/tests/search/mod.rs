@@ -8,9 +8,12 @@ use sqlx::{
 };
 use std::{path::Path, str::FromStr, sync::Arc, time::Duration};
 use tokio::time::Instant;
-use zack_core::{Core, Envelope, Output, Principal, auth};
+use zack_core::{Core, Envelope, Output, Principal};
 use zack_embed::Embedder;
 use zack_proto::{Id, Kind, operation};
+
+#[path = "../../../zack-core/tests/common/mod.rs"]
+mod common;
 
 pub const CITIES: [&str; 10] = [
     "Bremen", "Bristol", "Leipzig", "Glasgow", "Mainz", "Sydney", "Potsdam", "Denver", "Kiel",
@@ -86,10 +89,7 @@ impl World {
         zack_core::run_migrations(&admin, &migrations)
             .await
             .unwrap();
-        let slug = format!("search-{}", Id::new_v4());
-        let ada = auth::bootstrap_workspace(&admin, &slug, "Ada", "ada@example.test")
-            .await
-            .unwrap();
+        let ada = common::workspace(&admin).await;
         let (actor, connection): (Id, Id) = sqlx::query_as(
             "WITH a AS (INSERT INTO actors(workspace_id,name,handle,kind) VALUES($1,'Bob','bob','human') RETURNING id)
              INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)

@@ -5,6 +5,7 @@ mod backlinks;
 pub mod connectors;
 pub mod contacts;
 mod index;
+pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
 pub mod meaning;
 pub mod migrate_v1;
@@ -35,7 +36,6 @@ pub async fn read_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
 }
 
 pub type Deadline = tokio::time::Instant;
-pub type AppState = std::sync::Arc<Core>;
 pub type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 pub struct Core {
     pub pool: PgPool,
@@ -372,12 +372,8 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat and an acknowledgment change no shared state, so they wake nobody.
-        let quiet = match op {
-            "session.beat" => sync::progress(tx, p.workspace).await? == start,
-            "request.ack" => true,
-            _ => false,
-        };
+        // A repeated heartbeat changes no shared state, so it wakes nobody.
+        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -413,7 +409,7 @@ impl Core {
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
         let value = match input {
             Input::Prime(v) => serde_json::to_value(sync::prime(tx, call, *v).await?),
-            Input::Ops(v) => serde_json::to_value(sync::ops(tx, call, *v).await?),
+            Input::Ops(v) => serde_json::to_value(sync::ops(&v, false)?),
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
             }
@@ -512,9 +508,6 @@ impl Core {
             }
             Input::RequestWait(v) => {
                 serde_json::to_value(requests::request_wait(tx, call, *v).await?)
-            }
-            Input::RequestAck(v) => {
-                serde_json::to_value(requests::request_ack(tx, call, *v).await?)
             }
             Input::KeyList(v) => {
                 serde_json::to_value(zack_vault::store::list(tx, root()?, auth, *v).await?)
