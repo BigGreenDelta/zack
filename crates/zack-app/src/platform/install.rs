@@ -63,7 +63,10 @@ fn before_the_swap(args: &[OsString]) -> Result<(), String> {
 fn bundle(app: &Path) -> Result<(), String> {
     let mut check = std::process::Command::new("/usr/bin/codesign");
     check.args(["--verify", "--deep", "--strict"]).arg(app);
-    owned::exact_bundle(app, check.output().is_ok_and(|o| o.status.success()))
+    let checked = check
+        .output()
+        .map_err(|e| format!("codesign does not start: {e}"))?;
+    owned::exact_bundle(app, checked.status.success())
 }
 
 /// Whether the updater may replace this copy as a whole: it is exactly what was installed. Otherwise
@@ -106,16 +109,30 @@ pub(super) fn root(exe: &Path) -> Option<PathBuf> {
     owned::Record::of(&root).map(|_| root)
 }
 
-/// What is left in the folder after Zack is gone, in words.
+/// What is still there after Zack is gone, in words: one line for each, and a last one about the
+/// whole. `zack setup uninstall` says all but the last.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn gone(root: &Path, left: &[PathBuf]) -> String {
-    match left.len() {
-        0 => "Zack is removed. Your settings and unsent edits stay.".into(),
-        n => format!(
-            "Zack is removed. {n} files in {} are not from Zack and stay.",
-            root.display()
-        ),
+fn gone(root: &Path, left: &owned::Left) -> String {
+    let mut lines: Vec<String> = left.outside.iter().map(|path| yours(root, path)).collect();
+    if !left.inside.is_empty() {
+        let (n, at) = (left.inside.len(), root.display());
+        lines.push(format!("{n} files in {at} are not from Zack and stay."));
     }
+    lines.push(match lines.len() {
+        0 => "Zack is removed. Your settings and unsent edits stay.".into(),
+        _ => "The app is gone. What is named above stays.".into(),
+    });
+    lines.join("\n")
+}
+fn yours(root: &Path, path: &Path) -> String {
+    let at = path.display();
+    if !owned::starts(path, root) {
+        return format!("Your own version of a file of Zack stays in {at}.");
+    }
+    let quoted = at.to_string().replace('\'', r"'\''");
+    format!(
+        "Your own version of the menu entry stays in {at} and leads to nothing now. To remove it, run: rm '{quoted}'"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -241,19 +258,11 @@ mod os {
         let Some(link) = xdg::local_bin_dir().map(|d| d.join(BIN)) else {
             return;
         };
-        if owned::there(&link) {
-            if !leads_to(&link, root) {
-                eprintln!("{} is not from Zack and stays", link.display());
-            }
-            return;
+        match owned::link(root, &link, &root.join("bin").join(BIN)) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("{} is not from Zack and stays", link.display()),
+            Err(e) => eprintln!("{}: {e}", link.display()),
         }
-        let _ = fs::create_dir_all(link.parent().unwrap_or(root));
-        if let Err(e) = std::os::unix::fs::symlink(root.join("bin").join(BIN), &link) {
-            eprintln!("{}: {e}", link.display());
-        }
-    }
-    fn leads_to(link: &Path, root: &Path) -> bool {
-        fs::read_link(link).is_ok_and(|to| to == root.join("bin").join(BIN))
     }
 
     /// The desktop entry and the icons, for the menu, the dock and `zack://`.
@@ -275,7 +284,8 @@ mod os {
         }
         out
     }
-    /// The desktop reads its caches, not the files.
+    /// The desktop reads its caches, not the files. Without these programs it has no caches or renews
+    /// them itself, so nothing here is an error.
     fn tell() {
         let Some(share) = xdg::xdg_data_home() else {
             return;
@@ -308,7 +318,7 @@ mod os {
         }
     }
 
-    pub(super) fn uninstall(root: &Path) -> Result<Vec<PathBuf>, String> {
+    pub(super) fn uninstall(root: &Path) -> Result<owned::Left, String> {
         if owned::Record::of(root).is_none() {
             return Err(format!(
                 "there is no Zack in {}. Nothing was changed.",
@@ -317,11 +327,6 @@ mod os {
         }
         let _alone = owned::lock(root).map_err(|e| e.to_string())?;
         let left = owned::remove(root)?;
-        if let Some(link) = xdg::local_bin_dir().map(|d| d.join(BIN))
-            && leads_to(&link, root)
-        {
-            let _ = fs::remove_file(link);
-        }
         tell();
         Ok(left)
     }
@@ -357,10 +362,32 @@ mod os {
             fs::write(root.join("notes.txt"), "mine").unwrap();
             fs::write(lab.join("opt/zack/.app.rollback-notes"), "mine").unwrap();
             install(&root, &exe, false).unwrap();
-            assert_eq!(uninstall(&root).unwrap(), [PathBuf::from("notes.txt")]);
+            assert_eq!(
+                uninstall(&root).unwrap().inside,
+                [PathBuf::from("notes.txt")]
+            );
             assert_eq!(fs::read_to_string(root.join("notes.txt")).unwrap(), "mine");
             assert!(lab.join("opt/zack/.app.rollback-notes").exists());
             assert!(!root.join("bin").exists() && !root.join("share").exists());
+            // An entry that somebody changed is named, with the way to remove it.
+            install(&root, &exe, false).unwrap();
+            let entry = lab.join("it's/zack.desktop");
+            let text = format!("Exec={}/bin/zack-app %U\n", root.display());
+            owned::show(&root, vec![(entry.clone(), text.clone().into_bytes())]).unwrap();
+            fs::write(&entry, text + "Comment=mine\n").unwrap();
+            let said = gone(&root, &uninstall(&root).unwrap());
+            let rm = format!(
+                "run: rm '{}'\n",
+                entry.display().to_string().replace('\'', r"'\''")
+            );
+            assert!(
+                said.contains(&rm) && said.contains("leads to nothing"),
+                "{said}"
+            );
+            assert!(
+                !said.contains("Zack is removed") && entry.exists(),
+                "{said}"
+            );
             // Rune's own note alone proves nothing.
             let theirs = lab.join("theirs/app");
             fs::create_dir_all(theirs.join("bin")).unwrap();
@@ -605,7 +632,7 @@ mod os {
         }
         let left = owned::remove(&root)?;
         drop(alone);
-        if !left.is_empty() && !f.quiet {
+        if left != owned::Left::default() && !f.quiet {
             use rune_update::dialog::{Kind, alert};
             alert(Kind::Info, "Zack", &gone(&root, &left));
         }
