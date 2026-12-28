@@ -1624,6 +1624,48 @@ async fn delta(w: &World, who: Principal, from: &Replica) -> Result<Replica, Err
 }
 
 #[tokio::test]
+async fn overlapping_first_pages_do_not_evict_one_another() {
+    let w = World::new().await;
+    w.issue(w.ada, "One").await;
+    let start = || sync::sync_page(&w.core.pool, w.ada, Seq::ZERO, None, Some(1), None);
+    // The per-connection cap is two snapshots. Eight concurrent retries must
+    // all get usable cursors without increasing the amount of retained data.
+    let pages = tokio::join!(
+        start(),
+        start(),
+        start(),
+        start(),
+        start(),
+        start(),
+        start(),
+        start()
+    );
+    for first in [
+        pages.0, pages.1, pages.2, pages.3, pages.4, pages.5, pages.6, pages.7,
+    ] {
+        let first = first.unwrap();
+        assert_eq!(first.restores, Some(Seq::ZERO));
+        let cursor = first.cursor.unwrap();
+        let second = sync::sync_page(&w.core.pool, w.ada, Seq::ZERO, None, Some(1), Some(&cursor))
+            .await
+            .unwrap();
+        assert_eq!(first.high_water, second.high_water);
+    }
+    let page = start().await.unwrap();
+    let delta = sync::sync_page(
+        &w.core.pool,
+        w.ada,
+        page.high_water,
+        Some(page.epoch),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(delta.restores, Some(Seq::ZERO));
+}
+
+#[tokio::test]
 async fn replicas_converge() {
     let w = World::new().await;
     let everyone = [w.ada, w.ada_agent, w.bob, w.bob_agent];

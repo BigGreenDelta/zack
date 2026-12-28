@@ -98,7 +98,7 @@ pub async fn scope_tx(tx: &mut Tx<'_>, workspace: Id, actor: Option<Id>) -> Resu
 }
 
 /// The live caller, reloaded in every transaction so a revocation takes effect at once.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Viewer {
     pub workspace: Id,
     pub actor: Id,

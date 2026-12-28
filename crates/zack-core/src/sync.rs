@@ -2144,6 +2144,24 @@ const SNAPSHOTS_PER_CONNECTION: usize = 2;
 const SNAPSHOTS: usize = 64;
 const SNAPSHOT_ROWS: usize = 500_000;
 
+// Cold loads wait before borrowing a connection. Retries on the same
+// installation can use the copy already being built. A weak reference
+// keeps this rendezvous alive only while callers actually overlap.
+static BUILDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+type Building = tokio::sync::Mutex<Option<(Viewer, Id)>>;
+fn building(connection: Id) -> Arc<Building> {
+    use std::sync::{LazyLock, Weak};
+    static ACTIVE: LazyLock<Mutex<HashMap<Id, Weak<Building>>>> = LazyLock::new(Mutex::default);
+    let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(slot) = active.get(&connection).and_then(Weak::upgrade) {
+        return slot;
+    }
+    active.retain(|_, slot| slot.strong_count() > 0);
+    let slot = Arc::new(Building::default());
+    active.insert(connection, Arc::downgrade(&slot));
+    slot
+}
+
 /// One authorized view of the workspace, frozen with its high-water mark until it was handed out.
 struct Snapshot {
     connection: Id,
@@ -2250,9 +2268,14 @@ pub async fn sync_page(
         n @ 1..=500 => n as usize,
         _ => return Err(InvalidInput),
     };
-    if since == Seq::ZERO && cursor.is_none() {
+    let (mut first, _permit) = if since == Seq::ZERO && cursor.is_none() {
+        let first = building(auth.connection).lock_owned().await;
+        let permit = BUILDERS.acquire().await.map_err(|_| Unavailable)?;
         boundary(pool, auth).await?;
-    }
+        (Some(first), Some(permit))
+    } else {
+        (None, None)
+    };
     let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY")
         .execute(&mut *tx)
@@ -2284,7 +2307,16 @@ pub async fn sync_page(
                 let snapshot = kept(id, viewer.connection).ok_or(CursorExpired)?;
                 (Some((id, snapshot)), start)
             }
-            None => (None, 0),
+            None => {
+                // Reload authorization, policy, epoch and head in each caller's
+                // own transaction. Never share across a change or an eviction.
+                let shared = first
+                    .as_deref()
+                    .and_then(Option::as_ref)
+                    .filter(|(prior, _)| prior == &viewer)
+                    .and_then(|(_, id)| kept(*id, viewer.connection).map(|copy| (*id, copy)));
+                (shared, 0)
+            }
         };
         let (id, snapshot) = match held {
             Some((id, snapshot)) => (Some(id), snapshot),
@@ -2310,6 +2342,9 @@ pub async fn sync_page(
         }
         let cursor = if more {
             let id = id.unwrap_or_else(|| keep(snapshot));
+            if let Some(slot) = first.as_deref_mut() {
+                *slot = Some((viewer.clone(), id));
+            }
             let next = Position {
                 since,
                 high_water: through,
