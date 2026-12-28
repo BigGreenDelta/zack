@@ -1407,7 +1407,14 @@ pub async fn request_ask(
     let mut shared = false;
     if let Some(issue) = input.issue {
         resolve(tx, &viewer, &object("issue", issue)).await?;
-        shared = crate::issues::shared(tx, viewer.workspace, issue).await?;
+        shared = sqlx::query_scalar(
+            "SELECT scope='workspace' FROM issues WHERE workspace_id=$1 AND id=$2",
+        )
+        .bind(viewer.workspace)
+        .bind(issue)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
         if !actor_sees_issue(tx, viewer.workspace, to.id, issue).await? {
             return Err(Forbidden);
         }
@@ -1835,12 +1842,11 @@ pub async fn request_answer(
             }
         }
         Reply::Reject {} => close(tx, viewer.workspace, &mut frame, event, &r, false).await?,
-        Reply::Answer { text } => {
+        // Nobody's words become public without that person knowing.
+        Reply::Answer { text } if input.told && r.body[SHARED] == true => {
             if let (Some(issue), Some(question)) = (r.issue, r.text("question")) {
-                let shared = r.body[SHARED] == true;
                 let said = (question, text.as_str());
-                crate::issues::leave_answer(tx, call, &mut frame, issue, r.id, shared, said)
-                    .await?;
+                crate::issues::leave_answer(tx, call, &mut frame, issue, r.id, said).await?;
             }
         }
         _ => {}

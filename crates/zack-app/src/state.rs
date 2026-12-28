@@ -1222,11 +1222,11 @@ impl State {
             // `resolve` answers these.
             (_, AskKind::Proposal | AskKind::Notice | AskKind::Review, _) => return,
         };
-        self.send(
-            "request.answer",
-            ask.remote.clone(),
-            json!({"reply": reply}),
-        );
+        let mut input = json!({"reply": reply});
+        if self.db.readers(ask).is_some() {
+            input["told"] = json!(true);
+        }
+        self.send("request.answer", ask.remote.clone(), input);
     }
 
     /// One field on one or many issues, as one undo step.

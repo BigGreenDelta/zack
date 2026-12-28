@@ -1799,6 +1799,7 @@ impl Worker {
                     if p.op == "issue.comment"
                         && let Some(key) = after_comment(&p.input["id"])
                     {
+                        self.unstored.retain(|w| w.0.key != key);
                         self.store.forget(&key).map_err(sql)?;
                     }
                     let before = self.store.conflict(&p, &e).map_err(sql)?;

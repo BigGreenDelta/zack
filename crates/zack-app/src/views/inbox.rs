@@ -565,9 +565,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         }
     } else {
         // These words become a comment on the issue. Whoever writes them has to know who reads that.
-        let comment = line.is_none()
-            && (matches!(a.kind, AskKind::Single | AskKind::Multi)
-                || review && !edit.text.trim().is_empty());
+        let comment = line.is_none() && (!review || !edit.text.trim().is_empty());
         let input = line.unwrap_or_else(|| {
             let key = if focused { "Enter" } else { "R" };
             let answer = field(t, input, focused).child(cap(t, Cap::T(key), false));
@@ -577,9 +575,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             }))
         });
         body = body.child(input.mt(12.0));
-        if comment && let Some(i) = s.db.issue(&a.issue).filter(|i| !i.private) {
-            let line = format!("Everyone who can see {} can read this.", i.id);
-            body = body.child(para(line, META, t.ink3).mt(6.0));
+        if comment {
+            body = body.children(s.db.readers(a).map(|l| para(l, META, t.ink3).mt(6.0)));
         }
     }
     if low && a.kind == AskKind::Handoff {

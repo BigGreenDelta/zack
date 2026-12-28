@@ -52,29 +52,62 @@ async fn the_front_page_lists_finished_work_for_its_person() {
 }
 
 #[tokio::test]
-async fn the_answer_page_says_who_reads_the_answer() {
+async fn an_answer_from_the_page_becomes_a_comment_only_if_the_page_said_so() {
     let lab = Lab::new().await;
     let (id, cookie) = lab.owner().await;
     let owner = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let page = async |on: Option<&Value>| {
         let ask = Id::new_v4();
-        let mut input = json!({ "id": ask, "to": id, "question": "Ship it?", "deadline": Utc::now() + TimeDelta::minutes(30) });
+        let mut input = json!({ "id": ask, "to": id, "question": "Ship it?", "options": ["Yes", "No"], "deadline": Utc::now() + TimeDelta::minutes(30) });
         if let Some(on) = on {
             input["issue"] = on["id"].clone();
         }
         op(&lab, &owner, "request.ask", input).await.is(200);
-        lab.get(&format!("/approve/{ask}"), &cookie)
-            .await
-            .is(200)
-            .body
+        let path = format!("/approve/{ask}");
+        let page = lab.get(&path, &cookie).await.is(200);
+        (path, page)
     };
     let shared = issue(&lab, &owner, json!({ "title": "Shared" })).await;
     let line = format!("Everyone who can see Z-{} can read this.", shared["number"]);
-    assert!(page(Some(&shared)).await.contains(&line));
+    let comments = async || {
+        let input = json!({ "ref": format!("issue:{}", shared["id"].as_str().unwrap()) });
+        let detail = op(&lab, &owner, "issue.get", input).await.is(200).json();
+        detail["data"]["comments"]["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    // A button says as much as typed words. A page from before the update sends no `told`.
+    let mut expected = 0;
+    for told in [false, true] {
+        for (action, answer) in [("option:0", ""), ("answer", "Tomorrow")] {
+            let (path, page) = page(Some(&shared)).await;
+            let line_at = page.body.find(&line).unwrap();
+            assert!(line_at < page.body.find("value=\"option:0\"").unwrap());
+            assert_eq!(page.body.matches("name=\"told\"").count(), 2);
+            let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+            let mut fields = vec![
+                ("csrf", csrf.as_str()),
+                ("rev", rev.as_str()),
+                ("action", action),
+                ("answer", answer),
+            ];
+            if told {
+                fields.push(("told", "1"));
+                expected += 1;
+            }
+            let sent = lab.submit(&path, &cookie, &fields).await;
+            assert!(sent.status.is_success() || sent.status.is_redirection());
+            let after = lab.get(&path, &cookie).await.is(200).body;
+            assert!(!after.contains("value=\"option:0\""), "it is answered");
+            assert_eq!(comments().await, expected, "{action} {told}");
+        }
+    }
     // A private issue has no other readers, and without an issue there is no comment.
     let secret = json!({ "title": "Quiet", "scope": "private" });
     let secret = issue(&lab, &owner, secret).await;
     for on in [Some(&secret), None] {
-        assert!(!page(on).await.contains("can read this"));
+        let (_, page) = page(on).await;
+        assert!(!page.body.contains("can read this") && !page.body.contains("told"));
     }
 }

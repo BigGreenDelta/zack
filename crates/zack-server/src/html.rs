@@ -352,6 +352,8 @@ struct Form {
     agent: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
+    /// Sent by a page that says who reads the answer.
+    told: Option<String>,
     /// What the other computer shows.
     code: String,
     collection: String,
@@ -1969,22 +1971,24 @@ fn card(
             out.push_str(&button("", "reject", "Reject"));
         }
         Kind::Ask if agreed => {
+            // The answer becomes a comment on the issue, that of a button as well.
+            let mut told = "";
+            if let Some(issue) = d.issue.as_ref().filter(|i| !i.private) {
+                told = "<input type=\"hidden\" name=\"told\" value=\"1\">";
+                let _ = write!(
+                    out,
+                    "<p class=\"fine\">Everyone who can see Z-{} can read this.</p>{told}",
+                    issue.number
+                );
+            }
             for (n, option) in d.options.iter().enumerate() {
                 let best = d.recommended.as_ref() == Some(option);
                 let class = if best { "p" } else { "" };
                 out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
             }
             // Its own form: Enter in the field must not press the first option.
-            let _ = write!(out, "</form>{form}");
+            let _ = write!(out, "</form>{form}{told}");
             out.push_str("<label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\" maxlength=\"4000\"></textarea></label>");
-            // The answer becomes a comment on the issue.
-            if let Some(issue) = d.issue.as_ref().filter(|i| !i.private) {
-                let _ = write!(
-                    out,
-                    "<p class=\"fine\">Everyone who can see Z-{} can read this.</p>",
-                    issue.number
-                );
-            }
             out.push_str(&button("", "answer", "Send answer"));
         }
         // A question has no button that says no.
@@ -2046,6 +2050,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             id: d.id,
             expected,
             reply,
+            told: form.told.is_some(),
         }))
     };
     let review = match action {

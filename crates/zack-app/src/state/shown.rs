@@ -197,6 +197,7 @@ fn card(db: &Db, a: &Ask) -> Card {
         let rev = remote.as_ref().map(|r| &r.rev);
         (rev, s.full, format!("{:?}", s.card)).hash(&mut h);
     }
+    db.readers(a).hash(&mut h);
     db.name(from).hash(&mut h);
     // Where the key goes and what it may do there.
     for who in [from, to] {

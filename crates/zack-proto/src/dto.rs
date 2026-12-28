@@ -3464,6 +3464,10 @@ pub struct RequestAnswerInput {
     pub id: Id,
     pub expected: Rev,
     pub reply: Reply,
+    /// Whoever answers was shown that everyone who can see the issue reads this. Only then the answer
+    /// also becomes a comment there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 pub type RequestAnswerOutput = Request;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

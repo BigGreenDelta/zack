@@ -57,7 +57,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 37 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,deadline:Time` | `Request` | zack_request / apply |
 | 38 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_request / apply |
 | 39 | `request.claim` | write | `V` | `Request` | zack_request / apply |
-| 40 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_request / apply |
+| 40 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_request / apply |
 | 41 | `request.takeover` | write | `id:Id,parent:Id,instruction:str,where:str` | `Request` | zack_request / apply |
 | 42 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_request / apply |
 | 43 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_request / apply |
@@ -259,7 +259,7 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 - An issue that moves to `in_review` is a `review` card for one person: whoever is behind its creator, else the project lead, else whoever is behind the assignee. A person who is disabled is skipped. A private issue is a card for the first one only. Issues that were in review before this rule have no card until their next move there.
 - A `review` card has the current `stand`, the `proof` as in `issue.get` and one `pr` per pull request in `changes`. To accept, move the issue to `done`. To send it back, comment what is missing, then move it to `todo`. That ends its proof.
 - `inbox.list` starts with the cards that hold up the most. `waiting` counts the open issues behind the issue of a card, over any number of steps.
-- The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question. Whoever reads the issue reads it. If the issue was private when the question was asked, the comment is only written while it still is.
+- The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question, if `told` is `true`. Whoever reads the issue reads it, so a client sends `told` only when it has shown exactly that to the person who answers. If the issue was private when the question was asked, there is no comment.
 
 ## Errors
 

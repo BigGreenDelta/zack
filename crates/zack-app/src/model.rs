@@ -731,6 +731,13 @@ impl Db {
     pub fn issue(&self, id: &str) -> Option<&Issue> {
         self.issues.iter().find(|i| i.is(id))
     }
+    /// Who else reads an answer to this. The card shows these words, and only then the answer may
+    /// become a comment.
+    pub fn readers(&self, a: &Ask) -> Option<String> {
+        let i = self.issue(&a.issue).filter(|i| !i.private)?;
+        matches!(a.kind, AskKind::Single | AskKind::Multi | AskKind::Review)
+            .then(|| format!("Everyone who can see {} can read this.", i.id))
+    }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
         self.issues.iter_mut().find(|i| i.is(id))
     }

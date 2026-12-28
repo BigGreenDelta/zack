@@ -1875,17 +1875,6 @@ async fn link_pr(
     .map_err(db)
 }
 
-/// Whether everybody in the workspace reads this issue.
-pub(crate) async fn shared(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND id=$2 AND scope='workspace')",
-    )
-    .bind(workspace)
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)
-}
 /// Write one comment whose issue, id and proof were checked.
 async fn remark(
     tx: &mut Tx<'_>,
@@ -1915,15 +1904,14 @@ async fn remark(
 /// Leave an answered question on its issue, where the next one at work looks. The comment carries
 /// the id of the request, so there is one per question and `rights` can tell the two voices apart.
 ///
-/// A comment is read by everybody who reads the issue. `shared` says that the question was asked on
-/// a shared issue. If it was not, its answer only goes to an issue that is still private.
+/// Everybody who reads the issue reads it, so the question was asked on a shared issue, and whoever
+/// answered was told.
 pub(crate) async fn leave_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     frame: &mut Frame,
     issue: Id,
     request: Id,
-    shared: bool,
     (question, answer): (&str, &str),
 ) -> Result<(), ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
@@ -1932,9 +1920,6 @@ pub(crate) async fn leave_answer(
         Err(NotFound) => return Ok(()),
         Err(e) => return Err(e),
     };
-    if !shared && on.issue.scope != Some(Scope::Private) {
-        return Ok(());
-    }
     let taken: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT FROM comments WHERE workspace_id=$1 AND id=$2)")
             .bind(viewer.workspace)

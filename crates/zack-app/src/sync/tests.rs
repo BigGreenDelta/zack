@@ -17,6 +17,7 @@ const A1: &str = "00000000-0000-4000-8000-000000000002";
 const P1: &str = "00000000-0000-4000-8000-000000000003";
 const I1: &str = "00000000-0000-4000-8000-000000000004";
 const I2: &str = "00000000-0000-4000-8000-000000000005";
+const S9: &str = "00000000-0000-4000-8000-00000000009f";
 const I9: &str = "00000000-0000-4000-8000-000000000006";
 const R1: &str = "00000000-0000-4000-8000-000000000007";
 const S1: &str = "00000000-0000-4000-8000-000000000008";
@@ -1039,6 +1040,10 @@ impl Fake {
                 "creator":actor,"updated_at":AT}), &input["fields"]),
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
+            "request.answer" => {
+                let asked = self.more.iter().cloned().chain(rows()).find(|r| r.id == id);
+                (asked.unwrap().data, &Value::Null)
+            }
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
@@ -3976,12 +3981,12 @@ fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let device = Device::new(&origin);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
-    face(&mut ui);
+    face(&mut ui, I1);
     (fake, device, ui)
 }
-/// The person walks to the finished work and has it before them for a moment.
-fn face(ui: &mut Window) {
-    ui.update(|s, tx| s.run(Act::Item(I1.into()), tx));
+/// The person walks to a card and has it before them for a moment.
+fn face(ui: &mut Window, card: &str) {
+    ui.update(|s, tx| s.run(Act::Item(card.into()), tx));
     for secs in [0.0, 1.0 / 60.0, 0.0, 0.5, 0.0] {
         ui.frame(secs);
     }
@@ -4049,6 +4054,51 @@ fn accept_moves_finished_work_to_done() {
 }
 
 #[test]
+fn an_answer_says_whether_the_card_named_its_readers() {
+    let (origin, fake) = serve();
+    // The same question on an issue that nobody else reads.
+    let mut issue = rows().into_iter().find(|r| r.id == I1).unwrap();
+    issue.id = I9.into();
+    for (key, value) in [("id", I9), ("scope", "private")] {
+        issue.data[key] = json!(value);
+    }
+    issue.data["number"] = json!(50);
+    let mut ask = rows().into_iter().find(|r| r.id == Q1).unwrap();
+    ask.id = S9.into();
+    let subject = format!("request:{S9}");
+    for (at, value) in [
+        ("/id", S9),
+        ("/issue", I9),
+        ("/card/id", S9),
+        ("/card/subject", subject.as_str()),
+    ] {
+        *ask.data.pointer_mut(at).unwrap() = json!(value);
+    }
+    fake.lock().unwrap().more = vec![issue, ask];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "both questions", |s| {
+        s.ask(Q1).is_some() && s.ask(S9).is_some()
+    });
+    for (n, (card, told)) in [(Q1, json!(true)), (S9, Value::Null)]
+        .into_iter()
+        .enumerate()
+    {
+        face(&mut ui, card);
+        let line = words(&mut ui).iter().any(|w| w.contains("can read this"));
+        assert_eq!(line, told == true);
+        ui.update(|s, tx| s.run(Act::Choose(card.into(), 0), tx));
+        wait(&mut ui, "the write", |_| wrote(&fake).len() > n);
+        let (op, input) = wrote(&fake).pop().unwrap();
+        assert_eq!(
+            (op.as_str(), &input["id"]),
+            ("request.answer", &json!(card))
+        );
+        assert_eq!(input["told"], told);
+    }
+}
+
+#[test]
 fn accept_counts_only_for_the_proof_that_was_read() {
     let (fake, _device, mut ui) = finished_window();
     {
@@ -4064,7 +4114,7 @@ fn accept_counts_only_for_the_proof_that_was_read() {
     ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
     assert!(toasted(&ui.state, "just changed"));
     assert!(wrote(&fake).is_empty());
-    face(&mut ui);
+    face(&mut ui, I1);
     ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
     wait(&mut ui, "the write", |_| !wrote(&fake).is_empty());
 }
@@ -4122,7 +4172,7 @@ fn work_never_goes_back_without_its_sentence() {
     // The words stand in the field again, and sending them once more takes the work along.
     assert_eq!(ui.state.reply[I1].text, "The test is missing");
     fake.lock().unwrap().denied.clear();
-    face(&mut ui);
+    face(&mut ui, I1);
     ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
     wait(&mut ui, "both writes", |_| {
         wrote(&fake).len() > all.len() + 1
@@ -4132,12 +4182,13 @@ fn work_never_goes_back_without_its_sentence() {
     wait(&mut ui, "nothing left over", |_| kept(&device) == (0, 0));
 }
 
-/// The disk refuses the sentence, or what became of it. The move does not stay there alone.
+/// The disk refuses the sentence, what became of it, or the move. The move never goes out alone.
 #[test]
 fn a_full_disk_never_leaves_the_move_alone() {
     for full in [
         "INSERT ON pending WHEN NEW.op='issue.comment'",
         "INSERT ON conflicts WHEN NEW.key<>'drafts'",
+        "INSERT ON pending WHEN NEW.op='issue.transition'",
     ] {
         let (fake, device, mut ui) = finished_window();
         deny(&fake, "/op/issue.comment", 400, "invalid_input");
@@ -4149,12 +4200,25 @@ fn a_full_disk_never_leaves_the_move_alone() {
         .unwrap();
         say_what_is_missing(&mut ui);
         write_to(&mut ui);
-        // The edit gets through, or the sentence is asked for again and again.
-        wait(&mut ui, "the next round", |_| {
-            wrote(&fake).len() > 1 || wrote(&fake).iter().any(|w| w.0 == "issue.update")
+        // The edit gets through, or the sentence is asked for again and again, or it came back.
+        wait(&mut ui, "the next round", |s| {
+            toasted(s, "Not saved")
+                || wrote(&fake).len() > 1
+                || wrote(&fake).iter().any(|w| w.0 == "issue.update")
         });
         let left = store::unsent(&path).unwrap();
         assert!(left.iter().all(|p| p.op != "issue.transition"), "{full}");
+        // With room again, what only the memory still held goes out.
+        disk.execute_batch("DROP TRIGGER full").unwrap();
+        write_to(&mut ui);
+        wait(&mut ui, "an empty queue", |_| {
+            kept(&device).0 == 0
+                && wrote(&fake)
+                    .iter()
+                    .filter(|w| w.0 == "issue.update")
+                    .count()
+                    > 1
+        });
         let all = wrote(&fake);
         assert!(all.iter().all(|w| w.0 != "issue.transition"), "{all:?}");
     }
