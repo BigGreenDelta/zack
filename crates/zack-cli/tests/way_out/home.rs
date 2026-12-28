@@ -256,6 +256,10 @@ pub enum Step {
     Line,
     /// The person's own file, new or in place of the one that is there.
     Own(&'static str),
+    /// The person moves the file to their dotfiles and leaves a link, or turns a link to those.
+    Link(&'static str),
+    /// Moves a file to the dotfiles and leaves a link to it.
+    Move(&'static str),
     Rename(&'static str, &'static str),
 }
 /// A home while a person works in it, with Zack and, in `own`, as it would be without.
@@ -319,7 +323,7 @@ impl Life {
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.home.join(path)).unwrap_or_default()
     }
-    fn run(&mut self, command: &mut Command) -> bool {
+    pub fn run(&mut self, command: &mut Command) -> bool {
         let release = release();
         let path = format!("{}:/usr/bin:/bin", release.dir.join("bin").display());
         let (before, mut pieces) = (tree(&self.home), self.pieces());
@@ -368,7 +372,9 @@ impl Life {
         let real = fs::canonicalize(&self.home).unwrap();
         let of = |field: &str| list[field].as_object().cloned().unwrap_or_default();
         let name = |path: &str| {
-            let path = Path::new(path).strip_prefix(&real);
+            // The person may have moved it behind a link since.
+            let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+            let path = path.strip_prefix(&real);
             path.unwrap().to_str().unwrap().to_owned()
         };
         let mut found = BTreeMap::new();
@@ -387,15 +393,15 @@ impl Life {
                 .flat_map(|e| sections.map(|s| format!("{s} {e}")));
             // In TOML the section is part of the name of the table.
             let all: Vec<String> = all.collect();
-            let path = name(&path);
             // The person may have given the file the other name since.
             for other in [NEWER, OPENCODE]
                 .iter()
                 .filter(|_| path.contains("opencode"))
             {
-                found.insert(other.to_string(), all.clone());
+                let other = real.join(other);
+                found.insert(name(other.to_str().unwrap()), all.clone());
             }
-            found.insert(path, all);
+            found.insert(name(&path), all);
         }
         for (path, line) in of("lines") {
             found.insert(name(&path), vec![line["text"].as_str().unwrap().into()]);
@@ -422,7 +428,7 @@ impl Life {
         // Through the link, if there is one.
         let mut name = path.to_owned();
         while let Some(Item::Link(to)) = self.own.get(&name) {
-            name = to.to_str().unwrap().into();
+            name = to.to_str().unwrap().trim_start_matches("../").into();
         }
         if let Some(Item::File(_, text)) = self.own.get_mut(&name) {
             *text = edit(text);
@@ -462,7 +468,14 @@ impl Life {
                 let read = |t: &str| kind.read(t).ok();
                 let own = match &self.own[path] {
                     Item::File(_, text) => String::from_utf8(text.clone()).unwrap(),
-                    _ => self.read(&format!("dot/{}", path.rsplit('/').next().unwrap())),
+                    Item::Link(to) => {
+                        let to = to.to_str().unwrap().trim_start_matches("../");
+                        match self.own.get(to) {
+                            Some(Item::File(_, text)) => String::from_utf8(text.clone()).unwrap(),
+                            _ => self.read(path),
+                        }
+                    }
+                    _ => self.read(path),
                 };
                 // What nobody can read, nobody edits by its structure either.
                 let (Some(data), Some(_)) = (read(&own), read(&self.read(path))) else {
@@ -499,7 +512,7 @@ impl Life {
                     let mode = self.mode(profile);
                     let mut name = profile.to_owned();
                     while let Some(Item::Link(to)) = self.own.get(&name) {
-                        name = to.to_str().unwrap().into();
+                        name = to.to_str().unwrap().trim_start_matches("../").into();
                     }
                     self.own.insert(name, Item::File(mode, after.into_bytes()));
                 }
@@ -516,14 +529,48 @@ impl Life {
                 let text = format!("my own {path}\n");
                 self.own
                     .insert(path.into(), Item::File(0o600, text.into_bytes()));
-                // Every folder with a file of the person in it has to stay.
-                for dir in Path::new(path).ancestors().skip(1) {
-                    let name = dir.to_str().unwrap().to_owned();
-                    if !name.is_empty() && !self.own.contains_key(&name) {
-                        let mode = self.mode(&name);
-                        self.own.insert(name, Item::Folder(mode));
-                    }
+                self.keep_folders(path);
+            }
+            Step::Link(path) => {
+                let real = self.home.join(path);
+                let name = format!("kept/{}", path.rsplit('/').next().unwrap());
+                let kept = self.home.join(&name);
+                if !real.is_file() || kept.exists() {
+                    return;
                 }
+                fs::create_dir_all(self.home.join("kept")).unwrap();
+                fs::copy(&real, &kept).unwrap();
+                fs::remove_file(&real).unwrap();
+                symlink(&kept, &real).unwrap();
+                let item = Item::File(self.mode(&name), fs::read(&kept).unwrap());
+                self.own.insert(name.clone(), item);
+                self.own.insert(path.into(), Item::Link(kept));
+                self.keep_folders(&name);
+                self.keep_folders(path);
+            }
+            Step::Move(path) => {
+                let old = self.home.join(path);
+                let name = format!("dot/moved-{}", path.rsplit('/').next().unwrap());
+                let new = self.home.join(&name);
+                let plain = fs::symlink_metadata(&old).is_ok_and(|m| m.is_file());
+                if !plain || new.exists() {
+                    return;
+                }
+                fs::create_dir_all(new.parent().unwrap()).unwrap();
+                fs::rename(&old, &new).unwrap();
+                let up = "../".repeat(path.matches('/').count());
+                let link = Path::new(&up).join(&name);
+                symlink(&link, &old).unwrap();
+                // One that Zack made is the person's from now on, without what Zack wrote.
+                let none = Item::File(self.mode(&name), vec![]);
+                let item = self.own.remove(path).unwrap_or(none);
+                self.own.insert(name.clone(), item);
+                self.own.insert(path.into(), Item::Link(link));
+                if self.edited.iter().any(|e| e == path) {
+                    self.edited.push(name.clone());
+                }
+                self.keep_folders(&name);
+                self.keep_folders(path);
             }
             Step::Rename(from, to) => {
                 let (old, new) = (self.home.join(from), self.home.join(to));
@@ -535,6 +582,16 @@ impl Life {
                         self.edited.push(to.into());
                     }
                 }
+            }
+        }
+    }
+    /// Every folder with a file of the person in it has to stay.
+    fn keep_folders(&mut self, path: &str) {
+        for dir in Path::new(path).ancestors().skip(1) {
+            let name = dir.to_str().unwrap().to_owned();
+            if !name.is_empty() && !self.own.contains_key(&name) {
+                let mode = self.mode(&name);
+                self.own.insert(name, Item::Folder(mode));
             }
         }
     }
@@ -699,6 +756,47 @@ fn a_command_that_nobody_installed_stays() {
             live(system, &[(place, "my command")], &[Step::Install]);
         }
         live(system, &[], &[Step::Install, Step::Own(COMMAND)]);
+    }
+}
+/// The bytes are still those of Zack, but the link is the person's.
+#[test]
+fn a_link_in_place_of_a_file_or_to_another_place_stays() {
+    let before = [(".claude/settings.json", "{}")];
+    for path in [SKILL, VIEWER, COMMAND] {
+        live(
+            "Linux",
+            &before,
+            &[Step::Install, Step::Connect, Step::Link(path)],
+        );
+    }
+    live("Darwin", &before, &[Step::Install, Step::Link(COMMAND)]);
+}
+/// People keep their dotfiles in one folder, and some start with that after Zack is there.
+#[test]
+fn files_moved_behind_links_lose_what_zack_wrote_and_nothing_else() {
+    for (system, profile) in [("Linux", ".profile"), ("Darwin", ".zprofile")] {
+        let texts = [
+            (CURSOR, "{\"theme\":1}"),
+            (CODEX, "model = 1\n"),
+            (profile, "a\n"),
+        ];
+        for before in [&texts[..], &texts[..2]] {
+            let moves = [CURSOR, CODEX, profile].map(Step::Move);
+            let [a, b, c] = moves;
+            let steps = [Step::Install, Step::Connect, a, b, c];
+            live(system, before, &steps);
+            let [a, b, c] = [CURSOR, CODEX, profile].map(Step::Move);
+            let more = [
+                Step::Install,
+                Step::Connect,
+                a,
+                b,
+                c,
+                Step::Install,
+                Step::Connect,
+            ];
+            live(system, before, &more);
+        }
     }
 }
 #[test]
@@ -941,6 +1039,8 @@ fn random(seed: u64) -> Option<String> {
                 Step::Own(places[dice.roll(7) as usize])
             }
             5 if opencode == NEWER => Step::Rename(NEWER, OPENCODE),
+            6 => Step::Link([SKILL, COMMAND, VIEWER][dice.roll(3) as usize]),
+            7 | 8 => Step::Move([&files[..], &[profile]].concat()[dice.roll(7) as usize]),
             _ => Step::Edit(files[dice.roll(6) as usize], dice.roll(9)),
         };
         life.step(&step);

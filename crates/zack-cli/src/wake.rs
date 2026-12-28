@@ -9,6 +9,7 @@ use crate::{
     bridge::{Open, Posted, Prompt},
     client::{Client, backoff},
     dir::Dir,
+    door::own,
     error::{Error, Result},
     seat::{self, Host, Look, Mark, Mode, Proof, Seat},
     terms,
@@ -256,7 +257,7 @@ impl Waker {
     }
     fn save(&self, desk: &Desk) -> Result<()> {
         let bytes = serde_json::to_vec(desk).map_err(|_| Error::invalid("wake-up"))?;
-        self.desks.write(Self::key(&desk.seat), &bytes, 0o600)
+        own::write(&self.desks, &Self::key(&desk.seat), &bytes)
     }
     fn desks(&self) -> Result<Vec<Desk>> {
         let names = self.desks.names()?;
@@ -291,7 +292,9 @@ impl Waker {
     /// A person opened these. Whatever they have not read can go into their windows now, also what
     /// a client got before and did not get to.
     fn welcome(&self) -> Result<()> {
-        for seat in std::mem::take(&mut *held(&self.came)) {
+        // Out of the lock first. The loop puts some of them back.
+        let came = std::mem::take(&mut *held(&self.came));
+        for seat in came {
             let Some(mut desk) = self.desk(&seat)? else {
                 continue;
             };

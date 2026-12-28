@@ -11,7 +11,6 @@ pub mod client;
 pub mod commands;
 pub mod connect;
 pub mod daemon;
-pub mod dir;
 pub mod document;
 pub mod door;
 pub mod error;
@@ -31,6 +30,8 @@ pub mod terms;
 pub mod toml_section;
 pub mod wake;
 pub mod yaml_entry;
+
+pub use door::dir;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use client::Client;
@@ -494,7 +495,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                         Error::invalid("--since takes \"last\" or a sequence number.")
                     })?),
                 };
-            commands::prime(&open()?, since, project).await?;
+            commands::prime(&open()?, since, project, None).await?;
         }
         Command::Wait {
             cursor,

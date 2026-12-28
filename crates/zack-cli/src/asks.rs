@@ -3,6 +3,7 @@
 use crate::{
     client::Client,
     dir::Dir,
+    door::own,
     error::{Error, Result},
     profile::Store,
     seat::{self, Host, Seat},
@@ -169,7 +170,7 @@ impl Asks {
     }
     fn save(&self, ask: &Ask) -> Result<()> {
         let bytes = serde_json::to_vec(ask).map_err(|_| Error::invalid("ask"))?;
-        self.0.write(Self::name(ask.request), &bytes, 0o600)?;
+        own::write(&self.0, &Self::name(ask.request), &bytes)?;
         // Another process can have read the answer in this moment.
         if self.holds(&format!("{}{DONE}", ask.request))? {
             self.forget(ask.request);
@@ -218,12 +219,12 @@ impl Asks {
     /// It is over, and it stays over when somebody asks the same again.
     pub fn done(&self, request: Id) {
         // On a full disk this fails and the next line does not. The answer was read all the same.
-        let _ = self.0.write(format!("{request}{DONE}"), b"", 0o600);
+        let _ = own::write(&self.0, &format!("{request}{DONE}"), b"");
         self.forget(request);
     }
     /// It never got to the server, or it is about something that can come again.
     pub fn forget(&self, request: Id) {
-        let _ = self.0.remove(Self::name(request));
+        let _ = own::remove(&self.0, Self::name(request));
     }
     fn files(&self) -> Result<Vec<Result<Ask, Strange>>> {
         let names = self.0.names()?;
@@ -399,13 +400,13 @@ impl Asks {
         let name = name.map(|r| format!("{}{READ}", r.request));
         let bytes = serde_json::to_vec(&read).unwrap_or_default();
         // On a full disk only the word about it can get lost. The answer was read all the same.
-        let name = name.filter(|name| self.0.write(name, &bytes, 0o600).is_ok());
+        let name = name.filter(|name| own::write(&self.0, name, &bytes).is_ok());
         let ids = read.receipts.iter().map(|r| r.request);
         for id in ids.chain(read.also) {
             self.done(id);
         }
         match report(client, read.seat.id(), "working", true, &mut read.receipts).await {
-            Ok(()) => drop(name.map(|name| self.0.remove(name))),
+            Ok(()) => drop(name.map(|name| own::remove(&self.0, name))),
             Err(e) => eprintln!("Zack cannot report that the work goes on: {e}"),
         }
     }
@@ -430,7 +431,7 @@ impl Asks {
                 self.done(receipt.request);
             }
             take(&read)?;
-            let _ = self.0.remove(&name);
+            let _ = own::remove(&self.0, &name);
         }
         Ok(young)
     }

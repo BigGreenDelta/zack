@@ -4,6 +4,7 @@ use crate::{
     bridge::Bridge,
     client::{Client, MAX_RESULT, Reply},
     dir::{Dir, effective_uid},
+    door::own,
     error::{Error, Result},
     jsonc,
     profile::Store,
@@ -696,7 +697,7 @@ pub fn purge_offloads(profile: &Dir, max_age: Duration) {
         // An unreadable or future timestamp counts as new.
         let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
         if age.unwrap_or_default() >= max_age {
-            let _ = dir.remove(&name);
+            let _ = own::remove(&dir, &name);
         }
     }
 }

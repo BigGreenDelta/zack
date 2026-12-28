@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UnixStream},
 };
 use zack_cli::{
     adapters::{self, Homes, Launch, Outcome},
@@ -24,6 +24,7 @@ use zack_cli::{
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
+    door,
     error::Error,
     export,
     keys::{Scrubber, dangerous_env},
@@ -3076,16 +3077,16 @@ fn export_writes_through_the_directory_it_opened() {
     let moved = home.0.join("moved");
     fs::rename(&out, &moved).unwrap();
     symlink(&outside, &out).unwrap();
-    root.write("late.md", b"late", 0o644).unwrap();
+    door::export(&root, "late.md", b"late").unwrap();
     nested.child_or_new("new", 0o777).unwrap();
-    nested.write("late.md", b"late", 0o644).unwrap();
+    door::export(&nested, "late.md", b"late").unwrap();
     assert!(moved.join("late.md").exists() && moved.join("a/late.md").exists());
     assert!(moved.join("a/new").is_dir());
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     for name in ["../x", "/tmp/x", "a/x", "..", ".", ""] {
-        assert!(root.write(name, b"x", 0o644).is_err(), "{name}");
+        assert!(door::export(&root, name, b"x").is_err(), "{name}");
         assert!(root.child_or_new(name, 0o777).is_err(), "{name}");
-        assert!(root.remove(name).is_err(), "{name}");
+        assert!(door::own::remove(&root, name).is_err(), "{name}");
     }
     assert!(Dir::open(&out).is_err(), "a link is no root");
 }
@@ -3991,6 +3992,23 @@ async fn connect_reports_as_json_and_takes_everything_back() {
         "{}",
         out(&output)
     );
+    // The end says what to do now, to a person and to an agent that reads only the last line.
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let ask = "ay to your agent: What is waiting for me in Zack?";
+    for new in [false, true] {
+        let next = if new {
+            fs::remove_file(bench.home.0.join(".cursor/mcp.json")).unwrap();
+            format!("Restart Cursor. Then s{ask}")
+        } else {
+            format!("S{ask}")
+        };
+        let output = bench.zack(&args, "").await;
+        let said = out(&output);
+        assert!(said.contains(&format!("\n\n{next}\n")), "{said}");
+        let last: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+        assert_eq!(last["next"], next);
+        assert!(last["through"].is_string(), "{said}");
+    }
     assert_eq!(mock.to("/oauth/device/code").len(), 1);
 
     // A listener without a service manager ends too, or it would outlive the sign-in.
@@ -4262,10 +4280,17 @@ async fn the_next_answer_waits_for_the_session_to_finish() {
     child.kill().await.unwrap();
 
     let second = desk.answered(112, true, desk.seat(1));
-    let (mut child, _) = listener(&desk.bench).await;
+    let (mut child, socket) = listener(&desk.bench).await;
+    // Zack in the session that was started tells its name too, and that is no person.
+    let mut line = UnixStream::connect(&socket).await.unwrap();
+    let open = json!({"seat":desk.seat(1),"state":"working","new":true});
+    let news = json!({"type":"attach","open":[open]});
+    let sent = line.write_all(format!("{news}\n").as_bytes()).await;
+    sent.unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(desk.starts().len(), 1);
     assert!(!desk.told(&second, "open_session"));
+    drop(line);
     fs::remove_file(desk.bench.home.0.join("busy")).unwrap();
     until("the receipt", || desk.told(&second, "resumed")).await;
     child.kill().await.unwrap();
