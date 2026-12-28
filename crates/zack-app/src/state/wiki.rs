@@ -3,7 +3,7 @@
 use super::*;
 use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
-use crate::sync::{Kept, PageCmd, Text};
+use crate::sync::{Kept, PageCmd, Text, united};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
 
 const GONE: &str = "This page is no longer there";
@@ -258,8 +258,48 @@ impl Wiki {
             return None;
         }
         let k = self.kept.remove(id)?;
-        self.base = k.mine;
+        // After a restart the proof can be asked for while another page is open.
+        if let Some(w) = self.editor_of(id).filter(|w| w.seen.is_none()) {
+            w.base = k.mine;
+        }
         Some(k.key)
+    }
+    /// What this window has of a page, on screen or put aside.
+    fn editor_of(&mut self, page: &str) -> Option<&mut Self> {
+        if self.page == page {
+            return Some(self);
+        }
+        self.asleep.get_mut(page).map(|w| &mut **w)
+    }
+    fn text(&self) -> Text {
+        let title = self.title.text.trim();
+        Text {
+            title: if title.is_empty() { "Untitled" } else { title }.into(),
+            md: self.ed.doc.markdown(),
+        }
+    }
+    /// The kept edit has words this editor is without. They stand in it from here on, or the next letter
+    /// typed would take their place. True when something came in.
+    fn take_up(&mut self, k: &Kept) -> bool {
+        let now = self.text();
+        let base = if self.seen.is_some() {
+            &k.base
+        } else {
+            &self.base
+        };
+        let all = united(base, &now, k);
+        if all == now {
+            return false;
+        }
+        if all.md != now.md {
+            self.ed.merge(&now.md, &all.md);
+        }
+        if all.title != now.title {
+            self.title = TextEdit::new(all.title);
+        }
+        // What was disputed is asked again as soon as the page of the others comes.
+        (self.seen, self.their_title) = (None, None);
+        true
     }
 }
 
@@ -455,11 +495,7 @@ impl State {
     // ── Saving ─────────────────────────────────────────────────────────────
 
     fn wiki_text(&self) -> Text {
-        let title = self.wiki.title.text.trim();
-        Text {
-            title: if title.is_empty() { "Untitled" } else { title }.into(),
-            md: self.wiki.ed.doc.markdown(),
-        }
+        self.wiki.text()
     }
     fn wiki_dirty(&mut self) {
         self.wiki.unsaved = true;
@@ -657,23 +693,27 @@ impl State {
     }
     pub(super) fn wiki_kept(&mut self, mut k: Kept) {
         // The key is another one as soon as the disk knows more than we do.
-        if let Some(own) = self.wiki.kept.get(&k.page).filter(|own| own.key == k.key) {
-            (k.base, k.mine) = (own.base.clone(), own.mine.clone());
-        }
+        let own = self.wiki.kept.get(&k.page).filter(|own| own.key == k.key);
+        let own = own.map(|own| (k.base, k.mine) = (own.base.clone(), own.mine.clone()));
         let slug = self.db.page_by(&k.page).map(|p| p.id.clone());
         if let Some(p) = slug.as_ref().and_then(|p| self.db.page_mut(p)) {
             // The server never had our text, and what it has comes with the next pull.
             (p.name, p.md) = (k.base.title.clone(), k.base.md.clone());
         }
-        let open = self.wiki.page == k.page;
-        let ours = if open {
-            Some(&mut self.wiki)
-        } else {
-            self.wiki.asleep.get_mut(&k.page).map(|w| &mut **w)
-        };
-        if let Some(w) = ours.filter(|w| w.seen.is_none()) {
-            // Everything since that base is ours again. What comes next is merged against it.
-            w.base = k.base.clone();
+        let (mut came, mut more) = (false, false);
+        if let Some(w) = self.wiki.editor_of(&k.page) {
+            came = own.is_none() && w.take_up(&k);
+            more = came && w.text() != k.mine;
+            if w.seen.is_none() {
+                // Everything since that base is ours again. What comes next is merged against it.
+                w.base = k.base.clone();
+            }
+        }
+        if came && let Some(live) = &mut self.live {
+            live.refresh();
+        }
+        if more && self.wiki.page == k.page {
+            self.wiki_dirty();
         }
         let page = k.page.clone();
         if self.wiki.kept.insert(page.clone(), k).is_some() {
@@ -2257,5 +2297,120 @@ impl State {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "payments";
+    fn opened(title: &str, md: &str) -> (State, Text) {
+        let mut s = State::mock();
+        let p = s.db.page_mut(PAGE).unwrap();
+        (p.name, p.md) = (title.into(), md.into());
+        s.apply(Act::OpenPage(PAGE.into()));
+        let now = s.wiki_text();
+        assert_eq!((&*now.title, &*now.md), (title, md));
+        (s, now)
+    }
+    fn refused(s: &State, base: &Text, title: &str, md: &str) -> Kept {
+        Kept {
+            key: "refused".into(),
+            page: s.wiki.page.clone(),
+            base: base.clone(),
+            mine: Text {
+                title: title.into(),
+                md: md.into(),
+            },
+            why: Some("Z-999 was not found".into()),
+            saving: false,
+        }
+    }
+    fn write(s: &mut State, words: &str) {
+        let id = s.wiki.ed.doc.blocks[0].id;
+        let field = s.wiki.ed.field(id.into()).unwrap();
+        field.set_caret(field.text.len());
+        field.insert(words);
+        s.wiki.ed.typed(id.into());
+        assert!(s.wiki_text().md.contains(words));
+        s.wiki_dirty();
+    }
+
+    /// While a proof is on its way the page stands there as the others have it. When the server refuses
+    /// the proof the words come back into the editor, and the next letter goes behind them.
+    #[test]
+    fn a_letter_after_a_refused_proof_takes_nothing_away() {
+        for (title, md) in [
+            ("Invoices", "One\n\nTwo"),
+            ("Pay", "One more\n\nTwo"),
+            ("Pay", "One\n\nTwo\n\nThree"),
+            ("Pay", "One"),
+        ] {
+            let (mut s, base) = opened("Pay", "One\n\nTwo");
+            let k = refused(&s, &base, title, md);
+            s.wiki_kept(k.clone());
+            assert_eq!(s.wiki_text(), k.mine);
+            write(&mut s, "!");
+            s.wiki_save();
+            let mine = &s.kept().unwrap().mine;
+            let first = md.lines().next().unwrap();
+            let all = md.replacen(first, &format!("{first}!"), 1);
+            assert_eq!((&*mine.title, &*mine.md), (title, &*all));
+            assert_eq!(s.kept().unwrap().base, base);
+        }
+    }
+    /// The same when somebody wrote on before the answer came.
+    #[test]
+    fn a_refused_proof_joins_what_was_written_meanwhile() {
+        for md in ["One more\n\nTwo", "One\n\nTwo\n\nThree"] {
+            let (mut s, base) = opened("Pay", "One\n\nTwo");
+            write(&mut s, " typed");
+            let k = refused(&s, &base, "Pay", md);
+            s.wiki_kept(k);
+            s.wiki_save();
+            let mine = &s.kept().unwrap().mine.md;
+            let new = if md.contains("more") { "more" } else { "Three" };
+            assert!(mine.contains("typed") && mine.contains(new), "{mine}");
+            assert_eq!(*mine, s.wiki_text().md);
+        }
+    }
+    /// A window that went on from its own words keeps them as they are, also with those of somebody else
+    /// between them.
+    #[test]
+    fn a_refused_save_changes_nothing_in_an_editor_that_has_it() {
+        for now in ["Mine", "Mine and more", "Mine\n\nTheirs"] {
+            let (mut s, _) = opened("Pay", now);
+            if now.contains("more") {
+                s.wiki.base.md = "Mine".into();
+            }
+            let base = Text {
+                title: "Pay".into(),
+                md: "One".into(),
+            };
+            let k = refused(&s, &base, "Pay", "Mine");
+            s.wiki_kept(k);
+            assert_eq!(s.wiki_text().md, now);
+            assert_eq!(s.wiki.base, base);
+        }
+    }
+    /// A proof that waited over a restart is sent while another page is open.
+    #[test]
+    fn a_proof_for_another_page_leaves_the_open_one_alone() {
+        let (mut s, base) = opened("Pay", "One");
+        for asleep in [false, true] {
+            let page = "another".to_string();
+            let mut k = refused(&s, &base, "Other", "Words");
+            k.page.clone_from(&page);
+            let input = json!({"id": page, "title": "Other", "markdown": "Words"});
+            s.wiki.kept.insert(page.clone(), k.clone());
+            if asleep {
+                s.wiki.asleep.insert(page.clone(), Box::default());
+            }
+            assert_eq!(s.wiki.sent(&input), Some("refused".into()));
+            assert_eq!(s.wiki.base, base);
+            let other = s.wiki.asleep.get(&page).map(|w| w.base.clone());
+            assert_eq!(other, asleep.then_some(k.mine));
+        }
     }
 }

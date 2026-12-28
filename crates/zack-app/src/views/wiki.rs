@@ -161,6 +161,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         top = top.child(ghost(t, &l, t.ink2, Act::Jump("back")));
     }
     let version = s.wiki.history.as_ref().and_then(|h| h.shown.as_ref());
+    let beside = s.wiki.history.is_some() && !fit.one;
+    let room = width - fit.tree - if beside { VERSIONS } else { 0.0 };
     let mut body = row().grow(1.0).min_h(0.0);
     if fit.tree > 0.0 {
         body = body.child(tree(s, fit.tree));
@@ -170,7 +172,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
             Some(_) => version_page(s, fit),
             None => match s.changed_page() {
                 Some(seen) => changed(s, p, seen),
-                None => page(s, p),
+                None => page(s, p, room),
             },
         };
         body = body.child(page.grow(1.0).min_w(0.0));
@@ -518,13 +520,16 @@ fn column(e: El) -> El {
     )
 }
 
-fn page(s: &State, p: &Page) -> El {
+/// `width` is what the page has beside the tree and the list of versions.
+fn page(s: &State, p: &Page, width: f32) -> El {
+    let column = width.min(680.0) - 64.0;
     let n = s.wiki.ed.doc.blocks.len();
-    let rows =
-        col()
-            .growth(GrowthSpec::default())
-            .w_full()
-            .virtual_rows(n + 2, 37.0, page_key, page_row);
+    let rows = col().growth(GrowthSpec::default()).w_full().virtual_rows(
+        n + 2,
+        37.0,
+        page_key,
+        move |s, i| page_row(s, i, column),
+    );
     col()
         .key(format!("doc-{}", s.wiki.opened))
         .min_h(0.0)
@@ -541,10 +546,10 @@ fn page_key(s: &State, i: usize) -> Cow<'_, str> {
         Some(Some(b)) => row_key(b.id).into(),
     }
 }
-fn page_row(s: &State, i: usize) -> El {
+fn page_row(s: &State, i: usize, column: f32) -> El {
     match i.checked_sub(1).map(|i| s.wiki.ed.doc.blocks.get(i)) {
         None => title(s),
-        Some(Some(b)) => block::row(s, b, i - 1),
+        Some(Some(b)) => block::row(s, b, i - 1, column),
         Some(None) => end(s),
     }
 }

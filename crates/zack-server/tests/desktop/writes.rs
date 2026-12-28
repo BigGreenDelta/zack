@@ -503,7 +503,34 @@ async fn desktop_writes() {
     assert_eq!(mine(&agent.state), None);
     until(&mut agent, "words", |s| s.kept().is_some()).await;
     assert_eq!(mine(&agent.state).as_deref(), Some("Invoice notes"));
-    assert_ne!(why(&agent.state), reason);
+    // The page is still there. What nobody found is the source.
+    let reason = why(&agent.state);
+    assert_eq!(reason.as_deref(), Some("Z-999 was not found"));
+    // They are in the editor too, so the next letter goes behind them and not in their place.
+    assert_eq!(agent.state.wiki.title.text, "Invoice notes");
+    type_page(&mut agent, "!");
+    agent.state.wiki_save();
+    agent.state.live.as_mut().unwrap().settle().unwrap();
+    let on_disk = Store::open(Some(&home.0.join("agent"))).unwrap();
+    let on_disk = on_disk
+        .conflicts()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.1["input"].clone());
+    let on_disk = on_disk
+        .filter(|input| input["archived"].is_null())
+        .next_back()
+        .unwrap();
+    assert_eq!(on_disk["title"], "Invoice notes");
+    assert_eq!(
+        on_disk["markdown"],
+        written.replacen("Invoices", "Invoices!", 1)
+    );
+    let first = agent.state.wiki.ed.doc.blocks[0].id;
+    agent.update(|s, tx| {
+        s.wiki.ed.field(first.into()).unwrap().text.pop();
+        s.wiki_typed(first.into(), tx);
+    });
     agent.state.apply(Act::Wiki(Do::Again));
     send_proof(&mut agent, "Sent for review").await;
     assert_eq!(mine(&agent.state), None);

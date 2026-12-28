@@ -337,14 +337,16 @@ fn marker(s: &State, b: &Block, live: bool) -> Option<El> {
     )
 }
 
-pub fn row(s: &State, b: &Block, n: usize) -> El {
+/// `column` is the width of the text.
+pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
     let t = &s.t;
     let id = b.id;
     let spot = Spot::from(id);
     let here = s.wiki.ed.focus.is_some_and(|f| f.block == id);
+    let deep = 24.0 * b.depth as f32;
     let field = |style, label: &str| input(s, spot, b.plain(), style, label);
     let body = match &b.kind {
-        _ if b.is_mermaid() => figure(s, b),
+        _ if b.is_mermaid() => figure(s, b, column - deep),
         Part::Heading(l) => boxed(id, line(), field(heading(*l), &format!("Heading {l}"))),
         Part::Rule => rule(s, id),
         Part::Code(lang) => {
@@ -433,7 +435,6 @@ pub fn row(s: &State, b: &Block, n: usize) -> El {
                 s.t.ink,
             ))
         });
-    let deep = 24.0 * b.depth as f32;
     let high = match b.kind {
         Part::Heading(1) => 32.0,
         _ => 25.0,
@@ -612,9 +613,7 @@ fn table(s: &State, b: &Block, here: bool) -> El {
     whole.child(tools)
 }
 
-/// Width a diagram has in the reading column.
-const ROOM: f32 = 582.0;
-fn figure(s: &State, b: &Block) -> El {
+fn figure(s: &State, b: &Block, width: f32) -> El {
     let t = &s.t;
     let id = b.id;
     // Source that becomes a diagram stays source for whoever is writing it.
@@ -643,8 +642,10 @@ fn figure(s: &State, b: &Block) -> El {
         style.note_fill = t.plate;
         style.note_border = t.line2;
         style.font = MEDIUM;
+        // Without the border.
+        style.max_width = width - 2.0;
         // Tight ranks, so the words keep their full size inside the reading column.
-        let mut style = style.flowchart_geometry(
+        let style = style.flowchart_geometry(
             FlowchartGeometry::default()
                 .rect_min_size([48.0, 34.0])
                 .rect_padding([10.0, 7.0])
@@ -653,27 +654,13 @@ fn figure(s: &State, b: &Block) -> El {
                 .rank_spacing(23.0),
         );
         let ink = t.ink;
-        let mut draw = |wide: f32| {
-            style.max_width = wide;
-            rune_mermaid::try_render_drawing(&b.plain(), &style, Hover::Edges, ink)
-        };
-        // One a little too wide shrinks. A wider one keeps its size and scrolls from its start.
-        let drawn = match draw(8192.0) {
-            Ok(d) if d.size[0] > ROOM && d.size[0] < ROOM / 0.8 => draw(ROOM),
-            d => d,
-        };
-        match drawn {
+        // It shrinks to three quarters and no further. What is wider than that scrolls from its start.
+        match rune_mermaid::try_render_drawing(&b.plain(), &style, Hover::Edges, ink) {
             Ok(d) => line()
                 .key(format!("diagram-{id}"))
                 .scroll_x()
                 .child(gap())
-                .child(
-                    d.el.px(16.0)
-                        .pt(6.0)
-                        .pb(16.0)
-                        .role("image")
-                        .label("Flow diagram"),
-                )
+                .child(d.el.pt(6.0).pb(16.0).role("image").label("Flow diagram"))
                 .child(gap()),
             // Never pretend: say that this is not the diagram, and why.
             Err(e) => {

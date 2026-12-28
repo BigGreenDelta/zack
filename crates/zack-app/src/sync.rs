@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
+pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 use zack_proto::{Id, Seq};
 

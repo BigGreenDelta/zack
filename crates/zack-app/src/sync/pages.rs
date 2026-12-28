@@ -112,6 +112,47 @@ fn has(all: &Value, edit: &Value) -> bool {
     let [all, base, mine] = [all, &edit["base"], edit].map(|v| Doc::parse(&Text::of(v).md).blocks);
     document::added(&all, &document::added(&base, &mine)).is_empty()
 }
+/// What one person wrote at two times. Where that cannot be merged, the page has both, one behind the
+/// other.
+fn joined(base: &str, new: &str, old: &str) -> String {
+    let (mut md, clashes) = document::merge(base, new, old);
+    for c in clashes.iter().rev().filter(|c| !c.theirs.trim().is_empty()) {
+        let words = c.theirs.trim_end();
+        if c.at.is_empty() {
+            md.insert_str(c.at.end, &format!("{words}\n\n"));
+        } else {
+            md.insert_str(c.at.end, &format!("\n\n{words}"));
+        }
+    }
+    md
+}
+/// The open page and the kept edit of it as one. The editor can be without the words of that edit:
+/// while a proof was on its way the page was shown as the others have it. `base` is what the editor
+/// started from, `now` what stands in it.
+pub(crate) fn united(base: &Text, now: &Text, k: &Kept) -> Text {
+    let blocks = |md: &str| Doc::parse(md).blocks;
+    let added = |from: &str, to: &str| document::added(&blocks(from), &blocks(to));
+    // Whether these words are there and all of them stand in `all`.
+    let has = |all: &str, words: &[document::Block]| {
+        !words.is_empty() && document::added(&blocks(all), words).is_empty()
+    };
+    let mine = &k.mine;
+    let md = if base.md == mine.md || has(&now.md, &added(&k.base.md, &mine.md)) {
+        // The editor went on from there.
+        now.md.clone()
+    } else if now.md == base.md || has(&mine.md, &added(&base.md, &now.md)) {
+        mine.md.clone()
+    } else {
+        joined(&base.md, &now.md, &mine.md)
+    };
+    let title = if now.title != base.title || mine.title == k.base.title {
+        &now.title
+    } else {
+        &mine.title
+    };
+    let title = title.clone();
+    Text { title, md }
+}
 /// Two edits of a page as one: from what `old` started with to what `new` ended with.
 fn both(old: &Value, new: &Value) -> Value {
     let (was, a, b) = (Text::of(&new["base"]), Text::of(old), Text::of(new));
@@ -125,18 +166,8 @@ fn both(old: &Value, new: &Value) -> Value {
         out["title"] = json!(a.title);
     }
     if was.md != a.md && !has(new, old) {
-        // The later one was written without the words of the first. Where they cannot be merged, the
-        // page has both, one behind the other.
-        let (mut md, clashes) = document::merge(&was.md, &b.md, &a.md);
-        for c in clashes.iter().rev().filter(|c| !c.theirs.trim().is_empty()) {
-            let words = c.theirs.trim_end();
-            if c.at.is_empty() {
-                md.insert_str(c.at.end, &format!("{words}\n\n"));
-            } else {
-                md.insert_str(c.at.end, &format!("\n\n{words}"));
-            }
-        }
-        out["markdown"] = json!(md);
+        // The later one was written without the words of the first.
+        out["markdown"] = json!(joined(&was.md, &b.md, &a.md));
     }
     if Text::of(&out) != a {
         out.as_object_mut().and_then(|o| o.remove("evidence"));
@@ -489,6 +520,25 @@ impl Worker {
                     page["rev"] = json!(next(&p.base_rev));
                     self.away.insert(id, page.clone());
                     return Ok(json!({"data": {"type": "page", "value": page}}));
+                }
+                // The source of the proof can be what is missing. Then the page itself is still there.
+                Err(Fail::No(mut e))
+                    if e["code"] == "not_found" && p.input["evidence"].is_object() =>
+                {
+                    let body = json!({"ref": format!("page:{id}")}).to_string();
+                    let there = p.base_rev == "0"
+                        || match self.read("page.get", body).await {
+                            Ok(_) => true,
+                            Err(Fail::No(gone)) if gone["code"] == "not_found" => false,
+                            Err(other) => return Err(other),
+                        };
+                    if there {
+                        let source = p.input["evidence"]["source_ref"].as_str();
+                        let source = source.unwrap_or("The source");
+                        e["code"] = json!("source_not_found");
+                        e["message"] = json!(format!("{source} was not found"));
+                    }
+                    return Err(Fail::No(e));
                 }
                 // Some page nobody shows any more can still hold the address we made up.
                 Err(Fail::No(e)) if e["code"] == "invalid_input" && !named && renames(&p.input) => {
