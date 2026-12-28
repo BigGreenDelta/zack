@@ -147,7 +147,7 @@ const GAP: i32 = 21;
 /// The first of a year carries its number once the months are gone.
 fn mark(d: NaiveDate, day_w: f32) -> Option<String> {
     let (here, name) = match day_w {
-        w if w >= DATE_W + 12.0 => (true, "%b %-d"),
+        w if w >= DATE_W + 8.0 => (true, "%b %-d"),
         w if w * 7.0 >= DATE_W + 20.0 => (d.weekday() == Weekday::Mon, "%b %-d"),
         w if w * 30.0 >= 40.0 => (d.day() == 1, "%b"),
         _ if d.month() == 1 => (d.day() == 1, "%Y"),
@@ -239,7 +239,11 @@ fn roadmap(s: &State, width: f32) -> El {
             )
         }));
 
-    let wide = (width - 32.0 - PROJECT_W - HEALTH_W - NEXT_W).max(CHART_W);
+    // The border of the panel is drawn over its content and takes no room from it. In a small window
+    // the chart goes on behind the edge, where no name may stand.
+    let edge = width + 2.0 - 16.0 - PROJECT_W - HEALTH_W - NEXT_W;
+    let wide = (edge - 16.0).max(CHART_W);
+    let edge = edge.min(wide);
     let day_w = wide / span.days;
     let mut chart = el()
         .key("chart")
@@ -269,7 +273,7 @@ fn roadmap(s: &State, width: f32) -> El {
     let now = x(tl.today) * wide;
     let since = scale.iter().map(|m| m.0).filter(|d| *d <= tl.today).max();
     let since = now - since.map_or(0.0, |d| x(d) * wide);
-    let left = now >= DATE_W + 4.0 && since >= DATE_W - 8.0 || now + DATE_W + 4.0 > wide;
+    let left = now >= DATE_W + 4.0 && since >= DATE_W - 8.0 || now + DATE_W + 4.0 > edge;
     let label = if left { now - 4.0 - DATE_W } else { now + 4.0 };
     for (d, name) in &scale {
         let at = x(*d) * wide + 8.0;
@@ -279,22 +283,24 @@ fn roadmap(s: &State, width: f32) -> El {
             } else {
                 28.0
             };
-        if end <= wide && (end <= label || at >= label + DATE_W) {
+        if end <= edge && (end <= label || at >= label + DATE_W) {
             chart = chart.child(
                 txt(name, num(META), t.ink3)
+                    .key(format!("day-{d}"))
                     .pin(None, Some(6.0), None, None)
                     .left_frac(x(*d))
                     .ml(8.0),
             );
         }
         chart = chart.child(
-            el().pin(None, Some(32.0), None, Some(0.0))
+            el().key(format!("line-{d}"))
+                .pin(None, Some(32.0), None, Some(0.0))
                 .left_frac(x(*d))
                 .w(1.0)
                 .fill(t.line),
         );
     }
-    let back = t.ground.map_or(t.canvas, |g| g[0]);
+    let back = t.ground.map_or(t.panel, |g| g[0]);
     let seen = |d: i32| (0.0..=1.0).contains(&x(d));
     for (n, p) in s.db.projects.iter().enumerate() {
         let top = 32.0 + ROW_H * n as f32;
@@ -317,6 +323,7 @@ fn roadmap(s: &State, width: f32) -> El {
                 d as f32 / total as f32
             };
             let bar = el()
+                .key(format!("bar-{}", p.id))
                 .pin(None, Some(top + 14.0), None, None)
                 .left_frac(x(p.from))
                 .w_frac((to - p.from) as f32 / span.days)
@@ -334,7 +341,8 @@ fn roadmap(s: &State, width: f32) -> El {
             // A gap is a hole in the bar.
             let holes = gaps(p, to, &dues, tl.today).into_iter().map(|(a, b)| {
                 let words = format!("Nothing due, {} to {}", short(a), short(b));
-                el().pin(None, Some(1.0), None, Some(1.0))
+                el().key(format!("gap-{a}"))
+                    .pin(None, Some(1.0), None, Some(1.0))
                     .left_frac(inside(a))
                     .w_frac((b - a) as f32 / (to - p.from) as f32)
                     .fill(back)
@@ -357,7 +365,7 @@ fn roadmap(s: &State, width: f32) -> El {
                 .left_frac(x(to))
                 .ml(-6.0)
                 .size(12.0, BAR_H)
-                .cursor(rune::Cursor::EwResize);
+                .cursor(rune::Cursor::ResizeEw);
             chart = chart.child(grip.on_drag(move |s: &mut State, d, tx| {
                 let day = (end + (d.dx / day_w).round() as i32).max(from + 1);
                 tx.instant();
@@ -366,15 +374,6 @@ fn roadmap(s: &State, width: f32) -> El {
                     s.run(Act::Target(id.clone(), day), tx);
                 }
             }));
-        }
-        if let Some(d) = drag {
-            chart = chart.child(
-                txt(short(d), num(META_M), t.ink)
-                    .pin(None, Some(top + 18.0), None, None)
-                    .left_frac(x(d))
-                    .ml(12.0)
-                    .inert(),
-            );
         }
         // Overdue is one calm line from the missed date to today. The words stand in the column.
         if p.health == Health::Off && p.to.is_some() && to < tl.today {
@@ -390,8 +389,9 @@ fn roadmap(s: &State, width: f32) -> El {
             );
         }
         // The middle of every mark is its date, also at the end of a bar.
-        for m in p.ms.iter().filter(|m| seen(m.day)) {
+        for (n, m) in p.ms.iter().enumerate().filter(|m| seen(m.1.day)) {
             let e = diamond(t, hit(p, m), MARK)
+                .key(format!("milestone-{}-{n}", p.id))
                 .pin(None, Some(top + (ROW_H - MARK) / 2.0), None, None)
                 .left_frac(x(m.day))
                 .ml(-MARK / 2.0);
@@ -425,6 +425,22 @@ fn roadmap(s: &State, width: f32) -> El {
                 .help(name)
                 .on_press(on(Act::Open(i.id.clone())));
             chart = chart.child(focusable(e, t));
+        }
+        if let Some(d) = drag {
+            let left = x(d) * wide + 12.0 + DATE_W > edge;
+            chart = chart.child(
+                row()
+                    .key("drag")
+                    .pin(None, Some(top + 17.0), None, None)
+                    .left_frac(x(d))
+                    .ml(if left { -12.0 - DATE_W } else { 12.0 })
+                    .size(DATE_W, 18.0)
+                    .items_center()
+                    .justify_center()
+                    .fill(back)
+                    .child(txt(short(d), num(META_M), t.ink))
+                    .inert(),
+            );
         }
     }
     chart = chart

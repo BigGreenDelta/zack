@@ -87,15 +87,16 @@ impl Ui {
 
 #[test]
 fn a_pinch_keeps_the_day_under_the_pointer() {
-    let mut ui = Ui::new(SIZES[1]);
-    let before = ui.at(74);
-    let y = ui.rect("chart")[1] + 60.0;
-    for delta in [0.5, 0.5, 0.5, -0.3, 0.2] {
-        ui.0.magnify_event(MagnifyEvent::new(delta).at(before, y));
-        ui.frames();
-        assert!((ui.at(74) - before).abs() < 1.0, "{}", ui.at(74));
+    for size in SIZES {
+        let mut ui = Ui::new(size);
+        let (before, y) = (ui.at(74), ui.rect("chart")[1] + 60.0);
+        for delta in [0.5, 0.5, 0.5, -0.3, 0.2] {
+            ui.0.magnify_event(MagnifyEvent::new(delta).at(before, y));
+            ui.frames();
+            assert!((ui.at(74) - before).abs() < 0.5, "{size:?} {}", ui.at(74));
+        }
+        assert!(ui.0.state.span.days < 60.0);
     }
-    assert!(ui.0.state.span.days < 60.0);
 }
 
 #[test]
@@ -124,6 +125,10 @@ fn no_two_names_on_the_scale_touch() {
         for step in 0..60 {
             let names = ui.scale();
             assert!(names.len() > 1, "{size:?} step {step}: {names:?}");
+            let [x, _, w, _] = ui.rect("panel");
+            let last = names.last().unwrap();
+            let ends = last.1[0] + last.1[2];
+            assert!(ends <= x + w, "{size:?} step {step}: {last:?} is cut");
             for pair in names.windows(2) {
                 let (a, b) = (&pair[0], &pair[1]);
                 assert!(
@@ -221,7 +226,8 @@ fn a_gap_ends_where_something_is_due() {
     let gap = "Nothing due, Jan 23 to Feb 20";
     let mut ui = Ui::new(SIZES[1]);
     assert!(ui.labels().iter().any(|l| l == gap), "{:?}", ui.labels());
-    ui.0.update(|s, _| {
+    ui.0.update(|s, tx| {
+        tx.instant();
         let i = s.db.issue_mut("Z-58").unwrap();
         i.project = "mobile".into();
         i.due.as_mut().unwrap().day = 97;
