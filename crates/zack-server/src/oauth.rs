@@ -5,7 +5,7 @@ use crate::{
     auth::{self, SCOPES, Via},
     db, fields, json,
     keys::{b64, random, same, sha256, unb64},
-    read,
+    people, read,
     sync::advance,
 };
 use axum::{
@@ -156,6 +156,14 @@ async fn start_device(app: &App, request: Request) -> Result<Response, Refusal> 
         scopes,
         pinned: input.workspace.is_some(),
     };
+    // Nobody could approve it. A person has to come first.
+    if people::waiting(app).await? {
+        let body = serde_json::json!({
+            "error": "sign_in_first",
+            "error_description": format!("Open {} and sign in first.", app.core.public_origin),
+        });
+        return Ok(json(400, body.to_string()));
+    }
     let workspace = match input.workspace {
         // The approval page and the poll look in the home workspace only, so a code
         // for another one could never be used.
@@ -583,7 +591,7 @@ async fn proven(
 
 /// Always before a token family. A reconnect holds the workspace while it ends the
 /// connection it replaces, so the other order can deadlock with it.
-async fn lock_workspace(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+pub(crate) async fn lock_workspace(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
         .bind(workspace)
         .execute(&mut **tx)
@@ -729,7 +737,7 @@ async fn finish(app: &App, mut tx: Tx<'_>, family: &Family, op: &str) -> Result<
     app.core.publish_hint(hint);
     Ok(())
 }
-async fn end_connection(
+pub(crate) async fn end_connection(
     tx: &mut Tx<'_>,
     workspace: Id,
     family: Id,
@@ -819,7 +827,7 @@ async fn record(
 }
 impl App {
     /// Drops private memory of a connection that lost access.
-    fn forget(&self, connection: Id) {
+    pub(crate) fn forget(&self, connection: Id) {
         self.mcp.forget_connection(connection);
     }
 }

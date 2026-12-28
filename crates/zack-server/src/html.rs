@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod home;
+mod people;
 
 use crate::{
     App, AppRef, Problem,
@@ -54,6 +55,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
+        .merge(people::routes())
         .route(
             "/issues/{id}",
             routing::get(home::issue).post(home::issue_post),
@@ -217,6 +219,8 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    name: String,
+    role: String,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -333,6 +337,7 @@ impl SignIn<'_> {
                     Err(ErrorCode::InvalidInput) => {
                         self.show(app, parts, 400, Some("Enter a complete email address."))
                     }
+                    Err(ErrorCode::Unavailable) if !crate::people::mails(app) => people::no_mail(),
                     Err(code) => failed(code),
                 }
             }

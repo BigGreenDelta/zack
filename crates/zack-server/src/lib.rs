@@ -7,6 +7,7 @@ pub mod html;
 pub mod keys;
 pub mod mcp;
 pub mod oauth;
+pub mod people;
 pub mod private;
 mod slack;
 pub mod stream;
@@ -40,8 +41,8 @@ pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 /// Deployment settings outside the locked `Core`. Secrets never reach a log or DTO.
 #[derive(Clone, Default)]
 pub struct ServerConfig {
-    /// Home for requests that arrive before anybody is signed in. A runtime
-    /// role under RLS needs it, since it cannot list workspaces.
+    /// Home for requests that arrive before anybody is signed in. `main` finds it where a
+    /// database holds one workspace.
     pub workspace: Option<Id>,
     /// Every connection comes through a TLS ingress that sets
     /// `X-Forwarded-Proto` and appends to `X-Forwarded-For`.
@@ -107,11 +108,13 @@ impl App {
         if let Some(id) = self.config.workspace.or_else(|| self.home.get().copied()) {
             return Ok(Some(id));
         }
-        let id: Option<Id> =
-            sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
+        let id = match people::known(&self.core.pool).await.map_err(db)? {
+            Some(id) => Some(id),
+            None => sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
                 .fetch_optional(&self.core.pool)
                 .await
-                .map_err(db)?;
+                .map_err(db)?,
+        };
         if let Some(id) = id {
             let _ = self.home.set(id);
         }

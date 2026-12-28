@@ -2,7 +2,9 @@ use sqlx::PgPool;
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 use zack_core::{Core, check_extensions, run_migrations};
 use zack_proto::Id;
-use zack_server::{ServerConfig, bind_addr, build_router_with, is_loopback, keys, sweep, vault};
+use zack_server::{
+    ServerConfig, bind_addr, build_router_with, is_loopback, keys, people, sweep, vault,
+};
 use zack_vault::VaultRoot;
 
 fn setting(name: &str) -> Option<String> {
@@ -93,6 +95,12 @@ async fn serve() -> Result<(), String> {
     run_migrations(&pool, &migrations())
         .await
         .map_err(|error| format!("migration failed: {error}"))?;
+    let workspace = match workspace {
+        Some(id) => Some(id),
+        None => people::home(&pool)
+            .await
+            .map_err(|_| "the workspace could not be read")?,
+    };
     vault::check_root(&pool, &root, workspace).await?;
     pool.close().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -128,6 +136,15 @@ async fn serve() -> Result<(), String> {
         } else if !config.trust_proxy {
             tracing::warn!(
                 "requests from other machines get 403 until ZACK_TRUST_PROXY=1 confirms a TLS ingress"
+            );
+        }
+    }
+    if let Some(id) = workspace {
+        let link = people::start_link(&pool, &core.public_origin, id).await;
+        if let Some(link) = link.map_err(|_| "the start link could not be stored")? {
+            // Not through the log filter: without this line nobody gets in.
+            eprintln!(
+                "\n[zack] Nobody is here yet. Whoever opens this link becomes the owner. It works once, for one hour:\n[zack] {link}\n"
             );
         }
     }
@@ -172,6 +189,11 @@ async fn rewrap() -> Result<u64, String> {
     let pool = PgPool::connect(&url)
         .await
         .map_err(|_| "database unavailable")?;
+    let workspace = match workspace {
+        Some(id) => Some(id),
+        // A database from before 0040 does not say. Then the check asks for the variable.
+        None => people::known(&pool).await.unwrap_or_default(),
+    };
     let count = vault::rewrap(&pool, &root, workspace).await?;
     pool.close().await;
     Ok(count)

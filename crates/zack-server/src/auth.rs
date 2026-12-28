@@ -8,7 +8,7 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, peer_ip,
+    nearest, peer_ip, people,
     private::Owner,
     read, text,
 };
@@ -628,7 +628,7 @@ pub(crate) fn throttle(app: &App, parts: &Parts, what: &str, max: u32) -> Result
 
 // Email sign-in
 
-fn address(email: &str) -> Result<String, ErrorCode> {
+pub(crate) fn address(email: &str) -> Result<String, ErrorCode> {
     let email = email.trim().to_lowercase();
     let valid = email.len() <= 254
         && !email.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -666,13 +666,7 @@ pub(crate) async fn start_login(
         tracing::info!(target: "security", "sign-in requested for an unknown or removed login");
         return Ok(id);
     };
-    let code = loop {
-        // Rejection sampling keeps every code equally likely.
-        let n = u32::from_be_bytes(random());
-        if n < 4_294_000_000 {
-            break format!("{:06}", n % 1_000_000);
-        }
-    };
+    let code = six_digits();
     let magic = b64(&random::<32>());
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     purge(&mut tx, workspace).await?;
@@ -708,7 +702,16 @@ pub(crate) async fn start_login(
     }
     Ok(id)
 }
-async fn send_code(
+pub(crate) fn six_digits() -> String {
+    loop {
+        // Rejection sampling keeps every code equally likely.
+        let n = u32::from_be_bytes(random());
+        if n < 4_294_000_000 {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
+pub(crate) async fn send_code(
     key: String,
     from: String,
     to: String,
@@ -778,15 +781,17 @@ async fn login_target(
     if !app.core.dev_mode {
         return Ok(None);
     }
-    let Some(home) = home else {
-        let id: Id = sqlx::query_scalar(
-            "INSERT INTO workspaces(slug) VALUES('dev-'||gen_random_uuid()) RETURNING id",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        return Ok(Some((id, None)));
+    let home = match home {
+        Some(home) => home,
+        // Without one, the first request makes it. Two at once make the same one.
+        None => {
+            drop(tx);
+            let Some(home) = people::home(&app.core.pool).await? else {
+                return Ok(None);
+            };
+            tx = app.scoped(home, Id::nil()).await?;
+            home
+        }
     };
     let empty: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM workspaces WHERE id=$1)
@@ -935,7 +940,7 @@ pub(crate) fn handle(name: &str) -> String {
     }
 }
 
-async fn open_browser_session(
+pub(crate) async fn open_browser_session(
     app: &App,
     tx: &mut Tx<'_>,
     workspace: Id,

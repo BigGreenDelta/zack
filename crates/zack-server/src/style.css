@@ -24,6 +24,7 @@ pre{background:var(--plate);border-radius:8px;padding:12px;margin-top:12px;overf
 fieldset{border:0;padding:0;margin-top:20px}
 legend{padding:0;font-size:14px;color:var(--ink3);margin-bottom:8px}
 .seg{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.seg.three{grid-template-columns:repeat(3,1fr)}
 .seg label{display:block;position:relative}
 .seg input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0}
 .seg span{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line2);border-radius:8px;font-weight:500;font-size:14px;color:var(--ink2)}
@@ -82,3 +83,5 @@ hr{border:0;border-top:1px solid var(--line);margin-top:16px}
 ol{padding-left:24px;margin-top:8px;color:var(--ink2)}
 li,blockquote{overflow-wrap:anywhere}
 blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;color:var(--ink2)}
+pre.link{white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
+a.b{display:block;margin-top:10px;padding:12px 16px;text-align:center;color:var(--ink2);text-decoration:none}
