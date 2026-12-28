@@ -397,11 +397,46 @@ fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool 
         mine.md(),
         theirs.md()
     );
+    let same = moved_alike(&base, [(&mine, a), (&theirs, b)]);
+    if same.is_some_and(|want| read(&md) == read(&want.md())) {
+        return false;
+    }
     for want in [one, two] {
         let (base, mine, theirs) = (base.md(), mine.md(), theirs.md());
         assert_eq!(read(&md), read(&want.md()), "{base:?} {mine:?} {theirs:?}");
     }
     false
+}
+/// Each took another one of the equal blocks past the same line, and both pages look the same. Whoever
+/// sees them sees two people who moved that one line, and the page both have is right for both. So
+/// there is nothing to ask: both versions of the question would be the same text. This is that page
+/// with the words each of them wrote. Only when nothing in it is new and the equal blocks still follow
+/// each other as they did, and never where both wrote words in one block.
+fn moved_alike(base: &Named, [mine, theirs]: [(&Named, &[Act]); 2]) -> Option<Named> {
+    let built = |acts: &[Act]| {
+        let mut page = base.clone();
+        for (n, act) in acts.iter().enumerate() {
+            if act.0 < 4 || act.0 == 5 {
+                page.act(*act, n, "", false);
+            }
+        }
+        page.0.into_iter().map(|b| b.1).collect::<Vec<_>>()
+    };
+    let (page, other) = (built(mine.1), built(theirs.1));
+    let was: Vec<_> = base.0.iter().map(|b| b.1.clone()).collect();
+    let equal = |page: &[String]| {
+        let many = |b: &&String| was.iter().filter(|x| x == b).count() > 1;
+        page.iter().filter(many).cloned().collect::<Vec<_>>()
+    };
+    if page != other || page.iter().any(|b| !was.contains(b)) || equal(&page) != equal(&was) {
+        return None;
+    }
+    let mut out = vec![];
+    for (n, old) in page.into_iter().enumerate() {
+        let (m, t) = (&mine.0.0[n].1, &theirs.0.0[n].1);
+        out.push((n, field(&old, m, t).filter(|_| *m == old || *t == old)?));
+    }
+    Some(Named(out))
 }
 /// Lines somebody took out and wrote as many new ones in their place. For everybody who sees the pages
 /// they are the old lines with other words, and two people who did the same agree.
@@ -513,6 +548,25 @@ fn what_went_wrong_before_is_asked() {
             asks_or_is_one_after_the_other(page, b, a),
             "{page:?} {b:?} {a:?}"
         );
+    }
+}
+
+/// Two people brought one line further up, past blocks that are there twice. One of them moved the line
+/// and the other one what is above it, and nobody can see that.
+#[test]
+fn the_same_line_moved_by_both_is_no_question() {
+    let found: [(&[usize], &[Act], &[Act]); 3] = [
+        (&[4, 4, 0], &[(2, 1, 1)], &[(2, 0, 0)]),
+        (&[4, 4, 4, 4, 7], &[(2, 3, 3)], &[(2, 0, 0)]),
+        (&[4, 4, 0, 1], &[(2, 1, 2), (4, 3, 0)], &[(2, 0, 2)]),
+    ];
+    for (page, a, b) in found {
+        for (a, b) in [(a, b), (b, a)] {
+            assert!(
+                !asks_or_is_one_after_the_other(page, a, b),
+                "{page:?} {a:?} {b:?}"
+            );
+        }
     }
 }
 

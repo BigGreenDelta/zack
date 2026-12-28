@@ -244,7 +244,7 @@ async fn hidden_title(stored: bool, in_flight: bool) {
     assert!(
         ui.elements()
             .iter()
-            .any(|e| e.text.as_deref() == Some("This issue changed"))
+            .any(|e| e.text.as_deref() == Some("Z-1  Theirs · Edit not saved"))
     );
 }
 
@@ -1064,11 +1064,23 @@ async fn retry_only_my_fields_after_restart_and_after_undoing_keep() {
         .await;
         drop(ui);
         let mut ui = window(&login, &file);
-        for (op, label) in [
-            ("project.save", "Status: now On track, yours Off track"),
-            ("contact.save", "Company: now Theirs, yours Mine"),
-            ("note.save", "Note: now Theirs, yours Mine"),
-            ("page.save", "Use mine"),
+        for (op, name, label) in [
+            (
+                "project.save",
+                "Shop",
+                "Status: now On track, yours Off track",
+            ),
+            (
+                "contact.save",
+                "New name",
+                "Company: now Theirs, yours Mine",
+            ),
+            (
+                "note.save",
+                "Note for New name",
+                "Note: now Theirs, yours Mine",
+            ),
+            ("page.save", "Their title", "Use mine"),
         ] {
             until(
                 &mut ui,
@@ -1081,6 +1093,13 @@ async fn retry_only_my_fields_after_restart_and_after_undoing_keep() {
                 ui.elements()
                     .iter()
                     .any(|e| e.text.as_deref() == Some(label)),
+                "{op}"
+            );
+            let heading = format!("{name} · Edit not saved");
+            assert!(
+                ui.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(&heading)),
                 "{op}"
             );
             if op == "contact.save" {
@@ -1158,6 +1177,7 @@ async fn a_satisfied_save_disappears_but_a_legacy_save_needs_use_mine() {
     let mut ui = window(&login, &file);
     until(&mut ui, "only the legacy edit remains", |s| {
         matches!(&s.ov,Some(Overlay::Conflict(p)) if p.key=="legacy")
+            && s.db.project("shop").is_some_and(|p| p.goal == "Their goal")
             && cache.conflicts().unwrap().len() == 1
     })
     .await;
@@ -1171,6 +1191,11 @@ async fn a_satisfied_save_disappears_but_a_legacy_save_needs_use_mine() {
         !ui.elements()
             .iter()
             .any(|e| e.text.as_deref() == Some("Retry"))
+    );
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Goal: now Their goal, yours Original"))
     );
     ui.state.apply(Act::CloseOverlay);
     until(&mut ui, "kept", |_| cache.conflicts().unwrap().is_empty()).await;

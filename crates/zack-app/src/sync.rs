@@ -60,7 +60,7 @@ pub enum News {
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
-    Retry(String, String),
+    Retry(String, String, Option<Value>),
     Keep(String, bool),
     Undo(Vec<String>),
     Page(PageCmd),
@@ -257,8 +257,11 @@ impl Handle {
         key
     }
     pub fn retry(&mut self, key: String) -> String {
+        self.retry_reviewed(key, None)
+    }
+    pub(crate) fn retry_reviewed(&mut self, key: String, reviewed: Option<Value>) -> String {
         let new_key = uuid::Uuid::new_v4().to_string();
-        self.submit(Cmd::Retry(key, new_key.clone()));
+        self.submit(Cmd::Retry(key, new_key.clone(), reviewed));
         new_key
     }
     pub fn keep(&mut self, key: String, kept: bool) {
@@ -1282,8 +1285,8 @@ impl Worker {
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
             Cmd::Undo(keys) => self.undo(keys),
-            Cmd::Retry(key, new_key) => {
-                let done = self.store.retry(&key, &new_key);
+            Cmd::Retry(key, new_key, reviewed) => {
+                let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
                 self.noted(done);
             }
             // Text the disk refused was never there. Then there is nothing to take away either.

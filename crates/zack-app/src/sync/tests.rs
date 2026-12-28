@@ -3563,3 +3563,60 @@ fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     assert_eq!(kept(&device).1, 0);
 }
+
+#[test]
+fn comparisons_name_references_and_show_only_what_the_answer_changes() {
+    use crate::state::Overlay;
+    let (_fake, _device, mut ui) = with_lena();
+    let mut show = |op: &str, input: Value| {
+        ui.update(|s, _| {
+            s.ov = Some(Overlay::Conflict(Box::new(
+                Pending {
+                    key: "mine".into(),
+                    op: op.into(),
+                    input,
+                    base_rev: "1".into(),
+                }
+                .into(),
+            )))
+        });
+        words(&mut ui)
+    };
+    let contact = show("contact.save", json!({"id":C1,"owner":A1,"next":I1}));
+    for label in [
+        "Lena Vogt · Edit not saved",
+        "Owner: now Leo, yours codex-hetzner",
+        "Next step: now empty, yours Verify webhooks",
+    ] {
+        assert!(contact.iter().any(|s| s == label), "{label}: {contact:?}");
+    }
+    let phone = show("contact.save", json!({"id":C1,"phone":"123","owner":U1}));
+    assert!(phone.iter().any(|s| s == "Phone: now empty, yours 123"));
+    assert!(
+        !phone
+            .iter()
+            .any(|s| s.starts_with("Owner:") || s.starts_with("Next step:"))
+    );
+    let lead = show(
+        "project.save",
+        json!({"id":P1,"lead_id":I9,"target_date":"2027-01-31"}),
+    );
+    assert!(
+        lead.iter()
+            .any(|s| s == "Lead: now Leo, yours somebody you cannot see")
+    );
+    assert!(
+        lead.iter()
+            .any(|s| s == "Target date: now Jan 30 2027, yours Jan 31 2027")
+    );
+    let page = show(
+        "page.save",
+        json!({"id":G1,"title":"Mine","markdown":rows().iter().find(|r|r.id==G1).unwrap().data["markdown"]}),
+    );
+    assert!(page.iter().any(|s| s == "Title: now Payments, yours Mine"));
+    assert!(
+        !page
+            .iter()
+            .any(|s| s == "Current page" || s == "Your draft")
+    );
+}
