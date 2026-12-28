@@ -61,7 +61,8 @@ static COMMANDS: &[Command] = &[
             },
         );
     }),
-    item("View", "Collapse or Expand Sidebar", "b", |s, tx| {
+    // `[` does the same. ⌘B is bold.
+    item("View", "Collapse or Expand Sidebar", "", |s, tx| {
         act(s, tx, Act::Mini)
     }),
     item("View", "Theme…", "", |s, tx| act(s, tx, Act::ThemePicker)),
@@ -195,12 +196,21 @@ mod tests {
             assert!(spec.parse::<rune::Shortcut>().is_ok(), "{spec}");
         }
     }
+    /// The menu bar takes its keys before any field does.
+    #[test]
+    fn no_command_takes_a_key_of_writing() {
+        for c in COMMANDS {
+            let (_, key) = split(c.key);
+            // Bold, italic, underline, code, strike, undo, redo, duplicate, and the clipboard.
+            let writes = !key.is_empty() && "biuesxzydacv".contains(key);
+            assert!(!writes, "{}", c.title);
+        }
+    }
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn without_a_menu_bar_the_keys_work_in_the_window() {
         let mut s = State::mock();
         assert!(press(&mut s, '3', false) && s.screen == Screen::Issues);
-        assert!(press(&mut s, 'b', false) && s.mini);
         assert!(press(&mut s, 'k', false) && matches!(s.ov, Some(Overlay::Palette { .. })));
         assert!(press(&mut s, 'k', false) && s.ov.is_none());
         assert!(press(&mut s, 'n', false) && matches!(s.ov, Some(Overlay::NewIssue)));
