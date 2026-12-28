@@ -284,7 +284,7 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     ui.0.frame(0.1);
     assert!(ui.has("look-my-fjord"));
     let saved = || std::fs::read_to_string(dir.join("theme")).unwrap();
-    assert_eq!(saved(), ui.s().t.text());
+    assert_eq!(saved().trim(), ui.s().t.text());
     assert_eq!(saved(), "my-fjord - -\n");
     // An edited file counts, now and after the next start, whatever was turned before.
     ui.key(Key::Right);
@@ -299,11 +299,11 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
     }
     // The next start finds it. A file that broke meanwhile changes nothing.
     let again = State::mock().with_prefs(dir.join("theme"));
-    assert_eq!(again.t.text(), saved());
+    assert_eq!(again.t.text(), saved().trim());
     std::fs::write(dir.join("looks/fjord.toml"), "name = ").unwrap();
     ui.key(Key::Escape);
     ui.keys("V");
-    assert_eq!(ui.s().t.text(), saved());
+    assert_eq!(ui.s().t.text(), saved().trim());
     assert_eq!(ui.s().t.shelf.broken.len(), 1);
     // All of it fits into the smallest window, with the slider too.
     for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {

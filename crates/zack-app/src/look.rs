@@ -155,7 +155,7 @@ impl Look {
     pub fn text(&self) -> String {
         let (mut accent, mut glass) = (self.accent_name.text(), self.glass.to_string());
         let Some(e) = &self.file else {
-            return format!("{} {accent} {glass}\n", self.theme.id());
+            return format!("{} {accent} {glass}", self.theme.id());
         };
         // What the file says itself is left to the file, or it could not be edited any more.
         if self.accent_name == e.paint.accent_name {
@@ -164,7 +164,7 @@ impl Look {
         if self.glass == e.sheet.glass.min(100) {
             glass = "-".into();
         }
-        format!("{} {accent} {glass}\n", e.id)
+        format!("{} {accent} {glass}", e.id)
     }
 }
 
@@ -471,15 +471,15 @@ mod tests {
     fn a_look_survives_the_file_and_a_broken_one_harms_nothing() {
         let base = Look::new(Theme::Dark, Accent::Steel);
         let look = Look::new(Theme::Light, Accent::Cobalt).with_glass(35);
-        assert_eq!(look.text(), "light cobalt 35\n");
+        assert_eq!(look.text(), "light cobalt 35");
         assert_eq!(base.parse(&look.text()).text(), look.text());
         for (text, same) in [
-            ("glass ember", "glass ember 60\n"),
-            ("light", "light steel 0\n"),
-            ("", "dark steel 0\n"),
-            ("x y z", "dark steel 0\n"),
-            ("dark steel 999", "dark steel 0\n"),
-            ("dark steel 200", "dark steel 100\n"),
+            ("glass ember", "glass ember 60"),
+            ("light", "light steel 0"),
+            ("", "dark steel 0"),
+            ("x y z", "dark steel 0"),
+            ("dark steel 999", "dark steel 0"),
+            ("dark steel 200", "dark steel 100"),
         ] {
             assert_eq!(base.parse(text).text(), same, "{text}");
         }

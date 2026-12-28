@@ -186,11 +186,8 @@ mod tests {
         let shelf = Shelf::read(None);
         let look = Look::new(Theme::Dark, Accent::Cobalt);
         let evening = look.from_file(shelf.looks[0].clone());
-        assert_eq!(evening.text(), "evening - -\n");
-        assert_eq!(
-            evening.with_accent(Accent::Ember).text(),
-            "evening ember -\n"
-        );
-        assert_eq!(evening.theme(Theme::Light).text(), "light cobalt 0\n");
+        assert_eq!(evening.text(), "evening - -");
+        assert_eq!(evening.with_accent(Accent::Ember).text(), "evening ember -");
+        assert_eq!(evening.theme(Theme::Light).text(), "light cobalt 0");
     }
 }
