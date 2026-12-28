@@ -1925,7 +1925,7 @@ pub async fn request_takeover(
 pub async fn request_deliver(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    input: RequestDeliverInput,
+    mut input: RequestDeliverInput,
 ) -> Result<RequestDeliverOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let mut r = lock(tx, &viewer, input.id).await?;
@@ -1936,13 +1936,21 @@ pub async fn request_deliver(
             .await?
             .iter()
             .any(|i| i.scope == Some(Scope::Private)),
-        // Without an issue a request stays between those who take part, and so does its result. They
-        // all may read the request itself, but not every other source that only one of them can.
-        None => input.evidence.source_ref == r.subject(),
+        None => false,
     };
     let mut ctx = r.context(&viewer, now(tx).await?, input.expected);
     ctx.pending_child = pending_child(tx, viewer.workspace, r.id).await?;
-    ctx.proof_valid = check_proof(tx, &viewer, Some(&input.evidence), private).await? == Some(true);
+    ctx.proof_valid =
+        check_proof(tx, &viewer, Some(&mut input.evidence), private).await? == Some(true);
+    // The proof is for whoever asked. A request between others tells them nothing.
+    if let Ref::Object { kind, id } = &input.evidence.source_ref
+        && kind == "request"
+        && *id != r.id
+    {
+        let other = one(tx, viewer.workspace, *id).await?;
+        ctx.proof_valid &= other.audience().actors.contains(&r.requester)
+            || other.audience().owners.contains(&r.requester);
+    }
     let form = match input.result {
         Delivery::Text { .. } => Form::Text,
         Delivery::Credential { .. } => Form::Credential,
