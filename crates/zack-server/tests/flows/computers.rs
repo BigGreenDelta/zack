@@ -1,0 +1,678 @@
+//! The computers of a person reach each other: two real listeners in homes of their own, the real
+//! server between them, and the `ssh` of this system. Neither listener has a way but the relay.
+use super::*;
+use std::{collections::BTreeSet, net::IpAddr};
+use tokio::io::{AsyncReadExt, AsyncWrite};
+use zack_cli::road::{net, trust};
+use zack_proto::road::{Belongs, Key};
+
+const JOINED: &str = "ZACK_COMPUTER_LINE";
+
+/// An installation with its listener.
+struct Computer {
+    cli: Cli,
+    name: &'static str,
+    listener: Child,
+    log: Log,
+}
+/// `zack computer add` in a terminal, with a person in front of it.
+struct Line {
+    code: String,
+    key: String,
+    adding: Child,
+    screen: Log,
+}
+impl Line {
+    fn both(&self) -> String {
+        format!("{} {}", self.code, self.key)
+    }
+    async fn shows(&self, what: &str) {
+        seen(&self.screen, what, |screen| {
+            screen.contains(what).then_some(())
+        })
+        .await;
+    }
+    /// The number to compare. From here on it waits for a key.
+    async fn number(&self) -> String {
+        let find = |screen: &str| {
+            let rest = &screen[screen.find("show this number:")?..];
+            let number = rest.lines().nth(2)?.trim().to_owned();
+            rest.contains("n and Enter: no.").then_some(number)
+        };
+        seen(&self.screen, "the number", find).await
+    }
+    async fn press(&mut self, keys: &str) {
+        let input = self.adding.stdin.as_mut().unwrap();
+        input.write_all(keys.as_bytes()).await.unwrap();
+    }
+}
+async fn listen(stack: &Stack, cli: &Cli) -> (Child, Log) {
+    let mut command = cli.command(&["daemon", "--foreground"]).await;
+    // Whatever wants to leave this computer in secret would knock there.
+    let proxy = stack
+        .env
+        .iter()
+        .find(|(name, _)| *name == "HTTPS_PROXY")
+        .unwrap();
+    let mut listener = command.env(proxy.0, &proxy.1).spawn().unwrap();
+    let log = Log::default();
+    follow(listener.stdout.take().unwrap(), log.clone());
+    follow(listener.stderr.take().unwrap(), log.clone());
+    (listener, log)
+}
+impl Computer {
+    /// One that a person signed in before.
+    async fn first(stack: &Stack) -> Self {
+        let cli = stack.cli("a").await;
+        let (listener, log) = listen(stack, &cli).await;
+        let it = Self {
+            cli,
+            name: "a",
+            listener,
+            log,
+        };
+        it.is_up().await;
+        it
+    }
+    async fn is_up(&self) {
+        let until = Instant::now() + Duration::from_secs(30);
+        let folder = self.cli.profile_path().parent().unwrap().to_owned();
+        let id = folder.file_name().unwrap().to_str().unwrap();
+        let socket = self.cli.home.0.join(format!("zack/daemon-{id}.sock"));
+        while tokio::net::UnixStream::connect(&socket).await.is_err() {
+            assert!(Instant::now() < until, "{}", self.log.lock().unwrap());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    /// Runs `zack` in a terminal of its own.
+    async fn terminal(&self, line: &str) -> Command {
+        let shape = self.cli.command(&[]).await;
+        let mut script = Command::new("script");
+        script.env_clear();
+        for (name, value) in shape.as_std().get_envs() {
+            script.env(name, value.unwrap_or_default());
+        }
+        let line = format!("{} {line}", zack_binary().await.display());
+        script.args(["-qefc", &line, "/dev/null"]);
+        script
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        script.kill_on_drop(true);
+        script
+    }
+    async fn line(&self, name: &str) -> Line {
+        let command = self
+            .terminal(&format!("computer add --name {name}"))
+            .await
+            .spawn();
+        let mut adding = command.unwrap();
+        let screen = Log::default();
+        follow(adding.stdout.take().unwrap(), screen.clone());
+        let find = |screen: &str| {
+            let address = after(screen, "curl -fsSL ")?;
+            let key = after(screen, "| ZACK_KEY=")?;
+            Some((address.rsplit('/').next()?.to_owned(), key))
+        };
+        let (code, key) = seen(&screen, "the line", find).await;
+        Line {
+            code,
+            key,
+            adding,
+            screen,
+        }
+    }
+    /// Adds a new computer that was never signed in. `both`: it may come to the others too.
+    async fn add(&self, stack: &Stack, name: &'static str, both: bool) -> Self {
+        let mut line = self.line(name).await;
+        let (cli, mut joining, log) = join(stack, &line.both()).await;
+        let number = line.number().await;
+        // Both screens show the same one.
+        seen(&log, "the number", |log| {
+            log.contains(&number).then_some(())
+        })
+        .await;
+        line.press(if both { "b\n" } else { "\n" }).await;
+        let done = joining.wait().await.unwrap();
+        assert!(done.success(), "{}", log.lock().unwrap());
+        assert!(
+            log.lock().unwrap().contains(&format!("ssh {name}.zack")),
+            "{}",
+            log.lock().unwrap()
+        );
+        let (listener, log) = listen(stack, &cli).await;
+        line.shows(&format!("{name} is ready.")).await;
+        line.shows(&format!("ssh {name}.zack")).await;
+        assert!(line.adding.wait().await.unwrap().success());
+        let profile = serde_json::from_slice(&fs::read(cli.profile_path()).unwrap()).unwrap();
+        Self {
+            cli: Cli { profile, ..cli },
+            name,
+            listener,
+            log,
+        }
+    }
+    /// The `ssh` of this system, as this computer set it up.
+    async fn ssh(&self, options: &[&str], to: &Self, line: &str) -> Command {
+        // Only the environment of the installation. `ssh` hands it to `zack road to`.
+        let shape = self.cli.command(&[]).await;
+        let mut ssh = Command::new("ssh");
+        ssh.env_clear();
+        for (name, value) in shape.as_std().get_envs() {
+            ssh.env(name, value.unwrap_or_default());
+        }
+        // It asks the list of accounts for the home, and not `HOME`.
+        let config = self.cli.home.0.join(".ssh/config");
+        ssh.arg("-F")
+            .arg(config)
+            .args(["-o", "BatchMode=yes"])
+            .args(options);
+        ssh.arg(format!("{}.zack", to.name)).arg(line);
+        ssh.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ssh.kill_on_drop(true);
+        ssh
+    }
+    async fn runs(&self, to: &Self, line: &str) -> Output {
+        let run = self.ssh(&[], to, line).await.output();
+        let run = tokio::time::timeout(Duration::from_secs(60), run).await;
+        run.unwrap_or_else(|_| {
+            panic!(
+                "{line}: {}\n{}",
+                self.log.lock().unwrap(),
+                to.log.lock().unwrap()
+            )
+        })
+        .unwrap()
+    }
+    async fn refused(&self, to: &Self, why: &str) {
+        let run = self.runs(to, "echo in").await;
+        let said = show(&run.stderr);
+        assert!(
+            !run.status.success() && run.stdout.is_empty() && said.contains(why),
+            "{said}"
+        );
+    }
+    async fn says(&self, args: &[&str]) -> String {
+        let run = self.cli.run(args, "").await;
+        assert!(run.status.success(), "{args:?}: {}", show(&run.stderr));
+        show(&run.stdout)
+    }
+    /// The file in which this computer keeps whom it lets in.
+    fn own(&self) -> Value {
+        let file = self.cli.profile_path().with_file_name("road.json");
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+    fn key(&self) -> SigningKey {
+        let secret = zack_proto::road::unhex(text(&self.own()["secret"]));
+        SigningKey::from_bytes(&secret.unwrap())
+    }
+}
+/// Pastes a line on a new computer.
+async fn join(stack: &Stack, line: &str) -> (Cli, Child, Log) {
+    let cli = Cli {
+        home: Temp::new(),
+        profile: Value::Null,
+    };
+    let args = [
+        "connect",
+        "--url",
+        &stack.origin,
+        "--no-daemon",
+        "--label",
+        "Test-Host",
+    ];
+    let mut joining = cli.command(&args).await.env(JOINED, line).spawn().unwrap();
+    let log = Log::default();
+    follow(joining.stdout.take().unwrap(), log.clone());
+    follow(joining.stderr.take().unwrap(), log.clone());
+    (cli, joining, log)
+}
+/// Somebody types something in an open shell, and it comes back.
+async fn echo(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncRead + Unpin),
+    word: &str,
+) {
+    input.write_all(word.as_bytes()).await.unwrap();
+    let mut back = vec![0; word.len()];
+    let read = output.read_exact(&mut back);
+    tokio::time::timeout(Duration::from_secs(125), read)
+        .await
+        .expect(word)
+        .unwrap();
+    assert_eq!(back, word.as_bytes());
+}
+fn sum(bytes: &[u8]) -> String {
+    hex::encode(keys::sha256(bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_opens_a_computer_for_ssh() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let b = a.add(&stack, "b", false).await;
+
+    let run = a.runs(&b, "echo \"$ZACK_HOME\"; echo no >&2; exit 7").await;
+    assert_eq!(run.status.code(), Some(7), "{}", show(&run.stderr));
+    assert_eq!(
+        show(&run.stdout).trim(),
+        b.cli.home.0.join("zack").to_str().unwrap()
+    );
+    assert_eq!(show(&run.stderr), "no\n");
+    // The same without the settings of `ssh`, for agents.
+    let run = a
+        .cli
+        .run(&["on", "b", "--", "printf", "%s", "a  b"], "")
+        .await;
+    assert_eq!(
+        (show(&run.stdout), run.status.code()),
+        ("a  b".into(), Some(0)),
+        "{}",
+        show(&run.stderr)
+    );
+
+    // 50 MB there and back.
+    let much: Vec<u8> = (0..50 * 1024 * 1024 / 32)
+        .flat_map(|_| keys::random::<32>())
+        .collect();
+    let (here, back) = (a.cli.home.0.join("much"), a.cli.home.0.join("back"));
+    let there = b.cli.home.0.join("much");
+    fs::write(&here, &much).unwrap();
+    let began = Instant::now();
+    let mut up = a
+        .ssh(
+            &[],
+            &b,
+            &format!("cat >{0} && sha256sum <{0}", there.display()),
+        )
+        .await;
+    let up = up
+        .stdin(fs::File::open(&here).unwrap())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        show(&up.stdout).split(' ').next().unwrap(),
+        sum(&much),
+        "{}",
+        show(&up.stderr)
+    );
+    let half = began.elapsed();
+    let mut down = a.ssh(&[], &b, &format!("cat {}", there.display())).await;
+    let down = down
+        .stdout(fs::File::create(&back).unwrap())
+        .status()
+        .await
+        .unwrap();
+    assert!(down.success());
+    assert_eq!(sum(&fs::read(&back).unwrap()), sum(&much));
+    println!(
+        "50 MB there in {half:?}, and back in {:?}",
+        began.elapsed() - half
+    );
+
+    // One way: the new one does not come to the first, until somebody there lets it.
+    b.refused(&a, "does not let b in").await;
+    let no = a.cli.run(&["computer", "allow", "b"], "").await;
+    assert!(
+        show(&no.stderr).contains("Only a person"),
+        "an agent opened a computer"
+    );
+    let said = a
+        .terminal("computer allow b")
+        .await
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        show(&said.stdout).contains("may come to this computer"),
+        "{}",
+        show(&said.stdout)
+    );
+    assert_eq!(show(&b.runs(&a, "echo in").await.stdout), "in\n");
+
+    // The list, the page and the diary say the same.
+    let list = a.says(&["computer", "list"]).await;
+    assert!(list.contains("b  on, Linux"), "{list}");
+    let page = stack.get("/computers").await.is(200).body;
+    assert!(
+        page.contains("<b>b</b>") && page.contains("zack computer add"),
+        "{page}"
+    );
+    let diary = b.says(&["computer", "log"]).await;
+    assert!(
+        diary.contains("a  came here") || diary.contains("came here"),
+        "{diary}"
+    );
+    assert!(!diary.contains("sha256sum"), "nobody notes what was typed");
+    // The key of a line and the key of a computer never reach the server.
+    assert_eq!(
+        stack.stored(text(&b.own()["secret"])).await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let mut line = a.line("b").await;
+
+    // The page of the line gives out the installer that knows its code, and never the key.
+    let script = stack
+        .send(stack.http.get(format!("{}/{}", stack.origin, line.code)))
+        .await
+        .is(200);
+    assert!(
+        script.body.contains(&format!("CODE='{}'", line.code)) && !script.body.contains(&line.key)
+    );
+    let windows = stack.http.get(format!("{}/{}", stack.origin, line.code));
+    let windows = stack
+        .send(windows.header("user-agent", "WindowsPowerShell/5.1"))
+        .await
+        .is(200);
+    assert!(windows.body.contains(&format!("$Code = '{}'", line.code)));
+
+    // Whoever has the code and not the key gets no further, and the code is gone with that.
+    let wrong = format!("{} {}", line.code, "a".repeat(line.key.len()));
+    let (_, mut joining, log) = join(&stack, &wrong).await;
+    assert!(!joining.wait().await.unwrap().success());
+    seen(&log, "the next step", |log| {
+        log.contains("not one of yours yet").then_some(())
+    })
+    .await;
+    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    assert!(!joining.wait().await.unwrap().success());
+    seen(&log, "a used line", |log| {
+        log.contains("used already").then_some(())
+    })
+    .await;
+    let script = stack
+        .send(stack.http.get(format!("{}/{}", stack.origin, line.code)))
+        .await
+        .is(200);
+    assert!(script.body.contains("exit 1") && !script.body.contains("CODE="));
+    line.adding.kill().await.unwrap();
+
+    // One that is too old.
+    let mut line = a.line("b").await;
+    sqlx::query("UPDATE auth_challenges SET created_at=now()-interval '1 hour',expires_at=now()-interval '1 second' WHERE workspace_id=$1 AND kind='computer'")
+        .bind(stack.ws)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    assert!(!joining.wait().await.unwrap().success());
+    seen(&log, "an old line", |log| {
+        log.contains("too old").then_some(())
+    })
+    .await;
+    line.adding.kill().await.unwrap();
+
+    // A person who sees another number says no.
+    let mut line = a.line("b").await;
+    let (_, mut joining, log) = join(&stack, &line.both()).await;
+    line.number().await;
+    line.press("n\n").await;
+    assert!(!joining.wait().await.unwrap().success());
+    seen(&log, "the no", |log| log.contains("said no").then_some(())).await;
+    assert!(!line.adding.wait().await.unwrap().success());
+    // Nothing of these is signed in, and none is in the list.
+    let left = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL AND scopes<>'{}' AND device_label='Test-Host'";
+    assert_eq!(stack.count(left).await, 0);
+    let named = "SELECT count(*) FROM machines WHERE workspace_id=$1 AND name IS NOT NULL";
+    assert_eq!(stack.count(named).await, 1);
+
+    // A server that was broken into writes a computer of its own into the table, in the name of `a`.
+    let b = a.add(&stack, "b", false).await;
+    let other = stack.cli("other").await;
+    let secret = trust::new_secret();
+    let (key, by) = (trust::public(&secret), trust::public(&a.key()));
+    let person: Id = text(&a.own()["person"]).parse().unwrap();
+    let word = Belongs {
+        person,
+        key: &key,
+        name: "evil",
+        system: "Linux",
+        reaches: true,
+        at: Utc::now().timestamp_millis(),
+        by: &by,
+    };
+    // The best it can do: its own signature, with the name of `a` below it.
+    let forged = secret.sign(&word.text()).to_bytes();
+    sqlx::query(
+        "INSERT INTO machines(workspace_id,person_id,connection_id,key,system,root,name,signed_by,signed_ms,signature,reaches)
+         VALUES($1,$2,$3,$4,'Linux',false,'evil',$5,$6,$7,true)",
+    )
+    .bind(stack.ws)
+    .bind(person)
+    .bind(text(&other.profile["connection_id"]).parse::<Id>().unwrap())
+    .bind(&key.0[..])
+    .bind(&by.0[..])
+    .bind(word.at)
+    .bind(&forged[..])
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    // The server lets it to the relay, and still both computers send it away.
+    for to in [&a, &b] {
+        let there = trust::public(&to.key());
+        assert_eq!(
+            knock(&stack, secret.to_bytes(), &there).await,
+            json!({"no":"unknown"})
+        );
+        assert!(to.own()["known"].get(key.to_string()).is_none());
+    }
+    // The key of `a` itself would do, so this knocks right.
+    let there = trust::public(&b.key());
+    let own = a.key().to_bytes();
+    drop(a);
+    assert_eq!(knock(&stack, own, &there).await, json!({"got":0}));
+}
+/// Asks for a visit and returns the answer.
+async fn knock(stack: &Stack, secret: [u8; 32], to: &Key) -> Value {
+    let relay = format!("{}/road/", stack.origin);
+    let endpoint = net::endpoint(secret, &relay, &[], net::system())
+        .await
+        .unwrap();
+    let connection = endpoint.connect(net::at(to, &relay).unwrap(), net::ROAD);
+    let connection = tokio::time::timeout(Duration::from_secs(20), connection)
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut write, read) = connection.open_bi().await.unwrap();
+    let hello = json!({"visit":"ab".repeat(32),"got":0,"again":false});
+    write
+        .write_all(format!("{hello}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    BufReader::new(read).read_line(&mut answer).await.unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_computer_is_out_at_once() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let b = a.add(&stack, "b", true).await;
+    let c = b.add(&stack, "c", false).await;
+    // A signature of one that may go to the others counts at all of them.
+    assert_eq!(show(&a.runs(&c, "echo in").await.stdout), "in\n");
+
+    let pid = c.cli.home.0.join("pid");
+    let mut open = b
+        .ssh(&[], &c, &format!("echo $$ >{}; cat", pid.display()))
+        .await;
+    let mut open = open.stdin(Stdio::piped()).spawn().unwrap();
+    let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
+    echo(&mut input, &mut output, "one\n").await;
+    let list = c.says(&["computer", "list"]).await;
+    assert!(list.contains("b is on this computer now"), "{list}");
+
+    // On the phone.
+    let page = stack.get("/computers").await.is(200);
+    let id: Id = sqlx::query_scalar("SELECT id FROM machines WHERE workspace_id=$1 AND name='b'")
+        .bind(stack.ws)
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    let (csrf, id) = (page.hidden("csrf"), id.to_string());
+    let press = [("csrf", &*csrf), ("computer", &id), ("action", "remove")];
+    let before = b.own();
+    let began = Instant::now();
+    stack.submit("/computers", &press).await.is(303);
+    let ended = tokio::time::timeout(Duration::from_secs(5), open.wait()).await;
+    assert!(
+        !ended
+            .expect("the shell still runs after 5 s")
+            .unwrap()
+            .success()
+    );
+    println!("the shell ended {:?} after the removal", began.elapsed());
+    let pid = fs::read_to_string(&pid).unwrap();
+    let gone = || !Path::new("/proc").join(pid.trim()).exists();
+    while !gone() {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "what it started still runs"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let again = b.runs(&c, "echo in").await;
+    assert!(!again.status.success() && again.stdout.is_empty());
+
+    // The others still trust what it added before, and nobody needs a new line.
+    assert_eq!(show(&a.runs(&c, "echo in").await.stdout), "in\n");
+    let key = trust::public(&b.key());
+    assert!(c.own()["removed"].as_array().unwrap().contains(&json!(key)));
+    // An old backup of the server brings it back into the list, and no computer lets it in.
+    let connection = "UPDATE connections SET revoked_at=NULL,archived_at=NULL WHERE workspace_id=$1 AND id=(SELECT connection_id FROM machines WHERE workspace_id=$1 AND key=$2)";
+    let family = "UPDATE token_families SET revoked_at=NULL WHERE workspace_id=$1 AND connection_id=(SELECT connection_id FROM machines WHERE workspace_id=$1 AND key=$2)";
+    let machine = "UPDATE machines SET removed_at=NULL,asked_at=NULL,looked_at=NULL WHERE workspace_id=$1 AND key=$2";
+    for sql in [connection, family, machine] {
+        sqlx::query(sql)
+            .bind(stack.ws)
+            .bind(&key.0[..])
+            .execute(&stack.pool)
+            .await
+            .unwrap();
+    }
+    let secret = zack_proto::road::unhex(text(&before["secret"])).unwrap();
+    assert_eq!(
+        knock(&stack, secret, &trust::public(&c.key())).await,
+        json!({"no":"unknown"})
+    );
+
+    // Closed, on the computer itself. The server cannot open it, and neither can an agent.
+    c.says(&["computer", "close"]).await;
+    a.refused(&c, "c is closed").await;
+    let sql = "UPDATE machines SET closed=false WHERE workspace_id=$1";
+    sqlx::query(sql)
+        .bind(stack.ws)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    a.refused(&c, "c is closed").await;
+    let no = c.cli.run(&["computer", "open"], "").await;
+    assert!(show(&no.stderr).contains("Only a person"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_outlasts_a_restart_of_the_server() {
+    let mut stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let b = a.add(&stack, "b", false).await;
+    let mut open = a
+        .ssh(&[], &b, "cat")
+        .await
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
+    echo(&mut input, &mut output, "one\n").await;
+    stack.restart().await;
+    let began = Instant::now();
+    echo(&mut input, &mut output, "two\n").await;
+    println!("the shell went on {:?} after the restart", began.elapsed());
+    drop(input);
+    let ended = tokio::time::timeout(Duration::from_secs(20), open.wait()).await;
+    assert!(ended.expect("the end").unwrap().success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_else_is_ever_asked() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let b = a.add(&stack, "b", false).await;
+    assert!(a.runs(&b, "true").await.status.success());
+
+    // The code of the listener, with a list of the names it looks up. It has all it needs for a visit
+    // and stays a while, as the network of iroh also asks for things in the background.
+    let asked = Arc::new(Mutex::new(BTreeSet::new()));
+    let names: net::Lookup = {
+        let asked = asked.clone();
+        Arc::new(move |host| {
+            asked.lock().unwrap().insert(host);
+            Box::pin(async { Ok(vec![IpAddr::from([127, 0, 0, 1])]) })
+        })
+    };
+    let relay = format!("{}/road/", stack.origin.replace("127.0.0.1", "localhost"));
+    let endpoint = net::endpoint(trust::new_secret().to_bytes(), &relay, &[], names)
+        .await
+        .unwrap();
+    let there = net::at(&trust::public(&b.key()), &relay).unwrap();
+    // This one is in no list, so the relay does not let it in. It keeps trying.
+    let visit =
+        tokio::time::timeout(Duration::from_secs(8), endpoint.connect(there, net::ROAD)).await;
+    assert!(!visit.is_ok_and(|visit| visit.is_ok()));
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked, BTreeSet::from(["localhost".to_owned()]));
+
+    // The listeners themselves: no UDP at all, and no TCP but to the server.
+    let port = stack
+        .origin
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    for computer in [&a, &b] {
+        let pid = computer.listener.id().unwrap();
+        let links = fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten();
+        let links = links.filter_map(|link| fs::read_link(link.path()).ok());
+        let own: HashSet<String> = links
+            .filter_map(|to| {
+                Some(
+                    to.to_str()?
+                        .strip_prefix("socket:[")?
+                        .strip_suffix(']')?
+                        .to_owned(),
+                )
+            })
+            .collect();
+        for (table, tcp) in [
+            ("udp", false),
+            ("udp6", false),
+            ("tcp", true),
+            ("tcp6", true),
+        ] {
+            let rows = fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap();
+            for row in rows.lines().skip(1) {
+                let row: Vec<&str> = row.split_whitespace().collect();
+                if own.contains(row[9]) {
+                    assert!(
+                        tcp && row[2].ends_with(&format!(":{port:04X}")),
+                        "{table}: {row:?}"
+                    );
+                }
+            }
+        }
+    }
+    // Nobody went through the proxy that all of them were told about.
+    let knocked = stack.proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
+}

@@ -82,6 +82,13 @@ fn at_login(store: &Store, id: &str) -> Result<Option<String>> {
 }
 /// Starts the listener again, also if the person does not want it at sign-in. It lives on when
 /// whoever asked for it ends. `None`: it is not set up here.
+/// Windows starts the listener once somebody has signed in.
+pub fn linger(on: bool) -> std::result::Result<bool, String> {
+    match on {
+        true => Err("Windows starts it once somebody has signed in.".into()),
+        false => Ok(false),
+    }
+}
 pub async fn wake(store: &Store, id: &str) -> Option<Result<()>> {
     let known = known(store, id).ok()?;
     Some(launch(store, id, &known).await)

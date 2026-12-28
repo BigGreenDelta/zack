@@ -24,6 +24,7 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod road;
 pub mod runner;
 pub mod seat;
 pub mod setup;
@@ -117,6 +118,23 @@ pub enum Command {
     Runner {
         #[command(subcommand)]
         action: RunnerAction,
+    },
+    /// Your computers reach each other: ssh web-2.zack
+    Computer {
+        #[command(subcommand)]
+        action: ComputerAction,
+    },
+    /// Run a command on another one of your computers. Without a command it opens a shell.
+    On {
+        name: String,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// For `ssh`, which speaks to another computer through this.
+    #[command(hide = true)]
+    Road {
+        #[command(subcommand)]
+        action: RoadAction,
     },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
@@ -287,6 +305,43 @@ pub enum RunnerAction {
     Stop,
     /// What runs and what may start next.
     Status,
+}
+
+#[derive(Subcommand)]
+pub enum ComputerAction {
+    /// Add one. It prints a line for the new computer and waits for your yes.
+    Add {
+        /// Run that line there over ssh, for example root@web-2.example.com.
+        to: Option<String>,
+        /// What it is called from now on. Default: its own name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Your computers, and who is on this one now.
+    List,
+    /// Who came to this computer and where it went.
+    Log,
+    /// Let nobody in any more, here or on the named one.
+    Close { name: Option<String> },
+    /// Let the others in again. Only on this computer itself.
+    Open,
+    /// Let one in that cannot come here yet.
+    Allow { name: String },
+    /// Take one out and sign it out.
+    Remove { name: String },
+    /// Get the newest version, here or on the named one. If it finds no way back, the old one returns.
+    Update { name: Option<String> },
+}
+#[derive(Subcommand)]
+pub enum RoadAction {
+    To {
+        name: String,
+    },
+    /// The second half of `computer update`, in a process of its own.
+    Renew {
+        #[arg(long, default_value_t = road::renew::PATIENCE)]
+        seconds: u64,
+    },
 }
 
 /// The installation that gets access. Default: this one.
@@ -572,6 +627,37 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 RunnerAction::Status => runner()?.status().await?,
             })?;
         }
+        Command::Computer { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let what = match action {
+                ComputerAction::Add { to, name } => road::Do::Add { to, name },
+                ComputerAction::List => road::Do::List,
+                ComputerAction::Log => road::Do::Log,
+                ComputerAction::Close { name } => road::Do::Close(name),
+                ComputerAction::Open => road::Do::Open,
+                ComputerAction::Allow { name } => road::Do::Allow(name),
+                ComputerAction::Remove { name } => road::Do::Remove(name),
+                ComputerAction::Update { name } => road::Do::Update(name),
+            };
+            road::run(&store, &id, &exe(&store)?, what).await?;
+        }
+        Command::On { name, command } => {
+            let store = Store::from_env()?;
+            return road::on(&store, &exe(&store)?, &name, &command).await;
+        }
+        Command::Road { action } => {
+            let store = Store::from_env()?;
+            let id = store.select(profile.as_deref())?;
+            let exe = exe(&store)?;
+            match action {
+                RoadAction::To { name } => road::to(&store, &id, &exe, &name).await?,
+                RoadAction::Renew { seconds } => {
+                    let homes = adapters::Homes::from_env()?;
+                    road::renew::run(&store, &id, &exe, &homes, seconds).await?;
+                }
+            }
+        }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
             let since =
@@ -810,6 +896,13 @@ mod tests {
             "wait --cursor 0",
             "mcp --code --profile p",
             "--profile p daemon --foreground",
+            "computer add",
+            "computer add root@web-2.example.com --name web-2",
+            "computer close",
+            "computer close web-2",
+            "on web-2 -- ls -la",
+            "on web-2",
+            "road to web-2.zack",
             "ops --names",
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",

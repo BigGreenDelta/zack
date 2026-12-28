@@ -24,6 +24,7 @@ mod clients;
 mod process;
 pub mod service;
 mod terminal;
+mod visit;
 pub use channel::{
     Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
 };
@@ -33,6 +34,7 @@ pub use process::{
     tie,
 };
 pub use terminal::Terminal;
+pub use visit::{end_session, own_session, session_of, shell, shell_line, usual_umask};
 
 use super::Stop;
 
@@ -77,6 +79,15 @@ pub fn is_mine(meta: &Metadata) -> bool {
 pub fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+/// Whoever works here does it as the administrator.
+pub fn is_root() -> bool {
+    crate::dir::effective_uid() == 0
+}
+/// Keeps everybody else out of a folder.
+pub fn only_mine(folder: &Path) -> Result<()> {
+    let mine = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(folder, mine).at(folder.display())
 }
 /// Where a path leads behind all links.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {

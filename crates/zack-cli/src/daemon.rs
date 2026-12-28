@@ -7,6 +7,10 @@ use crate::{
     mcp_stdio::purge_expired,
     os::{self, Listener as Door, service},
     profile::Store,
+    road::{
+        gate::{Road, Yes},
+        host::Shell,
+    },
     runner::Runner,
     terms,
     wake::Waker,
@@ -49,11 +53,39 @@ enum Command {
     },
     Status,
     Stop,
+    /// Goes to another computer. After the reply the line carries what `ssh` says, and nothing else.
+    Road {
+        to: String,
+    },
+    /// Adds a computer. It answers with every step until the last one, or until the line closes.
+    ComputerAdd {
+        name: Option<String>,
+    },
+    ComputerAnswer {
+        yes: bool,
+        both: bool,
+    },
+    Computers {
+        #[serde(rename = "do")]
+        act: Act,
+    },
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Act {
+    List,
+    /// Another process wrote the key of this computer.
+    Again,
+    Close(bool),
+    Stop(String),
+    Allow(String),
+    Remove(String),
 }
 
 struct Daemon {
     client: Arc<Client>,
     waker: Arc<Waker>,
+    road: Arc<Road>,
     peers: AtomicU64,
     id: String,
     /// Bumped by stream hints and reconnects.
@@ -75,6 +107,7 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
     let (fatal, mut failed) = mpsc::unbounded_channel();
     let daemon = Arc::new(Daemon {
         waker: Waker::new(client.clone())?,
+        road: Road::new(client.clone(), Arc::new(Shell))?,
         peers: AtomicU64::new(0),
         client,
         id: id.into(),
@@ -93,6 +126,13 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         async move {
             let hints = daemon.wake.subscribe();
             let error = daemon.waker.clone().run(hints).await;
+            let _ = daemon.fatal.send(error);
+        }
+    });
+    tasks.spawn({
+        let daemon = daemon.clone();
+        async move {
+            let error = daemon.road.clone().run().await;
             let _ = daemon.fatal.send(error);
         }
     });
@@ -148,6 +188,7 @@ impl Daemon {
         self.online.store(true, Ordering::Relaxed);
         // Hints sent while disconnected are gone, so every connection starts with a drain.
         self.wake.send_modify(|n| *n += 1);
+        self.road.look();
         let mut parser = SseParser::default();
         loop {
             let chunk = tokio::time::timeout(SILENCE, response.chunk())
@@ -157,6 +198,9 @@ impl Daemon {
             let Some(chunk) = chunk else { return Ok(()) };
             *attempt = 0;
             for event in parser.push(&chunk) {
+                if event.event == "computers" {
+                    self.road.look();
+                }
                 if event.event != "change" {
                     continue;
                 }
@@ -208,6 +252,13 @@ impl Daemon {
             return;
         }
         let (read, mut write) = stream.into_split();
+        let mut read = BufReader::new(read);
+        let Some(first) = line(&mut read).await else {
+            return;
+        };
+        if let Ok(Command::Road { to }) = serde_json::from_str(&first) {
+            return self.road.go(&to, read, write).await;
+        }
         // Replies and texts for the sessions behind this line share it.
         let (to, mut lines) = mpsc::unbounded_channel::<Value>();
         let writer = async move {
@@ -224,39 +275,69 @@ impl Daemon {
         let id = self.peers.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             () = writer => {}
-            () = self.clone().hear(id, read, to) => {}
+            () = self.clone().hear(id, first, read, to) => {}
         }
         self.waker.detach(id);
     }
     async fn hear(
         self: Arc<Self>,
         id: u64,
-        read: impl tokio::io::AsyncRead + Unpin,
+        first: String,
+        mut read: impl tokio::io::AsyncBufRead + Unpin,
         to: mpsc::UnboundedSender<Value>,
     ) {
-        let mut read = BufReader::new(read);
-        loop {
-            let mut line = String::new();
-            match (&mut read).take(MAX_IPC).read_line(&mut line).await {
-                Ok(n) if n > 0 && line.ends_with('\n') => {}
-                _ => return,
-            }
-            let reply = match serde_json::from_str(&line) {
+        let mut next = Some(first);
+        // What a person says to a new computer. It ends with this line.
+        let mut answers = None;
+        let mut adding = JoinSet::new();
+        while let Some(text) = next {
+            let reply = match serde_json::from_str(&text) {
                 Ok(Command::Attach { open }) => {
                     self.waker.attach(id, &to, open);
-                    continue;
+                    Value::Null
                 }
                 Ok(Command::Posted { wake, result }) => {
                     self.waker.posted(wake, result);
-                    continue;
+                    Value::Null
                 }
+                Ok(Command::ComputerAdd { name }) => {
+                    let (answer, heard) = mpsc::channel(1);
+                    answers = Some(answer);
+                    let (road, to) = (self.road.clone(), to.clone());
+                    adding.spawn(async move {
+                        if let Err(e) = road.add(name, &to, heard).await {
+                            let _ = to.send(json!({"error":e.to_string()}));
+                        }
+                    });
+                    Value::Null
+                }
+                Ok(Command::ComputerAnswer { yes, both }) => {
+                    if let Some(answer) = &answers {
+                        let _ = answer.try_send(Yes { yes, both });
+                    }
+                    Value::Null
+                }
+                Ok(Command::Computers { act }) => {
+                    let road = &self.road;
+                    let done = match act {
+                        Act::List => road.status().await,
+                        Act::Again => road.again().map(|()| json!({})),
+                        Act::Close(closed) => road.close(closed).await.map(|()| json!({})),
+                        Act::Stop(name) => road.stop(&name, false).await.map(|()| json!({})),
+                        Act::Allow(name) => road.allow(&name).await.map(|()| json!({})),
+                        Act::Remove(name) => road.stop(&name, true).await.map(|()| json!({})),
+                    };
+                    done.unwrap_or_else(|e| json!({"error":e.to_string()}))
+                }
+                Ok(Command::Road { .. }) => json!({"error":"only as the first word"}),
                 Ok(Command::Status) => {
                     // The caller sees the older connection below and waits for the next listener.
                     self.replaced();
                     json!({"ok":true,"profile_id":self.id,"pid":std::process::id(),
                         "connection_id":self.client.connection(),
                         "temporary":std::env::var_os(TEMPORARY).is_some(),
-                        "online":self.online.load(Ordering::Relaxed)})
+                        "online":self.online.load(Ordering::Relaxed),
+                        "reachable":self.road.is_reachable().await})
                 }
                 Ok(Command::Stop) => {
                     self.stop.notify_one();
@@ -264,13 +345,25 @@ impl Daemon {
                 }
                 Err(e) => json!({"error":e.to_string()}),
             };
-            let _ = to.send(reply);
+            if !reply.is_null() {
+                let _ = to.send(reply);
+            }
+            next = line(&mut read).await;
         }
     }
+}
+async fn line(read: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<String> {
+    let mut line = String::new();
+    let read = read.take(MAX_IPC).read_line(&mut line).await;
+    (read.is_ok_and(|n| n > 0) && line.ends_with('\n')).then_some(line)
 }
 
 /// One request to the local listener. Fails unless this user runs it.
 pub async fn ask(socket: &Path, request: &Value) -> Result<Value> {
+    ask_for(socket, request, 5).await
+}
+/// The same for one that takes longer than a moment.
+pub async fn ask_for(socket: &Path, request: &Value, seconds: u64) -> Result<Value> {
     let exchange = async {
         let mut stream = os::connect(socket).await?;
         if !os::same_user(&stream) {
@@ -287,7 +380,7 @@ pub async fn ask(socket: &Path, request: &Value) -> Result<Value> {
         }
         std::io::Result::Ok(Some(line))
     };
-    let line = tokio::time::timeout(Duration::from_secs(5), exchange)
+    let line = tokio::time::timeout(Duration::from_secs(seconds), exchange)
         .await
         .map_err(|_| Error::invalid("The listener did not answer."))?
         .at(socket.display())?

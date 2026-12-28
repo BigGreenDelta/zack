@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
+mod computers;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -98,6 +99,12 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .route(
+            "/computers",
+            routing::get(computers::show).post(computers::save),
+        )
+        // The line that adds a computer. Every other path of one part is unknown.
+        .route("/{code}", routing::get(line).fallback(unknown))
         .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
@@ -388,6 +395,7 @@ struct Form {
     role: String,
     value: Option<zack_proto::Secret>,
     connection: Option<Id>,
+    computer: Option<Id>,
     folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
@@ -2600,17 +2608,63 @@ fn ssh_key(pem: &str) -> Option<String> {
     (key.len() == 32).then(|| format!("ssh-ed25519 {}", STANDARD.encode(blob)))
 }
 async fn install(State(app): AppRef) -> Response {
-    let script = script(&app, include_str!("install.sh"));
+    let script = script(&app, include_str!("install.sh"), "");
     plain("text/x-shellscript; charset=utf-8", script)
 }
 async fn install_windows(State(app): AppRef) -> Response {
-    let script = script(&app, include_str!("install.ps1"));
+    let script = script(&app, include_str!("install.ps1"), "");
     plain("text/plain; charset=utf-8", script)
 }
-fn script(app: &App, text: &str) -> String {
+/// What a pasted line loads: the installer, which knows the code. Nothing is used up by this.
+async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+    if !zack_proto::road::is_code(&code) {
+        return unknown(request).await;
+    }
+    let (windows, browser) = {
+        let says = |name, what| text(request.headers(), name).is_some_and(|it| it.contains(what));
+        (
+            says("user-agent", "PowerShell"),
+            says("accept", "text/html"),
+        )
+    };
+    drop(request);
+    if browser {
+        return notice(
+            200,
+            "This line belongs in a terminal",
+            "Paste all of it into a terminal on the computer that you want to add.",
+        );
+    }
+    let open = match crate::road::is_open(&app, &code).await {
+        Ok(open) => open,
+        Err(code) => return Problem::from(code).into_response(),
+    };
+    // `curl` would only say 404.
+    const OLD: &str = "zack: This line was used already or is too old. Run zack computer add again. Nothing was changed here.";
+    match (windows, open) {
+        (false, true) => plain(
+            "text/x-shellscript; charset=utf-8",
+            script(&app, include_str!("install.sh"), &code),
+        ),
+        (true, true) => plain(
+            "text/plain; charset=utf-8",
+            script(&app, include_str!("install.ps1"), &code),
+        ),
+        (false, false) => plain(
+            "text/x-shellscript; charset=utf-8",
+            format!("echo '{OLD}' >&2\nexit 1\n"),
+        ),
+        (true, false) => plain(
+            "text/plain; charset=utf-8",
+            format!("param([string]$Key)\n$Host.UI.WriteErrorLine('{OLD}')\n"),
+        ),
+    }
+}
+fn script(app: &App, text: &str, code: &str) -> String {
     let (base, key) = release(app).unwrap_or_default();
     text.replace("@BASE@", &base)
         .replace("@KEY@", &key)
+        .replace("@CODE@", code)
         .replace("@SSH_KEY@", &ssh_key(&key).unwrap_or_default())
         .replace("@FROM@", &app.core.public_origin)
         .replace("@ORIGIN@", &app.core.public_origin)

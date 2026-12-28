@@ -180,6 +180,7 @@ esac"#;
             .replace("@KEY@", key.trim_end())
             .replace("@SSH_KEY@", "")
             .replace("@FROM@", &origin)
+            .replace("@CODE@", "")
             .replace("@ORIGIN@", &origin);
         fs::write(dir.join("install.sh"), text).unwrap();
         Release { dir, origin }

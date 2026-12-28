@@ -1,89 +1,91 @@
 # Every computer of mine reaches every other one
 
-A person connects their computers once. From then on `ssh web-2.zack`, `zack on web-2 -- <command>` and
-`zack computer open web-2:3000` work from each of them, without an open port, an administrator or a third
-party. This page says what can go wrong and what answers it. The network is [iroh](https://github.com/n0-computer/iroh).
-Its relay runs inside `zack-server`, at `/road/`. On the screen this is called **Computers**.
+A person adds their computers once. From then on `ssh web-2.zack` and `zack on web-2 -- <command>` work,
+without an open port, an administrator or a third party. This page says what can go wrong and what answers
+it. The network is [iroh](https://github.com/n0-computer/iroh). Its relay runs inside `zack-server`, at
+`/road/`. On the screen this is called **Computers**.
 
 ## Who can say yes
 
-A road from one computer to another needs all of these at the same moment.
+A connection from one computer to another needs all of these at the same moment.
 
 | Consent | Given by | Where it is kept |
 |---|---|---|
-| This computer is mine | a computer that already is, with its signature over the new key and name | every computer checks it, the server only passes it on |
-| Others may work on it | the person, in the browser (`/computers`). A new computer starts with it on, unless the line was made with `--closed`. The computer the first line is made on starts with it **off** | server, on the computer |
-| Both belong to the same person, and neither is removed | the server | server. One question, `machines::may_go`, which `passes` answers later |
+| This computer is mine | a person at a computer that already is, after both screens show the same number | the signature of that computer over the new key, name and system. Every computer checks it, the server only passes it on |
+| It may come to the others | the same person, with the same Enter. **Off** unless they press `b` | in what is signed |
+| This one may come here | a person at the computer that is to be reached: `zack computer allow <name>` | on that computer only |
+| This computer is open | a person at that computer: `zack computer close`, `zack computer open` | on that computer only |
+| Neither is removed | the server | server, and every computer keeps the removed keys itself |
 
-An agent may make a line, as it may use an SSH it already has. The person gets a card that names the new
-computer. Switching on is only on the page. Switching off and removing work everywhere.
+**The server can remove, never add.** It can also ask a computer to close. It cannot open one, and no computer
+signs because a page says so. So the phone lists, closes and removes, and does not add.
+
+An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. That is a fence and no wall. On one user account nobody can tell a person from a program that makes itself a terminal.
 
 ## Adding a computer
 
-1. `zack computer add`, or **Add a computer** in the app, makes two secrets: a **code** that the server gets
-   as a digest, and a **key** that it never gets. The line is `curl -fsSL <zack>/<code> | sh -s <key>`. It
-   works once, for 15 minutes, and only while the computer that made it is on.
-2. The new computer installs Zack and shows the server the code. It becomes one more installation of the same
-   agent with the same rights, never more. No other computer opens to it yet.
-3. It calls the first computer over the relay. Each one proves that it has the key, by a MAC over both
-   endpoint keys, so somebody in the middle has nothing to pass on. The first one signs key, name, system
-   and person of the new one, and hands it the keys that it trusts itself.
-4. Every other computer accepts the new one because a key it already knows has signed it.
+1. `zack computer add` makes a **code**, which the server gets, and a **key**, which it never gets. The line is
+   `curl -fsSL <zack>/<code> | ZACK_KEY=<key> sh`, and Windows has its own. It works once, for 15 minutes, and
+   only while the command stays open.
+2. The new computer installs Zack and uses the code. It is signed in as the same agent, without any right.
+3. It calls the first one over the relay. Both prove by a MAC over both keys that they have the key of the
+   line. Then both show six digits made from both keys and a random part of each.
+4. The person compares them and presses Enter. The first computer signs, and only now the new one has the
+   rights of the sign-in that let it in. It gets the keys that the first one knows, and those that were removed.
+5. All others accept it, because a key that they know and that may come to them has signed it.
 
 ## Threats
 
 | Threat | Answer | What remains |
 |---|---|---|
-| A stolen server adds its own key and gets a shell everywhere | A computer opens only to a key that is signed by one it knows. The first ones came to it directly, not from the server. | During the 15 minutes of a real line the server's own install script sees the key. It can turn off, hide or delay, and say that a computer that was switched off is on. |
-| The line is seen by others | Once, 15 minutes, only while the first computer is on. The card and the list name who used it. | Whoever is faster within these minutes is in until removed. |
-| An agent goes further than its person meant | "Others may work on it" is closed or open for everybody, also for the person. On one user account nobody can tell the person from their agent, so Zack does not pretend to. | An agent that may work on a computer can do there what its user can. |
-| One computer is broken into and becomes the way to all others | The computer the person sits at stays closed until they open it. Each one can be closed. | It reaches all that are open. |
-| It ends in a root shell | It runs as the user who pasted the line. The list says "runs as root". | Whoever pastes as root gets root. |
-| A removed computer keeps its road | Its sign-in ends and the relay throws it out in the same moment. The others close what it has open there. Without a fresh list for 30 s a computer ends what others do on it. | See "Stopping". |
-| Colleagues reach each other | The list has only the person's own computers, and the relay has one room per person: a packet for somebody else's computer has no way. | None known. |
-| The server reads along | Everything between two computers is encrypted from one to the other. The relay sees keys, sizes and times. | Who works where and when. |
-| Somebody fills the relay | Only signed-in computers get in. 1 MiB per message, 30 s for the handshake, four connections per computer. | A person's own computer can use up the bandwidth. |
-| An SSH client is asked about a fingerprint, or a false one is accepted | The fingerprint is not checked, because the road has proven the computer before SSH says a word. The entry covers `*.zack` only. | None known. |
-| Another account on the computer uses the road | The local line answers the same user only, as for every other command. | An administrator. |
-| Somebody else's server learns something | No relay, address book or name server of iroh's makers is used. Names are looked up by the system. No UDP port is opened. | None known. |
-| The server swaps names | The name is part of what is signed. It cannot be changed later. | None known. |
+| A stolen server adds its own key | A computer opens only to a key with a signature that leads to one it knows. The first ones came to it directly. | The server can hide, delay and turn off. |
+| A stolen server changes the install script of a real line | Nothing. That script runs on the new computer. | The new computer is lost. It reaches no other one, unless the person pressed `b`. |
+| Somebody else uses the line first | The number is not on the screen of the new computer. Without Enter nothing is opened. | A person who does not compare. |
+| One computer is broken into and becomes the way to all others | A new one does not come to the others. One that may not do so cannot give it to a further one. | One with `b` reaches all that are open, and can add more. |
+| It ends in a root shell | It runs as the user who pasted the line. The number and the list say "as root". | Whoever pastes as root gets root. |
+| A removed computer comes back | It is signed out and thrown off the relay. Every computer keeps its key as removed, so an old backup of the server does not bring it back. What it signs from then on counts nowhere. | A computer that was off since then, together with a stolen server that hides the removal. |
+| Colleagues reach each other | The list has only the person's own computers, and the relay has one room per person. | None known. |
+| The server reads along | Everything is encrypted from one computer to the other. | Who is connected to whom, when, and how much. |
+| Somebody fills the relay | Only signed-in computers get in. 1 MiB per message, 30 s for the handshake, four connections each. | A person's own computer can use up the bandwidth. |
+| `ssh` asks about a fingerprint, or accepts a false one | It is not checked, because the computer is proven before SSH says a word. The entry covers `*.zack` only. | None known. |
+| Another account on the computer goes along | The local socket answers the same user only. | An administrator. |
+| The makers of iroh or anybody else learn something | None of their relays, address books or name servers is used, and no UDP port is opened. | None known. |
 
-Both computers note in a file of their own who opened what, from when to when. Never what was typed.
+Both computers note in a file of their own who came or went, and when. Never what was typed.
 
 ## Stopping
 
-"Asked to stop" and "stopped" are two things, and the list says which one it is.
+- "Asked to close" and "closed" are two things, and the list says which one it is. A computer hears it at once,
+  ends every visit with everything it started, and then says so. A removed one counts as gone once it was
+  turned away at the relay. One that is off or stolen may never look, and the list says that.
+- Without news of the server for 30 s nobody new gets in, and after 120 s whoever is there has to go. A
+  removal that arrives counts at once. All of this runs on clocks that nobody can set.
+- A break of the connection or a restart of the server does not end a shell. It goes on where it was, if the
+  way is back within 120 s.
+- A program that left its session on purpose (`setsid`, `systemd-run`) goes on, as with every SSH.
 
-- **Closed or removed in the list:** asked. Every computer hears it at once and ends what is no longer
-  allowed, with everything it started. Then it reports who is still on it.
-- **Stopped:** the computer itself reported it. A removed one no longer has a sign-in, so it signs this with
-  its own key. One that is off or stolen never reports. Then the list says so, and not "stopped".
-- While somebody is on a computer it asks for the list every 10 s. Without an answer for 30 s it ends
-  what others do on it. A server that restarts faster than that ends nothing.
-- A program that left its session on purpose (`nohup`, `systemd-run`) goes on, as with every SSH.
+## If a computer is lost
 
-## Where the relay runs
+Remove it on any other one or on the phone. Whatever it added before stays, and every one that is left can add
+the next. Its name is free again. **If all are lost, start again: remove them on the page, run `zack computer
+add` on a new first one, and give each remaining one a new line.** A computer that was off for 30 days is signed
+out and needs a new line too.
 
-Inside the one server, because that is one thing less to set up. The same program also runs it alone, as
-`zack-server relay`, without the database and without the vault key. It then knows nothing by itself: it asks
-the main server, with a secret that only the two share, who may connect and into which room, and names who is
-connected every 10 s. Who may no longer be there is thrown out. If the main server does not answer for 30 s,
-nobody new gets in and those inside end their work by the rule above. A relay that is broken into can hide or
-delay computers, like the server, and can read nothing.
+## What stays the same over versions
 
-Whether a computer is on is what the relay sees. It is kept in memory, and no operation, workspace lock or
-receipt is written for it.
+The signed text, the MAC and both protocols carry a 1 in their name. A new version gets its own text and still
+reads the one before it.
 
-## What this version cannot do
+## Limits of this version
 
-- All traffic goes through the server. Direct roads, files (`sftp`, new `scp`) and the map come next.
+- All traffic goes through the server. No files (`sftp`, new `scp`), no address of a page over there.
 - An update of Zack restarts the listener, and that ends open shells.
-- Linux after a restart: `loginctl enable-linger`. Mac and Windows: once the person has signed in.
+- After a restart Linux needs lingering, which the join switches on or says why not. Mac and Windows need
+  somebody to sign in. On Windows a visit gets PowerShell.
+- A proxy is used if `HTTPS_PROXY` names it. The settings of the system are not read.
 
-## Open: adding from the phone
+## Next: adding from the phone
 
-The wish is that any computer that is on signs a new one, so that a person can add one from the phone. Any
-connected computer can make a line and sign, none is the main one. But a phone page comes from the server, so
-a computer cannot tell the person's press from a stolen server's. Signing on its word would take away the
-first row of the table above. The proposal: the phone gets a passkey that a computer has signed once. Then the phone itself
-signs new computers, and none has to be on. Until that is decided, the page on the phone lists, closes and removes.
+A passkey on the phone that a computer has signed once could sign new ones, so that no other has to be on. What
+remains then: the page that asks for it comes from the server, so a stolen one could get a touch for something
+else than it shows. Every computer would have to show each new one until somebody has seen it.
