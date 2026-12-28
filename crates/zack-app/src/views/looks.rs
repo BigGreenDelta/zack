@@ -108,7 +108,7 @@ pub(super) fn popover(s: &State, size: (f32, f32)) -> El {
     });
     let rows: Vec<El> = rows.collect();
     // The rest of the popover stays in view on a small window, the looks scroll.
-    let rest = if s.looks.desk.picker { 474.0 } else { 334.0 };
+    let rest = if s.looks.desk.picker { 500.0 } else { 360.0 };
     let line = TILE.1 + NEXT;
     let fits = ((size.1 - rest) / line).floor().clamp(1.0, 6.0);
     let tall = (rows.len() as f32).min(fits) * line - NEXT;
@@ -136,6 +136,7 @@ pub(super) fn popover(s: &State, size: (f32, f32)) -> El {
         .children(color(s))
         .child(hair(t.line).my(7.0))
         .child(glass(s))
+        .child(picture(s))
         .child(contrast(s))
         .child(hair(t.line).my(5.0))
         .child(more(s));
@@ -336,6 +337,32 @@ fn glass(s: &State) -> El {
     };
     let turned = |to, done| LookAct::Glass { to, done };
     dial(s, ("glass", "Glass"), now, value, why, turned)
+}
+/// A picture of one's own instead of the desktop. It stays on this device.
+fn picture(s: &State) -> El {
+    let t = &s.t;
+    let word = match s.looks.picture {
+        Some(_) => "Remove",
+        None => "Choose",
+    };
+    let press = row()
+        .h(22.0)
+        .px(6.0)
+        .items_center()
+        .radius(t.r(6.0))
+        .hover_fill(t.hover)
+        .child(txt(word, META_M, t.ink2))
+        .key("look-picture")
+        .role("button")
+        .label(format!("{word} background picture"))
+        .on_press(on(act(LookAct::Picture)));
+    row()
+        .pl(4.0)
+        .mb(4.0)
+        .items_center()
+        .child(txt("Background picture", META, t.ink3))
+        .child(gap())
+        .child(focusable(press, t))
 }
 fn contrast(s: &State) -> El {
     let now = s.t.seeds.contrast;

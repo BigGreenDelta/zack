@@ -158,8 +158,7 @@ fn clearest(behind: Behind, dark: bool) -> (f32, f32) {
         (Behind::Mac, false) => (0.6, 0.5),
         (Behind::Acrylic, true) => (0.55, 0.55),
         (Behind::Acrylic, false) => (0.35, 0.6),
-        (Behind::Blur, true) => (0.8, 0.5),
-        (Behind::Blur, false) => (0.8, 0.5),
+        (Behind::Blur | Behind::Picture { .. }, _) => (0.8, 0.5),
     }
 }
 

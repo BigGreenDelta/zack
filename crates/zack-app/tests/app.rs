@@ -573,3 +573,31 @@ fn an_older_cache_with_unsent_edits_stays_in_sight_until_hidden() {
     assert_eq!(ui.label("legacy-0"), text("1 unsent offline edit"));
     assert!(!ui.has("legacy-1"));
 }
+
+#[test]
+fn a_picture_of_ones_own_lies_behind_the_glass_and_goes_back() {
+    let mut s = State::mock();
+    s.t = s.t.with(s.looks.find("dark").unwrap());
+    let mut ui = Ui::of(s, 1440.0, 900.0);
+    ui.keys("V");
+    assert_eq!(ui.label("look-picture"), "Choose background picture");
+    let dir = std::env::temp_dir().join(format!("zack-own-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wall.png");
+    let shot = rune::Pixels::from_rgba(2, 1, vec![20, 30, 60, 255, 200, 120, 40, 255]);
+    std::fs::write(&file, shot.to_png().unwrap()).unwrap();
+    let made = zack_app::look::picture::Picture::take(&file);
+    ui.0.update(|s, _| s.picture_came(made));
+    ui.0.frame(1.0 / 60.0);
+    assert!(ui.has("glass-picture"));
+    assert_eq!(
+        ui.s().t.seeds.glass,
+        60,
+        "behind a solid window nobody sees it"
+    );
+    assert_eq!(ui.label("look-picture"), "Remove background picture");
+    ui.keys("z");
+    assert!(!ui.has("glass-picture"));
+    assert_eq!(ui.s().t.seeds.glass, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

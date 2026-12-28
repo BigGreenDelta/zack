@@ -1,10 +1,12 @@
 //! What a person does with looks: choose, turn, take back, share, open.
 use super::file::{self, Sheet};
+use super::picture::Picture;
 use super::shelf::{Change, OWN};
-use super::{Look, Source};
+use super::{Behind, Look, Source};
 use crate::state::{Act, State, ToastAct};
 use crate::theme::Accent;
 use rune::{TextEdit, Tx};
+use std::rc::Rc;
 
 /// `done` is false while a pointer still moves. Only where it rests is worth a write.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +38,8 @@ pub enum LookAct {
     /// The text of a look, from the clipboard.
     Add(String),
     Open,
+    /// Asks for a picture to lie behind the glass, or takes it away.
+    Picture,
 }
 
 /// What the popover needs while it is open.
@@ -58,6 +62,7 @@ struct Step {
     look: Look,
     /// The file of an own look.
     text: Option<String>,
+    picture: Option<Rc<Picture>>,
 }
 /// More steps back than anybody remembers.
 const STEPS: usize = 50;
@@ -79,11 +84,16 @@ impl State {
         }
         let text = self.looks.source(&self.t.choice.id).map(String::from);
         let look = self.t.clone();
+        let picture = self.looks.picture.clone();
         let steps = &mut self.looks.desk.steps;
         if steps.len() == STEPS {
             steps.remove(0);
         }
-        steps.push(Step { look, text });
+        steps.push(Step {
+            look,
+            text,
+            picture,
+        });
     }
     /// A turned value of an own look belongs into its file, next to the comments somebody wrote.
     fn keep(&mut self, key: &str, value: &str) {
@@ -169,6 +179,7 @@ impl State {
                     self.say(format!("Not saved: {e}"), ToastAct::None);
                 }
                 self.t = step.look;
+                self.lay(step.picture);
                 self.looks.desk.hex = TextEdit::new(file::hex(self.t.seeds.accent.reference()));
                 self.save_look();
             }
@@ -176,7 +187,51 @@ impl State {
             LookAct::Add(text) => self.add_look(&text),
             // They need the system, see `look_tx`.
             LookAct::Paste | LookAct::Open => {}
+            LookAct::Picture => {
+                if self.looks.picture.is_some() {
+                    self.remember(true);
+                    self.lay(None);
+                }
+            }
         }
+    }
+    /// The picture somebody chose is ready.
+    pub fn picture_came(&mut self, came: Result<Picture, String>) {
+        match came {
+            Ok(p) => {
+                self.remember(true);
+                self.lay(Some(Rc::new(p)));
+                // Behind a solid window nobody would see it.
+                if self.t.seeds.glass == 0 {
+                    self.t = self.t.with_glass(60);
+                    self.keep("glass", "60");
+                }
+            }
+            Err(e) => self.say(format!("Not a picture Zack can show: {e}"), ToastAct::None),
+        }
+    }
+    /// Puts a picture behind the window, or the desktop again. The copy on the disk follows.
+    fn lay(&mut self, picture: Option<Rc<Picture>>) {
+        let same = match (&picture, &self.looks.picture) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let behind = picture.as_ref().map_or(Behind::HERE, |p| p.behind);
+        self.t.lay_on(behind);
+        if same {
+            return;
+        }
+        if let Some(copy) = self.looks.copy() {
+            let done = match &picture {
+                Some(p) => p.save(&copy),
+                None => std::fs::remove_file(&copy),
+            };
+            if let Err(e) = done {
+                self.say(format!("Not saved: {e}"), ToastAct::None);
+            }
+        }
+        self.looks.picture = picture;
     }
     /// A look from a stranger. Only its values are kept, written down anew, so no comment of theirs
     /// ends up in front of a person or an agent who opens the file.
@@ -210,6 +265,7 @@ impl State {
             LookAct::Paste => tx.read_clipboard(|s: &mut State, c, tx| {
                 s.run(Act::Look(LookAct::Add(c.text().to_string())), tx);
             }),
+            LookAct::Picture if self.looks.picture.is_none() => self.choose_picture(tx),
             LookAct::Open => {
                 if self.looks.dir().is_none() {
                     return self.say("The demo keeps no files", ToastAct::None);

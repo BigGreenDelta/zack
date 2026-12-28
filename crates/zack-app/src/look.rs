@@ -13,6 +13,7 @@ pub mod acts;
 pub mod color;
 pub mod file;
 pub mod paint;
+pub mod picture;
 pub mod shelf;
 
 use crate::theme::{Accent, Theme, Tokens};
@@ -46,6 +47,8 @@ pub enum Behind {
     Acrylic,
     /// A Wayland compositor blurs and tints nothing: a white wallpaper stays white.
     Blur,
+    /// A person's own picture, inside the window. How dark and how light it gets is known.
+    Picture { low: u8, high: u8 },
 }
 impl Behind {
     pub const HERE: Behind = if cfg!(target_os = "macos") {
@@ -60,6 +63,7 @@ impl Behind {
         let gray = |v: u8| Color::srgb_u8(v, v, v);
         match (self, dark) {
             (Behind::Blur, _) => [gray(0), gray(255)],
+            (Behind::Picture { low, high }, _) => [gray(low), gray(high)],
             // The HUD material, measured on macOS 26.7: 19 to 160 over black and white, 112 to 233 when
             // light. Behind another window it rests at 36 and 228.
             (Behind::Mac, true) => [gray(16), gray(164)],
@@ -278,8 +282,8 @@ impl Look {
     pub fn show(&self, behind: Option<Behind>) {
         self.shows.set(behind == Some(self.behind));
     }
-    /// For pictures and tests of another system.
-    pub fn pretend(&mut self, behind: Behind) {
+    /// From now on this lies behind the window.
+    pub fn lay_on(&mut self, behind: Behind) {
         *self = Self::of(
             self.choice.clone(),
             self.family,

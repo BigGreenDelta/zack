@@ -506,6 +506,9 @@ impl State {
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text, |id| self.looks.find(id));
         }
+        if let Some(p) = &self.looks.picture {
+            self.t.lay_on(p.behind);
+        }
         self.prefs = Some(path);
         self
     }

@@ -4,9 +4,11 @@
 //! Wayland: blur by the compositor. Everywhere else, and while the system does not want
 //! transparency, the window is solid. Nothing here chooses a colour, see `look.rs`.
 use crate::look::Behind;
+use crate::look::picture::Picture;
 use crate::state::State;
 use rune::{
-    App, Cx, El, MacVisualEffectMaterial, MaterialParams, SystemMaterial, Tx, WindowBackdrop, el,
+    App, Cx, El, MacVisualEffectMaterial, MaterialParams, SurfaceFit, SystemMaterial, Tx,
+    WindowBackdrop, el,
 };
 use std::cell::Cell;
 
@@ -45,13 +47,16 @@ fn possible() -> bool {
 /// A window whose look has glass opens with it, so the first frame is the right one.
 pub fn open(app: App<State>, s: &mut State) -> App<State> {
     if super::still() {
+        if let Some(from) = std::env::var_os("ZACK_PICTURE") {
+            s.picture_came(Picture::take(from.as_ref()));
+        }
         return if pretend(s) {
             app.transparent(true)
         } else {
             app
         };
     }
-    if s.t.seeds.glass == 0 || !possible() {
+    if s.t.seeds.glass == 0 || !possible() || s.looks.picture.is_some() {
         return app;
     }
     (s.shell.glass.asked, s.shell.glass.ready) = (true, true);
@@ -80,14 +85,15 @@ fn pretend(s: &mut State) -> bool {
 
 /// From now on this is a system that shows `behind`. For pictures and tests, no window is asked.
 pub fn imagine(s: &mut State, behind: Behind) {
-    s.t.pretend(behind);
+    s.t.lay_on(behind);
     s.shell.glass.pretend = Some(behind);
 }
 
 /// After every poll: the window follows the look. True if the next frame looks different.
 pub(super) fn dress(s: &mut State, tx: &mut Tx) -> bool {
     let g = &mut s.shell.glass;
-    let want = s.t.seeds.glass > 0 && possible() && !super::still() && g.pretend.is_none();
+    let own = g.pretend.is_some() || s.looks.picture.is_some();
+    let want = s.t.seeds.glass > 0 && possible() && !super::still() && !own;
     if want == g.asked {
         return want && !std::mem::replace(&mut g.ready, true);
     }
@@ -105,6 +111,13 @@ pub(super) fn dress(s: &mut State, tx: &mut Tx) -> bool {
 /// Tells the look what is behind this frame.
 pub fn look(s: &State, cx: &Cx<State>) {
     let g = &s.shell.glass;
+    if let Some(p) = &s.looks.picture {
+        // It needs nothing from the system. Only a person who wants no transparency gets none.
+        let why = cx.system_reduced_transparency().then_some(REDUCED);
+        g.why.set(why);
+        s.t.show(why.is_none().then_some(p.behind));
+        return;
+    }
     if super::still() || g.pretend.is_some() {
         s.t.show(g.pretend);
         return;
@@ -119,13 +132,15 @@ pub fn look(s: &State, cx: &Cx<State>) {
     s.t.show(shows.then_some(Behind::HERE));
 }
 
+const REDUCED: &str = if cfg!(windows) {
+    "Transparency effects are off"
+} else {
+    "Reduce transparency is on"
+};
+
 fn why(cx: &Cx<State>) -> Option<&'static str> {
     if cx.system_reduced_transparency() {
-        return Some(if cfg!(windows) {
-            "Transparency effects are off"
-        } else {
-            "Reduce transparency is on"
-        });
+        return Some(REDUCED);
     }
     if cfg!(target_os = "macos") || cx.window_backdrop_supported(BACKDROP) {
         return None;
@@ -141,6 +156,10 @@ fn why(cx: &Cx<State>) -> Option<&'static str> {
 
 /// The material, as large as the window. One view, so there is no seam anywhere.
 pub fn below(s: &State, size: (f32, f32), root: El) -> El {
+    if let (Some(p), true) = (&s.looks.picture, s.t.real) {
+        let all = el().key("glass-picture").size(size.0, size.1);
+        return all.pixels_fit(&p.pixels, SurfaceFit::Fill).child(root);
+    }
     if !cfg!(target_os = "macos") || !s.t.real || super::still() || s.shell.glass.pretend.is_some()
     {
         return root;

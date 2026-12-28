@@ -5,7 +5,12 @@ use super::paint::surfaces;
 use super::shelf::{Change, OWN, Shelf, like};
 use super::*;
 
-const BEHIND: [Behind; 3] = [Behind::Mac, Behind::Acrylic, Behind::Blur];
+const BEHIND: [Behind; 4] = [
+    Behind::Mac,
+    Behind::Acrylic,
+    Behind::Blur,
+    Behind::Picture { low: 60, high: 200 },
+];
 /// Glass and contrast.
 const DIALS: [(u8, u8); 9] = [
     (1, 50),
@@ -33,7 +38,7 @@ fn each(mut f: impl FnMut(&Tokens, Behind, String)) {
                 for (glass, contrast) in DIALS {
                     let mut l = look(&c.id).with_accent(accent).with_glass(glass);
                     l = l.with_contrast(contrast);
-                    l.pretend(behind);
+                    l.lay_on(behind);
                     l.show(Some(behind));
                     let name = format!("{behind:?} {} {accent:?} {glass} {contrast}", c.id);
                     f(&l, behind, name);
@@ -196,7 +201,7 @@ fn solid_is_the_table_value_for_value() {
                 let table = format!("{:?}", Tokens::new(theme, accent));
                 // At 0 even a system that could show glass changes nothing.
                 let mut look = Look::new(theme, accent).with_glass(0);
-                look.pretend(behind);
+                look.lay_on(behind);
                 look.show(Some(behind));
                 assert_eq!(format!("{:?}", *look), table);
                 // And neither does a strength the system cannot show.
@@ -387,7 +392,7 @@ fn any_eight_values_make_a_readable_look() {
         };
         let mut l = Look::new(Theme::Dark, Accent::Steel).with(c);
         for behind in BEHIND {
-            l.pretend(behind);
+            l.lay_on(behind);
             for on in [None, Some(behind)] {
                 l.show(on);
                 if n % 2 == 0 {

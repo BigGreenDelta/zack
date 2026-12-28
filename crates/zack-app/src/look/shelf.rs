@@ -1,5 +1,6 @@
 //! Every look there is: the ready ones, and one file for each of a person's own.
 use super::file::{self, LONGEST, Problem, Sheet};
+use super::picture::Picture;
 use super::{Choice, NORMAL, Source};
 use crate::theme::{Accent, Theme, Tokens};
 use rune::Color;
@@ -43,6 +44,8 @@ pub struct Shelf {
     small: BTreeMap<String, Tokens>,
     pub broken: BTreeMap<String, Problem>,
     pub desk: super::acts::Desk,
+    /// What lies behind the glass instead of the desktop.
+    pub picture: Option<Rc<Picture>>,
 }
 
 /// The seeds that come closest to one of the first four, to start a file from.
@@ -124,6 +127,8 @@ impl Shelf {
     pub fn open(dir: PathBuf) -> Self {
         let mut s = Self::ready();
         s.dir = Some(dir);
+        let copy = s.copy();
+        s.picture = copy.and_then(|p| Picture::open(&p)).map(Rc::new);
         for change in s.read() {
             if let Change::Broken(stem, why) = change {
                 tracing::warn!("look {stem}: {why}");
@@ -137,6 +142,10 @@ impl Shelf {
     fn draw(&mut self) {
         let made = self.all().filter(|c| matches!(c.from, Source::Sheet(_)));
         self.small = made.map(|c| (c.id.clone(), c.solid())).collect();
+    }
+    /// Where the copy of a person's picture lies: next to the looks, not among them.
+    pub fn copy(&self) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.with_file_name("background.png"))
     }
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
