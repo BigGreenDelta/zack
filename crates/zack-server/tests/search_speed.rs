@@ -117,7 +117,10 @@ async fn search_stays_fast_in_a_large_workspace() {
         let [title, text, question] = line.split('|').collect::<Vec<_>>()[..] else {
             panic!("{line}")
         };
+        // A question, a title and one word of it.
         asked.push(question.to_owned());
+        asked.push(format!("{} {title}", CITIES[0]));
+        asked.push(title.split(' ').next().unwrap().to_owned());
         for city in &CITIES[..3] {
             let text = format!("{city} — {}", text.replace("{x}", &i.to_string()));
             issues.push((format!("{city} {title}"), text));
@@ -183,6 +186,17 @@ async fn search_stays_fast_in_a_large_workspace() {
     p95("the model alone", &alone);
     assert!(w.core.model.set(Arc::new(model)).is_ok());
     let both = p95("by words and meaning", &times(&w, &asked).await);
+    // Compares letters with every text that shares some, so it is slower. Not in the limit.
+    let misspelled = [
+        "Rufbereitschfat",
+        "Urlaubsantarg",
+        "Eigenbleeg",
+        "retentoin",
+    ];
+    p95(
+        "misspelled words",
+        &times(&w, &misspelled.map(String::from)).await,
+    );
     w.teardown().await;
     assert!(both < LIMIT, "p95 {both:?}");
 }
