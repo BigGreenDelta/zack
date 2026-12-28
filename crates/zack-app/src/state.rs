@@ -1364,7 +1364,7 @@ impl State {
                 "Assign to",
                 d.who
                     .iter()
-                    .filter(|w| w.human || d.agent(&w.id).is_some())
+                    .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -1379,7 +1379,7 @@ impl State {
                 "Lead",
                 d.who
                     .iter()
-                    .filter(|w| w.human)
+                    .filter(|w| !w.gone && w.human)
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
@@ -2502,6 +2502,7 @@ impl State {
                     human: false,
                     boss: db.me.clone(),
                     short: "cs".into(),
+                    gone: false,
                     remote: None,
                 });
             }

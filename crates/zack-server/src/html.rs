@@ -3,6 +3,7 @@
 mod agents;
 mod home;
 mod keys;
+mod people;
 mod phone;
 pub(crate) mod push;
 
@@ -80,6 +81,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
+        .merge(people::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -367,6 +369,7 @@ struct Form {
     code: String,
     collection: String,
     name: String,
+    role: String,
     value: Option<zack_proto::Secret>,
 }
 
@@ -491,6 +494,7 @@ impl SignIn<'_> {
                     Err(ErrorCode::InvalidInput) => {
                         self.show(app, parts, 400, Some("Enter a complete email address."))
                     }
+                    Err(ErrorCode::Unavailable) if !crate::mail::ready(app) => people::no_mail(),
                     Err(code) => failed(code),
                 }
             }

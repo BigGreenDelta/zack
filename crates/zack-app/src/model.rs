@@ -104,6 +104,8 @@ pub struct Who {
     /// The person an agent works for. Empty for people.
     pub boss: String,
     pub short: String,
+    /// Removed. Old work keeps the name, new work cannot go there.
+    pub gone: bool,
     pub remote: Option<Remote>,
 }
 
