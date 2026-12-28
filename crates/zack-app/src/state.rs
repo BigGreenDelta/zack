@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub mod contacts;
+mod drafts;
 mod shown;
 mod target;
 use contacts::{ContactAct, Contacts};
+pub(crate) use drafts::Unsent;
 use target::About;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +139,7 @@ pub enum Act {
     EditComment(String),
     Comment,
     Fold(St),
+    Listing,
     FoldQuiet,
     Board(bool),
     View(String),
@@ -170,6 +173,7 @@ pub enum Act {
     SubmitEvidence,
     CloseOverlay,
     ThemePicker,
+    CheckUpdates,
     Theme(Theme),
     Accent(Accent),
     Team,
@@ -236,6 +240,8 @@ enum Timer {
     LiveEvents,
     AgentConnects,
     Lease,
+    /// Another try to save what is on screen before the workspace closes.
+    Close,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -286,6 +292,8 @@ pub struct State {
     pub menu_lost: bool,
     pub fold: HashSet<St>,
     pub fold_quiet: bool,
+    /// In a narrow window the inbox shows its list and not the question.
+    pub listing: bool,
     pub open: Option<String>,
     pub proj: Option<String>,
     pub ptab: PTab,
@@ -321,6 +329,9 @@ pub struct State {
 
     pub reply: HashMap<String, TextEdit>,
     pub comment: TextEdit,
+    /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
+    comment_on: String,
+    comments: HashMap<String, TextEdit>,
     pub query: TextEdit,
     // The title, body and revision shown when editing began travel together.
     inspector_base: Option<(String, String, Option<Remote>)>,
@@ -339,10 +350,23 @@ pub struct State {
     conflicts: VecDeque<Pending>,
     kept: Option<Box<Pending>>,
     refused_comments: VecDeque<Pending>,
+    /// Changes with evidence that nobody took. Each comes back in its dialog once none is open.
+    refused_proofs: VecDeque<Pending>,
+    /// Dialogs of the last window, as [`drafts`] wrote them down.
+    returning: VecDeque<Value>,
+    /// The store said what it had. Only then may something else take its place.
+    drafts_known: bool,
+    drafts_kept: bool,
+    /// The login ended, but not everything typed is on the disk yet.
+    closing: Option<String>,
+    /// What was typed when it ended. The store may answer with something older.
+    typed_last: Option<Value>,
     editing_comment: Option<String>,
     /// Server typed into the connect sheet.
     pub server: TextEdit,
 
+    /// The server answered since the workspace opened, so what is not here does not exist.
+    pub(crate) current: bool,
     /// Sample data because nothing is connected yet, which the sidebar says.
     pub demo: bool,
     /// The first screen, until a workspace is open.
@@ -351,9 +375,13 @@ pub struct State {
     pub locked: Option<String>,
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
+    /// What the disk did not take since somebody last asked to leave.
+    pub(crate) refused: Option<String>,
     /// What the last sign-in left open about the agents on this computer.
     pub agents_open: Option<String>,
     pub live: Option<sync::Handle>,
+    /// The desktop around the views: window, notifications, updates.
+    pub shell: crate::platform::Shell,
     undo: Vec<(Option<Db>, Option<String>, Vec<String>)>,
     /// The newest change was a key change, which has no undo.
     guard: bool,
@@ -401,6 +429,10 @@ fn draft() -> Draft {
     }
 }
 
+fn typed(t: &TextEdit) -> bool {
+    !t.text.trim().is_empty()
+}
+
 impl State {
     pub fn new(db: Db, theme: Theme, accent: Accent) -> Self {
         let mut s = Self {
@@ -424,6 +456,7 @@ impl State {
             menu_lost: false,
             fold: HashSet::from([St::Done]),
             fold_quiet: true,
+            listing: false,
             open: None,
             proj: None,
             ptab: PTab::Overview,
@@ -449,6 +482,8 @@ impl State {
             contacts: Contacts::default(),
             reply: HashMap::new(),
             comment: TextEdit::default(),
+            comment_on: String::new(),
+            comments: HashMap::new(),
             query: TextEdit::default(),
             inspector_base: None,
             inspector_seen: None,
@@ -466,14 +501,23 @@ impl State {
             conflicts: VecDeque::new(),
             kept: None,
             refused_comments: VecDeque::new(),
+            refused_proofs: VecDeque::new(),
+            returning: VecDeque::new(),
+            drafts_known: false,
+            drafts_kept: false,
+            closing: None,
+            typed_last: None,
             editing_comment: None,
             server: TextEdit::default(),
+            current: false,
             demo: false,
             welcome: None,
             locked: None,
             legacy: vec![],
+            refused: None,
             agents_open: None,
             live: None,
+            shell: Default::default(),
             undo: vec![],
             guard: false,
             seq: demo::LAST_NUMBER,
@@ -722,6 +766,7 @@ impl State {
         {
             step.2.push(key);
         }
+        self.refresh_drafts();
     }
     fn remote(&self, issue: &str) -> Option<Remote> {
         self.db.issue(issue).and_then(|i| i.remote.clone())
@@ -1051,6 +1096,30 @@ impl State {
         self.desc_edit = TextEdit::new(d);
     }
 
+    /// The dialog on screen, also while one of its menus is open.
+    fn dialog(&self) -> Option<&Overlay> {
+        match &self.ov {
+            Some(Overlay::Menu(m)) => m.back.as_deref(),
+            o => o.as_ref(),
+        }
+    }
+    /// The open dialog holds something typed or undecided, so nothing may take its place.
+    pub(crate) fn holding(&self) -> bool {
+        match self.dialog() {
+            Some(Overlay::NewIssue | Overlay::NewProject) => {
+                typed(&self.draft.title) || typed(&self.draft.desc)
+            }
+            Some(Overlay::Question { .. }) => typed(&self.question),
+            Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
+            _ => false,
+        }
+    }
+    /// What an issue is called for good. Its number changes once the server has it.
+    fn thread(&self, id: &str) -> String {
+        self.remote(id).map_or_else(|| id.to_string(), |r| r.id)
+    }
+
     fn commit_block(&mut self) {
         let Some(n) = self.editing.take() else { return };
         let text = self.block_edit.text.clone();
@@ -1113,6 +1182,12 @@ impl State {
         });
     }
 
+    /// The store says it again whenever the workspace opens.
+    fn keep_conflict(&mut self, write: Pending) {
+        if !self.conflicts.iter().any(|p| p.key == write.key) {
+            self.conflicts.push_back(write);
+        }
+    }
     fn offer_conflict(&mut self) {
         if self.ov.is_none()
             && let Some(p) = self.conflicts.pop_front()
@@ -1121,28 +1196,44 @@ impl State {
         }
     }
 
-    fn leave_comment(&mut self) {
-        if let Some(key) = self.editing_comment.take() {
-            if self.comment.text.trim().is_empty() {
-                self.refused_comments.retain(|p| p.key != key);
-                if let Some(live) = &mut self.live {
-                    live.keep(key, true);
-                }
-                if self
-                    .toast
-                    .as_ref()
-                    .is_some_and(|t| matches!(t.act, ToastAct::Comment(_)))
-                {
-                    self.toast = None;
-                }
-            } else if let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key) {
-                p.input["body"] = json!(self.comment.text);
+    /// Evidence the disk or the server refused goes back into its dialog.
+    fn offer_proof(&mut self) {
+        if self.ov.is_none()
+            && let Some(p) = self.refused_proofs.pop_front()
+        {
+            if p.op == "issue.create" {
+                let text =
+                    |k: &str| TextEdit::new(p.input["fields"][k].as_str().unwrap_or_default());
+                (self.draft.title, self.draft.desc) = (text("title"), text("body"));
             }
+            self.refused_proof = Some(p.key).filter(|k| !k.is_empty());
+            let text = |k: &str| TextEdit::new(p.input["evidence"][k].as_str().unwrap_or_default());
+            (self.source_ref, self.evidence) = (text("source_ref"), text("note"));
+            self.awaiting_proof.push((p.op, p.base_rev, p.input, None));
+            self.ov = Some(Overlay::Evidence);
         }
-        self.comment.clear();
     }
 
+    /// Whoever empties the field of a refused comment wants it gone.
+    fn drop_emptied(&mut self) {
+        if !typed(&self.comment)
+            && let Some(key) = self.editing_comment.take()
+        {
+            self.refused_comments.retain(|p| p.key != key);
+            if let Some(live) = &mut self.live {
+                live.keep(key, true);
+            }
+            if let Some(Toast {
+                act: ToastAct::Comment(_),
+                ..
+            }) = &self.toast
+            {
+                self.toast = None;
+            }
+        }
+    }
     fn offer_comment(&mut self) {
+        self.drop_emptied();
         if self.refused_comments.is_empty() {
             return;
         }
@@ -1259,6 +1350,14 @@ impl State {
                 step.0 = None;
             }
         }
+        // What somebody types in goes away. The words are sent while Zack still knows where they
+        // belong, and come back as a refused edit if the server has no place for them either.
+        if self.open.as_ref().is_some_and(|id| db.issue(id).is_none()) {
+            self.commit_inspector();
+        }
+        if self.editing.is_some() && db.page(&self.page).is_none() {
+            self.commit_block();
+        }
         let edits = self.inspector_base.take().map(|(title, desc, remote)| {
             let typing = [self.title_edit.text != title, self.desc_edit.text != desc];
             (
@@ -1305,7 +1404,7 @@ impl State {
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
-    fn lock(&mut self, text: String) {
+    pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
         (s.t, s.mini) = (self.t, self.mini);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
@@ -1313,6 +1412,7 @@ impl State {
         s.agents_open = self.agents_open.take();
         s.prefs = self.prefs.take();
         s.live = self.live.take();
+        s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
         *self = s;
     }
@@ -1427,6 +1527,7 @@ impl State {
             tx.scroll_into_view(row);
         }
         self.arm(tx);
+        crate::platform::links::poll(self, tx);
     }
     /// The text field the open dialog starts in.
     fn field(&self) -> Option<&'static str> {
@@ -1440,7 +1541,8 @@ impl State {
             _ => None,
         }
     }
-    fn arm(&mut self, tx: &mut Tx) {
+    pub(crate) fn arm(&mut self, tx: &mut Tx) {
+        crate::platform::frame::dress(self, tx);
         let now = tx.clock();
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -1464,16 +1566,22 @@ impl State {
             changed |= self.fire(t);
         }
         changed |= self.window(tx.window_visible());
-        let before = self.before_news();
-        let mut closed = false;
-        let mut news = vec![];
-        if let Some(live) = &mut self.live {
-            news = live.drain();
-        }
-        let heard = !news.is_empty();
+        changed |= self.hear_sign_in(tx);
+        let heard = self.hear();
+        changed |= heard;
+        self.offer_dialog();
+        self.offer_proof();
+        self.offer_conflict();
+        self.follow_menu(heard, tx);
+        self.arm(tx);
+        changed
+    }
+    /// The same for a sign-in that runs. The browser opens from here, so it needs `tx`.
+    fn hear_sign_in(&mut self, tx: &mut Tx) -> bool {
         let steps = self.welcome.as_ref().and_then(|w| w.running.as_ref());
-        for n in steps.map(signin::Handle::drain).unwrap_or_default() {
-            changed = true;
+        let news = steps.map(signin::Handle::drain).unwrap_or_default();
+        let changed = !news.is_empty();
+        for n in news {
             match n {
                 signin::News::Step(step) => {
                     if let Step::Approve { link, .. } = &step
@@ -1485,28 +1593,37 @@ impl State {
                         w.step = step;
                     }
                 }
-                signin::News::Done(login, agents, note) => self.signed_in(*login, &agents, note),
+                signin::News::Done(login, agents, note) => {
+                    self.signed_in(|| crate::app::open(*login), &agents, note);
+                }
             }
         }
+        changed
+    }
+    /// What the worker says since the last time. True if there was something.
+    pub(crate) fn hear(&mut self) -> bool {
+        let before = self.before_news();
+        let mut closed = false;
+        let news = self.live.as_mut().map(|l| l.drain()).unwrap_or_default();
+        let changed = !news.is_empty();
         for n in news {
-            changed = true;
             match n {
                 sync::News::Db(db) => {
-                    self.locked = None;
+                    (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => {
-                    closed = true;
-                    self.lock(text);
-                }
+                sync::News::Locked(text) => closed |= self.close(text),
+                sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
                     offline,
                     queued,
                     unconfirmed,
                 } => {
                     self.unconfirmed = unconfirmed;
-                    (self.offline, self.queued) = (offline, queued)
+                    (self.offline, self.queued) = (offline, queued);
+                    // A list from before the connection broke is not fresh.
+                    self.current = !offline;
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
                 sync::News::Rejected {
@@ -1518,13 +1635,13 @@ impl State {
                     self.forget_write(&write.key);
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
-                        && (stale || write.input.get("evidence").is_none() || self.ov.is_some())
+                        && (stale || write.input.get("evidence").is_none())
                         && (restored || write.draft_text().is_some())
                     {
                         if !stale {
                             self.say(text, ToastAct::None);
                         }
-                        self.conflicts.push_back(write);
+                        self.keep_conflict(write);
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
                         {
@@ -1536,31 +1653,18 @@ impl State {
                                 .as_ref()
                                 .is_some_and(|r| write.input["issue"] == r.id)
                         }) {
-                            self.refused_comments.push_back(write);
+                            if !self.refused_comments.iter().any(|p| p.key == write.key) {
+                                self.refused_comments.push_back(write);
+                            }
                             self.offer_comment();
                         } else {
-                            self.conflicts.push_back(write);
+                            self.keep_conflict(write);
                         }
-                    } else if write.input.get("evidence").is_some() && self.ov.is_none() {
-                        if write.op == "issue.create" {
-                            let fields = &write.input["fields"];
-                            self.draft.title =
-                                TextEdit::new(fields["title"].as_str().unwrap_or_default());
-                            self.draft.desc =
-                                TextEdit::new(fields["body"].as_str().unwrap_or_default());
+                    } else if write.input.get("evidence").is_some() {
+                        let open = self.refused_proof.as_ref() == Some(&write.key);
+                        if !open && !self.refused_proofs.iter().any(|p| p.key == write.key) {
+                            self.refused_proofs.push_back(write);
                         }
-                        self.refused_proof = Some(write.key);
-                        self.source_ref = TextEdit::new(
-                            write.input["evidence"]["source_ref"]
-                                .as_str()
-                                .unwrap_or_default(),
-                        );
-                        self.evidence = TextEdit::new(
-                            write.input["evidence"]["note"].as_str().unwrap_or_default(),
-                        );
-                        self.awaiting_proof
-                            .push((write.op, write.base_rev, write.input, None));
-                        self.ov = Some(Overlay::Evidence);
                         self.say(text, ToastAct::None);
                     } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
@@ -1602,12 +1706,13 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Refused(text) => {
+                    self.refused = Some(text.clone());
+                    self.say(text, ToastAct::None);
+                }
             }
         }
         self.after_news(before, closed);
-        self.offer_conflict();
-        self.follow_menu(heard, tx);
-        self.arm(tx);
         changed
     }
     /// Scenes are still pictures: nothing in them expires.
@@ -1625,6 +1730,14 @@ impl State {
                     self.toast = None;
                 }
                 mine
+            }
+            Timer::Close => {
+                if let Some(why) = self.closing.clone() {
+                    let before = self.before_news();
+                    let closed = self.close(why);
+                    self.after_news(before, closed);
+                }
+                true
             }
             Timer::LiveEvents => {
                 self.secure(|db| {
@@ -1757,8 +1870,19 @@ impl State {
         });
     }
     /// The browser approved. The workspace takes the place of whatever was on screen.
-    fn signed_in(&mut self, login: sync::Login, agents: &[signin::Agent], note: Option<String>) {
-        let handle = match crate::app::open(login) {
+    pub(crate) fn signed_in(
+        &mut self,
+        open: impl FnOnce() -> Result<sync::Handle, String>,
+        agents: &[signin::Agent],
+        note: Option<String>,
+    ) {
+        // The workspace that was open goes with every typed word in it. They have to be on the disk
+        // first, also because the same person reads them from there again.
+        let kept = match self.keep_text() {
+            Err(e) if !self.gone() || self.unsent().is_some() => Err(e),
+            _ => Ok(()),
+        };
+        let handle = match kept.and_then(|()| open()) {
             Ok(handle) => handle,
             Err(why) => {
                 if let Some(w) = &mut self.welcome {
@@ -1767,10 +1891,13 @@ impl State {
                 return;
             }
         };
+        let before = self.before_news();
         let mut s = Self::live(handle);
         (s.t, s.mini, s.ids) = (self.t, self.mini, self.ids);
         s.prefs = self.prefs.take();
+        s.shell = std::mem::take(&mut self.shell);
         *self = s;
+        self.after_news(before, true);
         let names = |ok: bool| -> Vec<&str> {
             let of = agents.iter().filter(|a| a.ok == ok);
             of.map(|a| a.name.as_str()).collect()
@@ -1810,6 +1937,30 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
+        // One rule for menus, keys, links and clicks: unsent text survives. What a dialog does itself
+        // and what leaves it open is named here, so a new action cannot break the rule.
+        let stays = matches!(
+            act,
+            Act::CloseOverlay
+                | Act::MenuRun(_)
+                | Act::DraftMenu(_)
+                | Act::DraftSet(..)
+                | Act::Create
+                | Act::CreateProject
+                | Act::SubmitEvidence
+                | Act::Ask(_)
+                | Act::Retry(_)
+                | Act::Undo { .. }
+                | Act::CopyPrompt
+                | Act::CopyLink(_)
+                | Act::OpenUrl(_)
+                | Act::Theme(_)
+                | Act::Accent(_)
+                | Act::Mini
+        );
+        if !stays && self.holding() {
+            return self.say("Finish or close this dialog first", ToastAct::None);
+        }
         let place = self.place();
         self.act(act);
         self.tidy(place);
@@ -1867,6 +2018,7 @@ impl State {
             Act::Item(v) => {
                 self.commit_inspector();
                 self.item = Some(v);
+                self.listing = false;
                 self.open = None;
             }
             Act::Answer(issue) => match self
@@ -1993,8 +2145,19 @@ impl State {
                     return;
                 }
                 self.commit_inspector();
-                if self.open.as_ref() != Some(&id) {
-                    self.leave_comment();
+                self.drop_emptied();
+                let thread = self.thread(&id);
+                if self.comment_on != thread {
+                    let text = std::mem::take(&mut self.comment);
+                    let of = std::mem::replace(&mut self.comment_on, thread);
+                    if let Some(key) = self.editing_comment.take()
+                        && let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key)
+                    {
+                        p.input["body"] = json!(text.text);
+                    } else if typed(&text) {
+                        self.comments.insert(of, text);
+                    }
+                    self.comment = self.comments.remove(&self.comment_on).unwrap_or_default();
                 }
                 self.cur = id.clone();
                 self.open = Some(id);
@@ -2005,9 +2168,7 @@ impl State {
             }
             Act::Close => {
                 self.commit_inspector();
-                if self.editing_comment.is_some() {
-                    self.leave_comment();
-                }
+                self.drop_emptied();
                 self.open = None;
             }
             Act::Pick(id) => {
@@ -2235,6 +2396,7 @@ impl State {
                     self.fold.insert(s);
                 }
             }
+            Act::Listing => self.listing = !self.listing,
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
@@ -2482,6 +2644,7 @@ impl State {
                 }
                 self.ov = None;
                 self.toast = None;
+                self.refresh_drafts();
             }
             Act::CloseOverlay => {
                 self.question.clear();
@@ -2518,7 +2681,9 @@ impl State {
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
                     _ => None,
                 };
+                self.refresh_drafts();
             }
+            Act::CheckUpdates => self.shell.update.wanted = true,
             Act::ThemePicker => {
                 self.team = false;
                 self.ov = Some(Overlay::Theme);
@@ -2629,8 +2794,9 @@ impl State {
             }
             Act::ResetDemo => {
                 let (t, prefs, demo) = (self.t, self.prefs.take(), self.demo);
+                let shell = std::mem::take(&mut self.shell);
                 *self = Self::mock();
-                (self.t, self.prefs, self.demo) = (t, prefs, demo);
+                (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
             }
             Act::Connect => {
                 self.server.clear();
@@ -2647,8 +2813,9 @@ impl State {
             }
             Act::Sample => {
                 let (t, prefs) = (self.t, self.prefs.take());
+                let shell = std::mem::take(&mut self.shell);
                 *self = Self::demo();
-                (self.t, self.prefs) = (t, prefs);
+                (self.t, self.prefs, self.shell) = (t, prefs, shell);
             }
             Act::Retry(key) => {
                 if matches!(&self.ov, Some(Overlay::Conflict(p)) if p.key == key) {
@@ -2763,6 +2930,12 @@ impl State {
         });
         if self.open.as_deref() == Some(id) {
             self.open = Some(new.clone());
+        }
+        if self.comment_on == id {
+            self.comment_on = new.clone();
+        }
+        if let Some(text) = self.comments.remove(id) {
+            self.comments.insert(new.clone(), text);
         }
         if self.cur == id {
             self.cur = new.clone();
@@ -3021,6 +3194,7 @@ impl State {
             v.push(c("Sign in", &icons::PLUG, Act::SignIn, ""));
         }
         v.push(c("Keyboard shortcuts", &icons::CMD, Act::Shortcuts, "?"));
+        v.push(c("Check for updates", &icons::CYCLE, Act::CheckUpdates, ""));
         if self.live.is_none() {
             v.push(c(
                 "Demo: toggle offline state",
