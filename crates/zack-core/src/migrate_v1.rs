@@ -234,7 +234,8 @@ async fn read(
 ) -> Result<Source, String> {
     let schema = |e: sqlx::Error| fail("reading the v1 schema", &e);
     let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY 1",
+        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'
+         UNION SELECT tablename::text FROM pg_tables WHERE schemaname=current_schema() AND starts_with(tablename,'ours_') ORDER BY 1",
     )
     .fetch_all(&mut *connection)
     .await
@@ -1676,6 +1677,7 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
+    extensions::check_access(source, mapper.report)?;
     if !contacts_only {
         extensions::map(&mut mapper)?;
     }

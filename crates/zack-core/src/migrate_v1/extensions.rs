@@ -1,10 +1,13 @@
 //! The second migration chain in extended v1 databases. See docs/V1_EXTENSIONS.md.
 //! Only exact names are recognised. Use the original primary keys for replay, including
 //! reservations and joins that have no id column.
-use super::{Mapper, MigrationReport, archive, derived, digest, fail, object, time, uuid};
+use super::{
+    Mapper, MigrationReport, Source, archive, derived, digest, fail, key, object, time, uuid,
+};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use zack_proto::Id;
 
 const ARCHIVE: &[(&str, &[&str])] = &[
     ("ours_agent_alias", &["handle"]),
@@ -122,6 +125,92 @@ pub(super) fn prepare(values: &mut Rows, report: &mut MigrationReport) -> Result
         let identity = derived(first, "v1", "unused vault");
         values.insert("key_workspace", vec![json!({"identity":identity})]);
         report.note("unused vault: workspace identity derived from the first owner");
+    }
+    Ok(())
+}
+
+/// V2 projects, labels and proposals are shared. Making just the page or issue private
+/// cannot reproduce v1 project boundaries. Check even when importing contacts alone.
+pub(super) fn check_access(source: &Source, report: &mut MigrationReport) -> Result<(), String> {
+    if !source.tables.iter().any(|t| known(t)) {
+        return Ok(());
+    }
+    for table in [
+        "ours_group_project",
+        "ours_agent_set",
+        "ours_agent_project",
+        "ours_token_limit",
+    ] {
+        if !source.tables.contains(table) {
+            report.block(table, "", "cannot verify access without this table");
+        }
+    }
+    let projects = source.rows("project");
+    let mut open = HashSet::new();
+    for project in projects {
+        let id = key(project)?;
+        // acl.chain in v1 stops after ten ancestors. Group rules replace the
+        // entire parent level. An agent's own project list inherits separately.
+        let mut chain = vec![id];
+        let mut parent = uuid(project, "parent_id");
+        while let Some(p) = parent
+            && chain.len() <= 10
+        {
+            if chain.contains(&p) {
+                report.block("project", &id.to_string(), "cyclic project hierarchy");
+                break;
+            }
+            chain.push(p);
+            parent = projects
+                .iter()
+                .find(|r| uuid(r, "id") == Some(p))
+                .and_then(|r| uuid(r, "parent_id"));
+        }
+        let grants = source.rows("ours_group_project");
+        let level = chain
+            .iter()
+            .find(|p| grants.iter().any(|r| uuid(r, "project_id") == Some(**p)));
+        let everyone = level.is_some_and(|p| {
+            grants.iter().any(|r| {
+                uuid(r, "project_id") == Some(*p)
+                    && r["group_id"] == "00000000-0000-4000-8000-000000000005"
+                    && matches!(r["level"].as_str(), Some("view" | "edit"))
+            })
+        });
+        let agents = source.rows("ours_agent_set").iter().all(|agent| {
+            source.rows("ours_agent_project").iter().any(|grant| {
+                grant["agent_id"] == agent["agent_id"]
+                    && uuid(grant, "project_id").is_some_and(|p| chain.contains(&p))
+                    && matches!(grant["level"].as_str(), Some("view" | "edit"))
+            })
+        });
+        if everyone && agents {
+            open.insert(id);
+        } else {
+            let why = if everyone {
+                "hidden from a limited agent"
+            } else {
+                "not shared with Everyone"
+            };
+            report.block("project", &id.to_string(), why);
+        }
+    }
+    let mut hidden = HashSet::<Id>::new();
+    for table in ["doc", "task", "comment"] {
+        for row in source.rows(table) {
+            let restricted = if table == "comment" {
+                uuid(row, "task_id").is_some_and(|t| hidden.contains(&t))
+            } else {
+                uuid(row, "project_id").is_some_and(|p| !open.contains(&p))
+            };
+            if restricted {
+                let id = key(row)?;
+                if table == "task" {
+                    hidden.insert(id);
+                }
+                report.block(table, &id.to_string(), "restricted project audience");
+            }
+        }
     }
     Ok(())
 }
