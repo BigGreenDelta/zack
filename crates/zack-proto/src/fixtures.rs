@@ -51,7 +51,7 @@ mod tests {
                 assert_eq!(operation(name).unwrap().group, tool["name"].as_str());
             }
         }
-        assert_eq!(names.len(), 55);
+        assert_eq!(names.len(), 54);
         for op in OPERATIONS {
             assert_eq!(names.contains(op.name), op.group.is_some());
             if let Some(t) = op.code_tool {

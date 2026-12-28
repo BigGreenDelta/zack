@@ -2210,7 +2210,7 @@ async fn grouped_tools_forward_and_keep_private_values_out() {
         0
     );
     let ops: Value = serde_json::from_str(&result(&lines, 8).0).unwrap();
-    assert_eq!(ops["count"], 55);
+    assert_eq!(ops["count"], 54);
     let full = fs::read_to_string(ops["file"].as_str().unwrap()).unwrap();
     let full: Value = serde_json::from_str(&full).unwrap();
     let specs = full["data"]["items"].as_array().unwrap();
