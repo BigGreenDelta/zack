@@ -1,6 +1,7 @@
 //! Private profile files and the lock shared by the CLI, daemon and stdio MCP processes.
 use crate::{
     dir::{Access, Accounts, Dir},
+    door::own,
     error::{Context, Error, Result},
     receipt::Receipt,
 };
@@ -168,7 +169,7 @@ fn save(dir: &Dir, profile: &Profile) -> Result<()> {
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, profile).map_err(|_| Error::invalid("profile encoding"))?;
-    dir.replace(PROFILE, &bytes, 0o600, || dir.check_replaceable(PROFILE))
+    own::write(dir, PROFILE, &bytes)
 }
 
 /// Where the Zack files of this user are.
@@ -341,7 +342,7 @@ impl Store {
         Ok(profile)
     }
     pub fn set_default(&self, id: &str) -> Result<()> {
-        self.root.write("default-profile", id.as_bytes(), 0o600)
+        own::write(&self.root, "default-profile", id.as_bytes())
     }
     pub fn select(&self, explicit: Option<&str>) -> Result<String> {
         if let Some(id) = explicit {

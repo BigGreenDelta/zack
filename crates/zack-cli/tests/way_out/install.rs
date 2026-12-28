@@ -4,7 +4,7 @@ use super::{
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
-use std::{fs, os::unix::fs::symlink, process::Command};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 const APP: &str = "apps/Zack.app";
 impl Life {
@@ -361,4 +361,38 @@ fn an_app_from_the_disk_image_is_replaced_and_a_changed_one_is_not() {
     let said = life.no(&[]);
     assert!(said.contains("is another app"), "{said}");
     assert!(life.home.join(info).exists());
+}
+
+/// A whole app takes a while to delete. Whoever is stopped halfway has no half app in its place,
+/// and the next run finishes without asking who changed it.
+#[test]
+fn half_of_a_deleted_app_is_finished_by_the_next_run() {
+    for update in [false, true] {
+        let mut life = Life::new("Darwin", &[]);
+        life.ok(&[]);
+        let app = life.home.join(APP);
+        let locked = |at: &Path| at.join("Contents/Resources");
+        // This folder cannot be emptied, so the deletion stops there.
+        chmod(&locked(&app), 0o555);
+        let args = if update { &[][..] } else { &["--uninstall"] };
+        let done = life.script(args);
+        assert_eq!(done, update, "{}", life.story);
+        let apps = fs::read_dir(life.home.join("apps")).unwrap();
+        let rest = apps.map(|e| e.unwrap().path());
+        let rest = rest.into_iter().find(|p| *p != app).unwrap();
+        assert_eq!(app.exists(), update);
+        assert!(rest.join("over.app").exists());
+        assert!(
+            life.read(".config/zack/receipt.json")
+                .contains(rest.to_str().unwrap())
+        );
+        if !update {
+            assert!(life.said.contains(rest.to_str().unwrap()), "{}", life.said);
+        }
+        chmod(&locked(&rest.join("over.app")), 0o755);
+        life.ok(&[]);
+        assert!(!rest.exists() && app.join("Contents/Info.plist").exists());
+        life.ok(&["--uninstall"]);
+        assert!(life.left().is_empty(), "{:?}", life.left());
+    }
 }

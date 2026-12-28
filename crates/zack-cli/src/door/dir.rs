@@ -499,7 +499,7 @@ impl Dir {
         }
     }
     /// `check` runs after the sibling `temp` is durable, right before the rename.
-    pub fn replace_through(
+    pub(super) fn replace_through(
         &self,
         temp: &OsStr,
         name: &OsStr,
@@ -517,9 +517,8 @@ impl Dir {
         }
         self.handle.sync_all().at(self.path.display())
     }
-    /// Only below a folder that is Zack's own, and for an export, whose folder the person names.
-    /// Everything else on this computer goes through `door::put`.
-    pub fn replace(
+    /// For `door::own` and `door::export`. Everything else on this computer goes through `door::put`.
+    pub(super) fn replace(
         &self,
         name: impl AsRef<OsStr>,
         bytes: &[u8],
@@ -529,9 +528,6 @@ impl Dir {
         let (name, unique) = (name.as_ref(), uuid::Uuid::new_v4().simple());
         let temp = OsString::from(format!(".{}.{unique}.tmp", name.display()));
         self.replace_through(&temp, name, bytes, mode, check)
-    }
-    pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8], mode: u32) -> Result<()> {
-        self.replace(name, bytes, mode, || Ok(()))
     }
     fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (entry_name(from)?, entry_name(to)?);
@@ -545,11 +541,11 @@ impl Dir {
         done(unsafe { sys::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), flags) })
     }
     /// Removes a file or a link.
-    pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+    pub(super) fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         self.unlink(name.as_ref(), 0)
     }
     /// Removes a directory with everything in it. Links inside go, their targets stay.
-    pub fn remove_tree(&self, name: impl AsRef<OsStr>) -> Result<()> {
+    pub(super) fn remove_tree(&self, name: impl AsRef<OsStr>) -> Result<()> {
         let name = name.as_ref();
         let child = self.child(name)?;
         for inner in child.names()? {
