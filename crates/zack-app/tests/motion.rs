@@ -2,7 +2,7 @@
 //! `views/motion.rs` wraps comes in over a few frames, and only when the pointer asked for it.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
-use zack_app::state::State;
+use zack_app::state::{Act, ContactAct, State};
 use zack_app::{keys, views};
 
 const DT: f64 = 1.0 / 60.0;
@@ -116,10 +116,24 @@ impl Ui {
     }
 }
 
+const LENA: &str = "contact-lena";
+/// The contacts of the project Lena belongs to.
+fn contacts(ui: &mut Ui) {
+    let all = &ui.0.state.db.contacts;
+    let project = all.iter().find(|c| c.id == "lena").unwrap().project.clone();
+    for act in [
+        Act::OpenProject(project),
+        Act::Contact(ContactAct::Tab(true)),
+    ] {
+        ui.0.update(|s, tx| s.run(act, tx));
+        ui.0.frame(DT);
+    }
+}
+
 #[test]
 fn an_action_lands_in_its_own_frame() {
     type Step = fn(&mut Ui);
-    let steps: [(&str, Step, Step); 15] = [
+    let steps: [(&str, Step, Step); 21] = [
         ("hover a row", |ui| ui.keys("ga"), |ui| ui.hover("row-Z-42")),
         (
             "leave a row for the next",
@@ -175,6 +189,25 @@ fn an_action_lands_in_its_own_frame() {
             |ui| ui.keys("c"),
             |ui| ui.click("new-details"),
         ),
+        ("hover a contact", contacts, |ui| ui.hover(LENA)),
+        ("contacts to board", contacts, |ui| ui.click("Board")),
+        ("open a contact by key", contacts, |ui| ui.send(Key::Enter)),
+        (
+            "close a contact by pointer",
+            |ui| {
+                contacts(ui);
+                ui.send(Key::Enter);
+            },
+            |ui| ui.click("Close, Esc"),
+        ),
+        ("fold a stage", contacts, |ui| {
+            let first = ui.0.state.db.contacts[0].stage;
+            let act = Act::Contact(ContactAct::Fold(first));
+            ui.0.update(|s, tx| s.run(act, tx));
+        }),
+        ("the stages of a contact by key", contacts, |ui| {
+            ui.keys("s")
+        }),
         (
             "answer by key",
             |_| {},
@@ -207,12 +240,18 @@ fn an_action_lands_in_its_own_frame() {
 #[test]
 fn only_what_the_pointer_opened_comes_in() {
     type Step = fn(&mut Ui);
-    let steps: [(&str, Step, Step, &[&str]); 5] = [
+    let steps: [(&str, Step, Step, &[&str]); 6] = [
         (
             "an issue",
             |ui| ui.keys("ga"),
             |ui| ui.click("row-Z-42"),
             &["inspector"],
+        ),
+        (
+            "a contact",
+            contacts,
+            |ui| ui.click(LENA),
+            &["contact ", "contact/", "contact]"],
         ),
         (
             "a menu",
