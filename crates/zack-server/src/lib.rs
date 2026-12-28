@@ -67,6 +67,9 @@ pub struct ServerConfig {
     pub release_base_url: Option<String>,
     /// PEM of the pinned Ed25519 release key.
     pub release_public_key: Option<String>,
+    /// Apple has notarized the disk image, so a browser download opens without a dead end.
+    /// The download page then leads with it.
+    pub release_notarized: bool,
     pub commit: Option<String>,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
@@ -88,6 +91,8 @@ impl ServerConfig {
             slack_client_id: get("ZACK_SLACK_CLIENT_ID"),
             release_base_url: get("ZACK_RELEASE_BASE_URL"),
             release_public_key: get("ZACK_RELEASE_PUBLIC_KEY"),
+            release_notarized: get("ZACK_RELEASE_NOTARIZED")
+                .is_some_and(|v| v == "1" || v == "true"),
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             stopping: None,
         }
@@ -99,6 +104,7 @@ pub struct App {
     pub config: ServerConfig,
     pub(crate) keys: keys::KeyRing,
     pub(crate) limiter: private::Limiter,
+    pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     slack: slack::Api,
     home: OnceLock<Id>,
@@ -345,6 +351,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let app = Arc::new(App {
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
+        taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         slack: slack::Api::new(),
         home: OnceLock::new(),
@@ -367,7 +374,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             webhooks::routes()
                 .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
         )
-        .fallback(async || Problem::new(ErrorCode::NotFound, "No such route."))
+        .fallback(html::unknown)
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)

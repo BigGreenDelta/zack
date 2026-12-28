@@ -18,7 +18,7 @@ impl Desk {
         let (news, rx) = mpsc::channel();
         let state = State::live(Handle {
             origin: "https://zack.test".into(),
-            bound: false,
+            agents: None,
             legacy: vec![],
             tx,
             query: watch::channel(String::new()).0,
@@ -36,6 +36,8 @@ impl Desk {
             db.inbox.remove(0);
         }
         for a in &mut db.inbox {
+            // The app gives out no keys, so this one is about the work alone.
+            a.key.clear();
             a.remote = Some(Remote {
                 id: a.id.clone(),
                 rev: "1".into(),
@@ -82,6 +84,10 @@ impl Desk {
     }
     fn enter(&mut self) {
         self.key(Key::Enter);
+    }
+    /// Keys are released in the browser, but the app may say no.
+    fn deny(&mut self) {
+        self.keys("2");
     }
     fn keys(&mut self, text: &str) {
         for c in text.chars() {
@@ -200,7 +206,7 @@ fn whatever_the_card_says_belongs_to_the_question() {
         assert_eq!(d.sent(), [], "{what}");
         assert!(d.toast().contains(CHANGED), "{what}: “{}”", d.toast());
         d.wait(0.5);
-        d.enter();
+        d.deny();
         d.answered("i3");
     }
 }
@@ -214,7 +220,7 @@ fn news_that_change_nothing_on_the_card_cost_no_wait() {
         d.inbox.pop();
         d.issues[0].title = "Something else".into();
     });
-    d.enter();
+    d.deny();
     let write = d.answered("i3");
     assert_eq!(write["expected"], "2");
 }
@@ -323,7 +329,7 @@ fn a_covered_question_has_not_been_seen() {
     d.enter();
     d.ignored(APPEARED);
     d.wait(0.5);
-    d.enter();
+    d.deny();
     d.answered("i3");
 
     // Shortcuts, closed by a click beside them.
@@ -411,7 +417,7 @@ fn the_moment_starts_with_the_first_frame() {
         d.keys("j");
     }
     let here = d.ui.state.item.clone().unwrap();
-    d.enter();
+    d.deny();
     d.answered(&here);
 }
 
@@ -446,7 +452,7 @@ fn ignored_input_is_said_at_once() {
 
     // On a question with several answers a lost tick would send the wrong ones.
     let mut d = Desk::new("i3");
-    d.enter();
+    d.deny();
     d.answered("i3");
     d.wait(0.3);
     d.keys("3");
@@ -819,7 +825,7 @@ fn a_broken_off_reply_ends_with_esc_or_a_click() {
     assert_eq!(d.sent(), []);
     assert_eq!(d.ui.state.item.as_deref(), Some("i3"));
     d.key(Key::Escape);
-    d.enter();
+    d.deny();
     d.answered("i3");
 
     // A click on another question.
@@ -829,7 +835,7 @@ fn a_broken_off_reply_ends_with_esc_or_a_click() {
     d.ignored(BROKEN);
     d.click("item-i3");
     assert_eq!(d.toast(), "");
-    d.enter();
+    d.deny();
     d.answered("i3");
 
     // A click where the person was typing: the letters are a reply again.
@@ -1049,7 +1055,7 @@ fn every_way_to_a_decision_waits_for_the_question_it_hits() {
             assert!(d.toast().contains(APPEARED), "{way} after {from}");
             assert!(d.ui.state.ov.is_none(), "{way} after {from}");
             d.wait(0.5);
-            d.enter();
+            d.deny();
             d.answered("i3");
         }
     }
@@ -1061,6 +1067,7 @@ fn a_replaced_workspace_starts_unseen_and_works_again() {
     d.ui.update(|s, _| {
         let live = s.live.take();
         *s = State::mock();
+        s.db.inbox[0].key.clear();
         s.live = live;
     });
     d.enter();
