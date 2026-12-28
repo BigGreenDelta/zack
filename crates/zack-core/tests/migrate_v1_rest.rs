@@ -732,6 +732,74 @@ async fn the_preview_of_an_import_shows_no_zero_it_does_not_know() {
 }
 
 #[tokio::test]
+async fn search_finds_what_the_repair_wrote_and_keeps_private_things_private() {
+    // With a new import, one that was repaired, and one from before the search tables of 0020 to 0023.
+    for way in ["import", "repair", "deploy"] {
+        between_databases(async move |w: World| searched(w, way).await).await;
+    }
+}
+async fn searched(w: World, way: &str) {
+    run(
+        &w.v1,
+        "UPDATE doc SET verified_at='2025-02-11Z' WHERE slug='geheim'",
+    )
+    .await;
+    match way {
+        "import" => {
+            w.import().await;
+        }
+        "repair" => w.earlier().await,
+        _ => {
+            before_the_release(&w).await;
+            deploy(&w, &migrations()).await.unwrap();
+        }
+    }
+    if way != "import" {
+        assert_eq!(w.rest(false).await["applied"], true, "{way}");
+    }
+    let bob = signed_in(&w.v2, "bob").await;
+    let mut readers = vec![("bob", bob)];
+    for who in ["ada", "ada-agent"] {
+        readers.push((who, signed_in(&w.v2, who).await));
+    }
+    let id =
+        async |sql: &str| -> String { sqlx::query_scalar(sql).fetch_one(&w.v2).await.unwrap() };
+    let done = id("SELECT id::text FROM comments WHERE body LIKE 'Done on%'").await;
+    let resolved = id("SELECT id::text FROM comments WHERE body LIKE 'Resolved on%'").await;
+    let verified =
+        id("SELECT id::text FROM memory_facts WHERE text LIKE 'Verified on 2025-01-09%'").await;
+    let quiet =
+        id("SELECT id::text FROM memory_facts WHERE text LIKE 'Verified on 2025-02-11%'").await;
+    for (query, what, private) in [
+        ("Done on 2025-02-05", done.as_str(), false),
+        ("Resolved on 2025-02-03", &resolved, false),
+        ("Verified on 2025-01-09", &verified, false),
+        ("Verified on 2025-02-11", &quiet, true),
+        ("Final text", PLAN, false),
+        ("For me only", "40000000-0000-4000-8000-000000000002", true),
+        ("Trash", "30000000-0000-4000-8000-000000000003", true),
+        ("Backlog", "30000000-0000-4000-8000-000000000004", false),
+    ] {
+        for (who, reader) in &readers {
+            let found = call(&w.v2, *reader, "search", json!({"query":query})).await;
+            // The third issue is archived, so nobody finds it.
+            let expected = !private || *who == "bob" && query != "Trash";
+            assert_eq!(
+                found.to_string().contains(what),
+                expected,
+                "{way}: {who} looks for {query}"
+            );
+        }
+    }
+    // Every document has its terms, and nothing the repair wrote waits for its document.
+    let missing = "SELECT count(*) FROM search_documents d WHERE NOT EXISTS (SELECT FROM search_postings p WHERE p.document_id=d.id)";
+    assert_eq!(count(&w.v2, missing).await, 0, "{way}");
+    let waiting = "SELECT count(*) FROM search_sources s JOIN migration_map m ON m.target_ref=s.kind||':'||s.object_id
+        WHERE m.source_table IN ('task#done','comment#resolved','doc#verified') AND s.rev IS DISTINCT FROM s.document_rev";
+    assert_eq!(count(&w.v2, waiting).await, 0, "{way}");
+}
+
+#[tokio::test]
 async fn a_suggestion_does_not_carry_a_private_page_out() {
     between_databases(async |w: World| {
         run(
@@ -910,7 +978,11 @@ async fn before_the_release(w: &World) {
     call(&w.v2, ada, "issue.comment", comment).await;
     run(
         &w.v2,
-        "DROP TABLE legacy_records; DELETE FROM _sqlx_migrations WHERE version IN (9,25)",
+        "DROP TABLE legacy_records,link_mentions,search_sources,search_postings;
+         DROP FUNCTION zack_index_mentions,zack_mentions,zack_search_source,zack_search_document CASCADE;
+         DROP FUNCTION zack_search_terms;
+         DROP INDEX private_issues,private_pages,private_facts,facts_by_source,edges_by_source,entities_by_object;
+         DELETE FROM _sqlx_migrations WHERE version IN (9,20,21,22,23,25)",
     )
     .await;
 }
@@ -979,8 +1051,9 @@ async fn half_way(w: World) {
         .execute(&mut *busy)
         .await
         .unwrap();
-    let stopped = deploy(&w, &migrations()).await.unwrap_err();
-    assert!(stopped.contains("55P03"), "{stopped}");
+    // It tries again for a minute. This one is stopped before that.
+    let started = tokio::time::timeout(Duration::from_secs(5), deploy(&w, &migrations())).await;
+    assert!(started.is_err(), "it waits for the lock");
     busy.rollback().await.unwrap();
     // Old texts are held back already, and the command waits for the rest.
     let held = "SELECT count(*) FROM page_versions WHERE NOT audience_verified";
@@ -1127,6 +1200,11 @@ async fn as_first_released(pool: &PgPool) {
          UPDATE memory_edges SET scope='workspace',owner_id=NULL,audience_verified=true WHERE predicate='wikilink' AND NOT audience_verified;
          UPDATE page_versions SET rev=4 WHERE page_id='40000000-0000-4000-8000-000000000003' AND rev=3;
          UPDATE pages SET rev=4 WHERE id='40000000-0000-4000-8000-000000000003';
+         UPDATE search_documents SET source_rev=4 WHERE entity_id=(SELECT id FROM memory_entities WHERE kind='page' AND object_id='40000000-0000-4000-8000-000000000003');
+         DELETE FROM search_postings p WHERE NOT EXISTS (SELECT FROM search_documents d WHERE d.id=p.document_id);
+         DELETE FROM search_sources s WHERE s.kind IN ('comment','fact')
+            AND NOT EXISTS (SELECT FROM memory_entities e WHERE e.kind=s.kind AND e.object_id=s.object_id);
+         UPDATE search_sources SET rev=4,document_rev=4 WHERE object_id='40000000-0000-4000-8000-000000000003';
          INSERT INTO page_versions(workspace_id,id,created_at,page_id,rev,title,slug,markdown,author_id,scope,owner_id,audience_verified)
             SELECT workspace_id,'41000000-0000-4000-8000-000000000013',created_at,page_id,3,title,slug,markdown,author_id,scope,owner_id,true
             FROM page_versions WHERE page_id='40000000-0000-4000-8000-000000000003' AND rev=4;

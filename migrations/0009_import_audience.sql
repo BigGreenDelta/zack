@@ -15,7 +15,8 @@
 
 -- The locks below stop all work on pages. Rather fail and leave the running server alone than queue
 -- in front of it: a migration that fails changes nothing and can be started again.
-SET LOCAL lock_timeout='5s';
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
 DO $$ DECLARE t text; BEGIN
     FOREACH t IN ARRAY ARRAY['workspaces','actors','pages','page_versions','page_aliases','issues','comments',
                              'memory_entities','memory_edges','migration_map'] LOOP

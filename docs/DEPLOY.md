@@ -15,17 +15,19 @@ Use matching PostgreSQL tools (18 for production), an owner login with BYPASSRLS
    PGDATABASE="$SOURCE" "$REPO/scripts/backup-v2.sh" "$DUMP"
    ```
 
-2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables in any schema.
+2. Stop writes and keep the original database. Create an empty, offline target with the same extensions available and the same roles, including `zack_runtime`. Set `DUMP` to the absolute path of the copied dump. Its `.sha256` file must be next to it. The restore refuses user tables, views and sequences in any schema.
 
    ```sh
    PGDATABASE="$EMPTY_TARGET" "$REPO/scripts/restore-v2.sh" "$DUMP"
    ```
 
-   The command verifies the checksum and restores data, grants and a fresh access epoch together. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
+   The command verifies the checksum and restores data and grants, rotates the access epoch and advances the restore counter in one transaction. For a provider snapshot, run `psql -X -1 -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f "$REPO/scripts/restore-epoch.sql"` before allowing any client to reconnect. Never reuse the old epoch or restore counter. A client may have seen writes beyond the backup and the same sequence numbers can later mean different writes. A changed epoch returns HTTP 410 `cursor_expired`, which makes clients load a new snapshot.
 
-3. A restore also rolls back sign-ins and revocations. Before reopening traffic, revoke again any API tokens, sessions and device grants revoked since the backup. A token you revoked can work again. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them.
+3. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server with public traffic still blocked. Verify its startup key check and health response.
 
-4. Check workspace IDs and row counts. Point both database URLs at the restored database and use the matching vault configuration. Start a single isolated server, verify its startup key check and health response, then verify an old checkpoint gets 410 and a fresh sync completes before reopening traffic. Rehearse regularly.
+4. A restore also rolls back sign-ins and revocations. On the isolated server, revoke again any API tokens, sessions and device grants revoked since the backup. Confirm that revoked credentials no longer work. With a valid installation, verify that an old checkpoint gets HTTP 410 and a fresh sync completes. An edit that supplies a pre-restore `If-Zack-Restore` value must also get 410 unless its receipt already exists.
+
+5. Reopen traffic only after these checks pass. Devices that renewed since the backup can see `invalid_grant`. Have everyone reconnect and check for unsent edits before replaying them. Older clients without the restore header can still overwrite a revision that was reused. Rehearse regularly.
 
 ## Runtime database limits
 
@@ -219,7 +221,7 @@ numbers() { jq -S '{copy,kinds,archive,held_back,not_possible,removed_secrets}' 
    This runs the two migrations and the whole work in one transaction and takes everything back. `newly_held_back` is what `0009` takes from other people, `kinds` and `archive` are what the command adds. Read them, and keep `rest-before.json`. Without `GO`, do not deploy: nothing has happened yet. You can try this days before with an older backup, but only the numbers from after the write stop can be the same later.
 2. Deploy. `0009` leaves other people only what an imported page says in public today: versions with its current name, title and text, and its current name. Everything else goes back to the owner of the page, who still reads all of it. Nothing is deleted, and nothing gives these rows back to others later. Text links that use a former name lead nowhere for others until somebody writes the current one. Facts keep the audience of their page.
 
-   Each migration waits at most five seconds for a lock. If somebody holds a table longer, it fails with `55P03` and the new container stops. `0009` and `0025` commit one by one, so the database can be left between them: old texts are held back already and `legacy_records` is missing. Nothing is lost or half written. Keep the write stop and start **the same release** again, it goes on with the migration that failed. Do not start the old image: once one new migration is in, it refuses to start. The command below refuses to run until both are in.
+   Each migration waits at most two seconds for a lock, and the start tries again for about a minute. If somebody holds a table longer, it says `migration lock contention persisted` and the new container stops. The migrations commit one by one, so the database can be left between them, for example with the old texts held back by `0009` and without the `legacy_records` of `0025`. Nothing is lost or half written. Keep the write stop and start **the same release** again, it goes on with the migration that failed. Do not start the old image: once one new migration is in, it refuses to start. The command below refuses to run until both are in.
 3. Run the command. Look first, still without writes. The report has to be clean and to have the numbers of step 1:
 
    ```sh

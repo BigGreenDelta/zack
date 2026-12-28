@@ -1,5 +1,6 @@
 -- Its foreign keys lock workspaces and actors for a moment, see 0009.
-SET LOCAL lock_timeout='5s';
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
 
 -- What a v1 workspace held and v2 has no place for, as it was. The import writes it once and nobody
 -- changes it. Sessions, tokens and stored keys never get here.
