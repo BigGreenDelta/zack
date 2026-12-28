@@ -1,8 +1,14 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { comment, task } from "../db/schema.ts";
 import { taskSuggestionState } from "../task-suggestion.ts";
 import type { RunContext } from "./define.ts";
-import { clearTaskInbox, stamp } from "./fields.ts";
+import {
+  addComment,
+  clearTaskInbox,
+  notify,
+  reviewers,
+  stamp,
+} from "./fields.ts";
 
 /** Use the final task values and include the closures in the edit's undo. */
 export async function settleTaskSuggestions(ctx: RunContext) {
@@ -33,4 +39,45 @@ export async function settleTaskSuggestions(ctx: RunContext) {
       commentId: suggestion.id,
     });
   }
+}
+
+export async function suggestTaskEdit(
+  ctx: RunContext,
+  current: typeof task.$inferSelect,
+  patch: NonNullable<typeof comment.$inferSelect.patch>,
+) {
+  // Serialize concurrent retries before looking for the first open proposal.
+  await ctx.db
+    .select({ id: task.id })
+    .from(task)
+    .where(eq(task.id, current.id))
+    .for("update");
+  const { base, ...values } = patch;
+  const [existing] = await ctx.db
+    .select()
+    .from(comment)
+    .where(
+      and(
+        eq(comment.taskId, current.id),
+        eq(comment.authorId, ctx.actor.id),
+        eq(comment.kind, "suggestion"),
+        isNull(comment.resolvedAt),
+        sql`(${comment.patch} - 'base') = ${JSON.stringify(values)}::jsonb`,
+      ),
+    )
+    .limit(1);
+  if (existing) return existing;
+  const suggestion = await addComment(ctx, current, {
+    body: "Suggested task edit.",
+    kind: "suggestion",
+    patch,
+  });
+  await notify(
+    ctx,
+    current,
+    "suggestion",
+    await reviewers(ctx, current),
+    suggestion.id,
+  );
+  return suggestion;
 }

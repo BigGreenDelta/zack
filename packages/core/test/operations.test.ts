@@ -1028,6 +1028,25 @@ describe("policy", () => {
     });
   });
 
+  it("reuses an agent's open suggestion without notifying again", async () => {
+    const { num: id } = await callOp(context(), "task.create", {
+      title: "Note",
+    });
+    const propose = (title: string) =>
+      callOp(context(agent), "task.update", { id, title });
+    const first = (await propose("Revised")).suggestion;
+    expect((await propose("Revised")).suggestion?.id).toBe(first?.id);
+    expect(await callOp(context(), "comment.list", { id })).toHaveLength(1);
+    expect(
+      (await callOp(context(), "inbox.list", {})).filter(
+        (item) => item.commentId === first?.id,
+      ),
+    ).toHaveLength(1);
+    expect((await propose("Other")).suggestion?.id).not.toBe(first?.id);
+    await callOp(context(), "suggestion.dismiss", { id: first?.id ?? "" });
+    expect((await propose("Revised")).suggestion?.id).not.toBe(first?.id);
+  });
+
   it("stores suggestions, dismisses them and reverts an applied suggestion atomically", async () => {
     const task = await callOp(context(), "task.create", {
       title: "Original",
