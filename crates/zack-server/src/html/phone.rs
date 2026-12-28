@@ -322,20 +322,13 @@ pub(super) async fn write(
     app: &App,
     caller: &Caller,
     form: &Form,
-    input: impl Fn() -> Result<Input, ErrorCode>,
+    input: Input,
 ) -> Result<api::Reply, ErrorCode> {
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
     let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
     let deadline = Deadline::now() + DEADLINE;
-    let run = async || {
-        let (input, source) = (input()?, api::Source::Rest(None));
-        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-        api::run(app, caller, op, input, Some(key.clone()), deadline, source).await
-    };
-    match run().await {
-        // Two taps at the same moment: the first one is saved now, and this asks for its answer.
-        Err(ErrorCode::InvalidInput | ErrorCode::StaleRevision) => run().await,
-        done => done,
-    }
+    let source = api::Source::Rest(None);
+    api::run(app, caller, op, input, Some(key), deadline, source).await
 }
 /// The id of what this form creates.
 fn born(form: &Form) -> Id {
@@ -387,50 +380,48 @@ async fn issue_post(State(app): AppRef, Path(id): Path<String>, request: Request
             return again(&caller, 403, OLD).await;
         }
         let comments = format!("{path}#comments");
-        let body = text.trim();
-        if form.action == "comment" {
-            if body.is_empty() {
-                return again(&caller, 400, "Write a comment first.").await;
-            }
-            if let Some(wrong) = too_long(body, TEXT) {
-                return again(&caller, 413, &wrong).await;
-            }
-            if said(&app, &caller, id, body).await? {
-                return Ok(redirect(&comments));
-            }
-        }
-        let input = || {
-            let expected = form.rev.ok_or(ErrorCode::InvalidInput);
-            Ok(match form.action.as_str() {
-                "comment" => Input::IssueComment(Box::new(IssueCommentInput {
+        let expected = form.rev.ok_or(ErrorCode::InvalidInput);
+        let input = match form.action.as_str() {
+            "comment" => {
+                let body = text.trim();
+                if body.is_empty() {
+                    return again(&caller, 400, "Write a comment first.").await;
+                }
+                if let Some(wrong) = too_long(body, TEXT) {
+                    return again(&caller, 413, &wrong).await;
+                }
+                if said(&app, &caller, id, body).await? {
+                    return Ok(redirect(&comments));
+                }
+                Input::IssueComment(Box::new(IssueCommentInput {
                     id: born(&form),
                     issue: id,
                     body: body.into(),
                     evidence: None,
                     link_pr: None,
-                })),
-                "save" => Input::IssueUpdate(Box::new(IssueUpdateInput {
+                }))
+            }
+            "save" => Input::IssueUpdate(Box::new(IssueUpdateInput {
+                id,
+                expected: expected?,
+                patch: serde_json::from_value(json!({
+                    "project": form.project.parse::<Id>().ok(),
+                    "assignee": form.assignee.parse::<Id>().ok(),
+                    "priority": form.priority()?,
+                }))
+                .map_err(|_| ErrorCode::InvalidInput)?,
+                evidence: None,
+            })),
+            action => {
+                let status = action.strip_prefix("status:").unwrap_or_default();
+                Input::IssueTransition(Box::new(IssueTransitionInput {
                     id,
                     expected: expected?,
-                    patch: serde_json::from_value(json!({
-                        "project": form.project.parse::<Id>().ok(),
-                        "assignee": form.assignee.parse::<Id>().ok(),
-                        "priority": form.priority()?,
-                    }))
-                    .map_err(|_| ErrorCode::InvalidInput)?,
+                    status: access::unwire::<Status>(status)
+                        .map_err(|_| ErrorCode::InvalidInput)?,
                     evidence: None,
-                })),
-                action => {
-                    let status = action.strip_prefix("status:").unwrap_or_default();
-                    let status = access::unwire::<Status>(status);
-                    Input::IssueTransition(Box::new(IssueTransitionInput {
-                        id,
-                        expected: expected?,
-                        status: status.map_err(|_| ErrorCode::InvalidInput)?,
-                        evidence: None,
-                    }))
-                }
-            })
+                }))
+            }
         };
         match write(&app, &caller, &form, input).await {
             Ok(reply) if reply.staged() => again(&caller, 200, APPROVAL).await,
@@ -534,30 +525,28 @@ async fn create(State(app): AppRef, request: Request) -> Response {
             return Ok(redirect(&format!("/issues/{id}")));
         }
         let id = born(&form);
-        let input = || {
-            Ok(Input::IssueCreate(Box::new(IssueCreateInput {
-                id,
-                fields: Fields {
-                    title: title.into(),
-                    body: (!text.is_empty()).then(|| text.into()),
-                    project: form.project.parse().ok(),
-                    priority: Some(form.priority()?),
-                    assignee: form.assignee.parse().ok(),
-                    side: None,
-                    parent: None,
-                    labels: None,
-                    milestone: None,
-                    cycle: None,
-                    scope: None,
-                    stand: None,
-                    due_on: None,
-                    planned_on: None,
-                },
-                mode: Mode::Commit,
-                evidence: None,
-            })))
+        let input = IssueCreateInput {
+            id,
+            fields: Fields {
+                title: title.into(),
+                body: (!text.is_empty()).then(|| text.into()),
+                project: form.project.parse().ok(),
+                priority: Some(form.priority()?),
+                assignee: form.assignee.parse().ok(),
+                side: None,
+                parent: None,
+                labels: None,
+                milestone: None,
+                cycle: None,
+                scope: None,
+                stand: None,
+                due_on: None,
+                planned_on: None,
+            },
+            mode: Mode::Commit,
+            evidence: None,
         };
-        match write(&app, &caller, &form, input).await {
+        match write(&app, &caller, &form, Input::IssueCreate(Box::new(input))).await {
             Ok(reply) if reply.staged() => {
                 let done = format!("<h1>Sent</h1><p>{APPROVAL}</p>");
                 let card = format!("<article class=\"card\">{done}</article>");

@@ -2200,7 +2200,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             }
         }
         let input = match command(&current, &form) {
-            Ok(Some(_)) => || command(&current, &form)?.ok_or(ErrorCode::InvalidInput),
+            Ok(Some(input)) => input,
             Ok(None) => return Err(ErrorCode::InvalidInput),
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
