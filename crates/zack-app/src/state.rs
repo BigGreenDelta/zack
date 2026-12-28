@@ -493,43 +493,42 @@ impl State {
 
     // ── Reading ────────────────────────────────────────────────────────────
 
+    /// Whether the current screen is about this issue.
+    pub fn shows(&self, i: &Issue) -> bool {
+        let d = &self.db;
+        match (self.screen, &self.proj) {
+            (Screen::My, _) => {
+                !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
+            }
+            (Screen::Projects, Some(p)) => {
+                i.project == *p && (!d.project(p).is_some_and(|p| p.product) || i.side == self.side)
+            }
+            (Screen::Projects, None) => d.in_cycle.contains(&i.id),
+            _ => {
+                d.matches(i, &self.filter)
+                    && (self.view != "Active" || !matches!(i.st, St::Done | St::Backlog))
+            }
+        }
+    }
     /// The issues the current screen is about.
     pub fn pool(&self) -> Vec<&Issue> {
-        let d = &self.db;
-        d.issues
-            .iter()
-            .filter(|i| match (self.screen, &self.proj) {
-                (Screen::My, _) => {
-                    !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
-                }
-                (Screen::Projects, Some(p)) => {
-                    i.project == *p
-                        && (!d.project(p).is_some_and(|p| p.product) || i.side == self.side)
-                }
-                (Screen::Projects, None) => d.in_cycle.contains(&i.id),
-                _ => {
-                    d.matches(i, &self.filter)
-                        && (self.view != "Active" || !matches!(i.st, St::Done | St::Backlog))
-                }
-            })
-            .collect()
+        self.db.issues.iter().filter(|i| self.shows(i)).collect()
     }
-    /// Issue IDs in the order they are drawn, folded groups left out.
+    /// Issues in the order they are drawn, folded groups left out.
+    pub fn ordered(&self) -> Vec<&Issue> {
+        let mut pool = self.pool();
+        pool.retain(|i| !(self.fold.contains(&i.st) && (!self.is_board() || i.st == St::Done)));
+        pool.sort_by_key(|i| St::ORDER.iter().position(|s| *s == i.st));
+        pool
+    }
+    /// The IDs of [`State::ordered`].
     pub fn order(&self) -> Vec<String> {
-        let pool = self.pool();
-        St::ORDER
-            .into_iter()
-            .filter(|s| !(self.fold.contains(s) && (!self.is_board() || *s == St::Done)))
-            .flat_map(|s| {
-                pool.iter()
-                    .filter(move |i| i.st == s)
-                    .map(|i| i.id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        self.ordered().into_iter().map(|i| i.id.clone()).collect()
     }
     fn first(&self) -> String {
-        self.order().into_iter().next().unwrap_or_default()
+        self.ordered()
+            .first()
+            .map_or_else(String::new, |i| i.id.clone())
     }
     pub fn is_board(&self) -> bool {
         self.board && matches!(self.screen, Screen::Issues | Screen::My)
@@ -929,10 +928,11 @@ impl State {
             return;
         };
         let mut patch = json!({});
-        if !title.is_empty() && title != *old_title {
+        // Compared the way they were cut above, or looking at a text that ends in a blank edits it.
+        if !title.is_empty() && title != old_title.trim() {
             patch["title"] = json!(title);
         }
-        if desc != *old_desc {
+        if desc != old_desc.trim_end() {
             patch["body"] = json!(desc);
         }
         if patch == json!({}) {
@@ -1236,6 +1236,12 @@ impl State {
             _ => None,
         };
         self.apply(act);
+        // Only rows in sight are built, and a menu needs its row to stand beside.
+        if let Some(Overlay::Menu(m)) = &self.ov
+            && m.anchor.starts_with("row-")
+        {
+            tx.scroll_into_view(m.anchor.clone());
+        }
         let field = self.field();
         if confirm {
             tx.focus_when_shown("keep", true);

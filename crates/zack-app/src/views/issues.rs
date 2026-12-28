@@ -3,7 +3,10 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, Prop, Screen, State};
-use rune::{Cx, El, col, el, row};
+use rune::{Cx, El, GrowthSpec, col, el, row};
+use std::cell::RefCell;
+use std::fmt::Write;
+use std::rc::Rc;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
@@ -109,8 +112,8 @@ const BAR: f32 = 52.0;
 pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.t;
     let height = cx.window_size().1;
-    let pool = s.pool();
-    if pool.is_empty() {
+    let pool = by_state(s);
+    if pool.iter().all(Vec::is_empty) {
         let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
             (Screen::My, _) => empty(t, "Nothing assigned to you", "Press C to add one.", None),
@@ -118,8 +121,11 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
             _ => empty(t, "No issue matches", "", Some(clear)),
         };
     }
-    col().children(St::ORDER.into_iter().filter_map(|st| {
-        let list: Vec<&Issue> = pool.iter().copied().filter(|i| i.st == st).collect();
+    let of = St::ORDER.iter().zip(&pool);
+    let of = of.filter(|(st, _)| !s.fold.contains(st));
+    let of: usize = of.map(|(_, list)| list.len()).sum();
+    let mut from = 0;
+    col().children(St::ORDER.into_iter().zip(pool).filter_map(|(st, list)| {
         if list.is_empty() {
             return None;
         }
@@ -157,10 +163,63 @@ pub fn groups(s: &State, cx: &mut Cx<State>) -> El {
         );
         let mut g = col().key(format!("g-{st:?}")).child(head);
         if !folded {
-            g = g.children(list.into_iter().map(|i| issue_row(s, i)));
+            let n = list.len();
+            g = g.child(rows(
+                format!("rows-{st:?}"),
+                list,
+                (from, of),
+                36.0,
+                issue_row,
+            ));
+            from += n;
         }
         Some(g)
     }))
+}
+
+/// Where the issues of this screen stand in the database, one list per state in [`St::ORDER`].
+fn by_state(s: &State) -> [Vec<usize>; 6] {
+    let mut out: [Vec<usize>; 6] = Default::default();
+    for (n, i) in s.db.issues.iter().enumerate().filter(|(_, i)| s.shows(i)) {
+        if let Some(at) = St::ORDER.iter().position(|st| *st == i.st) {
+            out[at].push(n);
+        }
+    }
+    out
+}
+
+/// The issues of one group or column. Rune builds the ones in sight and half a view around them, so
+/// a key press costs the same with fifty issues and with five thousand. `place` is what a screen
+/// reader says: how many come before this group, and how many there are.
+fn rows(
+    key: String,
+    at: Vec<usize>,
+    place: (usize, usize),
+    height: f32,
+    build: impl Fn(&State, &Issue) -> El + 'static,
+) -> El {
+    let at: Rc<[usize]> = at.into();
+    let keys = at.clone();
+    // One buffer for all names: this runs for every issue, in sight or not.
+    let name = RefCell::new(String::new());
+    col()
+        .key(key)
+        .growth(GrowthSpec::default())
+        .virtual_rows_key_with(
+            at.len(),
+            height,
+            move |s: &State, n, emit| {
+                let mut name = name.borrow_mut();
+                name.clear();
+                if let Some(i) = s.db.issues.get(keys[n]) {
+                    let _ = write!(name, "row-{}", i.id);
+                }
+                emit(&name);
+            },
+            move |s: &State, n| s.db.issues.get(at[n]).map_or_else(el, |i| build(s, i)),
+        )
+        .virtual_overscan(0.5, 0.25)
+        .virtual_row_set_pos(move |n| Some((place.0 + n + 1, Some(place.1))))
 }
 
 fn hover_cursor(id: String) -> impl Fn(&mut State, bool, &mut rune::Tx) + 'static {
@@ -287,7 +346,6 @@ fn approve(s: &State, i: &Issue) -> El {
 
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
-    let pool = s.pool();
     // Same shares as the layout below, so a title can be cut between words before it is drawn.
     let rail = s.fold.contains(&St::Done);
     let n = St::ORDER.len() as f32;
@@ -306,8 +364,7 @@ fn board(s: &State, width: f32) -> El {
         .padding(12.0)
         .gap(8.0)
         .scroll_x()
-        .children(St::ORDER.into_iter().map(|st| {
-            let list: Vec<&Issue> = pool.iter().copied().filter(|i| i.st == st).collect();
+        .children(St::ORDER.into_iter().zip(by_state(s)).map(|(st, list)| {
             let over = s.drop_on == Some(st);
             let count = txt(list.len().to_string(), num(BODY), t.ink3);
             let mut e = col().key(format!("col-{st:?}")).radius(8.0);
@@ -370,10 +427,12 @@ fn board(s: &State, width: f32) -> El {
                 .min_w(216.0)
                 .min_h(0.0)
                 .child(head)
-                .child(
-                    scroll(&format!("cards-{st:?}"))
-                        .children(list.into_iter().map(|i| card(s, i, line))),
-                )
+                .child(scroll(&format!("cards-{st:?}")).child({
+                    let of = (0, list.len());
+                    rows(format!("deck-{st:?}"), list, of, 120.0, move |s, i| {
+                        card(s, i, line)
+                    })
+                }))
         }))
 }
 
