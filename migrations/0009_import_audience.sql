@@ -10,6 +10,9 @@
 -- What was written in v2 stays as it is, a workspace without an import is left alone, and a second
 -- run changes nothing.
 
+-- The locks below stop all work on pages. Rather fail and leave the running server alone than queue
+-- in front of it: a migration that fails changes nothing and can be started again.
+SET LOCAL lock_timeout='5s';
 DO $$ DECLARE t text; BEGIN
     FOREACH t IN ARRAY ARRAY['workspaces','actors','pages','page_versions','page_aliases','issues','comments',
                              'memory_facts','memory_entities','memory_edges','migration_map'] LOOP
