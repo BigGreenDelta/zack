@@ -648,12 +648,13 @@ def listener_killed(day):
         day.once(id, "resumed", "claude")
 
 
-def says_what_it_does(day, agent, start, read, shell):
-    """The person sees the file, the program and the issue of a real session, and never what stands behind them."""
+def says_what_it_does(day, agent, start, read, seen, shell):
+    """The person sees the step, the program and the issue of a real session, and never what stands behind them."""
     (agent.work / "src").mkdir(exist_ok=True)
     (agent.work / "src/auth.rs").write_text("one\n")
-    fields = {"title": "Sign in", "assignee": agent.agent["actor"], "status": "todo"}
+    fields = {"title": "Sign in", "assignee": agent.agent["actor"]}
     issue = day.owner("issue.create", {"id": str(uuid.uuid4()), "mode": "commit", "fields": fields})["value"]
+    issue = day.owner("issue.transition", {"id": issue["id"], "expected": issue["rev"], "status": "todo"})
     heard = []
 
     def line(verb, object):
@@ -670,7 +671,7 @@ def says_what_it_does(day, agent, start, read, shell):
     until("the issue at work", lambda: day.owner("issue.get", {"ref": f"issue:{issue['id']}"})["status"] == "in_progress")
     time.sleep(3)
     window.say("DO " + json.dumps(read))
-    first = until("the file", line("read", "src/auth.rs"))
+    first = until("the first step", line(*seen))
     if first["issue"] != issue["id"]:
         raise Wrong(f"it is on {first['issue']}")
     time.sleep(3)
@@ -681,21 +682,21 @@ def says_what_it_does(day, agent, start, read, shell):
     told = "\n".join(heard)
     if "hunter2" in told or "Bearer" in told or str(agent.work) in told:
         raise Wrong(f"it says too much: {told[-600:]}")
-    if "curl" not in day.browser("GET", "/now"):
+    if f"/issues/{issue['id']}" not in day.browser("GET", "/now"):
         raise Wrong("the page does not say it")
 
 
 @case("claude")
 def claude_says_what_it_does(day):
     says_what_it_does(day, day.a, lambda words: day.a.claude("claude-does", words, "--allowedTools", "Read,Bash,mcp__zack"),
-                      {"name": "Read", "arguments": {"file_path": f"{day.a.work}/src/auth.rs"}},
+                      {"name": "Read", "arguments": {"file_path": f"{day.a.work}/src/auth.rs"}}, ("read", "src/auth.rs"),
                       lambda command: {"name": "Bash", "arguments": {"command": command, "description": "Call"}})
 
 
 @case("codex")
 def codex_says_what_it_does(day):
     says_what_it_does(day, day.b, lambda words: day.b.codex("codex-does", words),
-                      {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}},
+                      {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}}, ("run", "cat"),
                       lambda command: {"name": "exec_command", "arguments": {"cmd": command}})
 
 
