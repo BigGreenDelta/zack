@@ -125,9 +125,6 @@ fn high(text: &str, style: TextStyle, room: f32) -> f32 {
 /// The most of `room` in which the fade at its end begins below a line and never inside one, and what
 /// is left of it. Text that fits has no fade.
 fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
-    if a.suggested.is_some() {
-        return (room, 0.0);
-    }
     let lines = |text: &str, style, line: f32| match text {
         "" => (line, 0.0),
         text => (
@@ -135,12 +132,25 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
             (high(&spelled(&whole(s, text)), style, fit.room) / line).round(),
         ),
     };
-    let (question, context) = (lines(&a.q, QUESTION, 26.0), lines(&a.cx, CONTEXT, 22.0));
+    let cx = if a.suggested.is_some() { "" } else { &*a.cx };
+    let (question, context) = (lines(&a.q, QUESTION, 26.0), lines(cx, CONTEXT, 22.0));
     // The space above some lines of one height, their height and how many there are.
     let mut all = match fit.short {
         true => vec![(8.0, question), (6.0, (24.0, 1.0)), (4.0, context)],
         false => vec![(16.0, (24.0, 1.0)), (14.0, question), (6.0, context)],
     };
+    let shown = a.suggested.iter().flat_map(|x| x.card.shown(x.full));
+    for (n, l) in shown.enumerate() {
+        all.push((if n == 0 { 8.0 } else { 10.0 }, (18.0, 1.0)));
+        let before = l.before.as_deref().unwrap_or_default();
+        let both = [(before, CONTEXT), (l.after.as_str(), CONTEXT)];
+        let mut space = 0.0;
+        if !before.is_empty() && !beside(both, 28.0, fit.room) {
+            all.push((0.0, lines(before, CONTEXT, 22.0)));
+            space = 20.0;
+        }
+        all.push((space, lines(&l.after, CONTEXT, 22.0)));
+    }
     match a.kind {
         AskKind::Keys => all.push((19.0, (40.0, a.keys.len() as f32))),
         AskKind::Handoff if !a.key.is_empty() => {
