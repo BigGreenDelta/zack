@@ -599,37 +599,68 @@ impl State {
     /// fields they touched: a colleague may have changed the others meanwhile.
     pub(super) fn commit_contact(&mut self) {
         self.commit_note();
-        let open = self.contacts.open.clone();
-        let Some(c) = open.and_then(|id| self.db.contact(&id)).cloned() else {
+        let Some(edit) = self.edited_contact() else {
             return;
         };
-        let (touched, mut typed) = (self.contacts.touched(), self.contacts.typed());
-        let mut patch = json!({});
+        let touched = self.contacts.touched();
         for n in (0..4).filter(|n| touched[*n]) {
-            typed[n] = first(&typed[n], MOST[n]);
-            // A contact without a name cannot be found again.
-            if n == 0 && typed[0].is_empty() {
-                typed[0].clone_from(&c.name);
+            // The field shows what is kept, or the next save would bring the rest back.
+            let kept = edit["fields"][n].as_str().unwrap_or_default();
+            caret::put(self.contacts.edits()[n], kept);
+            self.contacts.was[n] = kept.into();
+        }
+        self.save_details(&edit);
+    }
+    /// The change that leaving the details of the open contact would make.
+    pub(super) fn edited_contact(&self) -> Option<Value> {
+        let c = self.db.contact(self.contacts.open.as_ref()?)?;
+        let touched = self.contacts.touched();
+        if touched == [false; 4] {
+            return None;
+        }
+        let mut fields: Vec<Value> = vec![Value::Null; 4];
+        for (n, typed) in self.contacts.typed().iter().enumerate() {
+            if touched[n] {
+                let kept = first(typed, MOST[n]);
+                // A contact without a name cannot be found again.
+                let none = n == 0 && kept.is_empty();
+                fields[n] = json!(if none { c.name.clone() } else { kept });
             }
-            // The field shows what was kept, or the next save would bring the rest back.
-            caret::put(self.contacts.edits()[n], &typed[n]);
-            self.contacts.was[n].clone_from(&typed[n]);
-            if fields(&c)[n] != typed[n] {
-                patch[WIRE[n]] = if typed[n].is_empty() {
+        }
+        let seen = self.contacts.seen.as_ref().map(sync::Seen::written);
+        Some(json!({"contact": c.id, "fields": fields, "seen": seen}))
+    }
+    /// The same for a change of the last window, which has seen its own version of the contact.
+    pub(super) fn finish_details(&mut self, edit: &Value, seen: Option<sync::Seen>) {
+        let own = std::mem::replace(&mut self.contacts.seen, seen);
+        self.save_details(edit);
+        self.contacts.seen = own;
+    }
+    fn save_details(&mut self, edit: &Value) {
+        let id = edit["contact"].as_str().unwrap_or_default();
+        let Some(c) = self.db.contact(id).cloned() else {
+            return;
+        };
+        let new: [Option<String>; 4] =
+            std::array::from_fn(|n| edit["fields"][n].as_str().map(String::from));
+        let mut patch = json!({});
+        for (n, new) in new.iter().enumerate() {
+            if let Some(new) = new.as_ref().filter(|new| fields(&c)[n] != **new) {
+                patch[WIRE[n]] = if new.is_empty() {
                     Value::Null
                 } else {
-                    json!(typed[n])
+                    json!(new)
                 };
             }
         }
-        if patch.as_object().is_none_or(|p| p.is_empty()) {
+        if patch == json!({}) {
             return;
         }
-        let name = if touched[0] { &typed[0] } else { &c.name };
-        self.save_contact(&c, format!("{} edited", brief(name)), patch, move |c| {
+        let name = brief(new[0].as_ref().unwrap_or(&c.name));
+        self.save_contact(&c, format!("{name} edited"), patch, |c| {
             let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone];
-            for (n, (old, new)) in all.into_iter().zip(typed).enumerate() {
-                if touched[n] {
+            for (old, new) in all.into_iter().zip(new) {
+                if let Some(new) = new {
                     *old = new;
                 }
             }

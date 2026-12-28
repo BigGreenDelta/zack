@@ -11,6 +11,9 @@ const KEEPERS: [fn(&mut State); 3] = [
     State::keep_drafts,
 ];
 
+/// Seconds until what somebody types is on the disk.
+const TYPING: f64 = 1.0;
+
 /// Text only this window has. See [`State::unsent`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Unsent {
@@ -189,8 +192,11 @@ impl State {
         contacts.extend(self.contacts.typed_half());
         let line = Some(&self.contacts.add).filter(|e| typed(e));
         let lines: Vec<_> = line.iter().map(|e| &e.text).collect();
+        let fields = [self.edited_issue(), self.edited_contact()];
+        let mut fields: Vec<_> = fields.into_iter().flatten().collect();
+        fields.extend(self.unfinished.iter().cloned());
         json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
-            "dialogs": dialogs, "proofs": proofs})
+            "dialogs": dialogs, "proofs": proofs, "fields": fields})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -250,6 +256,21 @@ impl State {
                 self.hand_over(now);
             }
         }
+    }
+    /// While somebody types, no action comes. What they typed is on the disk after a moment all the
+    /// same, or a crash would take it.
+    pub(super) fn keep_typing(&mut self) {
+        if self.stored()
+            && self.writing()
+            && !self.waits_for_drafts()
+            && self.drafts_now() != self.drafts_last
+        {
+            self.after(TYPING, Timer::Drafts);
+        }
+    }
+    pub(crate) fn waits_for_drafts(&self) -> bool {
+        let mut all = self.pending.iter().chain(&self.timers);
+        all.any(|x| x.1 == Timer::Drafts)
     }
     fn hand_over(&mut self, drafts: Option<Value>) {
         self.drafts_last.clone_from(&drafts);
@@ -343,6 +364,7 @@ impl State {
                 self.returning.push_back(d);
             }
         }
+        self.unfinished = list("fields");
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
         if !typed(&self.contacts.add) {
@@ -353,6 +375,44 @@ impl State {
             }
         }
         self.offer_comment();
+    }
+    /// The last window ended while somebody typed in a field that saves itself once it is left. It is
+    /// left now. True if something was saved.
+    pub(super) fn finish_fields(&mut self) -> bool {
+        if self.unfinished.is_empty() {
+            return false;
+        }
+        let here = |v: &Value| {
+            let is = |k: &str| v[k].as_str().unwrap_or_default();
+            self.db.issue(is("issue")).is_some() || self.db.contact(is("contact")).is_some()
+        };
+        let all = std::mem::take(&mut self.unfinished).into_iter();
+        let (ready, later) = all.partition::<Vec<_>, _>(here);
+        self.unfinished = later;
+        if ready.is_empty() {
+            return false;
+        }
+        for mut v in ready {
+            // It was saved, and the end came before the disk knew that.
+            if let (Some(i), Some(patch)) = (
+                v["issue"].as_str().and_then(|id| self.db.issue(id)),
+                v["patch"].as_object_mut(),
+            ) {
+                patch.retain(|k, new| *new != **if k == "title" { &i.title } else { &i.desc });
+                if patch.is_empty() {
+                    continue;
+                }
+            }
+            let seen = v["seen"]
+                .is_object()
+                .then(|| sync::Seen::waited(&v["seen"]));
+            if v["contact"].is_string() {
+                self.finish_details(&v, seen);
+            } else {
+                self.save_issue(&v, seen);
+            }
+        }
+        true
     }
     /// One dialog at a time comes back, once nothing else is open.
     pub(super) fn offer_dialog(&mut self) {

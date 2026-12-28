@@ -406,6 +406,8 @@ enum Timer {
     AgentConnects,
     Lease,
     SavePage,
+    /// What was typed since the last action goes to the disk.
+    Drafts,
     /// Another try to save what is on screen before the workspace closes.
     Close,
 }
@@ -555,6 +557,8 @@ pub struct State {
     refused_proofs: VecDeque<Pending>,
     /// Dialogs of the last window, as [`drafts`] wrote them down.
     returning: VecDeque<Value>,
+    /// Edits of the last window whose field nobody left. Each is saved once its object is here.
+    unfinished: Vec<Value>,
     /// The store said what it had. Only then may something else take its place.
     drafts_known: bool,
     /// What this window last gave the store. `None` if there was nothing.
@@ -711,6 +715,7 @@ impl State {
             refused_comments: VecDeque::new(),
             refused_proofs: VecDeque::new(),
             returning: VecDeque::new(),
+            unfinished: vec![],
             drafts_known: false,
             drafts_last: None,
             closing: None,
@@ -1366,38 +1371,54 @@ impl State {
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
-        let Some(id) = self.open.clone() else { return };
-        let Some(i) = self.db.issue(&id) else { return };
-        let title = self.title_edit.text.trim().to_string();
-        let desc = self.desc_edit.text.trim_end().to_string();
-        let Some((old_title, old_desc, remote)) = &self.inspector_base else {
+        let Some(edit) = self.edited_issue() else {
             return;
         };
+        let seen = self.inspector_seen.take();
+        // From here on it is a change, and the disk has it as nothing else.
+        self.inspector_base = None;
+        self.save_issue(&edit, seen);
+        self.load_inspector();
+    }
+    /// The change that leaving the title and the description of the open issue would make.
+    fn edited_issue(&self) -> Option<Value> {
+        let i = self.db.issue(self.open.as_ref()?)?;
+        let (old_title, old_desc, remote) = self.inspector_base.as_ref()?;
+        let (title, desc) = (self.title_edit.text.trim(), self.desc_edit.text.trim_end());
         let mut patch = json!({});
-        if !title.is_empty() && title != *old_title {
+        if !title.is_empty() && title != old_title {
             patch["title"] = json!(title);
         }
-        if desc != *old_desc {
+        if desc != old_desc {
             patch["body"] = json!(desc);
         }
-        if patch == json!({}) {
+        let on = remote.as_ref().map(|r| json!([r.id, r.rev]));
+        let seen = self.inspector_seen.as_ref().map(sync::Seen::written);
+        (patch != json!({}))
+            .then(|| json!({"issue": i.lasting(), "on": on, "patch": patch, "seen": seen}))
+    }
+    /// Saves such a change. The words may be from the last window.
+    fn save_issue(&mut self, edit: &Value, seen: Option<sync::Seen>) {
+        let Some(i) = edit["issue"].as_str().and_then(|id| self.db.issue(id)) else {
             return;
-        }
-        let name = i.called();
-        let remote = remote.clone();
+        };
+        let (id, name, patch) = (i.id.clone(), i.called(), &edit["patch"]);
         self.change(format!("{name} edited"), |db| {
             if let Some(i) = db.issue_mut(&id) {
-                if patch.get("title").is_some() {
-                    i.title = title;
+                if let Some(title) = patch["title"].as_str() {
+                    i.title = title.into();
                 }
-                if patch.get("body").is_some() {
-                    i.desc = desc;
+                if let Some(desc) = patch["body"].as_str() {
+                    i.desc = desc.into();
                 }
             }
         });
-        let seen = self.inspector_seen.take();
+        let on = edit["on"][0].as_str().zip(edit["on"][1].as_str());
+        let remote = on.map(|(id, rev)| Remote {
+            id: id.into(),
+            rev: rev.into(),
+        });
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
-        self.load_inspector();
     }
     /// Asks for what stands behind the open issue, once for each of its versions.
     fn look(&mut self) {
@@ -1997,6 +2018,8 @@ impl State {
         let caret = self.before_caret();
         let heard = self.hear();
         changed |= heard;
+        changed |= self.finish_fields();
+        self.keep_typing();
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
@@ -2216,6 +2239,10 @@ impl State {
             Timer::SavePage => {
                 self.wiki_save();
                 true
+            }
+            Timer::Drafts => {
+                self.refresh_drafts();
+                false
             }
             Timer::Close => {
                 if let Some(why) = self.closing.clone() {
@@ -2622,10 +2649,7 @@ impl State {
                 } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.settled(
-                        format!(
-                            "Closed without an answer. {} is blocked.",
-                            self.db.called(&a.issue)
-                        ),
+                        format!("Closed without an answer.{}", blocks(&self.db, &a.issue)),
                         |db| {
                             db.inbox.retain(|x| x.id != id);
                             if let Some(i) = db.issue_mut(&a.issue) {
@@ -3933,6 +3957,13 @@ pub fn wiki_links(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a question without an answer holds up. An agent may ask about no issue at all.
+fn blocks(db: &Db, issue: &str) -> String {
+    match db.called(issue) {
+        name if name.is_empty() => name,
+        name => format!(" {name} is blocked."),
+    }
+}
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
 /// Returns the toast.
 fn answer(
@@ -4057,7 +4088,7 @@ fn answer(
                     .map(|k| k.name.as_str())
                     .collect();
                 if c != 0 || on.is_empty() {
-                    msg = format!("Declined. {issue} is blocked.");
+                    msg = format!("Declined.{}", blocks(db, &a.issue));
                     result = "You declined the keys.".into();
                     note = "declined the deploy keys".into();
                     stored = None;
