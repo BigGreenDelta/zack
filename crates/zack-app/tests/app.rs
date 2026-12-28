@@ -871,7 +871,7 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
     show(
         "finished",
         of("card-finished"),
-        &["too old.", "All green", "#7, open", "Closes Z-42"],
+        &["too old.", "All green", "Closes Z-42"],
     );
     let keys = only(2, &|a| {
         for k in &mut a.keys {

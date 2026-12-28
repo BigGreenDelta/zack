@@ -712,14 +712,16 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         let comment = line.is_none() && comments(a, &edit.text);
         let input = line.unwrap_or_else(|| {
             let key = if focused { "cmd ret" } else { "R" };
-            let answer = field(t, lines(input, if low { SAID } else { 160.0 }), focused)
-                .py(7.0)
-                .children((!review).then(|| caps(t, key, false)).into_iter().flatten());
             // The key stands behind the words it is for, as on every other button.
-            answer.children(review.then(|| {
+            let send = if review {
                 let act = Act::Reply(a.id.clone());
                 button(t, Kind::Quiet, None, "Send back", key, act).key("send-back")
-            }))
+            } else {
+                row().key("reply-key").children(caps(t, key, false))
+            };
+            field(t, lines(input, if low { SAID } else { 160.0 }), focused)
+                .py(7.0)
+                .child(send)
         });
         body = body.child(input.mt(12.0));
         if comment {
@@ -746,14 +748,17 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
                 )
                 .key("snooze"),
             )
-            .child(button(
-                t,
-                Kind::Quiet,
-                Some(&icons::X),
-                "Dismiss",
-                "E",
-                Act::Dismiss(a.id.clone()),
-            ));
+            .child(
+                button(
+                    t,
+                    Kind::Quiet,
+                    Some(&icons::X),
+                    "Dismiss",
+                    "E",
+                    Act::Dismiss(a.id.clone()),
+                )
+                .key("dismiss"),
+            );
     }
     foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
