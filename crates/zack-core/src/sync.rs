@@ -2736,10 +2736,16 @@ pub fn ops(auth: AuthContext, input: &OpsInput) -> Result<OpsOutput, ErrorCode> 
     let items = found.iter().skip(skip).take(limit).map(|op| OpSpec {
         name: op.name.into(),
         kind: op.kind,
-        input_schema: named.then(|| op.input(false)).unwrap_or_default(),
-        output_schema: (named && input.output == Some(true))
-            .then(|| op.output())
-            .unwrap_or_default(),
+        input_schema: if named {
+            op.input(false)
+        } else {
+            Default::default()
+        },
+        output_schema: if named && input.output == Some(true) {
+            op.output()
+        } else {
+            Default::default()
+        },
         channel: op.channel,
     });
     Ok(List {
