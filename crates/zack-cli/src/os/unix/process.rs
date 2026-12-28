@@ -55,20 +55,27 @@ pub async fn end(pid: u32, hard: bool) {
     let kill = kill.args(["-c", &format!("kill -s {signal} -- -{pid}")]);
     let _ = kill.stderr(Stdio::null()).status().await;
 }
-/// Every process and its group. One that has ended and still waits for its starter does not count.
+/// Every other process and its group. One that has ended and still waits for its starter does not
+/// count, and neither does this one: an agent can be the one that stops everything here.
 fn everybody() -> io::Result<Vec<(u32, u32)>> {
     if cfg!(target_os = "linux") {
         let files = fs::read_dir("/proc")?.flatten();
         let pids = files.filter_map(|file| file.file_name().to_str()?.parse().ok());
+        let pids = pids.filter(|pid| *pid != std::process::id());
         let all = pids.filter_map(|pid| {
             let stat = stat(pid).filter(|s| s[0] != "Z")?;
             Some((pid, stat.get(2)?.parse().ok()?))
         });
         return Ok(all.collect());
     }
-    let out = Command::new("ps")
+    let look = Command::new("ps")
         .args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="])
-        .output()?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // It sees itself, in the same group as this process.
+    let own = [std::process::id(), look.id()];
+    let out = look.wait_with_output()?;
     if !out.status.success() {
         return Err(io::Error::other("ps"));
     }
@@ -76,7 +83,8 @@ fn everybody() -> io::Result<Vec<(u32, u32)>> {
     let all = text.lines().filter_map(|line| {
         let mut parts = line.split_whitespace();
         let (pid, group) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        (!parts.next()?.starts_with('Z')).then_some((pid, group))
+        let runs = !parts.next()?.starts_with('Z') && !own.contains(&pid);
+        runs.then_some((pid, group))
     });
     Ok(all.collect())
 }
@@ -114,11 +122,9 @@ pub async fn end_all(clients: &[String], mark: &str) -> bool {
         let Ok(all) = everybody() else {
             return false;
         };
-        // An agent can be the one that stops everything here.
-        let all = all
+        let left = all
             .into_iter()
-            .filter(|(pid, _)| *pid != std::process::id());
-        let left = all.filter(|(pid, of)| groups.contains(of) || carries(*pid, mark));
+            .filter(|(pid, of)| groups.contains(of) || carries(*pid, mark));
         let left: Vec<String> = left.map(|(pid, _)| pid.to_string()).collect();
         if left.is_empty() {
             return true;
@@ -297,6 +303,12 @@ mod tests {
         assert!(is_left(&client, &mark) && there(group));
         assert!(end_all(std::slice::from_ref(&client), &mark).await);
         assert!(!is_left(&client, &mark) && !there(group));
+    }
+    /// An agent can stop everything from inside.
+    #[test]
+    fn whoever_looks_does_not_see_itself() {
+        let me = std::process::id();
+        assert!(everybody().unwrap().iter().all(|(pid, _)| *pid != me));
     }
     #[tokio::test]
     async fn a_number_that_somebody_else_has_now_is_left_alone() {

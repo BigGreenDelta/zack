@@ -256,7 +256,8 @@ impl<'a> Tidy<'a> {
         let to = if self.mac {
             // Without a limit, or it would go after somebody said that it stays.
             let args = [at.to_str().unwrap_or_default(), &inode.to_string()];
-            let done = hear(ask("trash", &args), u64::MAX).ok_or("macOS did not answer")?;
+            let done = ask("trash", &args).recv().map_err(|e| e.to_string())?;
+            let done = done.map_err(|why| format!("macOS did not answer. {why}"))?;
             let done: Value = serde_json::from_str(&done).unwrap_or_default();
             let why = done["why"].as_str().unwrap_or("macOS refused");
             done["to"].as_str().ok_or(why)?.into()
@@ -523,25 +524,32 @@ fn running(mac: bool) -> Option<Vec<PathBuf>> {
             .collect(),
     )
 }
-fn ask(verb: &str, args: &[&str]) -> mpsc::Receiver<Option<String>> {
+fn ask(verb: &str, args: &[&str]) -> Said {
     let mut script = Command::new("osascript");
     script.args(["-l", "JavaScript", "-e", include_str!("tidy/mac.js"), verb]);
     begin(script.args(args))
 }
+/// What a program says, or why it failed.
+type Said = mpsc::Receiver<Result<String, String>>;
 /// Starts a program of the system. `hear` gets what it says, unless it takes too long.
-fn begin(command: &mut Command) -> mpsc::Receiver<Option<String>> {
-    let command = command.stdin(Stdio::null()).stderr(Stdio::null());
+fn begin(command: &mut Command) -> Said {
+    let command = command.stdin(Stdio::null()).stderr(Stdio::piped());
     let child = command.stdout(Stdio::piped()).spawn();
     let (say, said) = mpsc::channel();
     thread::spawn(move || {
-        let out = child.and_then(|child| child.wait_with_output()).ok();
-        let out = out.filter(|out| out.status.success());
-        let _ = say.send(out.and_then(|out| String::from_utf8(out.stdout).ok()));
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        let out = child.and_then(|child| child.wait_with_output());
+        let _ = say.send(match out {
+            Ok(out) if out.status.success() => Ok(text(&out.stdout)),
+            Ok(out) => Err(format!("{} ({})", text(&out.stderr).trim(), out.status)),
+            Err(e) => Err(e.to_string()),
+        });
     });
     said
 }
-fn hear(said: mpsc::Receiver<Option<String>>, seconds: u64) -> Option<String> {
-    said.recv_timeout(Duration::from_secs(seconds)).ok()?
+fn hear(said: Said, seconds: u64) -> Option<String> {
+    let said = said.recv_timeout(Duration::from_secs(seconds));
+    said.ok()?.ok()
 }
 
 #[cfg(all(test, unix))]

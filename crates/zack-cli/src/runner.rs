@@ -304,8 +304,19 @@ async fn end(store: &Store, run: &Run) -> Result<()> {
     }
 }
 /// Ends what is at work here for this profile, or for any, before its sign-in goes. Its person hears
-/// of it if the server can be reached.
+/// of it if the server can be reached. A listener that cannot be ended starts nothing after this.
 pub async fn leave(store: &Store, profile: Option<&str>) -> Result<()> {
+    let mut ids = store.list()?;
+    ids.retain(|id| profile.is_none_or(|profile| id == profile));
+    for id in ids {
+        // Without its folder no listener of it runs.
+        if let Ok(dir) = store
+            .profile_dir(&id)
+            .and_then(|dir| dir.private_child("runner"))
+        {
+            own::write(&dir, STOP, b"")?;
+        }
+    }
     let _lock = store.lock_runner().await?;
     let place = place(store)?;
     let run: Option<Run> = load(&place, RUN)?;
@@ -592,6 +603,20 @@ mod tests {
         store.save(&gone).unwrap();
         assert_eq!(two.round(true).await.unwrap(), Duration::ZERO);
         assert!(two.at_work().unwrap().is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn whoever_leaves_starts_nothing_more() {
+        let (home, store, [one, two]) = computer();
+        one.save(&at_work(PROFILES[0])).unwrap();
+        // Somebody else's work goes on.
+        leave(&store, Some(PROFILES[1])).await.unwrap();
+        assert!(two.stopped() && !one.stopped() && one.at_work().unwrap().is_some());
+        // Its listener can still be there, and the server does not answer.
+        leave(&store, None).await.unwrap();
+        assert!(one.stopped() && one.at_work().unwrap().is_none());
+        assert!(one.round(true).await.is_err() && one.stopped());
         std::fs::remove_dir_all(home).unwrap();
     }
 
