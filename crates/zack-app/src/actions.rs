@@ -167,7 +167,7 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
         act("Stage", &icons::SIGNAL, "S", 1, StageMenu(id())),
         act("Owner", &icons::USER, "A", 1, OwnerMenu(id())),
     ];
-    out.extend(help(s, 1, &id()));
+    out.extend(help(s, 2, &id()));
     // Private means whoever added it alone, so nobody else may look after it.
     let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
     if mine && s.db.is_mine(&c.creator) {

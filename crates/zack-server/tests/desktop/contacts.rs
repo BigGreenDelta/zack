@@ -89,11 +89,19 @@ async fn contacts_reach_a_project_that_is_no_product() {
     let anna = anna.unwrap().id.clone();
     ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
 
-    // Help for this contact, once in Cmd K, on the page for exactly this one. Offline there is none.
+    // Help for this contact, in its menu and once in Cmd K, on the page for exactly this one. Offline there is none.
+    ui.state
+        .apply(Act::Contact(ContactAct::MoreMenu(anna.clone())));
+    let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
+        panic!("no menu");
+    };
+    assert!(menu.items.iter().any(|i| i.text == "Help a customer"));
+    ui.state.apply(Act::Close);
     ui.state.apply(Act::Palette);
     ui.state.query = rune::TextEdit::new("help a customer");
     let found: Vec<_> = ui.state.results().into_iter().flatten().collect();
-    let [help] = &found[..] else {
+    let mut helps = found.iter().filter(|i| i.text == "Help a customer");
+    let (Some(help), None) = (helps.next(), helps.next()) else {
         panic!("{:?}", found.iter().map(|i| &i.text).collect::<Vec<_>>());
     };
     assert!(matches!(&help.act, Act::Help(id) if *id == anna));
