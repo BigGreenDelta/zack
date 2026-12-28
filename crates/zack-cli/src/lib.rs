@@ -15,6 +15,7 @@ pub mod document;
 pub mod door;
 pub mod error;
 pub mod export;
+pub mod handover;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
@@ -278,6 +279,9 @@ pub enum RunnerAction {
         /// Its short name or id.
         #[arg(long)]
         project: String,
+        /// What starts here. Default: the first one that is installed.
+        #[arg(long)]
+        client: Option<seat::Host>,
     },
     /// End what runs and switch this computer off.
     Stop,
@@ -514,7 +518,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Runner { action } => {
             let runner = runner::Runner::open(open()?)?;
             commands::print_line(&match action {
-                RunnerAction::On { project } => runner.on(&project).await?,
+                RunnerAction::On { project, client } => runner.on(&project, client).await?,
                 RunnerAction::Stop => runner.stop().await?,
                 RunnerAction::Status => runner.status().await?,
             })?;
