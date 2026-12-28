@@ -37,6 +37,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         access: s(access),
         target: None,
         heard: None,
+        t3: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {

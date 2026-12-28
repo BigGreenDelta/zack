@@ -3243,6 +3243,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
             heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
+            t3: serde_json::from_value(r.data["t3"].clone()).ok(),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3271,6 +3272,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
             heard: None,
+            t3: None,
         });
     }
 

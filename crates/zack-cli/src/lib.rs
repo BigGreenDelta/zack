@@ -27,6 +27,7 @@ pub mod receipt;
 pub mod runner;
 pub mod seat;
 pub mod setup;
+pub mod t3;
 pub mod terms;
 pub mod tidy;
 pub mod toml_section;
@@ -82,6 +83,12 @@ pub enum Command {
         /// Name shown for this machine. Default: its host name.
         #[arg(long)]
         label: Option<String>,
+        /// Put Zack into every thread of T3 Code again, after it was left out.
+        #[arg(long, conflicts_with = "no_t3")]
+        t3: bool,
+        /// Keep Zack out of the threads of T3 Code.
+        #[arg(long)]
+        no_t3: bool,
     },
     /// Check the setup on this computer and repair it.
     Doctor,
@@ -488,6 +495,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             json,
             no_daemon,
             label,
+            t3,
+            no_t3,
         } => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -500,6 +509,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 },
                 daemon: !no_daemon,
                 label,
+                t3: (t3 || no_t3).then_some(t3),
                 exe: exe(&store)?,
                 homes,
                 json,
@@ -517,6 +527,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 mode: connect::Mode::Repair,
                 daemon: true,
                 label: None,
+                t3: None,
                 exe: exe(&store)?,
                 homes,
                 json: false,

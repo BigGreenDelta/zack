@@ -105,6 +105,14 @@ fn agents(s: &State) -> El {
         if !a.on.is_empty() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
+        let machine = match &a.t3 {
+            Some(t3) => {
+                let label: String = t3.label.chars().take(24).collect();
+                let label = format!("T3 · {label}");
+                link(t, &label, t.ink2, Act::OpenUrl(t3.link()))
+            }
+            None => cut(&a.machine, BODY, t.ink2),
+        };
         let what = if live {
             format!("all key access of {}", a.id)
         } else {
@@ -119,7 +127,7 @@ fn agents(s: &State) -> El {
                     .child(cut(&a.id, MEDIUM, t.ink)),
             ))
             .child(cell(0.27, state))
-            .child(cell(0.15, row().child(cut(&a.machine, BODY, t.ink2))))
+            .child(cell(0.15, row().child(machine)))
             .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
             .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
             .child(hang(126.0).children(revoke(

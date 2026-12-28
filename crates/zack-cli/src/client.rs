@@ -103,6 +103,9 @@ pub struct TokenReply {
     pub actor_id: Option<Id>,
     #[serde(default, alias = "connection")]
     pub connection_id: Option<Id>,
+    /// What the person ticked beside the approval. An older server did not ask.
+    #[serde(default)]
+    pub chosen: Option<zack_proto::offer::Chosen>,
 }
 impl Drop for TokenReply {
     fn drop(&mut self) {

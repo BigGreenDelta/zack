@@ -2,7 +2,7 @@
 //! hooks start a Node program that no longer answers. Only what has the exact shape that version 1
 //! wrote, at the exact place where it wrote it, counts. Everything else keeps its bytes.
 use crate::{
-    adapters::{Homes, Launch, Outcome},
+    adapters::{Homes, Launch, Outcome, Wish},
     dir::Dir,
     door::{Edit, Form, Ours, Rules, Spot, edit_file, is_there, put, take},
     error::{Context, Error, Result},
@@ -386,30 +386,34 @@ struct Place {
     files: Vec<(PathBuf, Form)>,
     skills: Vec<PathBuf>,
 }
-fn places(homes: &Homes) -> [Place; 5] {
+fn places(homes: &Homes) -> Vec<Place> {
     let gemini = homes.home.join(".gemini");
     let cursor = homes.home.join(".cursor");
-    [
-        Place {
-            name: "Claude Code",
-            files: vec![
-                (homes.claude.join("settings.json"), Form::Json),
-                (homes.claude.join("CLAUDE.md"), Form::Text),
-            ],
-            skills: vec![homes.claude.join("skills")],
-        },
-        Place {
-            name: "Codex",
-            files: vec![
-                (homes.codex.join("hooks.json"), Form::Json),
-                (homes.codex.join("AGENTS.md"), Form::Text),
-                (homes.codex.join("AGENTS.override.md"), Form::Text),
-            ],
-            skills: vec![
-                homes.codex.join("skills"),
-                homes.home.join(".agents/skills"),
-            ],
-        },
+    let claude = |dir: &Path| Place {
+        name: "Claude Code",
+        files: vec![
+            (dir.join("settings.json"), Form::Json),
+            (dir.join("CLAUDE.md"), Form::Text),
+        ],
+        skills: vec![dir.join("skills")],
+    };
+    let codex = |dir: &Path, more: Vec<PathBuf>| Place {
+        name: "Codex",
+        files: vec![
+            (dir.join("hooks.json"), Form::Json),
+            (dir.join("AGENTS.md"), Form::Text),
+            (dir.join("AGENTS.override.md"), Form::Text),
+        ],
+        skills: [vec![dir.join("skills")], more].concat(),
+    };
+    let accounts = homes.accounts.iter().filter(|p| p.wish != Wish::LeaveOut);
+    let accounts = accounts.map(|place| match place.account.client {
+        "Codex" => codex(&place.account.dir, vec![]),
+        _ => claude(&place.account.dir),
+    });
+    let usual = [
+        claude(&homes.claude),
+        codex(&homes.codex, vec![homes.home.join(".agents/skills")]),
         Place {
             name: "Cursor",
             files: vec![
@@ -431,7 +435,8 @@ fn places(homes: &Homes) -> [Place; 5] {
             ],
             skills: vec![gemini.join("skills")],
         },
-    ]
+    ];
+    usual.into_iter().chain(accounts).collect()
 }
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
 pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {

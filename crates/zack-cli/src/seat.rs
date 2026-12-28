@@ -6,6 +6,7 @@
 pub use crate::os::born;
 use crate::{
     os::{self, Started, group, parent, started},
+    t3::Thread,
     terms::{self, Terms},
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -79,6 +80,9 @@ pub struct Seat {
     /// Another program runs this session and shows it to the person.
     #[serde(default)]
     pub hosted: bool,
+    /// That program is T3 Code, and this is the thread that it shows the session in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t3: Option<Thread>,
     /// The computer it is on, because people keep their settings in synced folders.
     #[serde(default)]
     pub machine: String,
@@ -152,6 +156,7 @@ impl Seat {
             config,
             path,
             hosted: false,
+            t3: None,
             machine: machine().into(),
             server: None,
             service: false,
@@ -162,8 +167,15 @@ impl Seat {
     pub fn id(&self) -> Id {
         known_as(self.host, &self.session)
     }
+    /// Whether what is meant for the one is for the other too. A thread goes on under the same name
+    /// when its client starts a new session.
     pub fn same(&self, other: &Self) -> bool {
         (self.host, &self.session) == (other.host, &other.session)
+            || self.t3.is_some() && self.t3 == other.t3
+    }
+    /// Whether an answer can go on in this session without a person.
+    pub fn wakes(&self) -> bool {
+        !self.hosted || self.t3.is_some()
     }
     /// Reads how the client above this process was started. Later it may be gone.
     pub fn learn_terms(&mut self) {
@@ -713,6 +725,9 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
         .or_else(|| thorough.then(claude_agents).and_then(mine))?;
     seat.session.clone_from(&entry.session);
     seat.dir.clone_from(&entry.cwd);
+    if seat.hosted {
+        seat.t3 = Thread::here(Host::Claude, entry.pid);
+    }
     Some((seat, entry))
 }
 /// For a `claude -p` without an entry. It has no window in which somebody could switch to another
@@ -764,6 +779,11 @@ pub fn hosted(host: Host) -> bool {
             is(0, "--stdio") && !is(1, "--standalone")
         }
     }
+}
+
+/// Whether an answer can go on in the sessions of the client above this process without a person.
+pub fn wakes(host: Host) -> bool {
+    !hosted(host) || Thread::here(host, os::parent_id()).is_some()
 }
 
 /// Whether the process with this name from `born` still runs.
@@ -829,6 +849,7 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
         return None;
     }
     let above = os::parent_id();
+    let hosted = hosted(host);
     Some(Seat {
         host,
         session: session.into(),
@@ -838,7 +859,8 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
             var(name).or_else(|| variable(above, name)).map(Into::into)
         }),
         path: var("PATH").and_then(|p| p.into_string().ok()),
-        hosted: hosted(host),
+        hosted,
+        t3: hosted.then(|| Thread::here(host, above)).flatten(),
         machine: machine().into(),
         server: (host == Host::Opencode).then(|| born(above)).flatten(),
         service: host == Host::Opencode && is_service(&arguments(above)),
@@ -857,7 +879,7 @@ pub fn of_shell() -> Option<Seat> {
     var("CLAUDECODE")?;
     claude_now(true).map(|(seat, _)| seat)
 }
-fn hosted_codex(above: &[u32]) -> bool {
+pub(crate) fn hosted_codex(above: &[u32]) -> bool {
     above.iter().any(|pid| {
         let args = arguments(*pid);
         let has = |what: &str| args.iter().any(|a| a == what);
@@ -870,7 +892,7 @@ fn arguments(pid: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 /// A variable with which another process of this user was started.
-fn variable(pid: u32, name: &str) -> Option<OsString> {
+pub(crate) fn variable(pid: u32, name: &str) -> Option<OsString> {
     let (_, env) = terms::process(pid)?;
     let mut env = env
         .into_iter()

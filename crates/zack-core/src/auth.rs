@@ -101,6 +101,7 @@ pub(crate) async fn sessions(
             receipts: vec![],
             since: None,
             undecided: vec![],
+            t3: None,
         })
     })
     .collect()
@@ -229,22 +230,24 @@ pub(crate) async fn receipts(
     sessions: &mut [AgentSession],
 ) -> Result<(), ErrorCode> {
     let ids: Vec<Id> = sessions.iter().map(|s| s.id).collect();
-    let rows: Vec<(Id, serde_json::Value, Time)> = sqlx::query_as(
-        "SELECT id,receipts,updated_at FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
+    let rows: Vec<(Id, serde_json::Value, Time, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT id,receipts,updated_at,t3 FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
     )
     .bind(workspace)
     .bind(ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, found, since) in rows {
+    for (id, found, since, t3) in rows {
         let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
             continue;
         };
         session.receipts = unjson(found)?;
         session.since = Some(since);
+        session.t3 = t3.map(unjson).transpose()?;
         if let Some(viewer) = viewer {
             known_receipts(tx, viewer, session).await?;
+            own_thread(tx, viewer, session).await?;
         }
     }
     Ok(())
@@ -262,6 +265,58 @@ pub(crate) async fn known_receipts(
     }
     session.receipts = known;
     Ok(())
+}
+/// A thread is a place on the computer of one person, and only that person is led there.
+pub(crate) async fn own_thread(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    session: &mut AgentSession,
+) -> Result<(), ErrorCode> {
+    if session.t3.is_none() {
+        return Ok(());
+    }
+    let own: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND $3 IN (id,owner_id))",
+    )
+    .bind(viewer.workspace)
+    .bind(session.actor)
+    .bind(viewer.actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if !own {
+        session.t3 = None;
+    }
+    Ok(())
+}
+/// Notes the thread of T3 Code that a session works in. Returns whether that was news.
+async fn note_thread(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    session: Id,
+    t3: Option<T3>,
+) -> Result<bool, ErrorCode> {
+    let Some(t3) = t3 else {
+        return Ok(false);
+    };
+    // Both become part of a link and of a line that a person reads.
+    let id = (1..=500).contains(&t3.thread.len())
+        && t3.thread.bytes().all(|b| b.is_ascii_graphic())
+        && t3.label.chars().count() <= 100
+        && !card::deceives(&t3.label);
+    if !id {
+        return Err(InvalidInput);
+    }
+    let noted = sqlx::query(
+        "UPDATE agent_sessions SET t3=$3 WHERE workspace_id=$1 AND id=$2 AND t3 IS DISTINCT FROM $3",
+    )
+    .bind(workspace)
+    .bind(session)
+    .bind(sqlx::types::Json(t3))
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(noted.rows_affected() > 0)
 }
 /// Notes what became of answers. Returns whether that was news, and which requests are not decided.
 async fn note_receipts(
@@ -450,6 +505,7 @@ pub async fn session_beat(
         }
     };
     let (news, undecided) = note_receipts(tx, &viewer, id, input.receipts).await?;
+    let news = note_thread(tx, auth.workspace, id, input.t3).await? || news;
     if news && same.is_some() {
         sqlx::query(
             "UPDATE agent_sessions SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2",

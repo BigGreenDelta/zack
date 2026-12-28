@@ -42,6 +42,7 @@ use zack_proto::{
     ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
+    offer::{self, Offers},
     operation,
 };
 
@@ -398,6 +399,18 @@ struct Form {
     ticks: std::collections::HashMap<String, String>,
 }
 
+impl Form {
+    fn ticked(&self) -> oauth::Ticked {
+        let all = 0..=offer::MOST;
+        oauth::Ticked {
+            private: self.private.is_some(),
+            offers: all
+                .filter(|n| self.ticks.contains_key(&format!("on{n}")))
+                .collect(),
+        }
+    }
+}
+
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
@@ -612,6 +625,11 @@ impl Device {
         let own = (self.id, self.purpose.clone());
         [Some(own), self.agents.clone()].into_iter().flatten()
     }
+    /// What the computer asks beside its sign-in.
+    fn offers(&self) -> Option<&Offers> {
+        let mut all = [Some(&self.purpose), self.agents.as_ref().map(|(_, p)| p)].into_iter();
+        all.find_map(|purpose| purpose?.offers.as_ref())
+    }
     fn is_code(&self, typed: &str) -> bool {
         oauth::normal_code(typed)
             .is_some_and(|code| crate::keys::same(&sha256(code.as_bytes()), &self.code))
@@ -792,6 +810,27 @@ fn unknown_code() -> Response {
         "Check the code in Zack, or start the sign-in there again.",
     )
 }
+/// One question for all places of that computer. Without an answer yet the lines are ticked.
+fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
+    let mut out = "<fieldset><legend>Set up Zack in</legend>".to_owned();
+    let mut line = |n: usize, usual: bool, text: &str| {
+        let on = ticked.map_or(usual, |t| t.offers.contains(&n));
+        let _ = write!(
+            out,
+            "<label class=\"c\"><input type=\"checkbox\" name=\"on{n}\" value=\"1\"{}><span>{text}</span></label>",
+            if on { " checked" } else { "" }
+        );
+    };
+    if let Some(usual) = offers.t3 {
+        let text = "T3 Code<small>Every thread on this computer, whoever starts it, can then use Zack as your agent</small>";
+        line(0, usual, text);
+    }
+    for (n, name) in offers.accounts.iter().enumerate() {
+        line(n + 1, true, &cut(name, 120));
+    }
+    out.push_str("</fieldset>");
+    out
+}
 async fn consent(
     app: &App,
     parts: &Parts,
@@ -799,6 +838,7 @@ async fn consent(
     device: &Device,
     status: u16,
     message: Option<&str>,
+    ticked: Option<&oauth::Ticked>,
 ) -> Response {
     let path = device.path();
     let token = csrf(app, &holder(caller), &path);
@@ -807,6 +847,9 @@ async fn consent(
         Err(code) => return failed(code),
     };
     let foreign = device.purpose.pinned && device.workspace != caller.principal.workspace;
+    let offers = device
+        .offers()
+        .map_or_else(String::new, |o| offers(o, ticked));
     let private = if device.agents.is_some() {
         "<label class=\"c\"><input type=\"checkbox\" name=\"private\" value=\"1\"><span>Also let agents read my private issues and pages</span></label>"
     } else if device.purpose.agent.is_some() {
@@ -839,7 +882,7 @@ async fn consent(
         "<p>This request belongs to another workspace. Sign in with an account there.</p>".into()
     } else {
         format!(
-            "{ask}{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
+            "{ask}{offers}{private}<button class=\"p\" name=\"action\" value=\"approve\">Approve connection</button><button name=\"action\" value=\"deny\">Deny</button>"
         )
     };
     let body = format!(
@@ -881,7 +924,7 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
             return Ok(closed);
         }
         Ok(match person(&app, &parts).await? {
-            Some(caller) => consent(&app, &parts, &caller, &device, 200, None).await,
+            Some(caller) => consent(&app, &parts, &caller, &device, 200, None, None).await,
             None => SignIn {
                 path: &path,
                 intro: CONNECT_INTRO,
@@ -914,9 +957,19 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
             .post(&app, &parts, &form)
             .await);
         };
+        let ticked = form.ticked();
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             let message = "This page was open too long. Decide again.";
-            return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
+            return Ok(consent(
+                &app,
+                &parts,
+                &caller,
+                &device,
+                403,
+                Some(message),
+                Some(&ticked),
+            )
+            .await);
         }
         let state = match form.action.as_str() {
             "approve" => "authorized",
@@ -926,20 +979,28 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
         };
         let p = caller.principal;
         if device.purpose.pinned && device.workspace != p.workspace {
-            return Ok(consent(&app, &parts, &caller, &device, 403, None).await);
+            return Ok(consent(&app, &parts, &caller, &device, 403, None, Some(&ticked)).await);
         }
         let typed = typed(&app, &parts, device.id) || device.is_code(&form.code);
-        let private = form.private.is_some();
         if state == "authorized" && !typed {
             let back = device.purpose.back.clone();
             if let Some(back) = back.filter(|_| form.code.trim().is_empty()) {
-                return Ok(match press(&app, &caller, &device, private).await? {
+                return Ok(match press(&app, &caller, &device, ticked).await? {
                     Some(code) => way_back(&back, &code, &path),
                     None => redirect(&path),
                 });
             }
             let message = "This is not the code of that computer. Nothing was connected.";
-            return Ok(consent(&app, &parts, &caller, &device, 403, Some(message)).await);
+            return Ok(consent(
+                &app,
+                &parts,
+                &caller,
+                &device,
+                403,
+                Some(message),
+                Some(&ticked),
+            )
+            .await);
         }
         let person = (p.workspace, p.actor);
         oauth::settle(
@@ -947,7 +1008,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
             device.workspace,
             person,
             state,
-            private,
+            &ticked,
             device.requests(),
         )
         .await?;
@@ -962,9 +1023,9 @@ async fn press(
     app: &App,
     caller: &Caller,
     device: &Device,
-    private: bool,
+    ticked: oauth::Ticked,
 ) -> Result<Option<String>, ErrorCode> {
-    let (code, pressed) = oauth::Pressed::new(caller, private);
+    let (code, pressed) = oauth::Pressed::new(caller, ticked);
     let purpose = Purpose {
         pressed: Some(pressed),
         ..device.purpose.clone()

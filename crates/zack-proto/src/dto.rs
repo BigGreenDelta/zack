@@ -200,6 +200,16 @@ record! {
         /// keeps those receipts and says them again.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub undecided: Vec<Id>,
+        /// Only in replica rows, and only for the person of the agent.
+        pub t3: Option<T3>,
+    }
+    /// A thread of T3 Code, on the computer that this person named in it.
+    pub struct T3 {
+        pub environment: Id,
+        #[schemars(length(min = 1, max = 500))]
+        pub thread: String,
+        #[schemars(length(max = 100))]
+        pub label: String,
     }
     /// How an answer got back to the session that waited for it.
     pub struct AnswerReceipt {
@@ -217,6 +227,21 @@ record! {
         /// What it read then was the fallback. An answer after that does not reach it by itself.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub fallback: bool,
+    }
+}
+impl T3 {
+    /// The thread in T3 Code's own page, which reaches every computer that its person signed in there.
+    pub fn link(&self) -> String {
+        use std::fmt::Write;
+        let mut link = format!("https://app.t3.codes/threads/{}/", self.environment);
+        for byte in self.thread.bytes() {
+            match byte {
+                b'-' | b'.' | b'_' | b'~' => link.push(byte.into()),
+                _ if byte.is_ascii_alphanumeric() => link.push(byte.into()),
+                _ => drop(write!(link, "%{byte:02X}")),
+            }
+        }
+        link
     }
 }
 /// The program an agent session runs in.
@@ -1647,6 +1672,8 @@ record! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 20))]
         pub receipts: Vec<AnswerReceipt>,
+        /// The thread of T3 Code it works in. Without it nothing changes.
+        pub t3: Option<T3>,
     }
 }
 pub type SessionBeatOutput = AgentSession;

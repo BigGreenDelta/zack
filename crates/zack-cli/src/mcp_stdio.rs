@@ -262,7 +262,7 @@ impl Server {
                     .iter()
                     .find(|v| Some(**v) == asked)
                     .unwrap_or(&VERSIONS[0]);
-                let woken = self.host.get().is_some_and(|host| !seat::hosted(*host));
+                let woken = self.host.get().is_some_and(|host| seat::wakes(*host));
                 let result = json!({"protocolVersion":version,"capabilities":{"tools":{}},
                     "serverInfo":{"name":"zack","version":SERVER_VERSION},
                     "instructions":instructions(woken)});

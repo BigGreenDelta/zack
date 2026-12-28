@@ -365,6 +365,8 @@ pub struct Agent {
     pub target: Option<serde_json::Value>,
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,
+    /// The thread of T3 Code it works in, for its own person.
+    pub t3: Option<zack_proto::T3>,
 }
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
