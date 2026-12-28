@@ -455,12 +455,13 @@ fn looks(s: &State) -> El {
     col()
         .gap(5.0)
         .child(
+            // Two rows and the top of the next. More would not fit into the smallest window.
             pane("looks")
-                .max_h(200.0)
+                .max_h(130.0)
                 .gap(2.0)
-                .children(rows.map(|r| row().gap(1.0).children(r.iter().map(tile)))),
+                .children(rows.map(|r| row().gap(1.0).children(r.iter().map(tile))))
+                .children(t.shelf.broken.iter().map(|b| para(b, META, t.ink3).px(6.0))),
         )
-        .children(t.shelf.broken.iter().map(|b| para(b, META, t.ink3).px(6.0)))
         .child(
             row()
                 .gap(5.0)
