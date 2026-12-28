@@ -6,9 +6,9 @@
 //! `[A-Za-z0-9._~=+/-]`, `X-Zack-Proof` the base64url Ed25519 signature over
 //! [`proof_message`]. A proof that is present but wrong rejects the request.
 use crate::{
-    App, AppRef, Problem, db, fields, is_loopback, json,
+    App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    nearest, peer_ip,
+    nearest, not_json, peer_ip,
     private::Owner,
     read, text,
 };
@@ -92,7 +92,8 @@ pub enum Assurance {
 pub enum Needs {
     /// Whoever has the rights.
     Rights,
-    /// Not a person's token out of a file. An agent may, for what is its own.
+    /// Not a person's token out of a file. An agent may add for its person, and the vault keeps
+    /// it from changing anything that is there.
     NotSaved,
     /// A person, in the browser or in their own app.
     Person,
@@ -378,13 +379,13 @@ pub async fn authenticate(app: &App, parts: &Parts, body: &[u8]) -> Result<Calle
 
 /// The signed-in browser. State-changing requests must come from our origin.
 async fn browser(app: &App, parts: &Parts) -> Result<Caller, ErrorCode> {
+    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let upgrade = parts.headers.contains_key(header::UPGRADE);
     if (upgrade || !matches!(parts.method, Method::GET | Method::HEAD))
         && !same_origin(app, &parts.headers)
     {
-        return Err(ErrorCode::Unauthenticated);
+        return Err(ErrorCode::Forbidden);
     }
-    let token = cookie(&parts.headers, session_cookie(app)).ok_or(ErrorCode::Unauthenticated)?;
     let bytes = app
         .keys
         .open_token::<64>(SESSION, token)
@@ -606,13 +607,14 @@ pub(crate) fn allowed_origin(app: &App, origin: &str) -> bool {
     origin == app.core.public_origin || app.core.dev_mode && is_loopback(origin)
 }
 /// Our pages send `no-referrer`, which makes browsers post `Origin: null`.
-/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it.
+/// `Sec-Fetch-Site` then carries the answer, and page scripts cannot set it. Without either of
+/// them nobody knows where a request comes from, so it changes nothing.
 pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
-    let site = text(headers, "sec-fetch-site");
-    match text(headers, "origin") {
-        Some("null") => site == Some("same-origin"),
-        Some(origin) => allowed_origin(app, origin),
-        None => !headers.contains_key("origin") && site.is_none_or(|s| s == "same-origin"),
+    let ours = text(headers, "sec-fetch-site") == Some("same-origin");
+    match headers.get(header::ORIGIN).map(HeaderValue::to_str) {
+        None | Some(Ok("null")) => ours,
+        Some(Ok(origin)) => allowed_origin(app, origin),
+        Some(Err(_)) => false,
     }
 }
 pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1122,6 +1124,9 @@ struct EmailInput {
     next: Option<String>,
 }
 async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     let input: EmailInput = fields(&parts.headers, &body).await?;
     let next = input.next.as_deref().filter(|path| {
@@ -1152,6 +1157,9 @@ struct VerifyInput {
     token: Option<String>,
 }
 async fn verify(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    if !is_json(request.headers()) {
+        return Ok(not_json());
+    }
     let (parts, body) = read(request).await?;
     // Keeps another site from signing this browser in as somebody else.
     if !same_origin(&app, &parts.headers) {

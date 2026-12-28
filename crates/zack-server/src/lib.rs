@@ -319,6 +319,20 @@ pub(crate) async fn read(request: Request) -> Result<(Parts, Bytes), Problem> {
         .map_err(|_| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))?;
     Ok((parts, bytes))
 }
+/// A page of another site can send text without asking first, and text reads as JSON.
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
+    let kind = text(headers, "content-type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    kind.eq_ignore_ascii_case("application/json")
+}
+/// The answer of a door for JSON to everything else.
+pub(crate) fn not_json() -> Response {
+    let mut problem = Problem::new(ErrorCode::InvalidInput, "This address takes JSON only.");
+    problem.0.next_step = "Send it with Content-Type: application/json.".into();
+    let mut reply = problem.into_response();
+    *reply.status_mut() = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    reply
+}
 /// JSON or a form post, by content type. Errors never repeat a submitted value.
 pub(crate) async fn fields<T: DeserializeOwned>(
     headers: &HeaderMap,
@@ -335,6 +349,9 @@ pub(crate) async fn fields<T: DeserializeOwned>(
             .await
             .map(|form| form.0)
             .map_err(|_| ErrorCode::InvalidInput);
+    }
+    if !is_json(headers) {
+        return Err(ErrorCode::InvalidInput);
     }
     serde_json::from_slice(body).map_err(|_| ErrorCode::InvalidInput)
 }

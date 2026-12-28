@@ -42,6 +42,11 @@ impl From<ErrorCode> for Refusal {
     fn from(code: ErrorCode) -> Self {
         match code {
             ErrorCode::Unauthenticated => PROOF,
+            ErrorCode::Forbidden => Self(
+                403,
+                "access_denied",
+                "A browser can only do this from a page of this server.",
+            ),
             ErrorCode::RateLimited => Self(429, "slow_down", "Wait before you try again."),
             ErrorCode::InvalidInput => Self(
                 400,

@@ -348,7 +348,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                  AND (coalesce(r.deadline>now(),true) OR r.body->>'fallback' IS NOT NULL))
                WHEN 'takeover' THEN r.target_id=$2 AND r.state='pending' AND EXISTS(SELECT FROM requests p
                  WHERE p.workspace_id=$1 AND p.id=r.parent_id AND p.state='released' AND p.deadline>now())
-               ELSE r.target_id=$2 AND r.state='pending' AND coalesce(r.deadline>now(),true) END
+               ELSE (r.target_id=$2 OR r.kind='key' AND {APPROVES}) AND r.state='pending' AND coalesce(r.deadline>now(),true) END
              AND NOT (r.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1
                AND h.key_batch_id=r.id AND h.id<>r.id AND h.kind='handoff' AND h.state IN ('open','pending_release')))
            UNION ALL

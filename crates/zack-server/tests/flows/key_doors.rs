@@ -17,11 +17,6 @@ impl Person {
     }
 }
 
-/// The path of the page where this request is approved, as the asking computer shows it.
-fn link(asked: &Value) -> String {
-    let link = asked["verification_uri_complete"].as_str().unwrap();
-    link.strip_prefix(ORIGIN).unwrap().into()
-}
 fn from(mut request: Request<Body>, peer: &str) -> Request<Body> {
     let peer = ConnectInfo(peer.parse::<SocketAddr>().unwrap());
     request.extensions_mut().insert(peer);
@@ -410,7 +405,7 @@ async fn a_key_card_shows_every_name_or_cannot_be_approved() {
         (0..n).map(|i| format!("{start}_{i:03}")).collect()
     };
     let (first, second) = (names("ALPHA", 60), names("BETA", 40));
-    let long = names(&"L".repeat(170), 100);
+    let long = names(&"L".repeat(400), 100);
     let mut asked = vec![];
     for (slug, names) in [("front", &first), ("back", &second), ("wide", &long)] {
         let id = lab.shared(&mara, slug, &[me], &[mara.id]).await;

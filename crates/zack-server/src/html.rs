@@ -89,6 +89,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/connect/{code}", routing::get(connect).post(connect_post))
         .route("/approve/{id}", routing::get(approve).post(approve_post))
         .route("/keys", routing::get(keys::get).post(keys::post))
+        .route(
+            "/keys/collections",
+            routing::get(keys::collection).post(keys::collection_post),
+        )
         // Cards from the vault carry this path.
         .route(
             "/requests/{id}",
@@ -758,6 +762,12 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
     run.await.unwrap_or_else(failed)
 }
 async fn submitted(app: &App, request: Request) -> Result<(Parts, Form), ErrorCode> {
+    submitted_as(app, request).await
+}
+async fn submitted_as<T: serde::de::DeserializeOwned>(
+    app: &App,
+    request: Request,
+) -> Result<(Parts, T), ErrorCode> {
     let (parts, body): (Parts, Bytes) = read(request).await.map_err(|p: Problem| p.0.code)?;
     if !auth::same_origin(app, &parts.headers) {
         return Err(ErrorCode::Forbidden);
@@ -802,7 +812,8 @@ struct Decision {
     context: Vec<String>,
     requester: String,
     receiver: Option<String>,
-    machine: Option<String>,
+    /// Who gets the values of the keys.
+    gets: Option<Recipient>,
     issue: Option<Issue>,
     keys: Vec<String>,
     minutes: Option<u16>,
@@ -816,8 +827,59 @@ struct Decision {
     stale: bool,
     /// What a question was answered with.
     said: Option<String>,
+    /// Who decided about the keys: this person, or the name of another approver.
+    by: Option<Decider>,
     expires: Option<Time>,
 }
+enum Decider {
+    You,
+    Other(String),
+}
+/// Whoever a key request is for, as the person who approves has to know them.
+struct Recipient {
+    name: String,
+    handle: String,
+    /// The person an agent works for.
+    of: Option<String>,
+    /// It is this person's own agent.
+    own: bool,
+    /// What the computer called itself, or how it was named when it was connected.
+    computer: String,
+    /// Somebody else in the workspace has the same name.
+    twin: bool,
+}
+impl Recipient {
+    fn whose(&self) -> String {
+        match &self.of {
+            _ if self.own => ", your agent".into(),
+            Some(of) => format!(", {}'s agent", cut(of, 80)),
+            None => String::new(),
+        }
+    }
+    /// The one sentence that says where the values go. Escaped.
+    fn sentence(&self, keys: usize) -> String {
+        let whose = self.whose();
+        let mut out = format!(
+            "<p><b>{}</b> (@{}){whose} on {}{} {}.</p>",
+            cut(&self.name, 120),
+            cut(&self.handle, 120),
+            cut(&self.computer, 120),
+            if whose.is_empty() { "" } else { "," },
+            zack_proto::receives(keys)
+        );
+        if self.twin {
+            let _ = write!(
+                out,
+                "<p class=\"fine\">Another agent has the same name. This one is @{}{whose}.</p>",
+                cut(&self.handle, 120)
+            );
+        }
+        out
+    }
+}
+/// What a card has room for: the names of the keys, and what was written about them.
+const KEYS: usize = 14_000;
+const WORDS: usize = 12_000;
 /// What the card shows of each value, of the list, and of all values together.
 const VALUE: usize = 600;
 const FIELDS: usize = 20;
@@ -827,6 +889,7 @@ const TOO_LARGE: &str =
 const STALE: &str = "This changed after the suggestion was made, so it cannot be approved any more. Reject it and ask for a new one.";
 const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
+const TOO_MANY_KEYS: &str = "This asks for more than this page can show, so it cannot be approved here. Reject it and ask for fewer keys.";
 
 impl Decision {
     /// The changes that fit on the card, escaped, and whether that is all of them in
@@ -851,9 +914,51 @@ impl Decision {
         }
         (rows, whole)
     }
-    /// Why this card may not offer an approval.
+    /// The names of all keys under their collections, and whether that is all of them.
+    /// Nobody releases a key that the card does not name.
+    fn named(&self) -> (String, bool) {
+        let (mut out, mut over) = (String::new(), "");
+        for key in &self.keys {
+            let (collection, name) = key.split_once('/').unwrap_or(("", key));
+            let mut row = String::new();
+            if collection != over {
+                let _ = write!(row, "<span class=\"fine\">{}</span>", esc(collection));
+                over = collection;
+            }
+            let _ = write!(row, "<code>{}</code>", esc(name));
+            if out.len() + row.len() > KEYS {
+                return (out, false);
+            }
+            out.push_str(&row);
+        }
+        (out, true)
+    }
+    /// What was written about the request, escaped, and whether that is all of it.
+    fn words(&self) -> (Vec<String>, bool) {
+        if self.keys.is_empty() {
+            return (
+                self.context.iter().map(|text| cut(text, 1500)).collect(),
+                true,
+            );
+        }
+        let (mut left, mut whole) = (WORDS, true);
+        let row = |text: &String| {
+            let mut row = esc(text);
+            if row.len() > left {
+                row = cut(text, 300);
+                whole = false;
+            }
+            whole &= !text.contains(unprintable);
+            left = left.saturating_sub(row.len());
+            row
+        };
+        (self.context.iter().map(row).collect(), whole)
+    }
+    /// Why this card may not offer an approval. A handoff can still be released without its keys.
     fn blocked(&self) -> Option<&'static str> {
-        if self.unseen {
+        if !self.keys.is_empty() {
+            (!self.named().1 || !self.words().1).then_some(TOO_MANY_KEYS)
+        } else if self.unseen {
             Some(UNSEEN)
         } else if self.stale {
             Some(STALE)
@@ -877,7 +982,16 @@ impl Decision {
             "released" | "answered" | "delivered" | "approved" | "accepted"
         )
     }
-    fn outcome(&self) -> &'static str {
+    fn outcome(&self) -> String {
+        let word = match self.state.as_str() {
+            "rejected" => "rejected",
+            _ => "approved",
+        };
+        match &self.by {
+            Some(Decider::You) => return format!("You {word} this."),
+            Some(Decider::Other(name)) => return format!("{} {word} this.", cut(name, 80)),
+            None => {}
+        }
         match self.state.as_str() {
             _ if self.due && matches!(self.state.as_str(), "pending" | "pending_release") => {
                 "The deadline has passed."
@@ -893,6 +1007,7 @@ impl Decision {
             "open" => "Nobody has picked this up yet.",
             _ => "There is nothing left to decide.",
         }
+        .into()
     }
 }
 fn line(value: &Value) -> String {
@@ -929,16 +1044,29 @@ async fn actor_name(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<String, Er
         .map_err(db)
 }
 
-/// The handoff that decides about a key request, while one is waiting.
+/// Whether person $2 approves in every collection of batch `b`, as `key.grant` asks. The first of
+/// them who decides decides for all.
+const APPROVES: &str =
+    "EXISTS(SELECT FROM actors me WHERE me.workspace_id=$1 AND me.id=$2 AND me.kind='human')
+    AND b.id IS NOT NULL AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
+      SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
+        AND c.archived_at IS NULL AND $2=ANY(c.approvers)))";
+
+/// The handoff that decides about a key request, while one is waiting. Only whoever may open it
+/// learns that there is one.
 async fn deciding_handoff(app: &App, caller: &Caller, key: Id) -> Result<Option<Id>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     sqlx::query_scalar(
-        "SELECT id FROM requests WHERE workspace_id=$1 AND key_batch_id=$2 AND id<>$2
-         AND kind='handoff' AND state IN ('open','pending_release') LIMIT 1",
+        "SELECT r.id FROM requests r LEFT JOIN actors receiver ON receiver.workspace_id=r.workspace_id
+           AND receiver.id=coalesce(r.claimed_by,r.target_id)
+         WHERE r.workspace_id=$1 AND r.key_batch_id=$2 AND r.id<>$2
+         AND r.kind='handoff' AND r.state IN ('open','pending_release')
+         AND $3 IN (r.target_id,receiver.id,receiver.owner_id) LIMIT 1",
     )
     .bind(p.workspace)
     .bind(key)
+    .bind(p.actor)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)
@@ -966,7 +1094,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
          LEFT JOIN actors receiver ON receiver.workspace_id=r.workspace_id
            AND receiver.id=coalesce(r.claimed_by,r.target_id)
          WHERE r.workspace_id=$1 AND r.id=$5 AND r.archived_at IS NULL
-           AND (r.target_id=$2 OR (r.kind='handoff' AND $2 IN (receiver.id,receiver.owner_id)))",
+           AND (r.target_id=$2 OR (r.kind='handoff' AND $2 IN (receiver.id,receiver.owner_id))
+             OR (r.kind='key' AND {APPROVES}))",
         standing = standing_sql("'issue'", "r.issue_id")
     ))
     .bind(workspace)
@@ -1010,7 +1139,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         context: vec![],
         requester,
         receiver: None,
-        machine: None,
+        gets: None,
         issue: None,
         keys: vec![],
         minutes: None,
@@ -1021,6 +1150,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         unseen: false,
         stale: false,
         said: row.get("said"),
+        by: None,
         expires: row.get("deadline"),
     };
     if found.withheld {
@@ -1037,8 +1167,12 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let batch = sqlx::query(&format!(
             "SELECT b.rev,b.refs,b.minutes,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
-                    a.name,c.device_label
+                    a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
+                    coalesce(c.host,c.device_label) AS computer,
+                    EXISTS(SELECT FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
+                      AND t.enabled AND t.archived_at IS NULL AND lower(t.name)=lower(a.name)) AS twin
              FROM key_batches b JOIN actors a ON a.workspace_id=b.workspace_id AND a.id=b.target_actor_id
+             LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
              JOIN connections c ON c.workspace_id=b.workspace_id AND c.id=b.target_connection_id
              WHERE b.workspace_id=$1 AND b.id=$5",
         standing = standing_sql("'issue'", "b.issue_id")
@@ -1065,12 +1199,22 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 actor: batch.get("target_actor_id"),
                 connection: batch.get("target_connection_id"),
             });
-            found.machine = Some(batch.get("device_label"));
+            found.gets = Some(Recipient {
+                name: batch.get("name"),
+                handle: batch.get("handle"),
+                of: batch.get("person"),
+                own: batch.get("own"),
+                computer: batch.get("computer"),
+                twin: batch.get("twin"),
+            });
             if kind == Kind::Key {
                 // key.grant compares against the batch, not its request row.
                 found.rev = batch.get("rev");
                 found.receiver = Some(batch.get("name"));
                 found.context.push(batch.get("reason"));
+                if matches!(found.state.as_str(), "approved" | "rejected") {
+                    found.by = decider(&mut tx, workspace, me, id).await?;
+                }
             }
         }
     }
@@ -1127,6 +1271,32 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         found.issue = visible_issue(&mut tx, &viewer, issue).await?;
     }
     Ok(Some(found))
+}
+/// Who approved or rejected this key request.
+async fn decider(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    me: Id,
+    request: Id,
+) -> Result<Option<Decider>, ErrorCode> {
+    let row: Option<(Id, String)> = sqlx::query_as(
+        "SELECT a.id,a.name FROM audit_events e
+         JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
+         WHERE e.workspace_id=$1 AND e.op='key.grant' AND e.subjects @> ARRAY[$2]
+         ORDER BY e.sync_seq LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(format!("request:{request}"))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(row.map(|(id, name)| {
+        if id == me {
+            Decider::You
+        } else {
+            Decider::Other(name)
+        }
+    }))
 }
 /// A private issue stays off the card unless this person may read it.
 async fn visible_issue(
@@ -1299,7 +1469,7 @@ async fn proposal(
         context,
         requester: row.get("author"),
         receiver: None,
-        machine: None,
+        gets: None,
         issue,
         keys: vec![],
         minutes: None,
@@ -1310,6 +1480,7 @@ async fn proposal(
         unseen: false,
         stale: false,
         said: None,
+        by: None,
         expires: row.get("expires_at"),
     };
     Ok(Some((found, draft)))
@@ -1357,8 +1528,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         );
     }
     let _ = write!(out, "</div><h1>{}</h1>", cut(&d.question, 1000));
-    for text in &d.context {
-        let _ = write!(out, "<p>{}</p>", cut(text, 1500));
+    for text in d.words().0 {
+        let _ = write!(out, "<p>{text}</p>");
     }
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
         let _ = write!(
@@ -1367,30 +1538,14 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             cut(&d.requester, 80),
             cut(receiver, 80)
         );
-        // Many agents are named after their machine. Once is enough then.
-        if let Some(machine) = d.machine.as_ref().filter(|m| *m != receiver) {
-            let _ = write!(out, "<span>on {}</span>", cut(machine, 80));
-        }
         out.push_str("</div>");
-    } else if let Some(machine) = &d.machine {
-        let _ = write!(out, "<p>For use on {}</p>", cut(machine, 80));
+    }
+    if let Some(gets) = d.gets.as_ref().filter(|_| !d.keys.is_empty()) {
+        out.push_str(&gets.sentence(d.keys.len()));
     }
     let mut rows = String::new();
     if !d.keys.is_empty() {
-        rows.push_str("<dt>Keys</dt><dd>");
-        for key in d.keys.iter().take(30) {
-            let (collection, name) = key.split_once('/').unwrap_or(("", key));
-            let _ = write!(
-                rows,
-                "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
-                cut(name, 120),
-                cut(collection, 60)
-            );
-        }
-        if d.keys.len() > 30 {
-            let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - 30);
-        }
-        rows.push_str("</dd>");
+        let _ = write!(rows, "<dt>Keys</dt><dd class=\"keys\">{}</dd>", d.named().0);
     }
     let stand = d.issue.as_ref().and_then(|i| i.stand.as_ref());
     for (label, name) in [("Done", "done"), ("Next", "next")] {
@@ -1470,15 +1625,20 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     };
     match d.kind {
         Kind::Handoff if !d.keys.is_empty() => {
-            out.push_str(&button(
-                "p",
-                "with_key",
-                if d.keys.len() == 1 {
-                    "Release with key"
-                } else {
-                    "Release with keys"
-                },
-            ));
+            match d.blocked() {
+                Some(reason) => {
+                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
+                }
+                None => out.push_str(&button(
+                    "p",
+                    "with_key",
+                    if d.keys.len() == 1 {
+                        "Release with key"
+                    } else {
+                        "Release with keys"
+                    },
+                )),
+            }
             out.push_str(&button("", "without_key", "Release without key"));
             out.push_str(&button("", "reject", "Reject"));
         }
@@ -1668,7 +1828,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
         if !current.open() {
             return again(410, "This is already closed. Your tap changed nothing.");
         }
-        if let Some(reason) = current.blocked().filter(|_| form.action == "approve") {
+        let gives = matches!(form.action.as_str(), "approve" | "with_key");
+        if let Some(reason) = current.blocked().filter(|_| gives) {
             return again(413, reason);
         }
         let input = match command(&current, &form) {
