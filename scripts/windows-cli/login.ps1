@@ -1,10 +1,36 @@
 ﻿# A real login of a person without rights on this machine, through its own remote desktop.
-# login.ps1 <script that runs in that login> <how many logins>
-param([string]$Inside, [int]$Rounds)
+# login.ps1 <folder with zack.exe and cli_flows.exe>: a login, one that starts the listener, and one where that is off.
+param([string]$Programs)
+$Rounds = 3
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force C:\probe\out | Out-Null
-Copy-Item $Inside C:\probe\inside.ps1
+Copy-Item "$PSScriptRoot\inside.ps1", "$Programs\zack.exe", "$Programs\cli_flows.exe" C:\probe
+# Stands for the server. It takes every token back and knows nothing else.
+@'
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class All(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200 if self.path == "/oauth/revoke" else 503)
+        self.send_header("content-length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+    do_GET = do_POST
+    def log_message(self, *_): pass
+ThreadingHTTPServer(("127.0.0.1", 47812), All).serve_forever()
+'@ | Set-Content C:\probe\server.py
+Start-Process python -ArgumentList 'C:\probe\server.py' -WindowStyle Hidden
+# A pipe of this user, for the other one to try.
+Start-Process C:\probe\cli_flows.exe -ArgumentList '--ignored', 'holds_a_pipe' -WindowStyle Hidden
+foreach ($try in 1..50) {
+    $pipe = [IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -match 'zack-' } | Select-Object -First 1
+    if ($pipe) { Set-Content C:\probe\foreign.txt (Split-Path -Leaf $pipe); break }
+    Start-Sleep -Milliseconds 200
+}
+# Lets the tests make links without an administrator.
+New-Item -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' | Out-Null
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' AllowDevelopmentWithoutDevLicense 1
 function Shot($name) {
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
@@ -59,4 +85,6 @@ foreach ($round in 1..$Rounds) {
     if (-not $window.HasExited) { $window.Kill() }
     Start-Sleep 5
 }
-foreach ($file in Get-ChildItem C:\probe\out -Include *.log, *.txt -Recurse) { "######## $($file.Name)"; Get-Content $file }
+foreach ($file in Get-ChildItem C:\probe\out -Filter *.log) { "######## $($file.Name)"; Get-Content $file }
+$all = Get-Content C:\probe\out\*.log
+if (($all -match ' FAIL ') -or @($all -match ' done$').Count -ne $Rounds) { throw 'not everything is as it should be' }

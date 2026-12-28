@@ -4103,6 +4103,36 @@ async fn the_command_notes_its_server_and_forgets_it() {
     assert!(out(&output).ends_with("Zack is removed\n"), "{output:?}");
     assert!(!root.exists() && app.exists());
 }
+/// `scripts/windows-cli/login.ps1` lets another user try to open it.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "waits ten minutes for another user"]
+async fn holds_a_pipe() {
+    let home = Temp::new();
+    let mut listener = os::bind(&home.0.join("pipe")).unwrap();
+    let came = tokio::time::timeout(Duration::from_secs(600), os::accept(&mut listener)).await;
+    assert!(came.is_err(), "somebody got in");
+}
+/// Signs the person in who runs this, for good. `scripts/windows-cli/login.ps1` looks at what the
+/// next sign-in at the computer starts.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "writes into the real folder of a person who exists only for this"]
+async fn a_person_who_exists_only_for_this_is_connected() {
+    let origin = std::env::var("ZACK_PROOF_ORIGIN").unwrap();
+    let mut bench = Bench::new();
+    let root = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("zack");
+    bench.store = Store::open(&root).unwrap();
+    bench.sign_in(&origin, 900_000);
+    bench.store.set_default(PROFILE).unwrap();
+    let homes = Homes::from_env().unwrap();
+    assert!(!homes.isolated);
+    let exe = PathBuf::from(std::env::var_os("ZACK_PROOF_EXE").unwrap());
+    connect::install_listener(&bench.store, PROFILE, &exe, &homes)
+        .await
+        .unwrap();
+    until("the listener", || os::answers(&bench.store.socket(PROFILE))).await;
+}
 /// A name with a space, an umlaut and signs that mean something to a shell, below more letters than
 /// Windows once allowed for a whole path.
 #[cfg(windows)]
