@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5s';
 -- Browsers in which a person switched notifications on. `seen` is how far the log was read
 -- for them, so nothing else has to queue. The endpoint and both keys come from the browser.
 CREATE TABLE push_devices (
