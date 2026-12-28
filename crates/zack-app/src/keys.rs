@@ -53,7 +53,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         let idle = matches!(w.step, Step::Ready | Step::Failed(_));
         let act = match k {
             K::Enter if idle && tx.focused().is_none() => Act::SignIn,
-            K::Esc if !idle => Act::SignInCancel,
+            K::Esc if !idle || s.live.is_some() => Act::SignInCancel,
             _ => return false,
         };
         s.pointer = false;

@@ -531,6 +531,27 @@ fn every_step_of_the_sign_in_names_the_way_on() {
     assert!(!all.iter().any(|e| e.text.as_deref().is_some_and(sample)));
 }
 
+/// Nobody can say for whom the agents act, so the app says that, and does not stop saying it.
+#[test]
+fn what_is_open_about_the_agents_stays_in_sight() {
+    let text = "The agents on this computer may still belong to somebody else.";
+    let mut s = State::mock();
+    s.agents_open = Some(text.into());
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    ui.words(text);
+    ui.words("Try again");
+    // Another message comes and goes. This one stays, on every screen.
+    ui.0.update(|s, _| s.say("Saved", zack_app::state::ToastAct::None));
+    for _ in 0..20 {
+        ui.0.frame(1.0);
+    }
+    for screen in [Screen::Issues, Screen::Agents, Screen::Inbox] {
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.0.frame(0.0);
+        assert_eq!(ui.label("agents-open"), text);
+    }
+    assert!(!Ui::new().has("agents-open"));
+}
 #[test]
 fn an_older_cache_with_unsent_edits_stays_in_sight_until_hidden() {
     let mut s = State::mock();

@@ -45,6 +45,8 @@ pub struct Handle {
     pub bound: bool,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
+    /// What the last sign-in left open about the agents on this computer.
+    pub agents: Option<String>,
     tx: chan::UnboundedSender<Cmd>,
     rx: mpsc::Receiver<(u64, News)>,
     /// Writes handed over. A snapshot that has not seen all of them is stale and skipped.
@@ -365,6 +367,8 @@ pub fn start(
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
+    let profile = login.profile.as_ref();
+    let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let origin = login.origin.clone();
@@ -384,6 +388,7 @@ pub fn start(
         origin,
         bound,
         legacy: legacy.unwrap_or_default(),
+        agents,
         tx,
         rx,
         sent: 0,

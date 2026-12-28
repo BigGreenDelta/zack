@@ -341,6 +341,8 @@ pub struct State {
     pub locked: Option<String>,
     /// Older caches on this device with edits that never reached a server.
     pub legacy: Vec<Legacy>,
+    /// What the last sign-in left open about the agents on this computer.
+    pub agents_open: Option<String>,
     pub live: Option<sync::Handle>,
     undo: Vec<(Db, Option<String>)>,
     /// The newest change was a key change, which has no undo.
@@ -434,6 +436,7 @@ impl State {
             welcome: None,
             locked: None,
             legacy: vec![],
+            agents_open: None,
             live: None,
             undo: vec![],
             guard: false,
@@ -480,6 +483,7 @@ impl State {
         // The server takes key values only with the installation proof of a saved profile.
         s.bound = handle.bound;
         s.legacy = std::mem::take(&mut handle.legacy);
+        s.agents_open = handle.agents.take();
         s.live = Some(handle);
         s
     }
@@ -1034,6 +1038,7 @@ impl State {
         (s.t, s.mini, s.bound) = (self.t, self.mini, self.bound);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
+        s.agents_open = self.agents_open.take();
         s.prefs = self.prefs.take();
         s.live = self.live.take();
         s.locked = Some(text);
@@ -1288,7 +1293,7 @@ impl State {
     fn sign_in(&mut self) {
         let origin = self.origin();
         let ask = origin.is_empty() || self.welcome.as_ref().is_some_and(|w| w.ask);
-        let returning = self.locked.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
+        let returning = self.live.is_some() || self.welcome.as_ref().is_some_and(|w| w.returning);
         if origin.is_empty() {
             // Nobody named a server, so nobody is asked. The screen has the field for it.
             self.ov = None;
@@ -1353,10 +1358,12 @@ impl State {
                 bad.join(", ")
             )
         });
-        let lines: Vec<String> = note.into_iter().chain(bad).collect();
+        // What is still open has a place of its own and stays there.
+        let open = self.agents_open.is_some();
+        let lines: Vec<String> = note.filter(|_| !open).into_iter().chain(bad).collect();
         if !lines.is_empty() {
             self.say(lines.join(" "), ToastAct::None);
-        } else if !good.is_empty() {
+        } else if !good.is_empty() && !open {
             // More names than this do not fit in one line.
             let what = match good.len() {
                 ..=3 => good.join(", "),
@@ -2184,9 +2191,10 @@ impl State {
             }
             Act::SignIn => self.sign_in(),
             Act::SignInCancel => {
-                let closed = self.locked.is_some();
+                // Behind the sign-in is still the workspace that was open.
+                let behind = self.live.is_some();
                 match &mut self.welcome {
-                    Some(w) if !closed => (w.step, w.running) = (Step::Ready, None),
+                    Some(w) if !behind => (w.step, w.running) = (Step::Ready, None),
                     _ => self.welcome = None,
                 }
             }
