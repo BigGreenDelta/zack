@@ -276,14 +276,6 @@ fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     all.extend(changes(1, &b, &t));
     all.sort_by_key(|c| (c.old.start, c.old.end, c.side));
     let done = join([&b, &m, &t], &all, &questions(&all));
-    let blank = |c: &Clash| c.theirs.trim().is_empty() && c.base.trim().is_empty();
-    if done
-        .as_ref()
-        .is_some_and(|d| d.0 == theirs && d.1.iter().all(blank))
-    {
-        // Only blank lines were different, and the page is theirs already.
-        return (theirs.into(), vec![]);
-    }
     // Next to other words the same line can be something else, and then nothing here is safe.
     done.unwrap_or_else(|| {
         let whole: Vec<_> = around(all.iter()).into_iter().collect();

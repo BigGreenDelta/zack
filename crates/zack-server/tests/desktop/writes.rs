@@ -495,6 +495,15 @@ async fn desktop_writes() {
     agent.state.apply(Act::OpenPage("notes".into()));
     assert_eq!(mine(&agent.state).as_deref(), Some("Invoice notes"));
     assert_eq!(agent.state.wiki.title.text, "Invoice notes");
+    // It leaves with a proof, and comes back when the server refuses that one.
+    agent.state.apply(Act::Wiki(Do::Again));
+    agent.state.source_ref.text = "Z-999".into();
+    agent.state.evidence.text = "Check invoice details".into();
+    agent.state.apply(Act::SubmitEvidence);
+    assert_eq!(mine(&agent.state), None);
+    until(&mut agent, "words", |s| s.kept().is_some()).await;
+    assert_eq!(mine(&agent.state).as_deref(), Some("Invoice notes"));
+    assert_ne!(why(&agent.state), reason);
     agent.state.apply(Act::Wiki(Do::Again));
     send_proof(&mut agent, "Sent for review").await;
     assert_eq!(mine(&agent.state), None);

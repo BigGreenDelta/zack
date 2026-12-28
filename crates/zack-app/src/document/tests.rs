@@ -356,6 +356,9 @@ type Act = (usize, usize, usize);
 fn asks_or_is_one_after_the_other(page: &[usize], a: &[Act], b: &[Act]) -> bool {
     let words = page.iter().map(|n| WORDS[*n].to_string());
     let base = Named(words.enumerate().collect());
+    // Two pieces of indented code in a row are one block, and here every name stands for its own.
+    let apart: Vec<_> = page.iter().map(|n| shape(WORDS[*n])).collect();
+    assume!(shape(&base.md()) == apart.join(" ¦ "));
     let run = |from: &Named, acts: &[Act], who: &str, first: bool| {
         let mut page = from.clone();
         let mut whole = true;
@@ -443,6 +446,20 @@ fn what_went_wrong_before_is_asked() {
             asks_or_is_one_after_the_other(page, b, a),
             "{page:?} {b:?} {a:?}"
         );
+    }
+}
+
+/// It is the same question whoever comes second.
+#[test]
+fn both_directions_ask() {
+    for (base, one, two) in [
+        ("A|B", "A|B|- 1 box", "A!|B|- 1 box"),
+        ("A|A|A|B|C", "A|A|B|C", "A|A|B|C!"),
+    ] {
+        for (mine, theirs) in [(one, two), (two, one)] {
+            let (_, asked) = merged(base, mine, theirs);
+            assert_eq!(asked.len(), 1, "{base:?} {mine:?} {theirs:?}");
+        }
     }
 }
 
