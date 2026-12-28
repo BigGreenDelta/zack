@@ -2465,24 +2465,51 @@ async fn fresh_and_cached_tokens_need_only_one_slot() {
 async fn v1_api_tokens_still_work() {
     let lab = Lab::new().await;
     let (owner, _) = lab.owner().await;
-    let token = lab.v1_token(owner).await;
-    let ask = |token: String| {
+    let agent: Id = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,name,handle,kind,owner_id) VALUES($1,'old','old','agent',$2) RETURNING id",
+    )
+    .bind(lab.ws)
+    .bind(owner)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let token = lab.v1_token(agent).await;
+    let ask = |token: &str| {
         let request =
             Request::get("/api/v1/ops").header("authorization", format!("Bearer {token}"));
         lab.send(request.body(Body::empty()).unwrap())
     };
-    ask(token.clone()).await.is(200);
-    let mut wrong = token.clone();
-    wrong.pop();
-    wrong.push('!');
-    ask(wrong).await.is(401);
-    ask("zk_short".into()).await.is(401);
-    sqlx::query("UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1")
-        .bind(lab.ws)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    ask(token).await.is(401);
+    ask(&token).await.is(200);
+    let last = if token.ends_with('0') { '1' } else { '0' };
+    let near = format!("{}{last}", &token[..token.len() - 1]);
+    let odd = format!("{}!", &token[..token.len() - 1]);
+    for bad in [&near, &odd, "zk_", "zk_short", "ghp_x"] {
+        ask(bad).await.is(401);
+    }
+    // Every way out closes the door, also for the agents of a removed person.
+    for (off, on) in [
+        (
+            "UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1",
+            "UPDATE api_tokens SET revoked_at=NULL WHERE workspace_id=$1",
+        ),
+        (
+            "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND kind='agent'",
+            "UPDATE actors SET enabled=true WHERE workspace_id=$1",
+        ),
+        (
+            "INSERT INTO removed_logins(workspace_id,email) SELECT $1,verified_email FROM actors WHERE workspace_id=$1 AND role='owner'",
+            "DELETE FROM removed_logins WHERE workspace_id=$1",
+        ),
+    ] {
+        for (sql, status) in [(off, 401), (on, 200)] {
+            sqlx::query(sql)
+                .bind(lab.ws)
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+            ask(&token).await.is(status);
+        }
+    }
 }
 
 /// A client learns which connection its own credential stands for, whatever its kind.

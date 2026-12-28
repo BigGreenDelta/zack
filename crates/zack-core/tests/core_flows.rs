@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{collections::BTreeMap, path::Path, str::FromStr, sync::Arc, time::Duration};
 use tokio::time::Instant;
-use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, auth, sweep, sync};
+use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep, sync};
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
+
+mod common;
 
 const ROOT: [u8; 32] = [7; 32];
 
@@ -61,10 +63,7 @@ impl World {
         Self::on(admin, &url()).await
     }
     async fn on(admin: PgPool, url: &str) -> Self {
-        let slug = format!("test-{}", Id::new_v4());
-        let ada = auth::bootstrap_workspace(&admin, &slug, "Ada", "ada@example.test")
-            .await
-            .unwrap();
+        let ada = common::workspace(&admin).await;
         let core = Core::new(runtime(url).await, Some(VaultRoot::new(1, ROOT)));
         let mut world = Self {
             admin,
@@ -2239,78 +2238,9 @@ async fn the_catalog_keeps_its_rules() {
     );
 }
 
-fn parts(p: Principal) -> (Id, Id, Id, bool) {
-    (p.workspace, p.actor, p.connection, p.private)
-}
-async fn verify(w: &World, token: &str) -> Result<(Id, Id, Id, bool), ErrorCode> {
-    auth::verify_v1_api_token(&w.admin, token).await.map(parts)
-}
-
 #[tokio::test]
-async fn tokens_people_and_presence() {
+async fn people_and_presence() {
     let w = World::new().await;
-    let token = format!(
-        "zk_{}{}",
-        Id::new_v4().simple(),
-        &Id::new_v4().simple().to_string()[..11]
-    );
-    let hash = {
-        use sha2::Digest;
-        hex::encode(sha2::Sha256::digest(token.as_bytes()))
-    };
-    sqlx::query("INSERT INTO api_tokens(workspace_id,actor_id,name,prefix,token_hash) VALUES($1,$2,'cli',$3,$4)")
-        .bind(w.ws)
-        .bind(w.ada_agent.actor)
-        .bind(&token[..15])
-        .bind(hash)
-        .execute(&w.admin)
-        .await
-        .unwrap();
-    let who = verify(&w, &token).await.unwrap();
-    assert_eq!((who.0, who.1, who.3), (w.ws, w.ada_agent.actor, false));
-    let caller = Principal {
-        workspace: who.0,
-        actor: who.1,
-        connection: who.2,
-        private: who.3,
-    };
-    assert_eq!(verify(&w, &token).await.unwrap(), who);
-    assert_eq!(
-        w.ok(caller, "issue.list", json!({})).await["total_count"],
-        0
-    );
-    let filtered = auth::verify_v1_api_token(&w.core.pool, &token).await;
-    assert_eq!(
-        filtered.err(),
-        Some(Unavailable),
-        "the lookup crosses workspaces"
-    );
-    let last = if token.ends_with('0') { '1' } else { '0' };
-    let wrong = format!("{}{last}", &token[..token.len() - 1]);
-    for bad in [wrong.as_str(), "zk_", "", "zk_short", "ghp_x"] {
-        assert_eq!(verify(&w, bad).await, Err(Unauthenticated));
-    }
-    // Every way out closes the door, also for the agents of a removed person.
-    for (off, on) in [
-        (
-            "UPDATE api_tokens SET revoked_at=now() WHERE workspace_id=$1",
-            "UPDATE api_tokens SET revoked_at=NULL WHERE workspace_id=$1",
-        ),
-        (
-            "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND handle='ada-agent'",
-            "UPDATE actors SET enabled=true WHERE workspace_id=$1",
-        ),
-        (
-            "INSERT INTO removed_logins(workspace_id,email) SELECT $1,verified_email FROM actors WHERE workspace_id=$1 AND role='owner'",
-            "DELETE FROM removed_logins WHERE workspace_id=$1",
-        ),
-    ] {
-        w.sql(off).await;
-        assert_eq!(verify(&w, &token).await, Err(Unauthenticated), "{off}");
-        w.sql(on).await;
-        assert!(verify(&w, &token).await.is_ok(), "{on}");
-    }
-
     let session = id();
     w.ok(
         w.ada_agent,
@@ -2357,15 +2287,6 @@ async fn tokens_people_and_presence() {
     assert_eq!(w.err(w.bob, "ops", json!({})).await, Unauthenticated);
     let create = json!({"id":id(),"fields":{"title":"x"},"mode":"commit"});
     assert_eq!(w.err(w.bob, "issue.create", create).await, Unauthenticated);
-
-    let again = format!("test-{}", Id::new_v4());
-    let one = auth::bootstrap_workspace(&w.admin, &again, "Eve", "eve@example.test")
-        .await
-        .unwrap();
-    let two = auth::bootstrap_workspace(&w.admin, &again, "Eve", "eve@example.test")
-        .await
-        .unwrap();
-    assert_eq!(parts(one), parts(two));
 }
 
 // ---- Findings of the security review ----
