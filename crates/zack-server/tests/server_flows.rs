@@ -1948,7 +1948,8 @@ async fn queued_writes_check_the_restore_counter_but_committed_retries_still_rep
         .await
         .is(200);
     let send = async |key: &str, counters: &[&str], expected: &str| {
-        let mut headers = vec![("idempotency-key", key)];
+        let bearer = device.bearer();
+        let mut headers = vec![("authorization", bearer.as_str()), ("idempotency-key", key)];
         headers.extend(counters.iter().map(|counter| ("if-zack-restore", *counter)));
         lab.proven(
             &device.key,
