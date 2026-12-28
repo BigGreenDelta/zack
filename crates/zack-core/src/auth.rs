@@ -291,15 +291,18 @@ async fn note_receipts(
         }
         new.at = new.at.min(now);
         new.working_at = (new.state == ReceiptState::Working).then_some(new.at);
+        new.fallback &= new.working_at.is_some();
         match all.iter_mut().find(|r| r.request == new.request) {
             // It says the rest of a delivery that is already known, in either order.
             Some(known) if new.state == ReceiptState::Working => {
-                known.working_at = known.working_at.or(new.working_at);
+                if known.working_at.is_none() {
+                    (known.working_at, known.fallback) = (new.working_at, new.fallback);
+                }
             }
             // Said twice, for example after a restart.
             Some(known) if known.state == new.state => {}
             Some(known) => {
-                new.working_at = known.working_at;
+                (new.working_at, new.fallback) = (known.working_at, known.fallback);
                 *known = new;
             }
             None => all.push(new),

@@ -1284,7 +1284,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     let viewer = Viewer::load(&mut tx, caller.principal).await?;
     let row = sqlx::query(&format!(
         "SELECT r.id,r.kind,r.rev,r.state,r.deadline,r.requester_id,r.issue_id,r.claimed_by,
-                r.target_id,coalesce(r.key_batch_id,b.id) AS batch,coalesce(r.deadline<=now(),false) AS due,
+                r.target_id,coalesce(r.key_batch_id,b.id) AS batch,coalesce(r.deadline<=now(),false) AS due,r.read_at IS NOT NULL AS read,
                 hidden.issue AND r.kind<>'key' AS withheld,
                 CASE WHEN hidden.issue THEN '{{}}'::jsonb ELSE r.body END AS body,
                 CASE WHEN NOT hidden.issue AND r.kind='ask' THEN r.outcome->>'text' END AS said
@@ -1426,7 +1426,17 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                 .filter_map(|o| o.as_str().map(str::to_owned))
                 .collect();
             if let Some(fallback) = field("fallback") {
-                found.context.push(format!("Without an answer: {fallback}"));
+                found
+                    .context
+                    .push(match (found.state.as_str(), row.get("read")) {
+                        ("fallback", true) => format!(
+                            "The agent already went on with “{fallback}”. An answer now does not reach it by itself. The app then shows how to tell it."
+                        ),
+                        ("fallback", false) => {
+                            format!("The deadline has passed, so the agent goes on with: {fallback}")
+                        }
+                        _ => format!("Without an answer: {fallback}"),
+                    });
             }
         }
         Kind::Handoff => {

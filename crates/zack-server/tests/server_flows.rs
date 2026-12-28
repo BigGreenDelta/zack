@@ -4071,6 +4071,17 @@ async fn questions_are_answered_from_the_page() {
         .unwrap();
     let path = format!("/approve/{late}");
     let page = lab.get(&path, &cookie).await.is(200);
+    assert!(page.body.contains("so the agent goes on with: I wait"));
+    // Nobody may believe that an agent hears what comes after it went on.
+    sqlx::query("UPDATE requests SET read_at=now() WHERE id=$1")
+        .bind(late)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let page = lab.get(&path, &cookie).await.is(200);
+    check_page("approve, after the fallback", &page);
+    assert!(page.body.contains("already went on with “I wait”"));
+    assert!(page.body.contains("does not reach it by itself"));
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let own = [
         ("csrf", csrf.as_str()),

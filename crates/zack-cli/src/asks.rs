@@ -107,6 +107,9 @@ pub struct Receipt {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<NotStarted>,
+    /// The agent has read the fallback. Nobody had answered by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
 }
 impl Receipt {
     pub fn new(request: Id, state: What, seat: &Seat) -> Self {
@@ -117,6 +120,7 @@ impl Receipt {
             client: seat.host,
             session: seat::short_name(seat.host, &seat.session),
             why: None,
+            fallback: false,
         }
     }
 }
@@ -343,7 +347,7 @@ impl Asks {
         let answers = replies
             .iter()
             .flat_map(|(op, _, data)| self.answers(op, data));
-        let answers: Vec<Ask> = answers.collect();
+        let answers: Vec<(Ask, bool)> = answers.collect();
         if noted.seat.is_none() && !answers.is_empty() {
             noted.seat = who.await;
         }
@@ -390,8 +394,9 @@ impl Asks {
             _ => {}
         }
     }
-    /// The requests in this reply that are decided and that somebody here waits for.
-    fn answers(&self, op: &str, data: &Value) -> Vec<Ask> {
+    /// The requests in this reply that are decided and that somebody here waits for, and whether
+    /// the fallback decided.
+    fn answers(&self, op: &str, data: &Value) -> Vec<(Ask, bool)> {
         let items = data["items"].as_array().into_iter().flatten();
         let found: Vec<&Value> = match op {
             "request.list" => items.collect(),
@@ -412,7 +417,7 @@ impl Asks {
                 self.done(ask.request);
                 return None;
             }
-            settled(ask.role, state).then_some(ask)
+            settled(ask.role, state).then_some((ask, state == "fallback"))
         });
         found.collect()
     }
@@ -557,10 +562,13 @@ pub fn asks_for_all(op: &str, input: &Value) -> bool {
 }
 /// What this session gets to know. Another session of the connection sees an answer too, and is
 /// not the one that waits.
-fn reading(seat: Seat, answers: Vec<Ask>, also: Vec<Id>) -> Option<Read> {
-    let own = answers.into_iter().filter(|ask| ask.seat.same(&seat));
+fn reading(seat: Seat, answers: Vec<(Ask, bool)>, also: Vec<Id>) -> Option<Read> {
+    let own = answers.into_iter().filter(|(ask, _)| ask.seat.same(&seat));
     let receipts: Vec<Receipt> = own
-        .map(|ask| Receipt::new(ask.request, What::Working, &seat))
+        .map(|(ask, fallback)| Receipt {
+            fallback,
+            ..Receipt::new(ask.request, What::Working, &seat)
+        })
         .collect();
     (!receipts.is_empty() || !also.is_empty()).then_some(Read {
         seat,

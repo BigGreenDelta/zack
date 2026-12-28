@@ -4345,6 +4345,25 @@ async fn a_question_without_an_answer_wakes_nobody() {
     let learned = asks.after(Noted::default(), false, &replies, seat).await;
     assert_eq!(learned, (None, false));
     assert!(asks.get(Id::from_u128(124)).unwrap().is_none());
+
+    // The card has to know whether the agent read the fallback or an answer.
+    for (n, op, state) in [
+        (125, "request.list", "fallback"),
+        (126, "request.list", "answered"),
+        (127, "request.wait", "fallback"),
+    ] {
+        let id = Id::from_u128(n);
+        asks.begin(id, Role::Asked, true, desk.seat(n)).unwrap();
+        let found = json!({"id":id,"state":state,"text":"Yes"});
+        let data = match op {
+            "request.list" => json!({"items":[found]}),
+            _ => json!({"items":[],"current":found}),
+        };
+        let replies = [(op, &json!({}), &data)];
+        let seat = std::future::ready(Some(desk.seat(n)));
+        let (read, _) = asks.after(Noted::default(), false, &replies, seat).await;
+        assert_eq!(read.unwrap().receipts[0].fallback, state == "fallback");
+    }
 }
 
 /// A session that was started again still works when the next answer comes. It is no failure, and

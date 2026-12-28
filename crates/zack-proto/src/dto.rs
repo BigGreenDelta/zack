@@ -194,6 +194,9 @@ pub struct AnswerReceipt {
     )]
     #[schemars(with = "Time")]
     pub working_at: Option<Time>,
+    /// What it read then was the fallback. An answer after that does not reach it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
 }
 /// The program an agent session runs in.
 #[derive(

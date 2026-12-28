@@ -3152,8 +3152,23 @@ async fn an_answer_by_the_deadline_counts_before_the_sweep() {
         (&receipt["session"], &receipt["why"]),
         (&json!("7e309c4a"), &json!("settings"))
     );
-    beat(&decided, "working").await;
+    let read = json!({"session_id":session,"state":"working","listener":true,"receipts":[
+        {"request":decided,"state":"working","at":soon(-1),"client":"codex","fallback":true}]});
+    w.ok(w.ada_agent, "session.beat", read).await;
     assert!(!waiting().await.contains("ANSWERED"));
+    // A person answers after that. Whatever is said later, the session has read the fallback.
+    let rev = w.request(w.ada, &json!({"id":decided})).await["rev"].clone();
+    let answer = json!({"id":decided,"expected":rev,"reply":{"type":"answer","text":"Yes"}});
+    w.ok(w.ada, "request.answer", answer).await;
+    for state in ["working", "delivered"] {
+        beat(&decided, state).await;
+        let rows = snapshot(&w, w.ada, 100).await.rows;
+        let mut rows = rows.into_iter();
+        let row = rows.find(|((kind, _), _)| kind == "agent_session");
+        let receipt = json!(row.unwrap().1)["data"]["receipts"][0].clone();
+        assert_eq!(receipt["fallback"], true, "{receipt}");
+        assert!(receipt["working_at"].is_string(), "{receipt}");
+    }
 
     // Nobody decided. There is nothing to go on with, and nobody waits for a word about it.
     let nothing = ask(None).await;

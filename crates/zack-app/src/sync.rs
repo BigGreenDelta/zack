@@ -2137,7 +2137,10 @@ fn handled<'a>(
             // The one who asked, or for released work the one who took it over. The server takes a
             // receipt only from exactly that connection.
             let theirs = session.data["actor"] == data["from"] || data["kind"] == "handoff";
-            if !theirs || Utc::now() - time.to_utc() > Duration::days(1) {
+            // An answer after the fallback can come days after its receipt.
+            let late = receipt["fallback"] == true && data["state"] == "answered";
+            let days = if late { 7 } else { 1 };
+            if !theirs || Utc::now() - time.to_utc() > Duration::days(days) {
                 continue;
             }
             let (from, machine, issue) = names(data, &session.data);
@@ -2149,12 +2152,18 @@ fn handled<'a>(
                 at: ago(&at),
                 q: first(&data["body"]["question"], &data["card"]["summary"]),
                 text: first(&data["outcome"]["text"], &data["state"]),
-                went: went(receipt, &machine, &issue),
-                line: match waits_for_a_person(receipt) {
-                    true => format!(
+                went: match late {
+                    true => too_late(receipt, &machine, &word(&data["body"]["fallback"])),
+                    false => went(receipt, &machine, &issue),
+                },
+                line: match (late, waits_for_a_person(receipt)) {
+                    (true, _) => format!(
+                        "Zack: request {request} was answered after you went on with its fallback. Read it with request.list, then change what the answer changes."
+                    ),
+                    (_, true) => format!(
                         "Zack: request {request} changed. Read it with request.list, then continue the work that waited for it."
                     ),
-                    false => String::new(),
+                    _ => String::new(),
                 },
                 issue,
                 receipt: Receipt::None,
@@ -2170,24 +2179,56 @@ fn handled<'a>(
 fn waits_for_a_person(receipt: &Value) -> bool {
     receipt["state"] == "open_session" && !receipt["working_at"].is_string()
 }
-/// What the card says about the way of an answer: only what happened, with its time, so that it
-/// stays true. The words for the clients are ours.
-fn went(receipt: &Value, machine: &str, issue: &str) -> String {
-    let clock = |at: &Value| {
-        let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
-        Some(at.with_timezone(&Local).format("%H:%M").to_string())
-    };
-    let client = match receipt["client"].as_str() {
+fn clock(at: &Value) -> Option<String> {
+    let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    let at = at.with_timezone(&Local);
+    let today = at.date_naive() == Local::now().date_naive();
+    let form = if today { "%H:%M" } else { "%H:%M on %b %-d" };
+    Some(at.format(form).to_string())
+}
+/// The words for the clients are ours.
+fn client(receipt: &Value) -> &'static str {
+    match receipt["client"].as_str() {
         Some("claude") => "Claude Code",
         Some("codex") => "Codex",
         Some("opencode") => "OpenCode",
         _ => "The agent",
+    }
+}
+/// The session of a receipt, as a person finds it among several windows.
+fn window(receipt: &Value, machine: &str) -> String {
+    let client = client(receipt);
+    let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let name = receipt["session"].as_str().filter(plain);
+    let session = match (receipt["client"].is_string(), name) {
+        (true, Some(name)) => format!("{client} session {name}"),
+        (true, None) => format!("{client} session"),
+        _ => "session".into(),
     };
-    let on = match machine {
-        "" => String::new(),
-        machine => format!(" on {machine}"),
+    match machine {
+        "" => session,
+        machine => format!("{session} on {machine}"),
+    }
+}
+/// For an answer that came after the session had read the fallback. Nothing brings it there.
+fn too_late(receipt: &Value, machine: &str, fallback: &str) -> String {
+    let at = clock(&receipt["working_at"]).unwrap_or_default();
+    format!(
+        "This answer came too late. The {} went on with “{fallback}” at {at}, and Zack does not bring it the answer.",
+        window(receipt, machine)
+    )
+}
+/// What the card says about the way of an answer: only what happened, with its time, so that it
+/// stays true.
+fn went(receipt: &Value, machine: &str, issue: &str) -> String {
+    let client = client(receipt);
+    let who = match machine {
+        "" => client.to_owned(),
+        machine => format!("{client} on {machine}"),
     };
-    let who = format!("{client}{on}");
+    if let Some(read) = clock(&receipt["working_at"]).filter(|_| receipt["fallback"] == true) {
+        return format!("{who} went on without an answer at {read}.");
+    }
     let at = clock(&receipt["at"]).unwrap_or_default();
     match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
         (Some("resumed"), Some(read)) => {
@@ -2202,13 +2243,6 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
                 "" => String::new(),
                 issue => format!(" to {issue}"),
             };
-            let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
-            let name = receipt["session"].as_str().filter(plain);
-            let session = match (receipt["client"].is_string(), name) {
-                (true, Some(name)) => format!("{client} session {name}"),
-                (true, None) => format!("{client} session"),
-                _ => "session".into(),
-            };
             let why = match receipt["why"].as_str() {
                 Some("settings") => {
                     " Zack did not start it, because it ran with settings that Zack cannot repeat."
@@ -2218,7 +2252,10 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
                 Some("unread") => " It was told and ended before it read the answer.",
                 _ => "",
             };
-            format!("Open the {session}{on}. The answer{to} is waiting there.{why}")
+            format!(
+                "Open the {}. The answer{to} is waiting there.{why}",
+                window(receipt, machine)
+            )
         }
     }
 }
@@ -2620,6 +2657,12 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             who.clone_from(&db.me);
         }
     }
+    // Only the session itself knows that it read the fallback.
+    let went_on: HashMap<&str, String> = all("agent_session")
+        .flat_map(|s| s.data["receipts"].as_array().into_iter().flatten())
+        .filter(|receipt| receipt["fallback"] == true)
+        .filter_map(|r| Some((r["request"].as_str()?, clock(&r["working_at"])?)))
+        .collect();
     let mut asks: Vec<(String, Ask, bool)> = vec![];
     for r in open {
         let (d, b, card) = (&r.data, &r.data["body"], &r.data["card"]);
@@ -2713,7 +2756,15 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 }
                 let note = b["fallback"]
                     .as_str()
-                    .map(|f| format!("Without an answer it continues with: {f}"))
+                    .map(|f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
+                        (true, Some(at)) => format!(
+                            "The agent already went on with “{f}” at {at}. An answer now does not reach it by itself. Handled then shows how to tell it."
+                        ),
+                        (true, None) => {
+                            format!("The deadline has passed, so the agent goes on with: {f}")
+                        }
+                        _ => format!("Without an answer it continues with: {f}"),
+                    })
                     .unwrap_or_default();
                 (s(&b["question"]), note, o, vec![])
             }

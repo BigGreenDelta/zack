@@ -194,6 +194,64 @@ fn an_answered_card_tells_what_became_of_the_answer() {
     assert!(card(other).is_empty());
 }
 
+/// The agent went on with the fallback, and a person answers after that. Nobody may believe that it
+/// hears the answer.
+#[test]
+fn an_answer_after_the_fallback_says_that_it_came_too_late() {
+    let db = |state: &str, read: bool, at: chrono::DateTime<Utc>| {
+        let mut rows = rows();
+        for r in &mut rows {
+            match r.kind.as_str() {
+                "request" => {
+                    let text = if state == "answered" {
+                        "Austria"
+                    } else {
+                        "Germany"
+                    };
+                    r.data["state"] = json!(state);
+                    r.data["body"]["fallback"] = json!("Germany");
+                    r.data["outcome"] = json!({"id": Q1, "state": state, "text": text});
+                }
+                "agent_session" if read => {
+                    r.data["receipts"] = json!([{"request": Q1, "state": "resumed", "at": at,
+                        "client": "codex", "session": "7e309c4a", "working_at": at, "fallback": true}]);
+                }
+                _ => {}
+            }
+        }
+        project(rows, today(), Some(U1.parse().unwrap()))
+    };
+    let now = Utc::now();
+    let open = db("fallback", false, now).inbox.remove(0);
+    assert!(
+        open.cx.contains("so the agent goes on with: Germany"),
+        "{}",
+        open.cx
+    );
+    let mut gone_on = db("fallback", true, now);
+    let open = gone_on.inbox.remove(0);
+    assert!(
+        open.cx.contains("already went on with “Germany” at ")
+            && open.cx.contains("does not reach it by itself"),
+        "{}",
+        open.cx
+    );
+    let quiet = gone_on.quiet.remove(0);
+    assert!(quiet.went.contains("went on without an answer at ") && quiet.line.is_empty());
+
+    // Also days later, when the card of an answer in time is gone.
+    for at in [now, now - Duration::days(3)] {
+        let late = db("answered", true, at).quiet.remove(0);
+        assert!(
+            late.went.starts_with("This answer came too late. The Codex session 7e309c4a on hetzner-01 went on with “Germany” at "),
+            "{}",
+            late.went
+        );
+        assert_eq!(late.text, "Austria");
+        assert!(late.line.contains(Q1) && !late.line.contains("Austria"));
+    }
+}
+
 /// Every session of a program is a row. The roster shows a machine once, and says what it knows.
 #[test]
 fn old_sessions_do_not_fill_the_roster() {
