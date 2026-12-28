@@ -933,8 +933,16 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
         zack_binary().await.display(),
         first.unwrap_or_default()
     );
-    fs::write(&cli, script).unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    // Another test that starts a program right now would hold a file that this process writes, and
+    // Linux starts no program that somebody still writes. So a program of its own writes this one.
+    let mut writes = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(&cli)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut writes.stdin.take().unwrap(), script.as_bytes()).unwrap();
+    assert!(writes.wait().unwrap().success());
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
