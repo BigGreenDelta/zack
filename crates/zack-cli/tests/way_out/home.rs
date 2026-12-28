@@ -256,6 +256,8 @@ pub enum Step {
     Line,
     /// The person's own file, new or in place of the one that is there.
     Own(&'static str),
+    /// The person moves the file to their dotfiles and leaves a link, or turns a link to those.
+    Link(&'static str),
     Rename(&'static str, &'static str),
 }
 /// A home while a person works in it, with Zack and, in `own`, as it would be without.
@@ -516,14 +518,24 @@ impl Life {
                 let text = format!("my own {path}\n");
                 self.own
                     .insert(path.into(), Item::File(0o600, text.into_bytes()));
-                // Every folder with a file of the person in it has to stay.
-                for dir in Path::new(path).ancestors().skip(1) {
-                    let name = dir.to_str().unwrap().to_owned();
-                    if !name.is_empty() && !self.own.contains_key(&name) {
-                        let mode = self.mode(&name);
-                        self.own.insert(name, Item::Folder(mode));
-                    }
+                self.keep_folders(path);
+            }
+            Step::Link(path) => {
+                let real = self.home.join(path);
+                let name = format!("kept/{}", path.rsplit('/').next().unwrap());
+                let kept = self.home.join(&name);
+                if !real.is_file() || kept.exists() {
+                    return;
                 }
+                fs::create_dir_all(self.home.join("kept")).unwrap();
+                fs::copy(&real, &kept).unwrap();
+                fs::remove_file(&real).unwrap();
+                symlink(&kept, &real).unwrap();
+                let item = Item::File(self.mode(&name), fs::read(&kept).unwrap());
+                self.own.insert(name.clone(), item);
+                self.own.insert(path.into(), Item::Link(kept));
+                self.keep_folders(&name);
+                self.keep_folders(path);
             }
             Step::Rename(from, to) => {
                 let (old, new) = (self.home.join(from), self.home.join(to));
@@ -535,6 +547,16 @@ impl Life {
                         self.edited.push(to.into());
                     }
                 }
+            }
+        }
+    }
+    /// Every folder with a file of the person in it has to stay.
+    fn keep_folders(&mut self, path: &str) {
+        for dir in Path::new(path).ancestors().skip(1) {
+            let name = dir.to_str().unwrap().to_owned();
+            if !name.is_empty() && !self.own.contains_key(&name) {
+                let mode = self.mode(&name);
+                self.own.insert(name, Item::Folder(mode));
             }
         }
     }
@@ -700,6 +722,19 @@ fn a_command_that_nobody_installed_stays() {
         }
         live(system, &[], &[Step::Install, Step::Own(COMMAND)]);
     }
+}
+/// The bytes are still those of Zack, but the link is the person's.
+#[test]
+fn a_link_in_place_of_a_file_or_to_another_place_stays() {
+    let before = [(".claude/settings.json", "{}")];
+    for path in [SKILL, VIEWER, COMMAND] {
+        live(
+            "Linux",
+            &before,
+            &[Step::Install, Step::Connect, Step::Link(path)],
+        );
+    }
+    live("Darwin", &before, &[Step::Install, Step::Link(COMMAND)]);
 }
 #[test]
 fn own_files_in_zacks_folder_stay() {
@@ -941,6 +976,7 @@ fn random(seed: u64) -> Option<String> {
                 Step::Own(places[dice.roll(7) as usize])
             }
             5 if opencode == NEWER => Step::Rename(NEWER, OPENCODE),
+            6 => Step::Link([SKILL, COMMAND, VIEWER][dice.roll(3) as usize]),
             _ => Step::Edit(files[dice.roll(6) as usize], dice.roll(9)),
         };
         life.step(&step);
