@@ -982,12 +982,13 @@ async fn a_person_signs_out_their_computers_from_the_start_page() {
 
     let request = Request::get("/api/v1/stream")
         .header(header::AUTHORIZATION, lost.bearer())
-        .header(header::ACCEPT, "text/event-stream");
+        .header(header::ACCEPT, "text/event-stream")
+        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
     let request = request.body(Body::empty()).unwrap();
     let mut stream = lab
         .router
         .clone()
-        .oneshot(from(request, "127.0.0.1:4000"))
+        .oneshot(request)
         .await
         .unwrap()
         .into_body();
