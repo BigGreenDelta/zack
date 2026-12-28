@@ -214,7 +214,24 @@ pub fn at_login(name: &str) -> Option<String> {
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
     ]));
     let line = said.lines().find(|line| line.contains(name))?;
-    Some(line.split_once("REG_SZ")?.1.trim().to_owned())
+    let (_, line) = line
+        .split_once("REG_SZ")
+        .or_else(|| line.split_once("REG_EXPAND_SZ"))?;
+    Some(line.trim().to_owned())
+}
+/// As somebody else writes it there.
+pub fn set_at_login(id: &str, kind: &str, line: &str) {
+    let script = r"New-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name $env:NAME -PropertyType $env:KIND -Value $env:LINE -Force";
+    let kind = match kind {
+        "REG_SZ" => "String",
+        _ => "ExpandString",
+    };
+    let mut shell = Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
+    run(shell
+        .args(["-NoProfile", "-Command", script])
+        .env("NAME", format!("Zack listener {id}"))
+        .env("KIND", kind)
+        .env("LINE", line));
 }
 /// Nobody holds the other end of this one any more.
 pub fn full(command: &mut tokio::process::Command) {
