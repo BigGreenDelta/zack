@@ -35,6 +35,19 @@ Reference implementation: `approved.html`. All sizes are logical points. Rune na
 
 **Real glass.** The values above are glass at 0. `Glass` in the theme popover goes from 0 (solid) to 100 (as clear as text allows). Choosing a theme sets 60 for Subtle Glass and 0 for the others. Above 0 the system blurs the desktop behind the window (macOS material, Windows 11 Acrylic, blur of a Wayland desktop) and `look.rs` works out every colour: ground and panel become tints, the ground goes deeper, and each text colour moves until it reaches 4.5:1 on the worst surface over the worst wallpaper, glyphs 3:1. A colour gets vivid before it gets pale, so the orange of "needs you" stays orange. Without a blur or with "Reduce transparency" the solid values apply and there is no slider.
 
+**Looks.** Besides the four themes a look is a file of six values, `looks/<name>.toml` in the data folder of the app:
+
+```toml
+name = "Evening"
+mode = "dark"        # or "light"
+ground = "#0c0806"   # the main panel
+tint = "#d0a07a"     # text, lines and rows lean to it
+accent = "#8f5a56"
+glass = 0            # 0 solid to 100 clear
+```
+
+`look/derive.rs` works out every token from it, 4.5:1 for text and 3:1 for glyphs. Colours with a meaning come from the theme of the same mode. Six are ready: Evening, Forest, Nocturne, Paper, Frost, Blossom. In the popover `Copy` puts the file of the look on screen into the clipboard, `Paste` adds one, `Folder` opens the folder, which is read again whenever the popover opens. A broken file changes nothing, and the popover says which line.
+
 **Glass edge.** Main panel, decision card, connect box, drawer, overlays and the selection capsule get one child on the top edge, 1 pt high, inset 10 pt left and right: `linear_gradient(PI/2, [(0.0, white@0), (0.1, white@.44), (0.36, white@.34), (0.62, white@.52), (0.88, white@.38), (1.0, white@0)])`. That is the only metal in the app.
 
 ### 1.2 Ink
@@ -329,7 +342,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
 
-**`Shift+V`.** Four theme tiles drawn from the real tokens, five swatches, a slider for glass. Applies at once, stays per device. First start follows the system: light or Obsidian Dark, Steel.
+**`Shift+V`.** Four theme tiles drawn from the real tokens, the other looks as small pictures, five swatches, a slider for glass. Applies at once, stays per device. First start follows the system: light or Obsidian Dark, Steel.
 
 ## 9 Keyboard
 

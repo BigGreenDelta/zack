@@ -1,0 +1,6 @@
+name = "Evening"
+mode = "dark"
+ground = "#0c0806"
+tint = "#d0a07a"
+accent = "#8f5a56"
+glass = 0

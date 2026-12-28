@@ -49,6 +49,8 @@ pub enum Accent {
     Cobalt,
     Emerald,
     Indigo,
+    /// Any colour a look brings. Its shades are worked out.
+    Own([u8; 3]),
 }
 impl Accent {
     pub const ALL: [Accent; 5] = [
@@ -65,12 +67,27 @@ impl Accent {
             Accent::Cobalt => "Cobalt",
             Accent::Emerald => "Emerald",
             Accent::Indigo => "Indigo",
+            Accent::Own(_) => "",
         }
     }
+    /// `steel` or `#8f5a56`.
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|t| t.name().eq_ignore_ascii_case(s))
+        let named = |t: &Self| t.name().eq_ignore_ascii_case(s);
+        let own = || rune::hex(s).map(Self::of);
+        Self::ALL.into_iter().find(named).or_else(own)
+    }
+    pub fn text(self) -> String {
+        match self {
+            Accent::Own(_) => self.reference().hex()[..7].into(),
+            named => named.name().to_lowercase(),
+        }
+    }
+    pub fn of(color: Color) -> Self {
+        let named = Self::ALL.into_iter().find(|a| a.reference() == color);
+        named.unwrap_or_else(|| {
+            let ch = |x: f32| (crate::look::encode(x) * 255.0).round() as u8;
+            Accent::Own([ch(color.r), ch(color.g), ch(color.b)])
+        })
     }
     /// The reference hue, shown only in the picker swatch.
     pub fn reference(self) -> Color {
@@ -80,6 +97,7 @@ impl Accent {
             Accent::Cobalt => c(0x3B6FF5),
             Accent::Emerald => c(0x23A566),
             Accent::Indigo => c(0x6E6BF2),
+            Accent::Own([r, g, b]) => Color::srgb_u8(r, g, b),
         }
     }
 }
@@ -207,7 +225,7 @@ impl Tokens {
             on2: a(
                 0xFFFFFF,
                 match accent {
-                    Accent::Ember => 0.94,
+                    Accent::Ember | Accent::Own(_) => 0.94,
                     Accent::Steel => 0.92,
                     _ => 0.88,
                 },
@@ -557,6 +575,7 @@ fn base(t: Theme) -> Base {
 
 fn accent_colors(t: Theme, n: Accent) -> AccentColors {
     match (t, n) {
+        (_, Accent::Own(_)) => crate::look::accent(t.is_dark(), n.reference()),
         (Theme::Light, Accent::Steel) => AccentColors {
             solid: c(0x4C658C),
             hover: c(0x435A7E),
@@ -631,7 +650,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         (Theme::Black, n) => {
             let dark = accent_colors(Theme::Dark, n);
             let ink = match n {
-                Accent::Steel => dark.ink,
+                Accent::Steel | Accent::Own(_) => dark.ink,
                 Accent::Ember => c(0xED6638),
                 Accent::Cobalt => c(0x5A8BFF),
                 Accent::Emerald => c(0x23A566),
@@ -641,7 +660,7 @@ fn accent_colors(t: Theme, n: Accent) -> AccentColors {
         }
         (Theme::Glass, n) => {
             let (mark, ink) = match n {
-                Accent::Steel => (0x7E96B9, 0xA1BADC),
+                Accent::Steel | Accent::Own(_) => (0x7E96B9, 0xA1BADC),
                 Accent::Ember => (0xED7046, 0xFFA182),
                 Accent::Cobalt => (0x6391FD, 0x97B7FE),
                 Accent::Emerald => (0x2CA96C, 0x62CC93),

@@ -1,6 +1,6 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
-use crate::look::Look;
+use crate::look::{Look, file};
 use crate::model::*;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
@@ -329,6 +329,12 @@ pub enum Act {
     Accent(Accent),
     /// 0 solid to 100 clear.
     Glass(u8),
+    /// Choose a look by its id.
+    Look(String),
+    CopyLook,
+    PasteLook,
+    /// The folder with a person's looks.
+    LookFolder,
     Sounds,
     Team,
     Mini,
@@ -827,6 +833,7 @@ impl State {
     }
     /// Remember theme, accent and the sound switch on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
+        self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
             self.sounds = !text.split_whitespace().any(|w| w == "silent");
@@ -1919,6 +1926,29 @@ impl State {
         *self = s;
     }
 
+    fn look_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.prefs.as_ref()?.with_file_name("looks"))
+    }
+    fn paste_look(&mut self, text: &str) {
+        let Some(dir) = self.look_dir() else { return };
+        match file::Sheet::read(text).and_then(|sheet| sheet.add(&dir)) {
+            Ok(id) => {
+                self.t = self.t.read(&dir);
+                self.apply(Act::Look(id));
+            }
+            Err(why) => self.say(format!("Not a look: {why}"), ToastAct::None),
+        }
+    }
+    fn open_looks(&mut self, tx: &mut Tx) {
+        let Some(dir) = self.look_dir() else { return };
+        let made = std::fs::create_dir_all(&dir);
+        if made.is_err() || tx.open_path(&dir).is_err() {
+            self.say(
+                format!("Your looks are in {}", dir.display()),
+                ToastAct::None,
+            );
+        }
+    }
     fn set_look(&mut self, look: Look) {
         self.t = look;
         self.save_prefs();
@@ -1987,6 +2017,17 @@ impl State {
         }
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
+        }
+        match &act {
+            Act::CopyLook => {
+                if let Some(text) = self.t.sheet() {
+                    tx.copy(text);
+                    self.say("Look copied", ToastAct::None);
+                }
+            }
+            Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
+            Act::LookFolder => self.open_looks(tx),
+            _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
         let page = match &act {
@@ -3434,8 +3475,11 @@ impl State {
                 self.team = false;
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
+                if let Some(dir) = self.look_dir() {
+                    self.set_look(self.t.read(&dir));
+                }
             }
-            Act::Theme(t) => self.set_look(Look::new(t, self.t.accent_name)),
+            Act::Theme(t) => self.set_look(self.t.theme(t)),
             Act::Sounds => {
                 self.sounds = !self.sounds;
                 self.save_prefs();
@@ -3444,6 +3488,13 @@ impl State {
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),
+            Act::Look(id) => {
+                if let Some(e) = self.t.shelf.find(&id) {
+                    self.set_look(self.t.from_file(e));
+                }
+            }
+            // These need the system, see `run`.
+            Act::CopyLook | Act::PasteLook | Act::LookFolder => {}
             Act::Team => self.team = !self.team,
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
