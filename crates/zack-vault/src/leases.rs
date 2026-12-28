@@ -85,12 +85,12 @@ pub(crate) struct Policy {
     owner: Id,
     visible: Vec<Id>,
     approvers: Vec<Id>,
-    pub(crate) version: Rev,
+    version: Rev,
     object: Id,
     collection: Id,
 }
 impl Policy {
-    pub(crate) fn visible(&self, actor: Id) -> bool {
+    fn visible(&self, actor: Id) -> bool {
         self.owner == actor || self.visible.contains(&actor)
     }
     fn approves(&self, actor: Id) -> bool {
@@ -101,11 +101,7 @@ impl Policy {
 pub(crate) type Policies = BTreeMap<KeyName, Policy>;
 
 // Consistent lock order across multi-key requests. Rotation locks the collection before leases.
-pub(crate) async fn policies(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    refs: &[KeyRef],
-) -> Result<Policies, ErrorCode> {
+async fn policies(tx: &mut Tx<'_>, workspace: Id, refs: &[KeyRef]) -> Result<Policies, ErrorCode> {
     let paths: Vec<_> = refs.iter().map(|k| k.r#ref.as_str()).collect();
     let rows = sqlx::query(
         "SELECT c.slug||'/'||s.name AS path,c.owner_id,c.visible_to||c.writers||c.approvers AS

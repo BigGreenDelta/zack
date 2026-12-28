@@ -271,11 +271,11 @@ fn draft(input: KeyCallInput) -> Result<Draft, ApiError> {
     for (name, value) in &input.headers {
         if !caller_may_set(name) {
             return Err(invalid(if name.eq_ignore_ascii_case("authorization") {
-                "Leave Authorization out. Zack adds the key.".into()
+                "Leave Authorization out. Zack adds the key.".to_owned()
             } else {
                 let plain = name.len() <= 40
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-                let name = if plain { name } else { "One of these" };
+                let name = if plain { name.as_str() } else { "One of these" };
                 format!("{name} cannot be set here.")
             }));
         }
@@ -535,7 +535,7 @@ fn unknown(host: &str) -> ApiError {
     )
 }
 fn unsent(host: &str, error: &reqwest::Error) -> ApiError {
-    let mut cause: Option<&dyn std::error::Error> = Some(error);
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(error) = cause {
         if error.is::<NotPublic>() {
             return refuse(
@@ -657,4 +657,56 @@ pub(crate) async fn whole(
         }
     }
     Ok(KeyCallOutput::new(answer.status, answer.headers, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_addresses_of_the_open_internet_count_as_public() {
+        for text in [
+            "1.1.1.1",
+            "100.128.0.1",
+            "172.32.0.1",
+            "192.0.1.1",
+            "2606:4700::1111",
+            "::ffff:1.1.1.1",
+        ] {
+            assert!(public(text.parse().unwrap()), "{text}");
+        }
+        for text in [
+            "0.0.0.0",
+            "10.1.2.3",
+            "100.64.0.1",
+            "100.100.100.200",
+            "127.0.0.1",
+            "127.9.9.9",
+            "168.63.129.16",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.0.0.8",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::7f00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2001::1",
+            "2001:db8::1",
+            "2002:7f00:1::",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            assert!(!public(text.parse().unwrap()), "{text}");
+        }
+    }
 }

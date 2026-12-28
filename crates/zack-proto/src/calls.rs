@@ -151,7 +151,7 @@ impl KeyUse {
             Place::Bearer => ("authorization", Zeroizing::new(format!("Bearer {value}"))),
             Place::BasicUser => ("authorization", basic(value, "")),
             Place::BasicPassword(user) => ("authorization", basic(user, value)),
-            Place::Header(name) => (name, Zeroizing::new(value.to_owned())),
+            Place::Header(name) => (name.as_str(), Zeroizing::new(value.to_owned())),
         }
     }
     /// Every form of the key that Zack can produce itself, for the scrubber.
@@ -200,7 +200,7 @@ impl KeyUse {
                 }
             }
         }
-        forms.sort();
+        forms.sort_by(|a, b| a.as_slice().cmp(b.as_slice()));
         forms.dedup();
         forms
     }

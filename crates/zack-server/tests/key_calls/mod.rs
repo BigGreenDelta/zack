@@ -336,7 +336,10 @@ impl Shop {
         self.lab.router.clone().oneshot(request).await.unwrap()
     }
     async fn lease(&self) -> Value {
-        let list = self.app.op(&self.lab, "key.list", json!({}), "").await;
+        let list = self
+            .app
+            .op(&self.lab, "key.list", json!({}), "shop-list-00000001")
+            .await;
         list.is(200).json()["data"]["items"][0]["leases"][0].take()
     }
 }
