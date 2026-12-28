@@ -35,6 +35,15 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         db.execute_batch("ALTER TABLE pending ADD COLUMN sent_on TEXT NOT NULL DEFAULT '';
             UPDATE pending SET sent_on=coalesce((SELECT connection_id FROM checkpoint WHERE workspace='main'),'?')")?;
     }
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='possible_sends'")?
+        .exists([])?
+    {
+        // A pre-existing mark represents at least one unresolved send.
+        db.execute_batch(
+            "ALTER TABLE pending ADD COLUMN possible_sends INTEGER NOT NULL DEFAULT 1",
+        )?;
+    }
     Ok(())
 }
 
@@ -189,12 +198,43 @@ impl Store {
         Ok(true)
     }
 
-    /// A crash before this commit means nothing was sent. After it, only the indicated
-    /// connection can safely retry the same bytes with the same receipt key.
-    pub(crate) fn sending(&self, p: &Pending, attempt: &str, connection: &str) -> Result<bool> {
-        self.db.execute("UPDATE pending SET sent_on=?1 WHERE key=?2 AND base_rev=?3 AND coalesce(attempt,key)=?4
-                AND sent_on IN ('',?1) AND EXISTS(SELECT 1 FROM checkpoint WHERE workspace=?5 AND connection_id=?1)",
-            params![connection,p.key,p.base_rev,attempt,MAIN]).map(|n|n==1)
+    /// None means the row changed. Some(true) is the first possible send
+    /// of these bytes. A crash leaves a possible delivery, as must a lost reply.
+    pub(crate) fn sending(
+        &self,
+        p: &Pending,
+        attempt: &str,
+        connection: &str,
+    ) -> Result<Option<bool>> {
+        self.db.query_row(
+            "UPDATE pending SET sent_on=?1,
+                possible_sends=CASE WHEN sent_on='' THEN 1 ELSE possible_sends+1 END
+             WHERE key=?2 AND base_rev=?3 AND coalesce(attempt,key)=?4
+                AND sent_on IN ('',?1) AND EXISTS(SELECT 1 FROM checkpoint WHERE workspace=?5 AND connection_id=?1)
+             RETURNING possible_sends=1",
+            params![connection,p.key,p.base_rev,attempt,MAIN], |r| r.get(0)).optional()
+    }
+
+    /// Withdraw only this window's attempt. Another window may still receive
+    /// a receipt. If Undo arrived during the last attempt, finish it locally.
+    pub(crate) fn not_sent(&mut self, key: &str, attempt: &str, connection: &str) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let cancelled = tx
+            .query_row(
+                "UPDATE pending SET possible_sends=possible_sends-1,
+                sent_on=CASE WHEN possible_sends=1 THEN '' ELSE sent_on END
+             WHERE key=?1 AND coalesce(attempt,key)=?2 AND sent_on=?3
+             RETURNING undo_after AND sent_on=''",
+                params![key, attempt, connection],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if cancelled {
+            tx.execute("DELETE FROM pending WHERE key=?1", [key])?;
+        }
+        tx.commit()?;
+        Ok(cancelled)
     }
 
     pub(crate) fn needs_recovery(&self, connection: &str) -> Result<bool> {
@@ -905,8 +945,8 @@ mod tests {
         let retry = first.next_write(&Default::default())?.unwrap();
         assert_eq!(retry.restores.as_deref(), Some("4"));
         assert_eq!(retry.write.input["event_id"], "two");
-        assert!(!first.sending(&retry.write, "again", "first")?);
-        assert!(second.sending(&retry.write, "again", "new")?);
+        assert_eq!(first.sending(&retry.write, "again", "first")?, None);
+        assert_eq!(second.sending(&retry.write, "again", "new")?, Some(true));
         second.settle("again", None, None)?;
         second.set_drafts(None)?;
         assert!(first.resume(&who)?);
@@ -914,6 +954,50 @@ mod tests {
         assert_eq!(first.conflicts()?.len(), 2);
         assert_eq!(export(&dir.join(person("two").file_name()))?.len(), 3);
         drop((first, second));
+        std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_undo_waits_for_every_window_and_preserves_a_lost_reply() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("queue.sqlite3");
+        let mut a = Store::open(Some(&path))?;
+        let mut b = Store::open(Some(&path))?;
+        assert!(a.bind(&person("me"))?);
+        let write = pending("edit", "issue.update", json!({"expected":"1","id":"i"}));
+        a.push(&write)?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(true));
+        assert_eq!(b.sending(&write, "edit", "me")?, Some(false));
+        assert!(a.undo(
+            std::slice::from_ref(&write.key),
+            &Default::default(),
+            &Default::default()
+        )?);
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert_eq!(b.pending()?.len(), 1);
+        assert!(b.not_sent("edit", "edit", "me")?);
+        assert!(a.pending()?.is_empty());
+
+        // Losing a reply (including a crash) leaves a mark after a later
+        // connection failure. An old response cannot unmark a new payload.
+        a.push(&write)?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(true));
+        drop(a);
+        let mut a = Store::open(Some(&path))?;
+        assert_eq!(a.sending(&write, "edit", "me")?, Some(false));
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert!(a.needs_recovery("next")?);
+        a.db.execute(
+            "UPDATE pending SET attempt='new',sent_on='' WHERE key='edit'",
+            [],
+        )?;
+        assert_eq!(b.sending(&write, "new", "me")?, Some(true));
+        assert!(!a.not_sent("edit", "edit", "me")?);
+        assert!(a.needs_recovery("next")?);
+        assert!(!b.not_sent("edit", "new", "me")?);
+        assert!(!a.needs_recovery("next")?);
+        drop((a, b));
         std::fs::remove_dir_all(dir).unwrap();
         Ok(())
     }
@@ -964,7 +1048,7 @@ mod tests {
                 Some(if key == "other_restore" { "1" } else { "2" }),
             )?;
             if key != "never_sent" {
-                assert!(s.sending(&p, key, "old")?);
+                assert_eq!(s.sending(&p, key, "old")?, Some(true));
             }
         }
         assert!(s.undo(
