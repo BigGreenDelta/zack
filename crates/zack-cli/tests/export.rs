@@ -535,7 +535,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     mara.page(
         "ops",
         "Ops",
-        "```\n[[con]]\n```\nand [[nowhere]]",
+        "---\ntags: [office]\n---\n# Ops\n\n```\n[[con]]\n```\nand [[nowhere]]",
         json!({}),
     )
     .await;
@@ -606,6 +606,12 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     assert_eq!(page.matches("# Deploy\n").count(), 1, "{page}");
     let (_, ops) = read(&out, "wiki/ops.md");
     assert!(ops.contains("```\n[[con]]\n```\nand [[nowhere]]"), "{ops}");
+    // Front matter opens the file, and the title under it stands once.
+    assert!(
+        ops.starts_with("---\ntags: [office]\n---\n# Ops\n"),
+        "{ops}"
+    );
+    assert_eq!(ops.matches("# Ops\n").count(), 1, "{ops}");
     let (_, project_readme) = read(&out, "projects/website/README.md");
     for line in [
         "Plan: [Deploy](../../wiki/ops/deploy.md)",
@@ -753,11 +759,20 @@ async fn the_folder_reads_without_zack_and_is_complete() {
 }
 
 #[tokio::test]
-async fn only_an_earlier_export_is_ever_replaced() {
+async fn an_update_never_takes_what_a_person_added() {
     let stack = Stack::new().await;
     let mara = stack.sign_in(OWNER).await;
     let cli = stack.cli(&mara, "Laptop", false).await;
-    mara.issue("First", json!({})).await;
+    let project = Id::new_v4().to_string();
+    mara.op(
+        "project.save",
+        json!({ "id": project, "expected": "0", "name": "Website", "slug": "website", "tier": "produkt",
+            "goal": "A site.", "lead_id": mara.actor, "start_date": "2027-01-04",
+            "target_date": "2027-03-01", "health": "on_track", "archived": false }),
+    )
+    .await;
+    let first = mara.issue("First", json!({ "project": project })).await;
+    mara.issue("Second", json!({})).await;
     let home = &cli.home.0;
     let out = home.join("zack-backup");
 
@@ -765,41 +780,69 @@ async fn only_an_earlier_export_is_ever_replaced() {
     fs::create_dir(&out).unwrap();
     cli.export(&["zack-backup"]).await;
 
+    let note = out.join("projects/website/my note.md");
+    fs::write(&note, "call the printer people").unwrap();
+    fs::create_dir(out.join("projects/website/photos")).unwrap();
     fs::create_dir(out.join(".git")).unwrap();
     fs::write(out.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::write(out.join(".gitignore"), "*.swp\n").unwrap();
-    fs::write(out.join("mine.txt"), "added later").unwrap();
+    let changed = out.join("issues/Z-2 second.md");
+    fs::write(&changed, "my own words").unwrap();
     let why = cli.refused(&["zack-backup"]).await;
-    assert!(
-        why.contains("is not empty") && why.contains("--force"),
-        "{why}"
-    );
-    assert!(out.join("mine.txt").exists());
+    assert!(why.contains("add --force"), "{why}");
 
-    mara.issue("Second", json!({})).await;
-    cli.export(&["zack-backup", "--force"]).await;
-    assert!(!out.join("mine.txt").exists());
-    assert_eq!(
-        fs::read_to_string(out.join(".git/HEAD")).unwrap(),
-        "ref: refs/heads/main\n"
-    );
-    assert_eq!(
-        fs::read_to_string(out.join(".gitignore")).unwrap(),
-        "*.swp\n"
-    );
-    read(&out, "issues/Z-2 second.md");
+    // Under its new title the first issue has another file, and the old one goes.
+    mara.op(
+        "issue.update",
+        json!({ "id": first, "expected": "1", "patch": { "title": "Renamed" } }),
+    )
+    .await;
+    for run in 0..2 {
+        let said = cli.export(&["zack-backup", "--force"]).await;
+        let read_of = |name: &str| fs::read_to_string(out.join(name)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            "call the printer people"
+        );
+        assert_eq!(read_of(".git/HEAD"), "ref: refs/heads/main\n");
+        assert!(out.join("projects/website/photos").is_dir());
+        assert_eq!(
+            read_of("issues/Z-2 second (your version).md"),
+            "my own words"
+        );
+        assert!(read_of("issues/Z-2 second.md").starts_with("# Z-2 Second\n"));
+        assert!(!out.join("projects/website/Z-1 first.md").exists());
+        assert!(out.join("projects/website/Z-1 renamed.md").is_file());
+        // Named when it is moved aside. From then on it is a file like any other of hers.
+        let named = said.contains("issues/Z-2 second (your version).md");
+        assert_eq!(named, run == 0, "{said}");
+        assert_eq!(beside(home), ["zack-backup"]);
+    }
+
+    // Her own file where the export now needs one: nothing is written.
+    fs::create_dir_all(out.join("wiki")).unwrap();
+    fs::write(out.join("wiki/notes.md"), "mine").unwrap();
+    mara.page("notes", "Notes", "From the server.", json!({}))
+        .await;
+    let before = files(&out);
+    let why = cli.refused(&["zack-backup", "--force"]).await;
+    assert!(why.contains("notes.md is yours"), "{why}");
+    assert_eq!(files(&out), before);
     assert_eq!(beside(home), ["zack-backup"]);
 
-    // A folder of somebody's own files stays, forced or not.
+    // An export without a list, or any other folder of files: nothing is written over it.
     let other = home.join("backup-of-photos");
     fs::create_dir(&other).unwrap();
     fs::write(other.join("cat.jpg"), "meow").unwrap();
+    fs::write(other.join(".zack-export"), "zack export 1\n").unwrap();
     for args in [
         vec!["backup-of-photos"],
         vec!["backup-of-photos", "--force"],
     ] {
         let why = cli.refused(&args).await;
-        assert!(why.contains("is not empty"), "{why}");
+        assert!(
+            why.contains("no list of what Zack wrote") && why.contains("Name a new folder"),
+            "{why}"
+        );
     }
     assert_eq!(fs::read_to_string(other.join("cat.jpg")).unwrap(), "meow");
     // Neither a file, nor a link, nor the folder one stands in.
@@ -813,7 +856,7 @@ async fn only_an_earlier_export_is_ever_replaced() {
     );
     assert!(cli.refused(&["backup-link/inner"]).await.contains("link"));
     assert!(cli.refused(&["."]).await.contains("folder of its own"));
-    assert_eq!(files(&other).len(), 1);
+    assert_eq!(files(&other).len(), 2);
 }
 
 /// What the gate between `zack` and the server does with the second page of the list.
@@ -988,8 +1031,19 @@ async fn a_half_export_never_takes_the_final_name() {
         serde_json::from_slice(&fs::read(home.join("zack-backup/data/issue.json")).unwrap())
             .unwrap();
     assert_eq!(issues.len(), 210);
-    fs::remove_dir_all(home.join("zack-backup")).unwrap();
-    fs::remove_dir_all(home.join(&left[0])).unwrap();
+
+    // An update that is cut off leaves the earlier export as it was.
+    let before = files(&home.join("zack-backup"));
+    let (origin, reached) = gate(&stack, Gate::Hold).await;
+    cli.point_at(&origin);
+    let mut update = cli.command(&["export", "zack-backup", "--force"]);
+    let mut child = update.spawn().unwrap();
+    until("the second page", || reached.lock().unwrap().then_some(())).await;
+    child.kill().await.unwrap();
+    assert!(files(&home.join("zack-backup")) == before);
+    for name in beside(&home) {
+        fs::remove_dir_all(home.join(name)).unwrap();
+    }
 
     // Signed out halfway. This ends the sign-in, so it comes last.
     let (origin, reached) = gate(&stack, Gate::SignOut).await;

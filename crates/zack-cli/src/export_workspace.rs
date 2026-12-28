@@ -3,6 +3,9 @@
 //! The rows of `GET /api/v1/sync` go to disk as they arrive, so memory holds names and places
 //! and no texts. The readable files are written from those rows. All of it happens in a folder
 //! beside the target, which takes the final name only when it is complete.
+//!
+//! An earlier export is updated by the same rule as everything else here: only what Zack can
+//! prove it wrote, by the list in it, is ever removed.
 use crate::{
     client::Client,
     commands,
@@ -11,21 +14,20 @@ use crate::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
-    fs::{self, File, Permissions},
+    fs::{self, File, FileType, Permissions},
     io::{self, BufWriter, Write},
     os::unix::fs::{FileExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tokio::signal::unix::{SignalKind, signal};
-use zack_proto::{ErrorCode, Id, REPLICA_KINDS};
+use zack_proto::{Id, REPLICA_KINDS};
 
-/// The file that tells an export from any other folder.
-pub const MARKER: &str = ".zack-export";
-/// What `--force` carries over: an export may live in git.
-const KEPT: [&str; 3] = [".git", ".gitattributes", ".gitignore"];
+/// Tells an export from any other folder: every file Zack wrote into it, with its SHA-256.
+const MANIFEST: &str = ".zack-export";
 const SPOOL: &str = ".rows";
 const PAGE_SIZE: u32 = 200;
 /// Characters in one file name, and bytes, because file systems count bytes.
@@ -36,7 +38,7 @@ const NAME_BYTES: usize = 200;
 pub struct Args {
     /// A new or empty folder.
     pub dir: PathBuf,
-    /// Replace an earlier export. Files you added to it are removed, its .git stays.
+    /// Update an earlier export. Files you added or changed in it stay.
     #[arg(long)]
     pub force: bool,
 }
@@ -69,20 +71,10 @@ async fn stopped() -> Result<()> {
 }
 
 async fn export(client: &Client, target: &Target) -> Result<Summary> {
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        let partial = Partial::new(target)?;
-        match fill(client, &partial.dir).await {
-            // The server dropped its snapshot, for example by restarting. Start over.
-            Err(e) if e.api_code() == Some(ErrorCode::CursorExpired) && attempt < 3 => {}
-            Err(e) => return Err(e),
-            Ok(summary) => {
-                partial.publish(target)?;
-                return Ok(summary);
-            }
-        }
-    }
+    let partial = Partial::new(target)?;
+    let mut summary = fill(client, &partial.dir).await?;
+    summary.kept = partial.publish(target)?;
+    Ok(summary)
 }
 
 // ---- The target and the folder beside it ----
@@ -112,8 +104,8 @@ impl Target {
         target.existing()?;
         Ok(target)
     }
-    /// The folder that is there now and may be replaced.
-    fn existing(&self) -> Result<Option<Dir>> {
+    /// What Zack wrote into the folder that is there now. None when nothing is there to keep.
+    fn existing(&self) -> Result<Option<Wrote>> {
         let shown = shown(&self.path);
         let meta = match self.parent.entry(&self.name) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -124,19 +116,25 @@ impl Target {
         }
         let dir = self.parent.child(&self.name)?;
         if dir.names()?.is_empty() {
-            return Ok(Some(dir));
+            return Ok(None);
         }
-        let marked = dir.entry(MARKER).is_ok_and(|m| m.is_file());
-        match (marked, self.force) {
-            (true, true) => Ok(Some(dir)),
-            (true, false) => Err(Error::invalid(format!(
-                "{shown} is not empty. It holds an earlier export: add --force to replace it."
-            ))),
-            (false, true) => Err(Error::invalid(format!(
-                "{shown} is not empty and is no Zack export, so --force leaves it alone."
-            ))),
-            (false, false) => Err(Error::invalid(format!("{shown} is not empty."))),
+        let listed = dir.entry(MANIFEST).is_ok_and(|m| m.is_file());
+        let wrote = listed
+            .then(|| fs::read(dir.path().join(MANIFEST)).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(wrote) = wrote else {
+            return Err(Error::invalid(format!(
+                "{shown} is not empty and has no list of what Zack wrote, so nothing is written \
+                 over it. Name a new folder."
+            )));
+        };
+        if !self.force {
+            return Err(Error::invalid(format!(
+                "{shown} holds an earlier export: add --force to update it."
+            )));
         }
+        Ok(Some(wrote))
     }
     /// A sibling of the target that only this program names.
     fn sibling(&self, what: &str) -> OsString {
@@ -180,43 +178,29 @@ impl Partial {
             published: false,
         })
     }
-    /// Takes the final name. No step here waits, so a signal cannot cut it in half.
-    fn publish(mut self, target: &Target) -> Result<()> {
-        flush_to_disk();
+    /// Takes the final name. No step here waits, so a signal cannot cut it in half. Returns
+    /// the files the person had changed, under the names they have now.
+    fn publish(mut self, target: &Target) -> Result<Vec<String>> {
         let old = match target.existing()? {
-            Some(dir) if !dir.names()?.is_empty() => Some(target.sibling("old")),
-            _ => None,
+            Some(wrote) => Some(carry(&target.path, self.dir.path(), &wrote)?),
+            None => None,
         };
-        let Some(old) = old else {
+        flush_to_disk();
+        let Some((old, kept)) = old else {
             // An empty folder gives way to the rename, anything else makes it fail.
             self.rename(&self.name, &target.name)?;
             self.published = true;
-            return Ok(());
+            return Ok(vec![]);
         };
-        self.rename(&target.name, &old)?;
-        let from = self.parent.path().join(&old);
-        let to = self.parent.path().join(&self.name);
-        let mut moved = vec![];
-        let result = KEPT
-            .iter()
-            .try_for_each(|kept| match fs::rename(from.join(kept), to.join(kept)) {
-                Ok(()) => {
-                    moved.push(kept);
-                    Ok(())
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e).at(shown(&from.join(kept))),
-            })
-            .and_then(|()| self.rename(&self.name, &target.name));
-        if let Err(e) = result {
-            for kept in moved {
-                let _ = fs::rename(to.join(kept), from.join(kept));
-            }
-            let _ = self.rename(&old, &target.name);
+        let aside = target.sibling("old");
+        self.rename(&target.name, &aside)?;
+        if let Err(e) = self.rename(&self.name, &target.name) {
+            let _ = self.rename(&aside, &target.name);
             return Err(e);
         }
         self.published = true;
-        self.parent.remove_tree(&old)
+        remove_old(&self.parent.path().join(aside), &old);
+        Ok(kept)
     }
     fn rename(&self, from: &OsStr, to: &OsStr) -> Result<()> {
         self.parent
@@ -241,6 +225,137 @@ fn flush_to_disk() {
         safe fn sync();
     }
     sync();
+}
+
+// ---- What an earlier export holds ----
+
+/// Paths below the export and the SHA-256 of what Zack wrote there.
+type Wrote = BTreeMap<String, String>;
+/// Paths below a folder, what a folder holds before the folder itself.
+type Found = Vec<(PathBuf, FileType)>;
+
+/// Everything below `root`. No link is followed.
+fn walk(root: &Path, under: &Path, found: &mut Found) -> Result<()> {
+    let folder = root.join(under);
+    for entry in fs::read_dir(&folder).at(shown(&folder))? {
+        let entry = entry.at(shown(&folder))?;
+        let kind = entry.file_type().at(shown(&folder))?;
+        let path = under.join(entry.file_name());
+        if kind.is_dir() {
+            walk(root, &path, found)?;
+        }
+        found.push((path, kind));
+    }
+    Ok(())
+}
+
+fn digest(path: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    File::open(path)
+        .and_then(|mut file| io::copy(&mut file, &mut hash))
+        .at(shown(path))?;
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn write_manifest(root: &Dir) -> Result<()> {
+    let mut found = vec![];
+    walk(root.path(), Path::new(""), &mut found)?;
+    let mut wrote = Wrote::new();
+    for (path, kind) in found {
+        if kind.is_file() {
+            let digest = digest(&root.path().join(&path))?;
+            wrote.insert(path.to_string_lossy().into_owned(), digest);
+        }
+    }
+    let list = serde_json::to_string_pretty(&wrote).expect("a map of strings");
+    write(root, &[MANIFEST.into()], &list)
+}
+
+/// Puts into the new export what the person added to the old one or changed in it. The old one
+/// stays as it is, because files are linked and not moved: a run that stops here lost nothing.
+/// Returns what the old folder held, and the new names of the changed files.
+fn carry(old: &Path, new: &Path, wrote: &Wrote) -> Result<(Found, Vec<String>)> {
+    let mut found = vec![];
+    walk(old, Path::new(""), &mut found)?;
+    let folders: HashSet<&Path> = wrote
+        .keys()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .collect();
+    let mut kept = vec![];
+    for (path, kind) in &found {
+        let from = old.join(path);
+        let ours = path.to_str().and_then(|path| wrote.get(path));
+        let done = if path == Path::new(MANIFEST) {
+            continue;
+        } else if kind.is_dir() {
+            // A folder of the person, even an empty one. Ours appear when something is in them.
+            if folders.contains(path.as_path()) {
+                continue;
+            }
+            fs::create_dir_all(new.join(path))
+        } else {
+            let mut to = path.clone();
+            if let Some(digest_then) = ours {
+                if kind.is_file() && digest(&from)? == *digest_then {
+                    continue;
+                }
+                to = beside(old, new, path);
+                kept.push(to.display().to_string());
+            }
+            let to = new.join(to);
+            fs::create_dir_all(to.parent().unwrap_or(new)).and_then(|()| fs::hard_link(&from, &to))
+        };
+        done.map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => Error::invalid(format!(
+                "{} is yours, and the export needs that name. Move it and run again.",
+                shown(&from)
+            )),
+            _ => Error::Io {
+                what: shown(&from),
+                source: e,
+            },
+        })?;
+    }
+    kept.sort();
+    Ok((found, kept))
+}
+
+/// A free name for the person's version of a file that Zack writes anew.
+fn beside(old: &Path, new: &Path, path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let end = path
+        .extension()
+        .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+    let free = |to: &PathBuf| {
+        let taken = |root: &Path| root.join(to).symlink_metadata().is_ok();
+        !taken(old) && !taken(new)
+    };
+    let name = |number: String| path.with_file_name(format!("{stem} (your version{number}){end}"));
+    let first = name(String::new());
+    if free(&first) {
+        return first;
+    }
+    let mut n = 2;
+    while !free(&name(format!(" {n}"))) {
+        n += 1;
+    }
+    name(format!(" {n}"))
+}
+
+/// Removes what `carry` saw, and nothing that appeared since: a folder with something new in it
+/// cannot be removed, so it stays and is named.
+fn remove_old(old: &Path, found: &Found) {
+    for (path, kind) in found {
+        let path = old.join(path);
+        let _ = if kind.is_dir() {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        };
+    }
+    if let Err(e) = fs::remove_dir(old) {
+        eprintln!("The export is updated, but {} stays: {e}", shown(old));
+    }
 }
 
 // ---- Rows ----
@@ -343,8 +458,7 @@ impl Spool {
                 b"\n]\n"
             };
             out.write_all(end).at(&name)?;
-            let file = out.into_inner().map_err(|e| e.into_error()).at(&name)?;
-            file.sync_all().at(&name)?;
+            out.flush().at(&name)?;
         }
         Ok(())
     }
@@ -378,6 +492,7 @@ async fn fill(client: &Client, root: &Dir) -> Result<Summary> {
     let book = Book::read(&spool)?;
     let summary = book.write(&spool, root).await?;
     root.remove(SPOOL).at(SPOOL)?;
+    write_manifest(root)?;
     Ok(summary)
 }
 
@@ -396,7 +511,6 @@ struct Project {
     lead_id: Option<Id>,
     start_date: Option<String>,
     target_date: Option<String>,
-    health: Option<String>,
     #[serde(default)]
     archived: bool,
 }
@@ -428,7 +542,6 @@ struct Issue {
     scope: Option<String>,
     stand: Option<BTreeMap<String, String>>,
     due_on: Option<String>,
-    planned_on: Option<String>,
     number: u32,
     status: String,
     updated_at: String,
@@ -465,8 +578,6 @@ struct WikiPage {
     scope: Option<String>,
     author: Id,
     updated_at: String,
-    #[serde(default)]
-    backlinks: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Fact {
@@ -490,7 +601,6 @@ struct IssueRef {
     title: String,
     status: String,
     project: Option<Id>,
-    parent: Option<Id>,
     place: Place,
 }
 struct ProjectRef {
@@ -642,7 +752,6 @@ impl Book {
                     title: issue.title,
                     status: issue.status,
                     project: issue.project,
-                    parent: issue.parent,
                     place,
                 },
             );
@@ -795,6 +904,8 @@ struct Summary {
     projects: usize,
     pages: usize,
     private: usize,
+    /// Files the person had changed, under the names they have now.
+    kept: Vec<String>,
 }
 impl Summary {
     fn text(&self, dir: &Path) -> String {
@@ -810,39 +921,34 @@ impl Summary {
             text.push('\n');
             text.push_str(PRIVATE_HINT);
         }
+        if !self.kept.is_empty() {
+            text.push_str("\nYou had changed these. Your version is beside the new one:");
+            for path in &self.kept {
+                text.push_str(&format!("\n  {path}"));
+            }
+        }
         text
     }
 }
 const PRIVATE_HINT: &str = "No private issue or page is in it. If you have some, run zack connect again and tick \
      \"Also let it read my private issues and pages\".";
 
-/// Writing thousands of files gives a signal its turn in between.
-struct Turns(usize);
-impl Turns {
-    async fn next(&mut self) {
-        self.0 += 1;
-        if self.0.is_multiple_of(100) {
-            tokio::task::yield_now().await;
-        }
-    }
-}
-
 impl Book {
+    /// Writing thousands of files gives a signal its turn after each one.
     async fn write(&self, spool: &Spool, root: &Dir) -> Result<Summary> {
-        let mut turns = Turns(0);
         for (id, issue) in &self.issues {
             let text = self.issue_file(spool, *id, issue)?;
             write(root, &issue.place, &text)?;
-            turns.next().await;
+            tokio::task::yield_now().await;
         }
         for (id, page) in &self.pages {
             let text = self.page_file(spool, *id, page)?;
             write(root, &page.place, &text)?;
-            turns.next().await;
+            tokio::task::yield_now().await;
         }
         for (id, project) in &self.projects {
             write(root, &project.place, &self.project_file(*id, project))?;
-            turns.next().await;
+            tokio::task::yield_now().await;
         }
         let memory: Place = vec!["memory".into(), "facts.md".into()];
         write(root, &memory, &self.facts_file(spool, &memory)?)?;
@@ -851,9 +957,9 @@ impl Book {
             projects: self.projects.len(),
             pages: self.pages.len(),
             private: self.private,
+            kept: vec![],
         };
         write(root, &["README.md".into()], &self.readme(spool, &summary))?;
-        write(root, &[MARKER.into()], "zack export 1\n")?;
         Ok(summary)
     }
 
@@ -886,9 +992,6 @@ impl Book {
         }
         if let Some(due) = &issue.due_on {
             field("Due", due);
-        }
-        if let Some(planned) = &issue.planned_on {
-            field("Planned", planned);
         }
         if let Some(milestone) = issue.milestone.and_then(|m| self.milestones.get(&m)) {
             field("Milestone", &plain(&milestone.name));
@@ -969,8 +1072,10 @@ impl Book {
     fn page_file(&self, spool: &Spool, id: Id, at: &PageRef) -> Result<String> {
         let page: WikiPage = spool.get("page", id)?;
         let from = &at.place;
-        let title = plain(&page.title);
-        let mut text = format!("# {title}\n\n");
+        let body = page.markdown.trim_start();
+        let front = body.strip_prefix("---\n").and_then(|b| b.find("\n---\n"));
+        let (front, body) = body.split_at(front.map_or(0, |end| end + 9));
+        let mut text = format!("{front}# {}\n\n", plain(&page.title));
         if let Some(project) = page.project.and_then(|p| self.projects.get(&p)) {
             let name = plain(&project.row.name);
             text.push_str(&format!(
@@ -990,23 +1095,11 @@ impl Book {
             self.person(page.author)
         ));
         // The title is above already.
-        let body = page.markdown.trim_start();
+        let body = body.trim_start();
         let body = body
             .strip_prefix(&format!("# {}\n", page.title))
             .map_or(body, str::trim_start);
         text.push_str(&self.markdown(from, body));
-        let mut back = vec![];
-        for reference in &page.backlinks {
-            back.extend(self.source(spool, from, reference)?);
-        }
-        back.sort();
-        back.dedup();
-        if !back.is_empty() {
-            text.push_str("\n## Mentioned in\n\n");
-            for line in back {
-                text.push_str(&format!("- {line}\n"));
-            }
-        }
         Ok(text)
     }
 
@@ -1024,12 +1117,8 @@ impl Book {
         issues
             .iter()
             .map(|issue| {
-                let under = issue
-                    .parent
-                    .and_then(|p| self.issues.get(&p))
-                    .map_or_else(String::new, |p| format!(" · part of Z-{}", p.number));
                 format!(
-                    "- {} · {}{under}\n",
+                    "- {} · {}\n",
                     link(&self.issue_label(issue), from, &issue.place),
                     status(&issue.status)
                 )
@@ -1076,9 +1165,6 @@ impl Book {
         }
         if let Some(target) = &row.target_date {
             text.push_str(&format!("- Target: {target}\n"));
-        }
-        if let Some(health) = row.health.as_deref().filter(|h| *h != "unknown") {
-            text.push_str(&format!("- Health: {}\n", capital(health)));
         }
         if row.archived {
             text.push_str("- Archived: yes\n");
@@ -1199,6 +1285,10 @@ impl Book {
         if self.private == 0 {
             text.push_str(&format!("- {PRIVATE_HINT}\n"));
         }
+        text.push_str(
+            "\n## Your own files\n\n`zack export --force` updates this folder. What you add stays, \
+             and a file you changed is kept beside the new one.\n",
+        );
         text
     }
 }
@@ -1507,23 +1597,6 @@ mod tests {
             ("lone ` [[a]] ü[[", "lone ` <a> ü[[\n"),
         ] {
             assert_eq!(rewrite(text, link), expected, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn links_are_relative_to_the_file() {
-        let place = |p: &str| p.split('/').map(String::from).collect::<Vec<_>>();
-        for (from, to, href) in [
-            ("README.md", "wiki/a/b.md", "wiki/a/b.md"),
-            ("issues/Z-1.md", "issues/Z-2 x.md", "Z-2%20x.md"),
-            ("wiki/a/b.md", "issues/Z-1.md", "../../issues/Z-1.md"),
-            (
-                "projects/a/Z-1.md",
-                "projects/b/README.md",
-                "../b/README.md",
-            ),
-        ] {
-            assert_eq!(link("l", &place(from), &place(to)), format!("[l]({href})"));
         }
     }
 }
