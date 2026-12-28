@@ -1,6 +1,7 @@
 //! The normalized workspace the views read. Both the demo data and the live replica become a [`Db`].
 use crate::theme::Bead;
 use std::collections::{HashMap, HashSet};
+use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +189,8 @@ pub struct Issue {
     pub unmet: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
+    /// Of a draft: the ID the issue has once somebody approves it.
+    pub becomes: String,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -212,15 +215,55 @@ impl Issue {
             unmet: false,
             act: vec![],
             remote: None,
+            becomes: String::new(),
         }
     }
     pub fn canceled(&self) -> bool {
         self.stored == Stored::Canceled
     }
-    /// What stands where the number goes.
-    pub fn number(&self) -> &str {
-        if self.draft { "Draft" } else { &self.id }
+    /// The server has not given it a number yet, so it goes by its lasting ID.
+    fn unnumbered(&self) -> bool {
+        let known = self.remote.as_ref().filter(|r| !r.id.is_empty());
+        !self.id.starts_with("Z-") && known.is_some_and(|r| self.id.ends_with(&r.id))
     }
+    /// What stands where the number goes. Only for people: two new issues are both "New".
+    pub fn number(&self) -> &str {
+        match self.draft {
+            true => "Draft",
+            false if self.unnumbered() => "New",
+            false => &self.id,
+        }
+    }
+    /// How a sentence names it.
+    pub fn called(&self) -> String {
+        if !self.unnumbered() {
+            return self.number().into();
+        }
+        let mut title: String = self.title.chars().take(60).collect();
+        if title.len() < self.title.len() {
+            title.push('…');
+        }
+        format!("“{title}”")
+    }
+    /// What it is called for good, on every device. A number comes later, and a draft becomes an
+    /// issue. The sample knows only its own IDs.
+    pub fn lasting(&self) -> &str {
+        match &self.remote {
+            _ if self.draft && !self.becomes.is_empty() => &self.becomes,
+            r => lasting(r.as_ref(), &self.id),
+        }
+    }
+    fn is(&self, id: &str) -> bool {
+        self.id == id
+            || is(self.remote.as_ref(), id)
+            || self.draft && !id.is_empty() && self.becomes == id
+    }
+}
+fn lasting<'a>(remote: Option<&'a Remote>, id: &'a str) -> &'a str {
+    remote.map_or(id, |r| &r.id)
+}
+fn is(remote: Option<&Remote>, id: &str) -> bool {
+    remote.is_some_and(|r| r.id == id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +353,70 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// A change that somebody suggests. It is approved or rejected, never answered in words.
+    Proposal,
+    /// Something to know that cannot be answered here.
+    Notice,
+}
+/// What pressing an option does. The label is only what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// Answers with this option. What that means depends on the kind of the question.
+    Answer,
+    Approve,
+    Reject,
+    /// Shows a change in full. Only then it can be approved.
+    ShowAll,
+    /// Shows it on the server's own page, which knows fields that this version does not.
+    Open,
+}
+
+/// A suggested change, how much of it is on screen, and what may be done about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggested {
+    pub card: Card,
+    pub full: bool,
+    /// Its page on the server.
+    pub page: String,
+}
+/// How much text the full view draws.
+const ROOM: usize = 200_000;
+impl Suggested {
+    pub fn new(card: Card, page: String) -> Self {
+        Self {
+            card,
+            full: false,
+            page,
+        }
+    }
+    pub fn offer(&self) -> Offer {
+        self.card.offer(self.full, ROOM)
+    }
+    pub fn options(&self) -> Vec<Opt> {
+        let yes = match self.offer() {
+            Offer::Approve => Opt::new("Approve", Does::Approve),
+            Offer::ShowAll => Opt::new("Show all", Does::ShowAll),
+            Offer::Never(_) => return self.unread(),
+        };
+        vec![yes, Opt::new("Reject", Does::Reject)]
+    }
+    /// What is left where the card cannot show the change.
+    pub fn unread(&self) -> Vec<Opt> {
+        let mut left = vec![Opt::new("Reject", Does::Reject)];
+        if self.card.base == Base::Same {
+            left.push(Opt::browser());
+        }
+        left
+    }
+}
+
+/// What stands behind a finished or canceled issue, and whose word it is, as the server judges it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proof {
+    pub note: String,
+    pub quote: String,
+    pub by: String,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +424,20 @@ pub struct Opt {
     pub label: String,
     pub note: String,
     pub on: bool,
+    pub does: Does,
+}
+impl Opt {
+    fn new(label: &str, does: Does) -> Self {
+        Self {
+            label: label.into(),
+            note: String::new(),
+            on: false,
+            does,
+        }
+    }
+    pub fn browser() -> Self {
+        Self::new("Open in the browser", Does::Open)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +461,8 @@ pub struct Ask {
     pub key: String,
     pub collection: String,
     pub opts: Vec<Opt>,
+    /// Only for a suggestion.
+    pub suggested: Option<Suggested>,
     pub keys: Vec<KeyAsk>,
     pub minutes: Option<u16>,
     pub remote: Option<Remote>,
@@ -347,11 +470,10 @@ pub struct Ask {
     pub target: Option<serde_json::Value>,
 }
 
-/// What a past entry offers: nothing, Undo, or the Vault because key changes have no undo.
+/// What a past entry offers: nothing, because a decision is final, or the Vault for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     None,
-    Undo,
     Key,
 }
 
@@ -365,7 +487,11 @@ pub struct Quiet {
     pub text: String,
     /// What became of the answer in the session that waited for it.
     pub went: String,
+    /// What a person can paste into that session, so that it reads exactly this answer.
+    pub line: String,
     pub receipt: Receipt,
+    /// When it was answered here. The server has no such card yet, or never will.
+    pub made: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,38 +538,6 @@ pub struct SavedView {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    P(String),
-    H(String),
-    Ul(Vec<String>),
-    Issues(Vec<String>),
-    Mermaid(String),
-}
-impl Block {
-    /// Editable Markdown source of the block.
-    pub fn source(&self) -> String {
-        match self {
-            Block::P(s) | Block::H(s) | Block::Mermaid(s) => s.clone(),
-            Block::Ul(l) | Block::Issues(l) => l.join("\n"),
-        }
-    }
-    pub fn set_source(&mut self, s: &str) {
-        match self {
-            Block::P(x) => *x = s.trim_end().to_string(),
-            Block::H(x) => *x = s.trim().to_string(),
-            Block::Mermaid(x) => *x = s.to_string(),
-            Block::Ul(l) | Block::Issues(l) => {
-                *l = s
-                    .lines()
-                    .map(|x| x.trim().to_string())
-                    .filter(|x| !x.is_empty())
-                    .collect();
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
     pub date: String,
     pub text: String,
@@ -457,10 +551,19 @@ pub struct Page {
     pub name: String,
     pub parent: Option<String>,
     pub editor: String,
-    pub body: Vec<Block>,
+    /// The exact Markdown. What nobody edits is saved back byte for byte.
+    pub md: String,
     pub facts: Vec<Fact>,
     pub back: Vec<String>,
     pub remote: Option<Remote>,
+}
+
+impl Page {
+    /// Names this page for good. Its address, `id`, changes when it moves, and another page can have
+    /// the same one later. Pages of the demo have nothing but their address.
+    pub fn key(&self) -> &str {
+        self.remote.as_ref().map_or(&self.id, |r| &r.id)
+    }
 }
 
 /// How far a contact is. The words are also the columns of the board.
@@ -615,14 +718,33 @@ impl Db {
             in_cycle: HashSet::new(),
         }
     }
+    /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
+    /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
     pub fn issue(&self, id: &str) -> Option<&Issue> {
-        self.issues.iter().find(|i| i.id == id)
+        self.issues.iter().find(|i| i.is(id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
-        self.issues.iter_mut().find(|i| i.id == id)
+        self.issues.iter_mut().find(|i| i.is(id))
+    }
+    /// How a sentence names an issue.
+    pub fn called(&self, id: &str) -> String {
+        self.issue(id).map_or_else(|| id.into(), Issue::called)
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
-        self.projects.iter().find(|p| p.id == id)
+        let mut all = self.projects.iter();
+        all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    /// The lasting IDs of an issue, a project and a person. One that is unknown stays as it is.
+    pub fn lasting_issue(&self, id: &str) -> String {
+        self.issue(id).map_or(id, Issue::lasting).into()
+    }
+    pub fn lasting_project(&self, id: &str) -> String {
+        let p = self.project(id);
+        p.map_or(id, |p| lasting(p.remote.as_ref(), &p.id)).into()
+    }
+    pub fn lasting_person(&self, id: &str) -> String {
+        let w = self.person(id);
+        w.map_or(id, |w| lasting(w.remote.as_ref(), &w.id)).into()
     }
     /// Whether it is you or an agent of yours.
     pub fn is_mine(&self, id: &str) -> bool {
@@ -645,7 +767,8 @@ impl Db {
         self.agents.iter_mut().find(|a| a.id == id)
     }
     pub fn person(&self, id: &str) -> Option<&Who> {
-        self.who.iter().find(|w| w.id == id)
+        let mut all = self.who.iter();
+        all.find(|w| w.id == id || is(w.remote.as_ref(), id))
     }
     pub fn name<'a>(&'a self, id: &'a str) -> &'a str {
         self.person(id).map_or(id, |w| &w.name)
@@ -655,6 +778,10 @@ impl Db {
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.id == id)
+    }
+    /// By what never changes about a page, see [`Page::key`].
+    pub fn page_by(&self, key: &str) -> Option<&Page> {
+        self.pages.iter().find(|p| p.key() == key)
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.pages.iter_mut().find(|p| p.id == id)

@@ -12,6 +12,7 @@ use std::{
 };
 use zack_proto::{
     Brief, Delivery, Id, Kind, List, OPERATIONS, OpSpec, Proof, Ref, RequestDeliverInput, Rev, Seq,
+    card::spelled_json,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -29,12 +30,18 @@ pub fn print_line(text: &str) -> Result<()> {
         .and_then(|()| out.flush())
         .at("stdout")
 }
+/// A person may read this before they agree, so characters that nobody sees stand there as escapes.
 pub fn print_reply(reply: &Reply) -> Result<()> {
-    print_line(&reply.body.to_string())
+    print_line(&spelled_json(&reply.body.to_string()))
 }
 
-/// The briefing cursor moves only after the text reached stdout.
-pub async fn prime(client: &Client, since: Since, project: Option<Id>) -> Result<()> {
+/// The briefing cursor moves only after the text reached stdout. `next` stands at its end.
+pub async fn prime(
+    client: &Client,
+    since: Since,
+    project: Option<Id>,
+    next: Option<&str>,
+) -> Result<()> {
     let (last, from) = match since {
         Since::Start => (false, None),
         Since::Last => (true, Some(client.profile().briefing_seq)),
@@ -52,7 +59,10 @@ pub async fn prime(client: &Client, since: Since, project: Option<Id>) -> Result
         .await?
         .parse()?;
     let (text, through) = fit_brief(brief, from.unwrap_or(Seq::ZERO));
-    print_line(&text)?;
+    print_line(&spelled_json(&match (next, text.strip_suffix('}')) {
+        (Some(next), Some(open)) => format!("{open},\"next\":{}}}", json!(next)),
+        _ => text,
+    }))?;
     if last && from.is_some_and(|from| through > from) {
         client
             .update(|p| p.briefing_seq = p.briefing_seq.max(through))
@@ -94,8 +104,9 @@ pub async fn wait(client: &Client, since: Seq, seconds: Option<u32>, id: Option<
     if let Some(id) = id {
         input["id"] = json!(id);
     }
-    let reply = call_noted(client, "request.wait", &input, None).await?;
-    print_line(&reply.data().to_string())
+    let (reply, read) = call_noted(client, "request.wait", &input, None).await?;
+    read.done(client, print_line(&reply.data().to_string()))
+        .await
 }
 
 fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
@@ -115,26 +126,65 @@ fn read_stdin(limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>> {
 }
 /// One operation from an agent's shell. The session that asks here waits like one that asks
 /// through MCP.
-async fn call_noted(client: &Client, op: &str, input: &Value, key: Option<&str>) -> Result<Reply> {
-    let seat = crate::seat::of_shell();
-    let asks = Asks::open(client.store(), client.id());
-    let (Some(seat), Ok(asks)) = (seat, asks) else {
-        return client.call_op(op, input, key).await;
+async fn call_noted(
+    client: &Client,
+    op: &str,
+    input: &Value,
+    key: Option<&str>,
+) -> Result<(Reply, Reading)> {
+    let Some(seat) = crate::seat::of_shell() else {
+        return Ok((client.call_op(op, input, key).await?, Reading(None)));
     };
-    let begun = asks.sending(&seat, &[(op, input)]);
-    let reply = client.call_op(op, input, key).await;
-    match &reply {
-        Ok(reply) => {
-            asks.sent(&seat, &begun, reply.staged, &[(op, input, reply.data())]);
-            let answers = asks.answers(op, reply.data());
-            if let Some(news) = asks.read(&seat, answers) {
-                let _ = client.beat(&news).await;
-            }
+    let asks = match Asks::open(client.store(), client.id()) {
+        Ok(asks) => asks,
+        Err(e) => {
+            eprintln!("Zack cannot note who asked: {e}");
+            let mut reply = client.call_op(op, input, key).await?;
+            asks::note(op, input, &mut reply.body);
+            return Ok((reply, Reading(None)));
         }
-        // Without an answer it may have arrived.
-        Err(e) => asks.sent(&seat, &begun, e.api_code().is_some(), &[]),
+    };
+    let noted = asks.sending(Some(seat.clone()), &[(op, input)]);
+    let reply = match asks::asks_for_all(op, input) {
+        true => asks.waiting_for(client, &seat).await.map(Reply::from),
+        false => client.call_op(op, input, key).await,
+    };
+    // Without an answer it may have arrived.
+    let refused = match &reply {
+        Ok(reply) => reply.staged,
+        Err(e) => e.api_code().is_some(),
+    };
+    let data = reply.as_ref().map(Reply::data);
+    let replies: Vec<_> = data.iter().map(|data| (op, input, *data)).collect();
+    let (read, lost) = asks
+        .after(noted, refused, &replies, std::future::ready(None))
+        .await;
+    let mut reply = reply?;
+    if lost {
+        asks::say_lost(&mut reply.body);
     }
-    reply
+    if op == "prime" {
+        let brief = &mut reply.body["data"];
+        asks.own_lines(client, Some(&seat), brief).await;
+    }
+    // Nothing but the output comes after this. The shell's record does not name the call.
+    let sent = read.map(|read| asks.reply(read, None)).transpose()?;
+    Ok((reply, Reading(sent)))
+}
+/// What the session behind this shell gets to know. It counts once the reply is printed.
+struct Reading(Option<asks::Sending>);
+impl Reading {
+    async fn done(self, client: &Client, printed: Result<()>) -> Result<()> {
+        match (self.0, &printed) {
+            (Some(sent), Ok(())) => {
+                sent.arrived();
+                sent.report(client).await;
+            }
+            (Some(sent), Err(_)) => sent.failed(),
+            (None, _) => {}
+        }
+        printed
+    }
 }
 /// `zack op <name>`: any operation, with its input object on stdin.
 pub async fn op(
@@ -160,11 +210,11 @@ pub async fn op(
         *body = b"{}".to_vec();
     }
     check_object(&body)?;
-    let reply = match serde_json::from_slice(&body) {
+    let (reply, read) = match serde_json::from_slice(&body) {
         Ok(input) if asks::concerns(name) => call_noted(&client, name, &input, key).await?,
-        _ => client.call_op_body(name, &body, key).await?,
+        _ => (client.call_op_body(name, &body, key).await?, Reading(None)),
     };
-    finish(&reply, out)
+    read.done(&client, finish(&reply, out)).await
 }
 fn finish(reply: &Reply, out: Option<&Path>) -> Result<()> {
     match out {
@@ -649,10 +699,10 @@ pub async fn words(client: impl FnOnce() -> Result<Client>, words: &Words) -> Re
     if parsed.credential {
         return deliver_credential(&client, parsed).await;
     }
-    finish(
-        &call_noted(&client, &spec.name, &parsed.input, parsed.key.as_deref()).await?,
-        parsed.out.as_deref(),
-    )
+    let key = parsed.key.as_deref();
+    let (reply, read) = call_noted(&client, &spec.name, &parsed.input, key).await?;
+    let printed = finish(&reply, parsed.out.as_deref());
+    read.done(&client, printed).await
 }
 async fn deliver_credential(client: &Client, parsed: Parsed) -> Result<()> {
     let field = |name: &str| parsed.input[name].clone();

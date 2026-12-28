@@ -4,12 +4,12 @@
 //! listener. The line is open as long as the client runs. The key to Claude's inbox stays in this
 //! process: the listener sends the text, and this process puts it in.
 use crate::{
-    asks::{self, Asks},
+    asks::{self, Asks, Noted, Read, Sending},
     client::{Client, backoff},
     daemon,
     error::{Error, Result},
     seat::{self, Host, Seat},
-    wake,
+    terms, wake,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,9 @@ pub struct Open {
     /// What the client itself is asking in its window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
+    /// Somebody opened it here, and the listener has not said yet that it noted that.
+    #[serde(default)]
+    pub new: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +62,9 @@ pub enum Posted {
     Done,
     /// This client shows another session now.
     Gone,
+    /// It did not arrive.
     Failed,
+    Unknown,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,15 +80,12 @@ pub struct Bridge {
     seen: Mutex<HashMap<String, (Seat, Instant)>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
+    /// Sessions of which the listener said that it noted that they are open here.
+    told: Mutex<HashSet<String>>,
     connected: AtomicBool,
     started: AtomicBool,
     /// Something changed that the listener should hear at once.
     news: tokio::sync::Notify,
-}
-/// What one call has to do with waiting.
-pub struct Noted {
-    seat: Option<Seat>,
-    begun: Vec<Id>,
 }
 
 impl Bridge {
@@ -95,6 +97,7 @@ impl Bridge {
             client,
             seen: Default::default(),
             posted: Default::default(),
+            told: Default::default(),
             connected: Default::default(),
             started: Default::default(),
             news: Default::default(),
@@ -110,7 +113,6 @@ impl Bridge {
             if old.is_none_or(|(_, at)| at.elapsed() > FRESH) {
                 self.news.notify_one();
             }
-            seen.retain(|_, (_, at)| at.elapsed() < FORGET);
             return Some(seat);
         }
         claude(true).await.map(|(seat, _)| seat)
@@ -119,52 +121,66 @@ impl Bridge {
     pub async fn before(self: &Arc<Self>, meta: &Value, writes: &[(&str, &Value)]) -> Noted {
         // Reads look for the session themselves, and only if they find an answer.
         let matters = |(op, _): &(&str, &Value)| {
-            asks::concerns(op) && !matches!(*op, "request.list" | "request.wait")
+            asks::concerns(op) && !matches!(*op, "prime" | "request.list" | "request.wait")
         };
         // Codex and OpenCode name themselves in every call, and that is all we ever learn of them.
         let seat = match self.host != Host::Claude || writes.iter().any(matters) {
             true => self.seat(meta).await,
             false => None,
         };
-        let begun = match &seat {
-            Some(seat) => self.asks.sending(seat, writes),
-            None => vec![],
-        };
-        if !begun.is_empty() && !self.connected.load(Ordering::Relaxed) {
+        let noted = self.asks.sending(seat, writes);
+        if !noted.begun.is_empty() && !self.connected.load(Ordering::Relaxed) {
             self.start_listener();
         }
-        Noted { seat, begun }
+        noted
     }
-    /// Called with operation, input and reply. `refused` means that the server took none of them.
-    pub fn after(&self, noted: Noted, refused: bool, replies: &[(&str, &Value, &Value)]) {
-        if let Some(seat) = &noted.seat {
-            self.asks.sent(seat, &noted.begun, refused, replies);
-        }
+    /// Called with operation, input and reply, see `Asks::after`.
+    pub async fn after(
+        self: &Arc<Self>,
+        meta: &Value,
+        noted: Noted,
+        refused: bool,
+        replies: &[(&str, &Value, &Value)],
+    ) -> (Option<Read>, bool) {
         if !noted.begun.is_empty() {
             self.news.notify_one();
         }
+        self.asks
+            .after(noted, refused, replies, self.seat(meta))
+            .await
     }
-    /// The agent reads what became of its requests.
-    pub async fn read(self: &Arc<Self>, meta: &Value, op: &str, data: &Value) {
-        let answers = self.asks.answers(op, data);
-        if answers.is_empty() {
-            return;
-        }
-        let Some(seat) = self.seat(meta).await else {
-            return;
-        };
-        let Some(news) = self.asks.read(&seat, answers) else {
-            return;
-        };
-        let client = self.client.clone();
-        let beat = tokio::spawn(async move {
-            if let Err(e) = client.beat(&news).await {
-                eprintln!("Zack cannot report that the work goes on: {e}");
+    /// What waits for this session, for `prime`.
+    pub async fn own_lines(self: &Arc<Self>, meta: &Value, brief: &mut Value) {
+        let seat = self.seat(meta).await;
+        let seat = seat.as_ref();
+        self.asks.own_lines(&self.client, seat, brief).await;
+    }
+    /// See `Asks::waiting_for`.
+    pub async fn waiting(self: &Arc<Self>, meta: &Value) -> Result<Value> {
+        let seat = self.seat(meta).await;
+        let seat = seat.ok_or_else(|| Error::invalid("Zack does not know this session."))?;
+        self.asks.waiting_for(&self.client, &seat).await
+    }
+    /// Called right before the reply is written out.
+    pub fn sending(&self, params: &Value, reads: Vec<Read>) -> Result<Vec<Sending>> {
+        let mut sent = vec![];
+        for read in reads {
+            match self.asks.reply(read, seat::call(self.host, params)) {
+                Ok(one) => sent.push(one),
+                Err(e) => {
+                    sent.into_iter().for_each(Sending::failed);
+                    return Err(e);
+                }
             }
-        });
-        // A client without a window ends this process right after the last reply, so the word goes
-        // out first. If it takes longer, the agent does not wait for it.
-        let _ = tokio::time::timeout(Duration::from_secs(2), beat).await;
+        }
+        Ok(sent)
+    }
+    /// Called at once when it is out.
+    pub async fn read(&self, sent: Vec<Sending>) {
+        sent.iter().for_each(Sending::arrived);
+        for sent in sent {
+            sent.report(&self.client).await;
+        }
     }
     /// A listener that ran here once and is gone would leave the answer lying. Tried once.
     fn start_listener(&self) {
@@ -188,6 +204,22 @@ impl Bridge {
         });
     }
 
+    /// What the listener needs to know of a session to find it. The rest is in the question itself,
+    /// and a line has a limit.
+    fn entry(&self, seat: Seat, state: Presence, prompt: Option<Prompt>) -> Open {
+        let new = !held(&self.told).contains(&seat.session);
+        let seat = Seat {
+            path: None,
+            terms: None,
+            ..seat
+        };
+        Open {
+            seat,
+            state,
+            prompt,
+            new,
+        }
+    }
     async fn open(&self) -> Vec<Open> {
         if self.host == Host::Claude {
             let Some((seat, entry)) = claude(false).await else {
@@ -199,22 +231,30 @@ impl Bridge {
                 _ => None,
             };
             let state = entry.presence();
-            return vec![Open {
-                seat,
-                state,
-                prompt: prompt.filter(|_| state == Presence::WaitingForHuman),
-            }];
+            let prompt = prompt.filter(|_| state == Presence::WaitingForHuman);
+            return vec![self.entry(seat, state, prompt)];
         }
-        let seen = held(&self.seen);
-        let mut open: Vec<Open> = seen
-            .values()
-            .map(|(seat, at)| Open {
-                seat: seat.clone(),
-                state: match at.elapsed() < FRESH {
-                    true => Presence::Working,
-                    false => Presence::Idle,
-                },
-                prompt: None,
+        let mut seen = held(&self.seen);
+        seen.retain(|_, (_, at)| at.elapsed() < FORGET);
+        // Whoever comes back after that is new again.
+        held(&self.told).retain(|session| seen.contains_key(session));
+        let mut seen: Vec<&(Seat, Instant)> = seen.values().collect();
+        seen.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        let mut room = daemon::MAX_IPC as usize - 1024;
+        let open = seen.into_iter().map(|(seat, at)| {
+            let state = match at.elapsed() < FRESH {
+                true => Presence::Working,
+                false => Presence::Idle,
+            };
+            self.entry(seat.clone(), state, None)
+        });
+        // One server can hold very many. The ones that did something last count.
+        let mut open: Vec<Open> = open
+            .take_while(|open| {
+                let size = json!(open).to_string().len() + 1;
+                let fits = size <= room;
+                room = room.saturating_sub(size);
+                fits
             })
             .collect();
         open.sort_by(|a, b| a.seat.session.cmp(&b.seat.session));
@@ -251,6 +291,11 @@ impl Bridge {
             if !known {
                 let news = json!({"type":"attach","open":open});
                 write.write_all(format!("{news}\n").as_bytes()).await?;
+                if self.host == Host::Claude && !open.is_empty() {
+                    // The window shows one session. An earlier one is opened again when it returns.
+                    let shows = |session: &String| open.iter().any(|o| o.seat.session == *session);
+                    held(&self.told).retain(shows);
+                }
                 told = Some((open, Instant::now()));
             }
             // `read_until` keeps what it has in `line`, so nothing is lost when time runs out.
@@ -269,6 +314,10 @@ impl Bridge {
                 let result = self.post(&message).await;
                 let reply = json!({"type":"posted","wake":message["wake"],"result":result});
                 write.write_all(format!("{reply}\n").as_bytes()).await?;
+            } else if message["type"] == "welcomed"
+                && let Some(session) = message["session"].as_str()
+            {
+                held(&self.told).insert(session.to_owned());
             }
         }
     }
@@ -289,19 +338,19 @@ impl Bridge {
             Some((seat, _)) if message["session"] == seat.session.as_str() => {}
             _ => return Posted::Gone,
         }
-        match inbox(text).await {
-            Ok(()) => {
-                held(&self.posted).insert(wake);
-                Posted::Done
-            }
-            Err(e) => {
+        let result = async {
+            let inbox = inbox().await.map_err(|e| (Posted::Failed, e))?;
+            held(&self.posted).insert(wake);
+            put(inbox, text).await.map_err(|e| (Posted::Unknown, e))
+        };
+        match result.await {
+            Ok(()) => Posted::Done,
+            Err((result, e)) => {
                 eprintln!("Zack cannot reach the inbox of this session: {e}");
-                Posted::Failed
+                result
             }
         }
     }
-}
-impl Bridge {
     /// OpenCode's server started this process, so its address and its password are here. The same
     /// id arrives only once, however often it is sent.
     async fn pass(&self, message: &Value, wake: Id, text: &str) -> Posted {
@@ -313,14 +362,26 @@ impl Bridge {
         let sent = async {
             let server = seat::opencode_server()
                 .ok_or_else(|| Error::invalid("the address of its server is not known"))?;
-            let mut command = wake::client_command(&seat)?;
+            let mut command = terms::client_command(&seat)?;
+            // The key of the very server that this command talks to. Nothing else gets it.
+            for name in [
+                "OPENCODE_PASSWORD",
+                "OPENCODE_SERVER_PASSWORD",
+                "OPENCODE_SERVER_USERNAME",
+            ] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
             command.args(server).args(wake::message(&seat, wake, text));
             wake::finish(&seat, command).await
         };
         match sent.await {
-            Ok(()) => {
-                held(&self.posted).insert(wake);
-                Posted::Done
+            Ok(result) => {
+                if result == Posted::Done {
+                    held(&self.posted).insert(wake);
+                }
+                result
             }
             Err(e) => {
                 eprintln!("Zack cannot reach this session: {e}");
@@ -335,13 +396,28 @@ async fn claude(thorough: bool) -> Option<(Seat, seat::Entry)> {
         .ok()?
 }
 /// Claude Code hands the address and the key of its inbox only to its own children.
-async fn inbox(text: &str) -> std::io::Result<()> {
-    let var = |name| std::env::var(name).map_err(|_| std::io::ErrorKind::NotFound);
-    let mut stream = UnixStream::connect(var("CLAUDE_CODE_MESSAGING_SOCKET")?).await?;
+async fn inbox() -> std::io::Result<UnixStream> {
+    let socket = std::env::var("CLAUDE_CODE_MESSAGING_SOCKET");
+    let inbox = UnixStream::connect(socket.map_err(|_| std::io::ErrorKind::NotFound)?).await?;
+    match daemon::same_user(&inbox) {
+        true => Ok(inbox),
+        false => Err(std::io::ErrorKind::PermissionDenied.into()),
+    }
+}
+async fn put(mut stream: UnixStream, text: &str) -> std::io::Result<()> {
     let mut lines = zeroize::Zeroizing::new(String::with_capacity(1024));
-    if let Ok(token) = var("CLAUDE_CODE_MESSAGING_TOKEN") {
+    if let Ok(token) = std::env::var("CLAUDE_CODE_MESSAGING_TOKEN") {
         let token = zeroize::Zeroizing::new(token);
-        lines.push_str(&format!("{}\n", json!({"type":"auth","token":*token})));
+        // No copy of it stays behind. What it is made of needs no quoting in JSON.
+        if token
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        for part in [r#"{"type":"auth","token":""#, &token, "\"}\n"] {
+            lines.push_str(part);
+        }
     }
     let message = json!({"type":"user","message":{"role":"user","content":text}});
     lines.push_str(&format!("{message}\n"));

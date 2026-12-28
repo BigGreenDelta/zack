@@ -50,7 +50,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
         html::esc(row.get("slack_zone")),
-        logo = html::mark::colored("Slack")
+        logo = html::mark::one("Slack")
     );
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")

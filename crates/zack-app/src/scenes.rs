@@ -1,9 +1,12 @@
 //! Named still states for `--scene`. Each one is reached through the same actions a person would use.
+use crate::model::{Ask, AskKind, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
+use serde_json::json;
+use zack_proto::card::{Base, suggestion};
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -30,6 +33,78 @@ fn theme_popover(s: &mut State, t: Theme) {
 }
 fn accent(s: &mut State, a: Accent) {
     at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
+}
+/// Somebody else answers the handoff while a reply to it is being written.
+fn interrupted(s: &mut State, t: Theme) {
+    theme(s, t);
+    let mut reply = TextEdit::new("Keep the old webhook until Friday");
+    reply.focused = true;
+    s.reply.insert("i1".into(), reply);
+    let before = s.before_news();
+    let mut db = s.db.clone();
+    db.inbox.retain(|a| a.id != "i1");
+    s.replace_db(db);
+    s.after_news(before, false);
+}
+/// One question alone in the Inbox.
+fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
+    let mut db = s.db.clone();
+    db.inbox.retain(|a| a.id == id);
+    let mut a = db.inbox.remove(0);
+    f(&mut db, &mut a);
+    db.inbox.push(a);
+    s.replace_db(db);
+    at(s, [Act::Go(Screen::Inbox), Act::Item(id.into())]);
+}
+/// Before and after differ in the last characters only.
+fn price(_: &mut Db, a: &mut Ask) {
+    let now = json!({"id": "x", "number": 42, "title": "Approve payment EUR 1000"});
+    let input = json!({"id": "x", "expected": "1", "patch": {"title": "Approve payment EUR 1999"}});
+    let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
+    suggests(a, "Change “Approve payment EUR 1000”?", card);
+}
+/// The only line that changes is the last one, below the edge.
+fn read_on(_: &mut Db, a: &mut Ask) {
+    let text = |end: &str| format!("{}Total {end}", "Reference\n".repeat(36));
+    let now = json!({"id": "x", "number": 42, "title": "Payments", "body": text("1000")});
+    let input = json!({"id": "x", "expected": "1", "patch": {"body": text("1999")}});
+    let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
+    suggests(a, "Change “Payments”?", card);
+}
+fn suggests(a: &mut Ask, q: &str, card: zack_proto::card::Card) {
+    let x = Suggested::new(card, "/approve/x".into());
+    a.kind = AskKind::Proposal;
+    a.issue = "Z-42".into();
+    a.q = q.into();
+    a.opts = x.options();
+    a.suggested = Some(x);
+}
+/// Two agents, a key and a scope with names that fit on no line.
+fn long_names(db: &mut Db, a: &mut Ask) {
+    let names = [&mut a.from, &mut a.to];
+    for (who, end) in names.into_iter().zip(["one", "two"]) {
+        let name = format!("deliveries-international-communications-{end}");
+        let mut agent = db.agents[0].clone();
+        agent.id.clone_from(&name);
+        db.agents.push(agent);
+        *who = name;
+    }
+    a.q = format!("Hand Stripe webhooks to {}?", a.to);
+    a.key = "STRIPE_RESTRICTED_KEY_FOR_INTERNATIONAL_DELIVERIES_1".into();
+    a.collection = "Live, webhooks and charges, read only, for international deliveries".into();
+    a.opts[0].note = format!("{} starts now", a.to);
+    a.opts[2].label = format!("Keep it with {}", a.from);
+}
+fn long_answers(_: &mut Db, a: &mut Ask) {
+    a.q = "Which addresses may the deploy call?".into();
+    for (n, o) in a.opts.iter_mut().enumerate() {
+        o.label = format!(
+            "https://{}example.com/{n}",
+            "deliveries.international.".repeat(3)
+        );
+        o.note = "Read only, until the first release is out".into();
+        o.on = n < 2;
+    }
 }
 fn projects(s: &mut State, t: PTab) {
     at(s, [Act::Go(Screen::Projects), Act::ProjectTab(t)]);
@@ -76,6 +151,16 @@ type Scene = (&'static str, fn(&mut State));
 pub static SCENES: &[Scene] = &[
     ("inbox-dark", |s| at(s, [Act::Go(Screen::Inbox)])),
     ("inbox-released", |s| at(s, [Act::Choose("i1".into(), 0)])),
+    ("inbox-interrupted-dark", |s| interrupted(s, Theme::Dark)),
+    ("inbox-interrupted-light", |s| interrupted(s, Theme::Light)),
+    ("card-price", |s| card(s, "i2", price)),
+    ("card-handoff", |s| card(s, "i1", long_names)),
+    ("card-read-on", |s| card(s, "i2", read_on)),
+    ("card-refused", |s| {
+        card(s, "i2", read_on);
+        s.say(REST, ToastAct::None);
+    }),
+    ("card-answers", |s| card(s, "i4", long_answers)),
     ("issues-dark", issues),
     ("issues-cursor-dark", |s| {
         issues(s);
@@ -91,6 +176,11 @@ pub static SCENES: &[Scene] = &[
     ("peek-dark", |s| {
         issues(s);
         s.ov = Some(Overlay::Peek { id: "Z-42".into() });
+    }),
+    ("draft-kept", |s| {
+        let words = "Invoice PDFs are empty in Safari";
+        at(s, [Act::New(words.into()), Act::CloseOverlay]);
+        at(s, [Act::New(String::new())]);
     }),
     ("theme-light", |s| theme(s, Theme::Light)),
     ("theme-obsidian", |s| theme(s, Theme::Dark)),

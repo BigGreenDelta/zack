@@ -125,14 +125,14 @@ pub struct ActorDetail {
     pub owner: Option<Id>,
     pub capabilities: Vec<String>,
     pub enabled: bool,
-    /// The tool the agent was last at work in. None for people and where no session said.
+    /// The program the agent was last at work in.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "String")]
-    pub client: Option<String>,
+    #[schemars(with = "AgentClient")]
+    pub client: Option<AgentClient>,
     pub targets: Vec<Destination>,
     pub sessions: Vec<AgentSession>,
     pub keys: Vec<PublicKey>,
@@ -159,6 +159,10 @@ pub struct AgentSession {
     /// a field they do not know.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<AnswerReceipt>,
+    /// Only in the reply to a beat with receipts: requests that are not decided yet. The caller
+    /// keeps those receipts and says them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undecided: Vec<Id>,
 }
 /// How an answer got back to the session that waited for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -167,10 +171,29 @@ pub struct AnswerReceipt {
     pub request: Id,
     pub state: ReceiptState,
     pub at: Time,
-    /// The program the session runs in.
-    #[serde(deserialize_with = "text::<_, 40>")]
-    #[schemars(length(max = 40))]
-    pub client: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "AgentClient")]
+    pub client: Option<AgentClient>,
+    /// Eight letters of the client's own id of the session, to tell its windows apart.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 8))]
+    pub session: Option<String>,
+    /// Why nobody started it, with `open_session`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "NotStarted")]
+    pub why: Option<NotStarted>,
     /// When the session itself read the answer. Nothing else proves that it goes on.
     #[serde(
         default,
@@ -179,6 +202,19 @@ pub struct AnswerReceipt {
     )]
     #[schemars(with = "Time")]
     pub working_at: Option<Time>,
+    /// What it read then was the fallback. An answer after that does not reach it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
+}
+/// The program an agent session runs in.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentClient {
+    Claude,
+    Codex,
+    Opencode,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -193,6 +229,22 @@ pub enum ReceiptState {
     OpenSession,
     /// The session read the answer.
     Working,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NotStarted {
+    /// It ran with settings that Zack cannot repeat for sure.
+    Settings,
+    /// Another app runs it.
+    Hosted,
+    /// The owner said Stop.
+    Stopped,
+    /// It got the news and ended without reading the answer.
+    Unread,
+    /// The answer was on its way to it, and nobody can say whether it read it.
+    Unclear,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1085,6 +1137,47 @@ pub struct Comment {
     pub evidence: Option<Proof>,
     pub at: Time,
 }
+/// Whose word a proof is.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VouchedBy {
+    /// GitHub reported the linked pull request as merged.
+    PullRequest,
+    /// A person moved the issue to where it is.
+    Person,
+    /// An agent did, whatever it cites.
+    Agent,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Vouched {
+    pub by: VouchedBy,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Id")]
+    pub who: Option<Id>,
+    pub note: String,
+    pub source_ref: Ref,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub quote: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub cites: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IssueDetail {
@@ -1198,6 +1291,14 @@ pub struct IssueDetail {
     pub comments: List<Comment>,
     pub children: Vec<Id>,
     pub prs: Vec<PrLink>,
+    /// What the issue was handed in, finished or canceled on.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Vouched")]
+    pub proof: Option<Vouched>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1263,6 +1364,12 @@ pub enum ProposalOp {
     IssueUpdate,
     #[serde(rename = "page.save")]
     PageSave,
+    #[serde(rename = "issue.transition")]
+    IssueTransition,
+    #[serde(rename = "project.save")]
+    ProjectSave,
+    #[serde(rename = "label.save")]
+    LabelSave,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1540,6 +1647,14 @@ pub struct Request {
     )]
     #[schemars(with = "Outcome")]
     pub outcome: Option<Outcome>,
+    /// When a person answered although the fallback already counted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Time")]
+    pub late_at: Option<Time>,
     pub url: String,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1568,6 +1683,9 @@ pub enum RequestBody {
         )]
         #[schemars(with = "String")]
         fallback: Option<String>,
+        /// Something to know that cannot be answered here.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notice: bool,
     },
     Handoff {
         #[serde(
@@ -2132,12 +2250,27 @@ pub struct List<T> {
     pub cursor: Option<String>,
     pub total_count: u32,
 }
+// What every frozen input has in common. The operation that the proposal names describes the rest,
+// so the schema lists this shape once instead of each input in full.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct Frozen {
+    id: Id,
+    expected: Rev,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum TypedInput {
     IssueCreate(IssueCreateInput),
     IssueUpdate(IssueUpdateInput),
+    #[schemars(with = "Frozen")]
     PageSave(PageSaveInput),
+    #[schemars(skip)]
+    IssueTransition(IssueTransitionInput),
+    #[schemars(skip)]
+    ProjectSave(ProjectSaveInput),
+    #[schemars(skip)]
+    LabelSave(LabelSaveInput),
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -2347,15 +2480,13 @@ pub struct SessionBeatInput {
     #[schemars(with = "Id")]
     pub issue: Option<Id>,
     pub listener: bool,
-    /// The tool this session runs in, as one short word: `claude`, `codex`. Kept only if it is at
-    /// most 40 lower case letters, digits, `.`, `_` or `-`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[schemars(with = "String")]
-    pub client: Option<String>,
+    #[schemars(with = "AgentClient")]
+    pub client: Option<AgentClient>,
     /// What became of answers that this session waited for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 20))]
@@ -2505,6 +2636,13 @@ pub struct ProjectSaveInput {
     pub target_date: Option<Date>,
     pub health: Health,
     pub archived: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Proof")]
+    pub evidence: Option<Proof>,
 }
 pub type ProjectSaveOutput = Project;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2555,6 +2693,13 @@ pub struct LabelSaveInput {
     #[serde(deserialize_with = "text::<_, 180>")]
     #[schemars(length(max = 180))]
     pub color: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Proof")]
+    pub evidence: Option<Proof>,
 }
 pub type LabelSaveOutput = Label;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2968,6 +3113,15 @@ pub struct PageSaveInput {
     )]
     #[schemars(with = "Proof")]
     pub evidence: Option<Proof>,
+    /// True puts the page away. False brings it back as it was put away, whatever the other fields
+    /// say. Only a person may do that.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
 }
 pub type PageSaveOutput = PageOrProposal;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -3200,6 +3354,9 @@ pub struct RequestAskInput {
     #[schemars(with = "String")]
     #[schemars(length(max = 4000))]
     pub fallback: Option<String>,
+    /// Something to know that cannot be answered here. It has no options and takes no answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice: bool,
     pub deadline: Time,
 }
 pub type RequestAskOutput = Request;

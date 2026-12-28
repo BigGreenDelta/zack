@@ -708,7 +708,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             "key" => "Zack key request",
             _ => return Err(Skip("unsupported")),
         };
-        let text = if target
+        let mut text = if target
             && category == "ask"
             && (state == "fallback" || (state == "pending" && r.get::<bool, _>("timely")))
         {
@@ -717,13 +717,18 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                if options.len() <= 24
-                    && options
-                        .iter()
-                        .all(|o| o.as_str().is_some_and(|s| s.chars().count() <= 75))
+                // Drawn as on every card, and nobody agrees here to what cannot be seen either.
+                let labels: Option<Vec<_>> = options
+                    .iter()
+                    .map(|o| o.as_str().map(crate::spelled))
+                    .collect();
+                if let Some(labels) = labels
+                    && labels.len() <= 24
+                    && labels.iter().all(|s| s.chars().count() <= 75)
+                    && !crate::hides(&body)
                     && app.config.slack_signing_secret.is_some()
                 {
-                    for (i, label) in options.iter().enumerate() {
+                    for (i, label) in labels.iter().enumerate() {
                         buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
                           "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
                     }
@@ -760,6 +765,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         } else {
             return Err(Skip("superseded"));
         };
+        if target && category == "ask" && state == "fallback" {
+            // Without the words of the fallback, as for every other detail here.
+            text.push_str(" The deadline has passed. If the agent already went on, an answer now does not reach it by itself.");
+        }
         // The approval page belongs to the target, not the requester.
         let path = if target {
             format!("approve/{id}")
@@ -776,6 +785,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         "action_id":"zack.open","url":format!("{}/{path}",app.core.public_origin)}),
     );
     let mut blocks = vec![];
+    let text = crate::spelled(&text);
     let mut chars = text.chars();
     loop {
         let part: String = chars.by_ref().take(2900).collect();

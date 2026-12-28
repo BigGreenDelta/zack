@@ -7,11 +7,11 @@ A one-colour mark takes the colour of the text beside it. The licenses below cov
 not the trademarks.
 
 Changes to the files: the root element's `width`, `height` and `style` and the `<title>` were
-removed. Paths, gradients and colours are as published.
+removed. Paths are as published.
 
 | Files | Source | Commit |
 | --- | --- | --- |
-| `antigravity`, `claudecode`, `codex`, `cursor`, `gemini`, `github`, `githubcopilot`, `grok`, `kimi`, `opencode`, `qwen`, `windsurf`, and `claudecode-color` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons` (MIT) | `c71762f85b4eb965f369de91a1063cd5cebbd623` |
+| `antigravity`, `claudecode`, `codex`, `cursor`, `gemini`, `github`, `githubcopilot`, `grok`, `kimi`, `opencode`, `qwen` and `windsurf` | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons), `packages/static-svg/icons` (MIT) | `c71762f85b4eb965f369de91a1063cd5cebbd623` |
 | `slack` (`slack-plain.svg`) | [devicons/devicon](https://github.com/devicons/devicon), `icons/slack` (MIT) | `32fe1d3b3f36ad11f90ab94f7db59738139c2bf6` |
 | `zed` (`zedindustries.svg`) | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons` ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)) | `bdb4f106a53f2468024038146b41b590200caa87` |
 | `agent` (the neutral mark: Lucide `terminal`) | [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (ISC, this icon from Feather, MIT) | `d12716834ef2abe45c351e72f023ab69b6738fe2` |

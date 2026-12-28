@@ -68,7 +68,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             words(
                 t,
                 "Approve in your browser",
-                "Check that the page shows this code. Zack opens by itself afterwards.",
+                "Zack opens by itself afterwards. If the page asks for a code, type this one.",
             )
             .child(
                 txt(code.clone(), PAGE.mono(), t.ink)
@@ -105,6 +105,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
                         14.0,
                         t.ink2,
                     ))
+                    .child(crate::marks::one(&[&a.name], 16.0, t.ink))
                     .child(txt(a.name.clone(), MEDIUM, t.ink))
                     .child(cut(a.text.clone(), BODY, t.ink2))
             })),

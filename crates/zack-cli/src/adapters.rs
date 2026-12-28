@@ -1,6 +1,6 @@
 //! Adds the managed `zack` MCP entry and the base skill to installed agent clients.
 use crate::{
-    door::{Edit, Form, Rules, edit_file},
+    door::{Edit, Form, Ours, Rules, Spot, edit_file, is_there, look, take},
     error::{Context, Error, Result},
     jsonc, legacy,
     receipt::{Gone, Receipt, What, digest},
@@ -109,6 +109,7 @@ impl fmt::Display for Report {
 /// The command and arguments of a managed entry. An entry counts as ours only when it equals
 /// one on the receipt for that file, the one we are about to write, or what version 1 wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
@@ -294,16 +295,27 @@ struct Target {
     name: &'static str,
     path: PathBuf,
 }
-/// The configuration files of every client that is on this machine.
+const OPENCODE: &str = "OpenCode";
+/// The configuration files to write into, of every client that is on this machine.
 fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {
+    let mut all = places(homes);
+    // OpenCode reads the first of its files that is there, and makes the last one.
+    let mut both = all.iter().filter(|t| t.name == OPENCODE);
+    let read = both
+        .clone()
+        .find(|t| is_there(&t.path))
+        .or(both.next_back());
+    let read = read.map(|t| t.path.clone());
+    all.retain(|t| {
+        // An entry in the file that it read earlier is still ours.
+        let earlier = || Spot::of(&t.path).is_ok_and(|s| listed(receipt, s.place()).is_some());
+        t.name != OPENCODE || read.as_ref() == Some(&t.path) || is_there(&t.path) && earlier()
+    });
+    all
+}
+/// Every configuration file that a client on this machine may read.
+fn places(homes: &Homes) -> Vec<Target> {
     let opencode = homes.config.join("opencode");
-    let files = ["opencode.jsonc", "opencode.json"].map(|name| opencode.join(name));
-    let read = files.iter().find(|p| p.exists() || p.is_symlink());
-    let read = read.unwrap_or(&files[1]).clone();
-    // An entry in the file that OpenCode read earlier is still ours.
-    let earlier = files
-        .into_iter()
-        .filter(|p| *p != read && p.exists() && receipt.list().clients.contains_key(&real(p)));
     let gemini = homes.home.join(".gemini");
     let antigravity = gemini.join("antigravity");
     let (cursor, hermes) = (homes.home.join(".cursor"), homes.home.join(".hermes"));
@@ -321,43 +333,50 @@ fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {
         // Newer releases share one file between the editor and its command line.
         ("Antigravity", shared.clone(), &shared),
         ("Gemini CLI", cli.clone(), &cli),
-        ("OpenCode", read.clone(), &opencode),
+        (OPENCODE, opencode.join("opencode.jsonc"), &opencode),
+        (OPENCODE, opencode.join("opencode.json"), &opencode),
+        ("Hermes", hermes.join("config.yaml"), &hermes),
     ]
     .into_iter()
-    .chain(earlier.map(|path| ("OpenCode", path, &opencode)))
-    .chain([("Hermes", hermes.join("config.yaml"), &hermes)])
-    .filter(|(_, path, marker)| path.exists() || marker.is_dir())
+    .filter(|(_, path, marker)| is_there(path) || marker.is_dir())
     .map(|(name, path, _)| Target { name, path })
     .collect()
 }
 /// What we wrote into one file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Installed {
-    #[serde(default)]
     client: String,
-    #[serde(flatten)]
     launch: Launch,
     /// What stood there before. It still does when the last edit was cut short.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<Launch>,
     /// The way back to the file without the entry, byte for byte. Without it the entry goes by
     /// its structure.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<Undo>,
     /// The section came with the entry.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     made: bool,
-    /// The file was not there before.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// The file was not there before, and it still is the one that Zack made then.
     created: bool,
 }
 impl Installed {
+    /// What the list of 0.1.0 says about it.
+    pub fn earlier(launch: Launch) -> Self {
+        Self {
+            client: String::new(),
+            launch,
+            earlier: None,
+            back: None,
+            made: false,
+            created: false,
+        }
+    }
     fn wrote(&self, launch: &Launch) -> bool {
         self.launch == *launch || self.earlier.as_ref() == Some(launch)
     }
 }
 /// Takes one edit back, as long as the whole file still is the one that it made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Undo {
     /// Of the file with the edit.
     digest: String,
@@ -391,18 +410,10 @@ impl Undo {
         Some([head, &self.was, rest].concat())
     }
 }
-/// The file behind all links. For one that is not there yet, its folder counts.
-pub fn real(path: &Path) -> PathBuf {
-    let canonical = fs::canonicalize(path).or_else(|e| match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) => fs::canonicalize(dir).map(|dir| dir.join(name)),
-        _ => Err(e),
-    });
-    canonical.unwrap_or_else(|_| path.into())
-}
 /// Where a file of a client is now. OpenCode reads its file under two names, so a person may have
 /// given it the other one.
 fn found(place: &Path) -> Option<PathBuf> {
-    if place.exists() {
+    if is_there(place) {
         return Some(place.into());
     }
     let other = match place.file_name()?.to_str()? {
@@ -410,7 +421,19 @@ fn found(place: &Path) -> Option<PathBuf> {
         "opencode.jsonc" => "opencode.json",
         _ => return None,
     };
-    Some(place.with_file_name(other)).filter(|p| p.exists())
+    Some(place.with_file_name(other)).filter(|p| is_there(p))
+}
+/// What we wrote into the file at this place, and under which name it was then. The person may
+/// have given it another name since, or moved it behind a link.
+fn listed(receipt: &Receipt, place: &Path) -> Option<(PathBuf, Installed)> {
+    let list = receipt.list();
+    let now = |old: &Path| Some(Spot::of(&found(old)?).ok()?.place().to_owned());
+    let same = list.clients.get_key_value(place);
+    let same = same.or_else(|| {
+        let mut all = list.clients.iter();
+        all.find(|(old, _)| now(old).as_deref() == Some(place))
+    });
+    same.map(|(old, known)| (old.clone(), known.clone()))
 }
 
 /// Whether the entries on this machine start the two-tool surface.
@@ -448,15 +471,31 @@ fn install_client(
     removed: &Cell<usize>,
 ) -> Result<Outcome> {
     let client = Client::of(name);
-    let place = real(path);
-    // The file may have had its other name when we wrote into it.
-    let before = {
-        let list = receipt.list();
-        let mut clients = list.clients.iter();
-        let same = clients.find(|(p, _)| found(p).as_ref() == Some(&place));
-        same.map(|(p, k)| (p.clone(), k.clone()))
-    };
-    let known = before.as_ref().map(|(_, k)| k);
+    let spot = Spot::of(path)?;
+    let place = spot.place().to_owned();
+    let before = listed(receipt, &place);
+    if let Some((old, known)) = before.as_ref().filter(|(old, _)| *old != place) {
+        // This is another file, or the person has put it somewhere. Zack did not make it there.
+        let known = Installed {
+            created: false,
+            ..known.clone()
+        };
+        receipt.note(|list| {
+            list.clients.remove(old);
+            list.clients.insert(place.clone(), known);
+            if !list.copies.contains_key(&place)
+                && let Some(copy) = list.copies.remove(old)
+            {
+                list.copies.insert(place.clone(), copy);
+            }
+        })?;
+    }
+    // Only as long as it has its place.
+    let before = before.map(|(old, known)| Installed {
+        created: known.created && old == place,
+        ..known
+    });
+    let known = before.as_ref();
     // Only Gemini CLI has hooks and servers in one file. One edit, so that the copy is the file
     // as it was.
     let hooks = legacy::old_hooks("Gemini CLI");
@@ -467,15 +506,15 @@ fn install_client(
         earlier: known.map(|k| k.launch.clone()).filter(|l| l != launch),
         back: None,
         made: known.is_some_and(|k| k.made),
-        created: known.map_or(!place.exists(), |k| k.created),
+        created: known.is_some_and(|k| k.created),
     });
+    // The person wrote the same entry, or another tool did. It works, and it is not ours.
+    let theirs = Cell::new(false);
     let record = || {
-        receipt.note(|list| {
-            if let Some((old, _)) = &before {
-                list.clients.remove(old);
-            }
-            list.clients.insert(place.clone(), mine.borrow().clone());
-        })
+        if theirs.get() {
+            return Ok(());
+        }
+        receipt.note(|list| list.clients.insert(place.clone(), mine.borrow().clone()))
     };
     let rules = Rules {
         form: client.form,
@@ -490,12 +529,17 @@ fn install_client(
             record()
         },
     };
-    let outcome = edit_file(&place, &rules, |text, data| {
+    let outcome = edit_file(receipt, &spot, &rules, |text, data| {
         let (text, hooks) = match client.form {
             Form::Json => jsonc::prune(text, &gone)?,
             _ => (text.to_owned(), 0),
         };
         removed.set(hooks);
+        let wrote = known.is_some_and(|k| k.wrote(launch));
+        theirs.set(!wrote && client.starts(&data[client.section]["zack"], launch));
+        if theirs.get() {
+            return Ok(Edit::Write(text, Outcome::Updated));
+        }
         let edit = client.put(&text, data, launch, known)?;
         if let Edit::Write(after, outcome) = &edit {
             let entry = &data[client.section]["zack"];
@@ -510,6 +554,8 @@ fn install_client(
             let mut mine = mine.borrow_mut();
             mine.back = clean.map(|clean| Undo::between(&clean, after));
             if *outcome == Outcome::Installed {
+                // Without the entry it is not the file of an earlier time, if there is one.
+                mine.created = !is_there(&place);
                 mine.made = data.get(client.section).is_none();
             }
         }
@@ -604,7 +650,7 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
             forget()?;
             continue;
         };
-        match remove_client(name, &place, &mine) {
+        match remove_client(receipt, name, &place, &mine) {
             Err(e) => {
                 let at = place.display();
                 say(true, format!("{name} still has its Zack entry. {at}: {e}"));
@@ -622,8 +668,8 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
             }
             Ok(Found::Nothing) => {}
             Ok(Found::Ours(own)) => {
-                if mine.created && fs::read(&place).is_ok_and(|bytes| bytes.is_empty()) {
-                    let _ = fs::remove_file(&place);
+                if mine.created && Spot::of(&place)?.place() == old {
+                    take(&place, Ours::File(&|bytes| bytes.is_empty())).at(place.display())?;
                 }
                 let own = match own.len() {
                     0 => String::new(),
@@ -639,7 +685,55 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
     receipt.settle(&mut say)?;
     Ok(gone)
 }
-fn remove_client(name: &str, place: &Path, mine: &Installed) -> Result<Found> {
+/// Entries that start Zack although nothing on the list says so. Only looks, and into every file
+/// that a client may read.
+pub fn unlisted(homes: &Homes, receipt: Option<&Receipt>) -> Vec<(&'static str, PathBuf)> {
+    let starts = |target: &Target| {
+        let client = Client::of(target.name);
+        let spot = Spot::of(&target.path).ok()?;
+        if receipt.is_some_and(|r| listed(r, spot.place()).is_some()) {
+            return None;
+        }
+        let data = look(spot.place(), client.form)?;
+        let entry = &data[client.section]["zack"];
+        let words = [&entry["command"], &entry["args"]];
+        let words = words.into_iter().flat_map(|v| match v {
+            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+            one => Vec::from_iter(one.as_str()),
+        });
+        let words: Vec<&str> = words.collect();
+        // `Launch::new` writes nothing else.
+        let (exe, args) = words.split_first()?;
+        let ours = matches!(
+            args,
+            ["mcp", "--profile", _] | ["mcp", "--code", "--profile", _]
+        );
+        (ours && exe.rsplit('/').next() == Some("zack")).then_some(())
+    };
+    let all = places(homes).into_iter();
+    all.filter(|t| starts(t).is_some())
+        .map(|t| (t.name, t.path))
+        .collect()
+}
+/// For `install.sh`, when there is no command and no list. One line for each file of a client that
+/// starts Zack, or that nobody can read although it speaks of Zack.
+pub fn look_for_entries(homes: &Homes) -> Vec<String> {
+    let starts = unlisted(homes, None);
+    let line = |t: Target| {
+        let at = t.path.display();
+        if starts.iter().any(|(_, path)| *path == t.path) {
+            return Some(format!("{} starts Zack: {at}", t.name));
+        }
+        if !t.path.exists() || look(&t.path, Client::of(t.name).form).is_some() {
+            return None;
+        }
+        let bytes = fs::read(&t.path);
+        let speaks = bytes.map_or(true, |b| b.windows(4).any(|w| w == b"zack"));
+        speaks.then(|| format!("{} may start Zack, nobody can read {at}", t.name))
+    };
+    places(homes).into_iter().filter_map(line).collect()
+}
+fn remove_client(receipt: &Receipt, name: &str, place: &Path, mine: &Installed) -> Result<Found> {
     let client = Client::of(name);
     let found = RefCell::new(Found::Nothing);
     let rules = Rules {
@@ -647,7 +741,7 @@ fn remove_client(name: &str, place: &Path, mine: &Installed) -> Result<Found> {
         without: &|data| client.others(data),
         ready: &|_| Ok(()),
     };
-    edit_file(place, &rules, |text, data| {
+    edit_file(receipt, &Spot::of(place)?, &rules, |text, data| {
         let entry = &data[client.section]["zack"];
         let launches = [Some(&mine.launch), mine.earlier.as_ref()];
         let mut launches = launches.into_iter().flatten();

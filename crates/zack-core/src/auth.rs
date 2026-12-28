@@ -4,6 +4,7 @@ use crate::access::{
     Cursor, Get, Viewer, concealed, db, json, object, page_size, redact, scope_tx, total, unjson,
     visible,
 };
+use crate::requests::effective;
 use crate::sync::{Audience, Frame};
 use crate::{Call, Output, Principal, Tx, issue_visible};
 use hmac::{Hmac, Mac};
@@ -17,29 +18,6 @@ use zeroize::Zeroizing;
 const STALE_SECONDS: i64 = 90;
 /// v1 desktop sessions end after 30 days without use.
 const APP_SESSION_IDLE_DAYS: i64 = 30;
-
-/// SQL for the tool the agent `$actor` was last at work in: a column of the query around it, over
-/// the row of `actors` called `$actor`. NULL for people and where no session said.
-#[macro_export]
-macro_rules! newest_client {
-    ($actor:literal) => {
-        concat!(
-            "(SELECT s.client FROM agent_sessions s JOIN connections c ON c.workspace_id=s.workspace_id
-              AND c.id=s.connection_id WHERE ", $actor, ".kind='agent' AND s.workspace_id=", $actor,
-            ".workspace_id AND c.actor_id=", $actor,
-            ".id AND s.client IS NOT NULL ORDER BY s.used_at DESC,s.id LIMIT 1)"
-        )
-    };
-}
-
-/// A tool's word as it is kept. It comes from outside, so anything else is dropped, not refused:
-/// a heartbeat must not fail over a logo.
-fn tool(word: &str) -> bool {
-    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    word.len() <= 40
-        && word.bytes().next().is_some_and(plain)
-        && word.bytes().all(|b| plain(b) || b"._-".contains(&b))
-}
 
 /// Everybody sees who is present. What they work on is named only to those who may read it.
 pub(crate) async fn sessions(
@@ -85,6 +63,7 @@ pub(crate) async fn sessions(
             last_seen: row.get("last_seen"),
             acked: Seq::new(row.get("acked_seq"))?,
             receipts: vec![],
+            undecided: vec![],
         })
     })
     .collect()
@@ -96,12 +75,9 @@ pub(crate) async fn actors(
     ids: &[Id],
 ) -> Result<Vec<ActorDetail>, ErrorCode> {
     let workspace = viewer.workspace;
-    let rows = sqlx::query(concat!(
-        "SELECT a.*,",
-        newest_client!("a"),
-        " AS client FROM actors a WHERE a.workspace_id=$1 AND a.id=ANY($2) AND a.archived_at IS NULL
-         ORDER BY a.id"
-    ))
+    let rows = sqlx::query(
+        "SELECT * FROM actors WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL ORDER BY id",
+    )
     .bind(workspace)
     .bind(ids)
     .fetch_all(&mut **tx)
@@ -138,7 +114,10 @@ pub(crate) async fn actors(
                 owner: row.get("owner_id"),
                 capabilities: row.get("capabilities"),
                 enabled,
-                client: row.get("client"),
+                client: serde_json::from_value(
+                    row.get::<serde_json::Value, _>("policy")["client"].clone(),
+                )
+                .ok(),
                 targets: targets
                     .iter()
                     .filter(|t| t.get::<Id, _>("actor_id") == id)
@@ -246,16 +225,16 @@ pub(crate) async fn known_receipts(
     session.receipts = known;
     Ok(())
 }
-/// Notes what became of answers. Returns whether that was news.
+/// Notes what became of answers. Returns whether that was news, and which requests are not decided.
 async fn note_receipts(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     session: Id,
     news: Vec<AnswerReceipt>,
-) -> Result<bool, ErrorCode> {
-    const KEPT: usize = 20;
+) -> Result<(bool, Vec<Id>), ErrorCode> {
+    const KEPT: usize = 50;
     if news.is_empty() {
-        return Ok(false);
+        return Ok((false, vec![]));
     }
     let old: serde_json::Value = sqlx::query_scalar(
         "SELECT receipts FROM agent_sessions WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
@@ -271,28 +250,82 @@ async fn note_receipts(
         .map_err(db)?;
     let old: Vec<AnswerReceipt> = unjson(old)?;
     let mut all = old.clone();
+    let ids: Vec<Id> = news.iter().map(|r| r.request).collect();
+    // Others can see the request too, but only whoever waited for it knows what became of it. The
+    // state is the one that `request.list` shows, or a receipt could come before the sweep.
+    let waited: Vec<(Id, bool, bool, String, bool)> = sqlx::query_as(concat!(
+        "SELECT r.id,r.requester_connection_id IS NOT DISTINCT FROM $3,r.claimant_connection_id IS NOT DISTINCT FROM $3,",
+        effective!(),
+        ",r.outcome->'late_at' IS NOT NULL FROM requests r WHERE r.workspace_id=$1 AND r.id=ANY($2)
+           AND $3 IN (r.requester_connection_id,r.claimant_connection_id)",
+    ))
+    .bind(viewer.workspace)
+    .bind(ids)
+    .bind(viewer.connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (mut read, mut undecided) = (vec![], vec![]);
     for mut new in news {
         // The listener does not know every request that was removed in the meantime.
+        let Some((_, asked, claimed, state, late)) =
+            waited.iter().find(|(id, ..)| *id == new.request)
+        else {
+            continue;
+        };
         if !visible(tx, viewer, "request", new.request).await? {
             continue;
         }
+        match state.as_str() {
+            "withdrawn" | "expired" => continue,
+            // For the one who took it over this is the answer.
+            "released" if *claimed => {}
+            "pending" | "open" | "pending_release" | "released" => {
+                undecided.push(new.request);
+                continue;
+            }
+            _ if !asked => continue,
+            _ => {}
+        }
+        // An id of the client and nothing else.
+        let plain =
+            |s: &String| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+        new.session = new.session.filter(plain);
+        if new.state == ReceiptState::Working {
+            read.push(new.request);
+        }
         new.at = new.at.min(now);
         new.working_at = (new.state == ReceiptState::Working).then_some(new.at);
+        // It counted when the deadline passed without an answer, and at no other time.
+        new.fallback &= new.working_at.is_some() && (state == "fallback" || *late);
         match all.iter_mut().find(|r| r.request == new.request) {
             // It says the rest of a delivery that is already known, in either order.
             Some(known) if new.state == ReceiptState::Working => {
-                known.working_at = known.working_at.or(new.working_at);
+                if known.working_at.is_none() {
+                    (known.working_at, known.fallback) = (new.working_at, new.fallback);
+                }
             }
+            // Said twice, for example after a restart.
+            Some(known) if known.state == new.state => {}
             Some(known) => {
-                new.working_at = known.working_at;
+                (new.working_at, new.fallback) = (known.working_at, known.fallback);
                 *known = new;
             }
             None => all.push(new),
         }
     }
+    if !read.is_empty() {
+        sqlx::query("UPDATE requests SET read_at=$3 WHERE workspace_id=$1 AND id=ANY($2) AND read_at IS NULL")
+            .bind(viewer.workspace)
+            .bind(read)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
     all.drain(..all.len().saturating_sub(KEPT));
     if all == old {
-        return Ok(false);
+        return Ok((false, undecided));
     }
     sqlx::query("UPDATE agent_sessions SET receipts=$3 WHERE workspace_id=$1 AND id=$2")
         .bind(viewer.workspace)
@@ -301,20 +334,7 @@ async fn note_receipts(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    Ok(true)
-}
-
-async fn client_of(tx: &mut Tx<'_>, auth: Principal) -> Result<Option<String>, ErrorCode> {
-    sqlx::query_scalar(concat!(
-        "SELECT ",
-        newest_client!("a"),
-        " FROM actors a WHERE a.workspace_id=$1 AND a.id=$2"
-    ))
-    .bind(auth.workspace)
-    .bind(auth.actor)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)
+    Ok((true, undecided))
 }
 
 pub async fn session_beat(
@@ -332,12 +352,10 @@ pub async fn session_beat(
     {
         return Err(NotFound);
     }
-    let client = input.client.filter(|word| tool(word));
     // An unchanged beat that is still fresh only moves last_seen. Coming back from stale is news.
     let same: Option<Id> = sqlx::query_scalar(
         "UPDATE agent_sessions SET last_seen=clock_timestamp() WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
            AND state=$4 AND issue_id IS NOT DISTINCT FROM $5 AND listener=$6 AND archived_at IS NULL
-           AND client IS NOT DISTINCT FROM COALESCE($8,client)
            AND last_seen>clock_timestamp()-make_interval(secs=>$7) RETURNING id",
     )
     .bind(auth.workspace)
@@ -347,25 +365,21 @@ pub async fn session_beat(
     .bind(input.issue)
     .bind(input.listener)
     .bind(STALE_SECONDS as f64)
-    .bind(&client)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    // The actor's record names the tool, so replicas need it anew when that changes.
+    // The agent's record says which program it was last at work in, for its logo.
     let mut renamed = None;
     let id = match same {
         Some(id) => id,
         None => {
-            let before = client_of(tx, auth).await?;
             // The same session resumes where it was. Another one has acknowledged nothing yet,
             // whatever its neighbours on this installation have done.
             let id: Id = sqlx::query_scalar(
-                "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,issue_id,listener,last_seen,acked_seq,client)
-                 VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),0,$7)
+                "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,issue_id,listener,last_seen,acked_seq)
+                 VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),0)
                  ON CONFLICT(workspace_id,connection_id,session_id) DO UPDATE SET state=excluded.state,issue_id=excluded.issue_id,
-                   listener=excluded.listener,last_seen=excluded.last_seen,archived_at=NULL,rev=agent_sessions.rev+1,updated_at=now(),
-                   client=COALESCE(excluded.client,agent_sessions.client),
-                   used_at=CASE WHEN excluded.state='working' THEN excluded.last_seen ELSE agent_sessions.used_at END
+                   listener=excluded.listener,last_seen=excluded.last_seen,archived_at=NULL,rev=agent_sessions.rev+1,updated_at=now()
                  RETURNING id",
             )
             .bind(auth.workspace)
@@ -374,25 +388,30 @@ pub async fn session_beat(
             .bind(crate::access::wire(&input.state))
             .bind(input.issue)
             .bind(input.listener)
-            .bind(&client)
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
-            if client_of(tx, auth).await? != before {
-                let rev = sqlx::query(
-                    "UPDATE actors SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING rev",
+            if let Some(client) = input.client
+                && input.state == Presence::Working
+            {
+                renamed = sqlx::query(
+                    "UPDATE actors SET policy=jsonb_set(policy,'{client}',$3),rev=rev+1,updated_at=now()
+                     WHERE workspace_id=$1 AND id=$2 AND kind='agent' AND policy->'client' IS DISTINCT FROM $3
+                     RETURNING rev",
                 )
                 .bind(auth.workspace)
                 .bind(auth.actor)
-                .fetch_one(&mut **tx)
+                .bind(sqlx::types::Json(client))
+                .fetch_optional(&mut **tx)
                 .await
-                .map_err(db)?;
-                renamed = Some(rev.rev_of("rev")?);
+                .map_err(db)?
+                .map(|row| row.rev_of("rev"))
+                .transpose()?;
             }
             id
         }
     };
-    let news = note_receipts(tx, &viewer, id, input.receipts).await?;
+    let (news, undecided) = note_receipts(tx, &viewer, id, input.receipts).await?;
     if news && same.is_some() {
         sqlx::query(
             "UPDATE agent_sessions SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2",
@@ -403,10 +422,11 @@ pub async fn session_beat(
         .await
         .map_err(db)?;
     }
-    let session = sessions(tx, &viewer, Some(&[id]), None)
+    let mut session = sessions(tx, &viewer, Some(&[id]), None)
         .await?
         .pop()
         .ok_or(NotFound)?;
+    session.undecided = undecided;
     if same.is_none() || news {
         // Presence is state, not history: replicas learn it, the audit log stays quiet.
         let mut frame = Frame::default();
@@ -678,6 +698,15 @@ async fn replayed(
                 json(&PageOrProposal::Proposal { value })
             }
         },
+        Input::IssueTransition(_) | Input::ProjectSave(_) | Input::LabelSave(_)
+            if result["type"] == "proposal" =>
+        {
+            let IssueOrProposal::Proposal { mut value } = unjson(result)? else {
+                return Err(Unavailable);
+            };
+            crate::issues::redact_proposal(tx, viewer, &mut value).await?;
+            json(&IssueOrProposal::Proposal { value })
+        }
         Input::GraphLink(_) => {
             let edge: GraphEdge = unjson(result)?;
             let open: Option<bool> = sqlx::query_scalar(

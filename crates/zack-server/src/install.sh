@@ -21,7 +21,7 @@ platform() {
   case "$(uname -s)" in
     Darwin) os=apple-darwin ;;
     Linux) os=unknown-linux-gnu ;;
-    *) fail "this command is for Mac and Linux. Get Zack for Windows at $ORIGIN/download" ;;
+    *) fail "this command is for Mac and Linux. Zack for Windows comes with the next version. See $ORIGIN/download" ;;
   esac
   arch=$(uname -m)
   # A terminal under Rosetta calls an Apple silicon Mac x86_64.
@@ -78,7 +78,7 @@ download() {
 install() {
   "$1" --version >/dev/null 2>&1 ||
     fail "the download does not run in $tmp. Set TMPDIR to a folder where programs may run, then run this again"
-  "$1" setup install "$2" --bin "$BIN" --apps "$APPS" --shell "$profile" --data "$data" --origin "$ORIGIN" </dev/null || exit 1
+  "$1" setup install "$2" --bin "$BIN" --apps "$APPS" --shell "$profile" --origin "$ORIGIN" </dev/null || exit 1
 }
 install_mac() {
   download Zack-macos.zip
@@ -87,7 +87,8 @@ install_mac() {
 }
 install_linux() {
   [ "$arch" = x86_64 ] || fail "there is no Linux build for $arch yet. See $ORIGIN/download"
-  if [ -n "$screen" ]; then
+  # With the app, the command is a link into it.
+  if [ -n "$screen" ] || [ -h "$BIN/zack" ]; then
     download Zack-linux-x64.tar.gz
     tar -xzf "$tmp/Zack-linux-x64.tar.gz" -C "$tmp" || fail 'the app could not be unpacked'
     install "$tmp/Zack/bin/zack" "$tmp/Zack"
@@ -108,26 +109,69 @@ open_app() {
 
 # Only the command that is on the list may take the list back. A link leads into the app.
 listed() {
-  [ -x "$BIN/zack" ] || return 1
   if [ -h "$BIN/zack" ]; then entry="\"$BIN/zack\": \"$(readlink "$BIN/zack")\""; else entry="\"$(sum "$BIN/zack")\""; fi
   grep -qF "$entry" "$root/receipt.json"
 }
+# Agents that start Zack. Only the command can read their files, so a checked one from the release
+# looks and is thrown away again. `places` in adapters.rs has the same files.
+look() {
+  config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+  maybe= starts=
+  for file in "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" "${CODEX_HOME:-$HOME/.codex}/config.toml" \
+    "$HOME/.cursor/mcp.json" "$HOME/.gemini/antigravity/mcp_config.json" \
+    "$HOME/.gemini/config/mcp_config.json" "$HOME/.gemini/settings.json" \
+    "$config/opencode.jsonc" "$config/opencode.json" "$HOME/.hermes/config.yaml"; do
+    [ -e "$file" ] || continue
+    if [ ! -r "$file" ] || grep -q zack "$file"; then maybe="$maybe
+  $file"; fi
+  done
+  # Without the word there is no entry.
+  [ -n "$maybe" ] || return 0
+  cli="zack-$arch-$os"
+  if [ -n "$BASE" ] && [ -n "$KEY" ] && have curl && (download "$cli") 2>/dev/null &&
+    chmod 755 "$tmp/$cli" && starts=$("$tmp/$cli" setup look </dev/null 2>/dev/null); then maybe=; else starts=; fi
+}
 uninstall() {
-  if [ -e "$root/receipt.json" ] && listed; then
-    "$BIN/zack" setup uninstall --data "$data" </dev/null || exit 1
-    return
+  why='there is no list of what Zack put on this computer, so nothing was removed. If these are from Zack, run zack disconnect, then delete them yourself'
+  if [ -e "$root/receipt.json" ]; then
+    if [ ! -x "$BIN/zack" ]; then
+      why='the zack command is gone, but not everything else is. Run the install line once, then remove Zack again'
+    elif listed; then
+      "$BIN/zack" setup uninstall --data "$data" </dev/null || exit 1
+      return
+    else
+      why="$BIN/zack is not the command on the list in $root/receipt.json, so nothing was removed. Move it away, install Zack again, then remove it"
+    fi
   fi
   # Nobody else can tell whose these are.
   left=
   for place in "$BIN/zack" "$HOME/.local/bin/zack-app" "$HOME/.local/lib/zack-app" "$APPS/Zack.app" \
-    "$HOME/Applications/Zack.app" "$root" "$data"; do
+    "$HOME/Applications/Zack.app" "$root"; do
     if [ -e "$place" ] || [ -h "$place" ]; then left="$left
   $place"; fi
   done
   if grep -qsF "$MARK" "$profile"; then left="$left
   the line in $profile that ends with $MARK"; fi
-  [ ! -e "$root/receipt.json" ] || fail "$BIN/zack is not the command that was installed here, so nothing was removed. Move it away, install Zack again, then remove it. This is still here:$left"
-  [ -z "$left" ] || fail "there is no list of what Zack put on this computer, so nothing was removed. If these are from Zack, run zack disconnect, then delete them yourself:$left"
+  for unit in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"/zack-*.service; do
+    if [ -e "$unit" ]; then left="$left
+  $unit, after: systemctl --user disable --now ${unit##*/}"; fi
+  done
+  for agent in "$HOME/Library/LaunchAgents"/io.github.duozokker.zack.listener.*.plist; do
+    label=${agent##*/}
+    if [ -e "$agent" ]; then left="$left
+  $agent, after: launchctl bootout gui/$(id -u)/${label%.plist}"; fi
+  done
+  look
+  if [ -n "$left" ]; then left="$why:$left"; elif [ -n "$starts$maybe" ]; then
+    left='there is no list of what Zack put on this computer, so nothing was removed'
+  fi
+  [ -z "$starts" ] || left="$left
+Agents still start Zack. Take the entry named zack out of these files:
+$starts"
+  [ -z "$maybe" ] || left="$left
+These files speak of zack, and nobody checked them, because the zack command is not here and could not be downloaded. If there is an entry named zack in one, take it out:$maybe"
+  [ -z "$left" ] || fail "$left"
+  [ ! -e "$data" ] || say "The app's own files stay in $data. Delete that folder when you want"
   say 'Zack is removed'
 }
 

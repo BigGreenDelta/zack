@@ -33,6 +33,10 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
         run: scripts/check-migrations.sh "$BASE"
+      - name: Every icon file comes from the drawing, if one changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+        run: scripts/desktop/check-icons.sh "$BASE"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - name: Frozen MCP bytes (2918 / 830 / 847)
         run: scripts/verify-all.sh fixtures
@@ -75,6 +79,25 @@ jobs:
       # The migration test passes without checking anything when DATABASE_URL is unset.
       - name: Test, with live Postgres and the tear-pbt properties
         run: cargo test --locked --workspace --no-fail-fast -- --test-threads=4
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+      # The programs just built, in the schema the tests left: two agents work through every case.
+      - name: Two agents in the lab
+        timeout-minutes: 3
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+        run: |
+          lab=$RUNNER_TEMP/lab
+          trap 'scripts/lab-env.sh stop "$lab"' EXIT
+          for step in start probe verify; do
+            scripts/lab-env.sh $step "$lab" > "$RUNNER_TEMP/$step.txt" 2>&1 || {
+              cat "$RUNNER_TEMP/$step.txt"
+              echo "::error title=lab-env.sh $step::$(grep -A1 -E '^(FAIL|lab-env:)' "$RUNNER_TEMP/$step.txt" | tr -s '\n ' ' ')"
+              exit 1
+            }
+          done
+          cat "$RUNNER_TEMP/verify.txt"
+      - run: cargo test --locked -p zack-cli --features migration
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       # Whoever tries out a branch takes the programs this job tested instead of building them again.
@@ -151,8 +174,19 @@ jobs:
 
   # Real clients at pinned versions, a real server and a scripted model.
   day:
+    name: day (${{ matrix.client }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: claude
+            others: codex,opencode
+          - client: codex
+            others: claude,opencode
+          - client: opencode
+            others: claude,codex
     services:
       db:
         image: pgvector/pgvector:pg17
@@ -176,24 +210,30 @@ jobs:
       - run: cargo build --locked -p zack-cli -p zack-server
       - uses: actions/upload-artifact@v7
         with:
-          name: day-test-binaries
+          name: day-test-binaries-${{ matrix.client }}
           path: |
             target/debug/zack
             target/debug/zack-server
           retention-days: 3
       - run: npm install --global @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0 @opencode/cli@2.6.7
+      # Codex builds its sandbox in a user namespace, which this image forbids to plain programs.
+      - name: Let the sandbox of Codex start
+        if: matrix.client == 'codex'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: An answer goes to the session that asked, once
         run: python3 -I scripts/day-test/run.py --keep
         env:
+          DAY_TEST_SKIP: ${{ matrix.others }}
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: always()
         with:
-          name: day-test
+          name: day-test-${{ matrix.client }}
           path: |
             /tmp/zack-day-*/*.jsonl
             /tmp/zack-day-*/*.log
             /tmp/zack-day-*/*.screen
+            /tmp/zack-day-*/*.touched
             /tmp/zack-day-*/lab/.operator/server.log
           include-hidden-files: true
           if-no-files-found: ignore

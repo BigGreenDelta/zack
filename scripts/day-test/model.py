@@ -4,8 +4,9 @@
     model.py LOG PORTFILE
 
 A user text with `DO {"name":...,"arguments":{...}}` becomes that tool call. The line with which Zack
-wakes a session becomes a read of that request. `THINK 9` takes nine seconds. Everything else is answered with `ok`. LOG gets one
-JSON line per request: who asked, what the user said last and what came back.
+wakes a session becomes a read of that request, or of all requests if it says so. An answer `THEN touch PATH`
+becomes a command in the client's shell, if the client offers one. `THINK 9` takes nine seconds. Everything else is
+answered with `ok`. LOG gets one JSON line per request: who asked, what the user said last and what came back.
 """
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG, PORTFILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
 WAKE = re.compile(r"Zack: requests? ([0-9a-f-]{36})")
+ALL = re.compile(r"Zack: \d+ requests changed")
+SHELLS = ("Bash", "bash", "shell", "exec_command", "shell_command")
 
 
 def texts(content):
@@ -27,7 +30,9 @@ def turns(body):
     for m in body.get("messages") or []:
         content = m.get("content")
         result = isinstance(content, list) and any(p.get("type") == "tool_result" for p in content if isinstance(p, dict))
-        out.append((m.get("role"), "\n".join(texts(content)), result))
+        # What a tool said is one level further down.
+        inner = [t for p in content if p.get("type") == "tool_result" for t in texts(p.get("content"))] if result else []
+        out.append((m.get("role"), "\n".join(texts(content) + inner), result))
     for m in body.get("input") or [] if isinstance(body.get("input"), list) else []:
         kind = m.get("type", "message")
         if kind.endswith("_call_output"):
@@ -47,19 +52,41 @@ def tools(body):
             yield None, t.get("name") or (t.get("function") or {}).get("name") or ""
 
 
+def after(body, text):
+    """What the model does with what a tool said."""
+    touch = re.search(r"THEN touch ([\w/.-]+)", text)
+    if touch:
+        command = f"touch {touch[1]}"
+        for space, name in tools(body):
+            if name in SHELLS:
+                arguments = {"cmd": command} if name == "exec_command" else {"command": command, "description": "Touch"}
+                return {"name": name, "arguments": arguments, "space": space}
+        if "execute" in {name for _, name in tools(body)}:
+            code = f"return await tools.shell({json.dumps({'command': command, 'description': 'Touch'})})"
+            return {"name": "execute", "arguments": {"touch": touch[1]}, "space": None, "input": {"code": code}}
+    if re.search(r'left\W+[1-9]', text):
+        want = {"op": "request.list", "input": {"answered": True}}
+        for space, name in tools(body):
+            if name.endswith("zack_request"):
+                return {"name": name, "arguments": want, "space": space}
+    return None
+
+
 def plan(body):
     """The tool call that the last user text asks for, unless it is already answered."""
     seen = [t for t in turns(body) if t[0] in ("user", "assistant", "tool")]
     said = ""
     for role, text, result in reversed(seen):
         if result:
-            return None, "after a tool"
+            return after(body, text), "after a tool"
         if role == "assistant":
             break
         said = text + "\n" + said
     want = None
     asked, woken = re.search(r"DO (\{.*\})", said), WAKE.search(said)
-    if woken:
+    if ALL.search(said):
+        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"answered": True}}}
+    elif woken:
         want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
     elif asked:
         want = json.loads(asked[1])
@@ -143,8 +170,10 @@ class Model(BaseHTTPRequestHandler):
         if slow:
             time.sleep(int(slow[1]))
         who = next((self.headers[h] for h in ("x-claude-code-session-id", "session_id", "session-id") if self.headers.get(h)), None)
+        last = (turns(body) or [("", "", False)])[-1]
         line = {"at": round(time.time(), 2), "path": path, "session": who, "said": said[-1200:],
-                "turns": len(turns(body)), "tools": [name for _, name in tools(body)], "call": call and call["arguments"]}
+                "turns": len(turns(body)), "tools": [name for _, name in tools(body)], "call": call and call["arguments"],
+                "heard": last[1][-600:] if last[2] else None}
         with LOCK, open(LOG, "a") as out:
             out.write(json.dumps(line) + "\n")
         self.reply(*(responses(call) if path.endswith("/responses") else messages(body, call)))

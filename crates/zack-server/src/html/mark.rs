@@ -5,25 +5,11 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use zack_proto::mark::{self, Mark};
+use zack_proto::mark;
 
-/// One colour, the colour of the text around it: lists and cards.
 pub(crate) fn one(name: &str) -> String {
-    masked(mark::agent(name))
-}
-
-/// The tool's own colours, on the screen that connects it.
-pub(crate) fn colored(name: &str) -> String {
-    let m = mark::agent(name);
-    if m.color.is_some() {
-        format!("<i class=\"mk col-{}\" aria-hidden=\"true\"></i>", m.id)
-    } else {
-        masked(m)
-    }
-}
-
-fn masked(m: &Mark) -> String {
-    format!("<i class=\"mk one mk-{}\" aria-hidden=\"true\"></i>", m.id)
+    let id = mark::agent(name).id;
+    format!("<i class=\"mk mk-{id}\" aria-hidden=\"true\"></i>")
 }
 
 pub(crate) async fn file(Path(file): Path<String>) -> Response {
@@ -50,28 +36,16 @@ mod tests {
         for m in mark::MARKS.iter().chain([&mark::NEUTRAL]) {
             let rule = format!(".mk-{}{{--mk:url(/marks/{}.svg)}}", m.id, m.id);
             assert!(super::super::CSS.contains(&rule), "{rule}");
-            let rule = format!(
-                ".col-{}{{background:url(/marks/{}-color.svg) center/contain no-repeat}}",
-                m.id, m.id
-            );
-            assert_eq!(
-                super::super::CSS.contains(&rule),
-                m.color.is_some(),
-                "{rule}"
-            );
         }
     }
 
     #[test]
     fn a_name_gets_its_tool_and_nothing_of_the_name_reaches_the_page() {
         assert!(one("codex-hetzner").contains("mk-codex"));
-        assert!(colored("claude-macbook").contains("col-claudecode"));
-        assert!(colored("cursor").contains("mk-cursor"));
-        assert!(colored("kimi").contains("mk one mk-kimi"));
         for hostile in ["\"><script>", "../../etc"] {
             assert_eq!(
                 one(hostile),
-                "<i class=\"mk one mk-agent\" aria-hidden=\"true\"></i>"
+                "<i class=\"mk mk-agent\" aria-hidden=\"true\"></i>"
             );
         }
     }
@@ -80,8 +54,7 @@ mod tests {
     async fn only_the_drawings_are_served() {
         let get = |name: &str| file(Path(name.to_owned()));
         assert_eq!(get("codex.svg").await.status(), StatusCode::OK);
-        assert_eq!(get("claudecode-color.svg").await.status(), StatusCode::OK);
-        for name in ["codex", "nope.svg", "../codex.svg", "codex-color.svg"] {
+        for name in ["codex", "nope.svg", "../codex.svg"] {
             assert_eq!(get(name).await.status(), StatusCode::NOT_FOUND, "{name}");
         }
     }

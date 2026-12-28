@@ -299,7 +299,7 @@ fn receipts_and_lines_are_optional() {
         session
     );
     let receipt = json!({"request":Id::nil(),"state":"open_session",
-        "at":"2027-01-02T03:04:05Z","client":"Codex"});
+        "at":"2027-01-02T03:04:05Z","client":"codex"});
     let mut row = session;
     row["receipts"] = json!([receipt]);
     assert_eq!(
@@ -311,7 +311,7 @@ fn receipts_and_lines_are_optional() {
         to_value(from_value::<SessionBeatInput>(beat.clone()).unwrap()).unwrap(),
         beat
     );
-    // A released program sends no tool, a newer one adds it.
+    // A released program names none, a newer one does.
     let mut told = beat;
     told["client"] = json!("codex");
     assert_eq!(

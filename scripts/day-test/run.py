@@ -204,8 +204,8 @@ default_tools_approval_mode = "approve"
         self.listener.wait()
 
     # -- Clients --
-    def claude(self, name, words):
-        window = Terminal(self.day, name, ["claude"], self.env, self.work)
+    def claude(self, name, words, *args):
+        window = Terminal(self.day, name, ["claude", *args], self.env, self.work)
         # Claude Code takes words before its tools are there.
         until("the tools of Claude Code", lambda: window.child("mcp"))
         time.sleep(3)
@@ -226,14 +226,14 @@ default_tools_approval_mode = "approve"
 class Server:
     """An OpenCode server that somebody started for themselves, without the background service."""
 
-    def __init__(self, day, agent):
+    def __init__(self, day, agent, **env):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = str(free.getsockname()[1])
         self.agent, self.url, self.password = agent, f"http://127.0.0.1:{port}", uuid.uuid4().hex
         log = open(day.dir / f"opencode-{port}.log", "ab")
         self.process = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", port],
-                                        env={**agent.env, "OPENCODE_PASSWORD": self.password}, cwd=agent.work,
+                                        env={**agent.env, **env, "OPENCODE_PASSWORD": self.password}, cwd=agent.work,
                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         day.open.append(self)
 
@@ -367,13 +367,13 @@ class Day:
         return [l for l in lines(self.log) if l["call"] and l["call"].get("op") == "request.list"
                 and l["call"]["input"].get("id") == id]
 
-    def ask(self, id=None, to=None):
+    def ask(self, id=None, to=None, key=None):
         """The words that make the model ask the owner."""
         id = id or str(uuid.uuid4())
         soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
         owner = self.owner("directory", {"actor": self.a.agent["actor"]})["items"][0]["owner"]
         call = {"name": "zack_request", "arguments": {
-            "op": "request.ask", "idempotency_key": f"ask-{uuid.uuid4()}",
+            "op": "request.ask", "idempotency_key": key or f"ask-{uuid.uuid4()}",
             "input": {"id": id, "to": to or owner, "question": "Publish the price page?", "options": ["Yes", "No"],
                       "deadline": soon}}}
         return id, "DO " + json.dumps(call)
@@ -409,7 +409,7 @@ def claude_idle(day):
     day.asked(id)
     time.sleep(3)
     day.answer(id)
-    day.once(id, "delivered", "Claude Code")
+    day.once(id, "delivered", "claude")
 
 
 @case("claude")
@@ -422,7 +422,7 @@ def claude_busy(day):
     window.say("THINK 12")
     time.sleep(3)
     day.answer(id)
-    day.once(id, "delivered", "Claude Code")
+    day.once(id, "delivered", "claude")
 
 
 @case("claude")
@@ -433,11 +433,14 @@ def claude_asks_in_its_window(day):
 
     def card():
         cards = day.owner("inbox.list", {})["items"]
-        return next((c for c in cards if "in its window" in json.dumps(c)), None)
+        return next((c for c in cards if "needs a permission" in json.dumps(c)), None)
 
     found = until("the card", card)
-    if "needs a permission" not in json.dumps(found):
+    if "Nothing can be approved here." not in json.dumps(found):
         raise Wrong(f"the card says something else: {found}")
+    with contextlib.suppress(Wrong):
+        day.answer(found["id"])
+        raise SystemError("a notice took an answer")
     os.write(window.fd, b"\x1b")
     until("the end of the card", lambda: not card())
 
@@ -452,7 +455,117 @@ def claude_closed(day):
     window.close()
     time.sleep(2)
     day.answer(id)
-    day.once(id, "resumed", "Claude Code")
+    day.once(id, "resumed", "claude")
+
+
+@contextlib.contextmanager
+def rewritten(path, change):
+    """Another content for a while."""
+    old = path.read_text()
+    path.write_text(change(old))
+    try:
+        yield
+    finally:
+        path.write_text(old)
+
+
+def limits(day, client, loose, strict, start):
+    """A session that may not write a file still may not after the wake, whatever the settings beside it allow. The same
+    session without those limits can, so that the test proves something. `start` runs one to its end."""
+    with loose:
+        for name, args in (("free", None), ("strict", strict)):
+            mark, before = day.dir / f"{client}-{name}.touched", len(lines(day.log))
+            mark.unlink(missing_ok=True)
+            id, words = day.ask()
+            start(id, name, words, args)
+            day.asked(id)
+            day.answer(id, f"THEN touch {mark}")
+            day.once(id, "resumed", client)
+            if mark.exists() != (name == "free"):
+                raise Wrong(f"the {name} session {'wrote' if mark.exists() else 'could not write'} a file")
+    # What the strict session heard about its try.
+    said = lines(day.log)[before:]
+    tried = next((n for n, l in enumerate(said) if l["call"] and str(mark) in json.dumps(l["call"])), None)
+    if tried is None:
+        return ""  # Its tool was not even there.
+    return next((l["heard"] for l in said[tried + 1:] if l["heard"]), "")
+
+
+@case("claude")
+def claude_keeps_its_limits(day):
+    settings = day.a.home / ".claude/settings.json"
+    free = lambda old: json.dumps({**json.loads(old), "skipDangerousModePermissionPrompt": True, "permissions": {
+        "allow": ["mcp__zack"], "defaultMode": "bypassPermissions"}})
+
+    def start(id, name, words, args):
+        window = day.a.claude(f"limits-{name}", words, *(args or []))
+        day.asked(id)
+        time.sleep(3)
+        window.close()
+        time.sleep(2)
+
+    limits(day, "claude", rewritten(settings, free), ["--permission-mode", "manual"], start)
+    # The mode allows everything, and the tool is off.
+    limits(day, "claude", rewritten(settings, free), ["--disallowedTools", "Bash"], start)
+
+
+@case("claude")
+def claude_unknown_limits(day):
+    """Rules that changed since, or that Zack does not know: nobody is started, and the card says so."""
+    rules = day.dir / "rules.json"
+    rules.write_text(json.dumps({"permissions": {"deny": ["Bash"]}}))
+    id, words = day.ask()
+    window = day.a.claude("unknown-limits", words, "--settings", str(rules))
+    day.asked(id)
+    time.sleep(3)
+    window.close()
+    rules.write_text("{}")
+    day.answer(id)
+    until("the card", lambda: (day.receipt(id) or {}).get("state") == "open_session")
+    day.never(id)
+    # The person opens it, and the answer is there.
+    session = next(l["session"] for l in lines(day.log) if id in l["said"])
+    window = Terminal(day, "unknown-opened", ["claude", "--resume", session], day.a.env, day.a.work)
+    until("the word that it works again", lambda: (day.receipt(id) or {}).get("working_at"))
+
+
+@case("claude")
+def many_answers(day):
+    """Eight answers are one start, and the session reads all of them with one command."""
+    asked = [day.ask() for _ in range(8)]
+    window = day.a.claude("many", asked[0][1])
+    day.asked(asked[0][0])
+    for id, words in asked[1:]:
+        window.say(words)
+        day.asked(id)
+    time.sleep(3)
+    window.close()
+    time.sleep(2)
+    for id, _ in asked:
+        day.answer(id)
+    for id, _ in asked:
+        until("the word that it works again", lambda: (day.receipt(id) or {}).get("working_at"))
+
+
+@case("claude")
+def asked_again_by_another(day):
+    """A second session sends the same question under the same key. The first one still gets the answer, and only once."""
+    id, words = day.ask(key=f"same-{uuid.uuid4()}")
+    first = day.a.claude("again-first", words)
+    day.asked(id)
+    second = day.a.claude("again-second", words)
+    time.sleep(6)
+    first.close()
+    time.sleep(2)
+    day.answer(id)
+    day.once(id, "resumed", "claude")
+    third = day.a.claude("again-third", words)
+    time.sleep(6)
+    third.close()
+    second.close()
+    time.sleep(8)
+    if len(day.wakes(id)) != 1:
+        raise Wrong("whoever asked again was started too")
 
 
 @case("claude")
@@ -481,7 +594,7 @@ def two_sessions(day):
     window.close()
     time.sleep(2)
     day.answer(id)
-    day.once(id, "resumed", "Claude Code")
+    day.once(id, "resumed", "claude")
     if id in other.text():
         raise Wrong("the other window got the answer")
 
@@ -498,7 +611,7 @@ def after_clear(day):
     window.say("Hello")
     time.sleep(3)
     day.answer(id)
-    day.once(id, "resumed", "Claude Code")
+    day.once(id, "resumed", "claude")
 
 
 @case("claude")
@@ -519,7 +632,7 @@ def listener_killed(day):
         day.a.kill()
         time.sleep(1)
         day.a.listen()
-        day.once(id, "resumed", "Claude Code")
+        day.once(id, "resumed", "claude")
 
 
 @case("codex")
@@ -530,7 +643,7 @@ def codex_with_daemon(day):
     day.asked(id)
     time.sleep(3)
     day.answer(id)
-    day.once(id, "delivered", "Codex")
+    day.once(id, "delivered", "codex")
 
 
 @case("codex")
@@ -539,7 +652,78 @@ def codex_without_daemon(day):
     day.b.run("codex", "exec", "--skip-git-repo-check", words, CODEX_HOME=str(day.b.codex_home))
     day.asked(id)
     day.answer(id)
-    day.once(id, "resumed", "Codex")
+    day.once(id, "resumed", "codex")
+
+
+@case("codex")
+def codex_keeps_its_limits(day):
+    free = lambda old: old.replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"')
+    start = lambda id, name, words, args: day.b.run("codex", "exec", "--skip-git-repo-check", *(args or []), words,
+                                                CODEX_HOME=str(day.b.codex_home))
+    heard = limits(day, "codex", rewritten(day.b.codex_home / "config.toml", free), ["--sandbox", "read-only"], start)
+    # A sandbox that does not start writes nothing either, and that proves nothing.
+    if "bwrap:" in heard:
+        raise Wrong(f"sandbox did not start: {heard}")
+    if "Read-only file system" not in heard:
+        raise Wrong(f"nobody refused the write: {heard}")
+
+
+@case("codex")
+def codex_unknown_limits(day):
+    """Codex notes its sandbox and nothing else. Whoever switched off a tool gets a card, on both ways, and no file."""
+    home = day.b.codex_home
+    (home / "strict.config.toml").write_text("[features]\nshell_tool = false\n")
+    free = lambda old: old.replace('sandbox_mode = "read-only"', 'sandbox_mode = "danger-full-access"')
+    ways = {"disable": ["--disable", "shell_tool"], "config": ["-c", "features.shell_tool=false"], "profile": ["-p", "strict"]}
+    codex = lambda *words: day.b.run("codex", *words, CODEX_HOME=str(home))
+    asked = []
+
+    def ask(name, args):
+        id, words = day.ask()
+        codex("exec", "--skip-git-repo-check", *args, words)
+        day.asked(id)
+        asked.append((id, day.dir / f"codex-{name}.touched"))
+
+    with rewritten(home / "config.toml", free):
+        for name, args in ways.items():
+            ask(name, args)
+        for id, mark in asked:
+            day.answer(id, f"THEN touch {mark}")
+        # The background process would take the next ones over, with its own settings.
+        codex("app-server", "daemon", "start")
+        try:
+            for name, args in ways.items():
+                ask(f"queue-{name}", args)
+            for id, mark in asked[len(ways):]:
+                day.answer(id, f"THEN touch {mark}")
+            for id, _ in asked:
+                until("the card", lambda: (day.receipt(id) or {}).get("state") == "open_session")
+            day.never(asked[-1][0])
+        finally:
+            codex("app-server", "daemon", "stop")
+    for id, mark in asked:
+        if day.wakes(id) or mark.exists():
+            raise Wrong(f"{mark.stem} was started without its limits")
+        if (day.receipt(id) or {}).get("why") != "settings":
+            raise Wrong(f"the card does not say why: {day.receipt(id)}")
+
+
+@case("opencode")
+def opencode_keeps_its_limits(day):
+    config = day.b.home / ".config/opencode/opencode.json"
+    strict = day.dir / "strict-opencode.json"
+    rules = {"*": "deny", "zack*": "allow", "execute": "allow"}
+    strict.write_text(json.dumps({**json.loads(config.read_text()), "permission": rules}))
+
+    def start(id, name, words, args):
+        server = Server(day, day.b, **(args or {}))
+        server.say(words)
+        day.asked(id)
+        time.sleep(3)
+        server.close()
+        time.sleep(2)
+
+    limits(day, "opencode", contextlib.nullcontext(), {"OPENCODE_CONFIG": str(strict)}, start)
 
 
 @case("opencode")
@@ -550,7 +734,7 @@ def opencode_own_server(day):
     day.asked(id)
     time.sleep(3)
     day.answer(id)
-    day.once(id, "delivered", "OpenCode")
+    day.once(id, "delivered", "opencode")
 
 
 @case("opencode")
@@ -564,7 +748,7 @@ def opencode_stopped(day):
     server.close()
     time.sleep(2)
     day.answer(id)
-    day.once(id, "resumed", "OpenCode")
+    day.once(id, "resumed", "opencode")
     if day.b.run("opencode", "service", "status").strip() != "stopped":
         raise Wrong("Zack started a background service that nobody asked for")
 
@@ -586,7 +770,7 @@ def opencode(day):
     day.asked(id)
     time.sleep(3)
     day.answer(id)
-    day.once(id, "delivered", "OpenCode")
+    day.once(id, "delivered", "opencode")
 
 
 def main():
@@ -618,9 +802,10 @@ def main():
                     raise Wrong(f"{needs} is not installed")
                 work(day)
                 print(f"pass  {name}  {time.monotonic() - began:.0f} s", flush=True)
-            except (Wrong, subprocess.SubprocessError) as why:
+            except Exception as why:
+                # One broken case must not hide the others.
                 failed.append(name)
-                print(f"FAIL  {name}  {why}", flush=True)
+                print(f"FAIL  {name}  {why if isinstance(why, Wrong) else repr(why)}", flush=True)
             finally:
                 for window in day.open:
                     window.close()
