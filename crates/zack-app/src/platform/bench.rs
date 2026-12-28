@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use zack_proto::fork::Held;
 
 const MOST: usize = 50;
 /// What the updater writes about itself, and what these are called until they are complete.
@@ -123,13 +124,14 @@ pub fn note(base: &Path, root: &Path) {
 /// A folder nobody else works in and in which nothing is in the way. It is this process's as long as
 /// the file is open. Something foreign in any of them ends the search: then Zack does not replace
 /// itself. Err says what it is.
-fn take(base: &Path) -> Result<(PathBuf, File), PathBuf> {
+fn take(base: &Path) -> Result<(PathBuf, Held), PathBuf> {
     let _ = fs::create_dir_all(base);
     for n in 1..=MOST {
         let dir = base.join(format!("work-{n}"));
         let Ok(lock) = owned::lock_file(&dir.with_extension("lock")) else {
             return Err(dir.with_extension("lock"));
         };
+        let lock = Held::new(lock);
         if lock.try_lock().is_err() {
             continue;
         }
@@ -148,7 +150,7 @@ struct Bench {
     /// move files out of the first.
     at: Vec<PathBuf>,
     engine: OnceLock<Arc<UpdateEngine>>,
-    _mine: File,
+    _mine: Held,
 }
 /// Err: what is in the way.
 static BENCH: OnceLock<Result<Bench, PathBuf>> = OnceLock::new();
