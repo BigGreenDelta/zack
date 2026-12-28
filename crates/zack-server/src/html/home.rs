@@ -2,6 +2,7 @@
 //! Hidden and missing records give the same answer.
 use super::{lists::*, long::*, *};
 use sqlx::postgres::PgRow;
+use zack_core::access::{open_sql, standing_sql};
 use zack_proto::{Fact, FactListInput, List, Page};
 
 /// Decisions on one page, and issues and pages below them.
@@ -410,7 +411,7 @@ async fn find_needs(
     after: Option<(i64, Id)>,
     limit: i64,
 ) -> Result<Found, ErrorCode> {
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(&format!(
         "SELECT * FROM (SELECT *,count(*) OVER () AS total,-(extract(epoch FROM at)*1000000)::bigint AS micros FROM (
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
@@ -421,9 +422,8 @@ async fn find_needs(
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
            LEFT JOIN actors worker ON worker.workspace_id=r.workspace_id
              AND worker.id=coalesce(b.target_actor_id,r.claimed_by,r.target_id)
-           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND ",
-        issue_visible!(),
-        "  WHERE r.workspace_id=$1 AND r.archived_at IS NULL
+           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND {known}
+             WHERE r.workspace_id=$1 AND r.archived_at IS NULL
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND CASE r.kind
@@ -442,11 +442,12 @@ async fn find_needs(
                     WHEN 'issue.update' THEN i.title WHEN 'page.save' THEN p.frozen_input->>'title' END,NULL
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
-           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op='issue.update' AND ",
-        issue_visible!(),
-        "  WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
+           LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op='issue.update' AND {known}
+             WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
-         ) one) waiting WHERE $6::bigint IS NULL OR (micros,id)>($6,$7) ORDER BY micros,id LIMIT $5"
+         ) one) waiting WHERE $6::bigint IS NULL OR (micros,id)>($6,$7) ORDER BY micros,id LIMIT $5",
+        // What was asked about an issue outlives it. Only an issue that is not for them closes it.
+        known = format!("{}<2", standing_sql("'issue'", "i.id"))
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -572,12 +573,12 @@ pub(super) async fn comment(
         let p = caller.principal;
         let mut tx = app.scoped(p.workspace, p.actor).await?;
         let viewer = Viewer::load(&mut tx, p).await?;
-        let row = sqlx::query(concat!(
+        let row = sqlx::query(&format!(
             "SELECT c.body,c.created_at,a.name,i.id,i.number,i.title FROM comments c
              JOIN issues i ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
              JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
-             WHERE c.workspace_id=$1 AND c.id=$5 AND c.archived_at IS NULL AND i.archived_at IS NULL AND ",
-            issue_visible!()
+             WHERE c.workspace_id=$1 AND c.id=$5 AND c.archived_at IS NULL AND i.archived_at IS NULL AND {open}",
+            open = open_sql("'comment'", "c.id")
         ))
         .bind(viewer.workspace)
         .bind(viewer.actor)
@@ -630,13 +631,13 @@ pub(super) async fn issue_page(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    let issue = sqlx::query(concat!(
+    let issue = sqlx::query(&format!(
         "SELECT i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.due_on,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
-         WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND ",
-        issue_visible!()
+         WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND {open}",
+        open = open_sql("'issue'", "i.id")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

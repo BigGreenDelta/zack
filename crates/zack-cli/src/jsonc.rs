@@ -40,6 +40,13 @@ pub fn parse(text: &str) -> Parsed<Node> {
 pub fn check_unique(text: &str) -> Parsed<()> {
     parse(text)?.unique()
 }
+/// What the document says. It has to say every name once: of two, a client reads only one, and
+/// nobody could tell what became of the other.
+pub fn read(text: &str) -> Parsed<Value> {
+    let root = parse(text)?;
+    root.unique()?;
+    Ok(root.to_value())
+}
 
 impl Parser<'_> {
     fn error(&self, what: &str) -> String {
