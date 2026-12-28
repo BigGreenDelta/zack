@@ -159,17 +159,16 @@ jobs:
       - name: An answer goes to the session that asked, once
         run: python3 -I scripts/day-test/run.py --keep
         env:
-          TMPDIR: ${{ runner.temp }}
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: day-test
           path: |
-            ${{ runner.temp }}/zack-day-*/*.jsonl
-            ${{ runner.temp }}/zack-day-*/*.log
-            ${{ runner.temp }}/zack-day-*/*.screen
-            ${{ runner.temp }}/zack-day-*/lab/.operator/server.log
+            /tmp/zack-day-*/*.jsonl
+            /tmp/zack-day-*/*.log
+            /tmp/zack-day-*/*.screen
+            /tmp/zack-day-*/lab/.operator/server.log
           include-hidden-files: true
           if-no-files-found: ignore
 
