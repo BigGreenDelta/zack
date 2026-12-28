@@ -44,29 +44,6 @@ pub fn low(e: El) -> El {
 pub fn low20(e: El) -> El {
     e.pt(0.5)
 }
-/// Every place in `text` where a word of `query` stands, as a style range. `query` is lower case.
-pub fn hits(text: &str, query: &str, c: Color) -> Vec<rune::Span> {
-    let lower = text.to_lowercase();
-    // Lower case may be longer than the original. Then the places no longer fit, and none is marked.
-    if lower.len() != text.len() {
-        return vec![];
-    }
-    let mut found: Vec<(usize, usize)> = vec![];
-    for word in query.split_whitespace() {
-        found.extend(lower.match_indices(word).map(|(at, w)| (at, at + w.len())));
-    }
-    found.retain(|(a, b)| text.is_char_boundary(*a) && text.is_char_boundary(*b));
-    found.sort_unstable();
-    let mut out: Vec<(usize, usize)> = vec![];
-    for (a, b) in found {
-        match out.last_mut() {
-            Some(last) if a <= last.1 => last.1 = last.1.max(b),
-            _ => out.push((a, b)),
-        }
-    }
-    let mark = |(a, b)| rune::Span::new(a, b).weight(600.0).color(c);
-    out.into_iter().map(mark).collect()
-}
 pub fn para(s: impl Into<String>, style: TextStyle, c: Color) -> El {
     txt(s, style, c).wrap()
 }

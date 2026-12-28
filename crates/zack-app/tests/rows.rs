@@ -126,7 +126,7 @@ impl Ui {
 }
 
 #[test]
-fn a_thousand_issues_cost_what_fifty_do() {
+fn five_thousand_issues_cost_what_fifty_do() {
     type Step = fn(&mut Ui);
     let steps: [(&str, Step, Step); 9] = [
         ("arrow key", |_| {}, |ui| ui.send(Key::Down, false)),
@@ -174,12 +174,12 @@ fn a_thousand_issues_cost_what_fifty_do() {
     let mut table = String::new();
     let mut slow = vec![];
     for (name, before, act) in steps {
-        let [few, many] = [50, 1000].map(|n| {
+        let [few, many] = [50, 5000].map(|n| {
             let mut ui = Ui::new(n);
             before(&mut ui);
             ui.cost(act)
         });
-        table += &format!("{name}\n  50: {few:?}\n  1000: {many:?}\n");
+        table += &format!("{name}\n  50: {few:?}\n  5000: {many:?}\n");
         if many.elements > few.elements * 2
             || many.allocations > few.allocations * 2
             // The first frame shows everything. A new list may take two more for what is out of sight.
@@ -190,6 +190,16 @@ fn a_thousand_issues_cost_what_fifty_do() {
     }
     println!("{table}");
     assert!(slow.is_empty(), "{slow:?}\n{table}");
+}
+
+/// The limits of the app, with room for a tenth more than it needs.
+#[test]
+fn an_arrow_key_among_five_thousand_issues_stays_cheap() {
+    let mut ui = Ui::new(5000);
+    let cost = ui.cost(|ui| ui.send(Key::Down, false));
+    println!("{} rows, {cost:?}", ui.rows());
+    assert!(ui.rows() <= 80, "{} rows built", ui.rows());
+    assert!(cost.allocations <= 12_000, "{cost:?}");
 }
 
 #[test]

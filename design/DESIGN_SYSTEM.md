@@ -282,7 +282,7 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Tab** 26 high, active `selected`. A 1 × 16 divider in `line2` separates the screen title from the tabs. Tabs that do not fit go into a "More" menu at the end; when the active one is in there, the button carries its name. **Label** 18 high, 5 inside, `plate`, no edge, gray, no colored dots. **Filter chip** 22 high with a close mark. **Issue chip** 22 high: ring, ID, title, and always shows the live status.
 
-**Key cap** 18 high, radius 4, 1 pt `line`; on a filled button `on_line`. **Tooltip** the overlay surface, 12 pt, keys as caps. Only where a word is missing: icon buttons and the folded sidebar, there to the right. **Search hits** in the palette stand in `ink` 600, the rest of the line in `ink2`.
+**Key cap** 18 high, radius 4, 1 pt `line`; on a filled button `on_line`. **Tooltip** the overlay surface, 12 pt, keys as caps. Only where a word is missing: icon buttons and the folded sidebar, there to the right.
 
 **Baselines** 12 pt text in a centered row beside 13 pt text sits 0.5 pt lower (`low`, `low20` in `widgets.rs`), so both stand on one line.
 

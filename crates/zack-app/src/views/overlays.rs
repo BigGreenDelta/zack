@@ -154,7 +154,6 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .child(input.grow(1.0).min_w(0.0))
         .children(caps(t, "Esc"));
     let results = s.results();
-    let query = s.query.text.trim().to_lowercase();
     // The list ends after a whole row, never inside one.
     let room = (size.1 * 0.6).min(430.0);
     let mut height = LIST_PAD;
@@ -180,10 +179,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
             } else if !i.number.is_empty() {
                 e = e.child(txt(&i.number, num(BODY), t.ink3));
             }
-            // What you typed stands out, the rest steps back a little.
-            let marks = hits(&i.text, &query, t.ink);
-            let ink = if marks.is_empty() { t.ink } else { t.ink2 };
-            e = e.child(cut(&i.text, BODY, ink).spans(marks).grow(1.0));
+            e = e.child(cut(&i.text, BODY, t.ink).grow(1.0));
             if on_ && i.keys.is_empty() {
                 let verb = if i.number.is_empty() && !i.draft {
                     "Run"
