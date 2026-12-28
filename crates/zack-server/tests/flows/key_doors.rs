@@ -1130,8 +1130,9 @@ async fn what_a_card_cuts_cannot_be_agreed_to_there() {
         .is(303);
 
     let takeover: Id = sqlx::query_scalar(
-        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,body,deadline)
-         VALUES($1,'takeover',$2,$3,'pending',$4,now()+interval '1 hour') RETURNING id",
+        "INSERT INTO requests(workspace_id,kind,requester_id,target_id,state,parent_id,body)
+         SELECT workspace_id,'takeover',$2,$3,'pending',id,$4 FROM requests
+         WHERE workspace_id=$1 AND kind='ask' RETURNING id",
     )
     .bind(lab.ws)
     .bind(agent.id("actor_id"))
