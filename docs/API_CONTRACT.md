@@ -14,7 +14,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-53 operations. 19 reads, 30 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -56,21 +56,20 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 36 | `request.answer` | write | `V,reply:Reply` | `Request` | zack_write |
 | 37 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
 | 38 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
-| 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint,session_id?:Id` | `WaitPage` | zack_read |
-| 40 | `request.ack` | write | `session_id:Id,through:Seq,receipt:str` | `Ack` | zack_write, not listed |
-| 41 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
-| 42 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
-| 43 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
-| 44 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret` | `KeyRef` | none |
-| 45 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id` | `Batch` | zack_write |
-| 46 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
-| 47 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
-| 48 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
-| 49 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
-| 50 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
-| 51 | `key.receive` | destructive | `V` | `Secret` | none |
-| 52 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
-| 53 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
+| 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
+| 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
+| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
+| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret` | `KeyRef` | none |
+| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id` | `Batch` | zack_write |
+| 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
+| 46 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
+| 47 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
+| 48 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
+| 49 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
+| 50 | `key.receive` | destructive | `V` | `Secret` | none |
+| 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
+| 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
 
 ## Shared records
 
@@ -169,8 +168,7 @@ Outcome = {id:Id,state:RequestState,text?:str,key_ref?:KeyRef,evidence?:Proof,
   one_use?:VersionedRef,unavailable?:bool,batch?:Batch}
 Signal = {seq:Seq,ordinal:uint,event_id:Id,kind:handoff|progress|answer|approval|lease|outcome,
   subject:Ref,text?:str,outcome?:Outcome}
-WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome,receipt?:str}
-Ack = {session_id:Id,through:Seq}
+WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome}
 ```
 
 Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. Only unfiltered waits authenticated to the named session issue acknowledgment receipts. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it. Acknowledgment accepts the exact receipt without applying the plain-text length limit.

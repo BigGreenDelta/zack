@@ -24,8 +24,8 @@ use tokio::{
     sync::{Barrier, OnceCell},
     task::JoinSet,
 };
-use zack_proto::{BASE_SKILL_MD, Id};
-use zack_server::{auth::proof_message, keys};
+use zack_proto::{BASE_SKILL_MD, Id, proof};
+use zack_server::keys;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
@@ -519,7 +519,7 @@ fn signed(
         Utc::now().timestamp().to_string(),
         keys::b64(&keys::random::<16>()),
     );
-    let message = proof_message("POST", path, body.as_bytes(), token, &time, &nonce);
+    let message = proof::message("POST", path, body.as_bytes(), token, &time, &nonce);
     let kind = if path.starts_with("/oauth/") {
         FORM
     } else {

@@ -622,7 +622,7 @@ async fn berlin_quiet_nights_follow_both_clock_changes() {
     l.sql("UPDATE actors SET slack_zone='Europe/Berlin',slack_start='22:00',slack_end='07:00' WHERE workspace_id=$1").await;
     for (at, hours) in [("2026-03-28T21:00:00Z", 8), ("2026-10-24T20:00:00Z", 10)] {
         let at = at.parse::<chrono::DateTime<Utc>>().unwrap();
-        let row = sqlx::query(PERSON)
+        let row = sqlx::query(&person_sql())
             .bind(l.ws)
             .bind(l.a.actor)
             .bind(at)
@@ -630,7 +630,7 @@ async fn berlin_quiet_nights_follow_both_clock_changes() {
             .await
             .unwrap();
         assert_eq!(quiet_delay(&row), Some(hours * 3600));
-        let end = sqlx::query(PERSON)
+        let end = sqlx::query(&person_sql())
             .bind(l.ws)
             .bind(l.a.actor)
             .bind(at + chrono::Duration::hours(hours))

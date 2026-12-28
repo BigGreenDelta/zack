@@ -1231,7 +1231,7 @@ async fn a_closed_issue_opens_again_on_the_web() {
         let page = see().await;
         assert!(page.body.contains(">Reopen<"), "{}", page.body);
         let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
-        let press = |csrf, rev| [("csrf", csrf), ("rev", rev), ("action", "reopen")];
+        let press = |csrf, rev| [("csrf", csrf), ("rev", rev), ("action", "status:todo")];
         desk.lab
             .submit(&path, &desk.cookie, &press("x", rev.as_str()))
             .await
@@ -1245,11 +1245,7 @@ async fn a_closed_issue_opens_again_on_the_web() {
             .submit(&path, &desk.cookie, &press(csrf.as_str(), rev.as_str()))
             .await
             .is(409);
-        assert!(
-            stale.body.contains("nothing was reopened"),
-            "{}",
-            stale.body
-        );
+        assert!(stale.body.contains("nothing was changed"), "{}", stale.body);
         assert_eq!(desk.status(&task).await, status);
         let (csrf, rev) = (stale.hidden("csrf"), stale.hidden("rev"));
         assert_eq!(patch["value"]["rev"], rev.as_str());

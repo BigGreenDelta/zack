@@ -12,6 +12,7 @@ const SIGN_IN: SignIn = SignIn {
     path: PATH,
     intro: INTRO,
     front: false,
+    kept: String::new(),
 };
 
 /// Says that the key is on its way. The page works without it, and the policy of this page allows

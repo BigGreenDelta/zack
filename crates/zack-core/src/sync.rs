@@ -11,6 +11,7 @@ use crate::backlinks::Around;
 use crate::{Call, Output, Tx, human_of, issue_visible};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use sqlx::{PgPool, Row};
 use std::{
     cmp::Reverse,
@@ -244,7 +245,7 @@ impl Frame {
         undoable: bool,
         audience: Audience,
     ) -> Id {
-        let id = crate::audit::new_event_id();
+        let id = uuid::Uuid::now_v7();
         self.events.push(Entry {
             id,
             op: op.into(),
@@ -1308,7 +1309,7 @@ async fn rows(
             }
         }
         "pr_link" => {
-            for (id, rev, link) in crate::issues::pr_links(tx, viewer, ids).await? {
+            for (id, rev, link) in crate::issues::pr_links(tx, viewer, "p.id", ids).await? {
                 push(id, rev, PublicDto::PrLink(Box::new(link)));
             }
         }
@@ -2233,7 +2234,7 @@ struct Position {
     expires: Time,
 }
 /// Snapshots live in this process and so does the key. After a restart every client starts over.
-fn position_mac(viewer: &Viewer, payload: &[u8]) -> hmac::Hmac<sha2::Sha256> {
+fn position_mac(viewer: &Viewer, payload: &[u8]) -> hmac::Hmac<Sha256> {
     crate::auth::mac(
         crate::auth::process_key(),
         &[

@@ -41,7 +41,7 @@ zack keys set mail/MAIL_API_KEY         # hidden prompt, never an argument
 zack keys run mail/MAIL_API_KEY -- ./send   # runs with the key, output is scrubbed
 ```
 
-Each of the 53 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
+Each of the 52 operations also works as words: `zack issue list`, `zack proposal list --state pending`.
 
 ## MCP
 
