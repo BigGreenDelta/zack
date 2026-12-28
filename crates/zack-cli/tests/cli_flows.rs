@@ -1,5 +1,6 @@
 //! End-to-end flows against a local HTTP server that checks every installation proof.
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
+#![allow(clippy::disallowed_methods)]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Value, json};
@@ -3562,7 +3563,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 /// A home as version 1 left it, mixed with the person's own entries.
-fn v1_home(home: &Path) {
+fn v1_home(home: &Path, root: &Path) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1-home");
     for (name, to) in [
         ("claude", ".claude"),
@@ -3576,13 +3577,34 @@ fn v1_home(home: &Path) {
         copy_tree(&from.join(name), &home.join(to));
     }
     fs::copy(from.join("claude.json"), home.join(".claude.json")).unwrap();
+    // Its list has the digest of each block that it wrote.
+    let files = [
+        ".cursor/rules/zack.mdc",
+        ".claude/CLAUDE.md",
+        ".gemini/GEMINI.md",
+        ".codex/AGENTS.md",
+    ];
+    let entries = files.map(|file| {
+        let text = fs::read_to_string(home.join(file)).unwrap();
+        // The rule for Cursor is a whole file.
+        let start = match file {
+            ".cursor/rules/zack.mdc" => 0,
+            _ => text.find("<!-- zack:begin").unwrap(),
+        };
+        let end = text.find("<!-- zack:end -->\n").unwrap() + "<!-- zack:end -->\n".len();
+        let hash = hex::encode(Sha256::digest(&text[start..end]));
+        json!({"id":"standing block","path":home.join(file),"hash":hash})
+    });
+    let list = root.join("connect-install.json");
+    fs::write(&list, json!({"schema":1,"entries":entries}).to_string()).unwrap();
+    fs::set_permissions(list, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
 fn a_version_one_home_is_cleaned_and_connected() {
     let bench = Bench::new();
     let home = &bench.home.0;
-    v1_home(home);
+    v1_home(home, bench.store.root());
     let before = tree(home);
     let homes = Homes::at(home);
     let run = || {
@@ -3620,7 +3642,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
     assert!(names.len() > 7, "{names:?}");
     let real = fs::canonicalize(home).unwrap();
     for (place, name) in &names {
-        let copy = root.join("config-backup").join(name);
+        let copy = root.join("config-backup").join(&name.name);
         let old = &before[place.strip_prefix(&real).unwrap()];
         assert_eq!(&fs::read(&copy).unwrap(), old, "{}", place.display());
         assert_eq!(mode(&copy), 0o600);
@@ -3711,7 +3733,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
 fn an_edited_old_skill_and_a_foreign_hook_stay() {
     let bench = Bench::new();
     let home = &bench.home.0;
-    v1_home(home);
+    v1_home(home, bench.store.root());
     let skill = home.join(".claude/skills/zack-handoff/SKILL.md");
     fs::write(&skill, "my own version").unwrap();
     let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"command":"node /x/zack-report hook"}]}]}}"#;
@@ -3898,7 +3920,10 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
         .await
         .unwrap();
     let detached = pid().await.unwrap();
-    daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes)
+    connect::install_listener(&bench.store, &id, Path::new(BIN), &homes)
+        .await
+        .unwrap();
+    daemon::ensure_running(&bench.store, &id, Path::new(BIN), &homes, false)
         .await
         .unwrap();
     let first = pid().await.unwrap();
@@ -3929,7 +3954,11 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
     }
     assert!(again.is_some(), "launchd did not start it again");
 
-    daemon::remove_service(&id, &homes);
+    let gone = || {
+        fs::remove_file(&plist).unwrap();
+        Ok(())
+    };
+    daemon::end_service(&id, &homes, gone).unwrap();
     daemon::stop(&bench.store, &id).await;
     assert!(!plist.exists());
     tokio::time::sleep(Duration::from_secs(12)).await;
@@ -3940,7 +3969,7 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
 async fn connect_reports_as_json_and_takes_everything_back() {
     let bench = Bench::new();
     let home = &bench.home;
-    v1_home(&home.0);
+    v1_home(&home.0, bench.store.root());
     let mock = Mock::start(None, |call| match &*call.target {
         "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
         "/oauth/token" => tokens(1),

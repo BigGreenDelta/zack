@@ -7,15 +7,21 @@ use crate::{
     },
     commands, daemon,
     dir::Dir,
+    door::{Ours, take},
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
     profile::{Profile, ProfileLock, Store, new_profile_id, valid_profile_id},
     proof::{ProofKey, pkce},
-    receipt::{RECEIPT, Receipt, State, What, digest},
+    receipt::{EARLIER, RECEIPT, Receipt, State, What},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::IsTerminal, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     time::Instant,
@@ -168,6 +174,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
+        receipt.clear()?;
         let reports = adapters::install_clients(&options.homes, &receipt, &launch);
         let cleaned = legacy::clean(&options.homes, &receipt);
         let skills = adapters::install_skills(&options.homes, &receipt);
@@ -373,8 +380,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
 pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     let _lock = store.lock_clients().await?;
     let receipt = Receipt::of(store)?;
-    let stays = leave(store, homes, &receipt).await?;
-    sweep(store.home())?;
+    let stays = leave(store, homes, &receipt).await? | !sweep(store.home())?;
     receipt.close()?;
     if stays {
         return Err(Error::invalid(
@@ -386,13 +392,14 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock. Returns whether
 /// something is still there that has to go.
 pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<bool> {
+    receipt.clear()?;
     let mut stays = false;
     // Before the sign-in ends, or the listener would go on with one that is gone.
     for id in store.list()? {
         for file in end_listener(store, receipt, &id, homes).await? {
             stays = true;
             commands::print_line(&format!(
-                "The listener is still set up in {}. Remove that file",
+                "The listener is still set up in {}, because that file is not as Zack left it. Remove it",
                 file.display()
             ))?;
         }
@@ -417,6 +424,22 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
         stays |= gone.stays;
         commands::print_line(&gone.text)?;
     }
+    for (name, path) in adapters::unlisted(homes, receipt) {
+        stays = true;
+        commands::print_line(&format!(
+            "{name} still starts Zack, and nothing says that Zack wrote that. Take the zack entry out of {} yourself",
+            path.display()
+        ))?;
+    }
+    for path in EARLIER.map(|name| store.root().join(name)) {
+        if path.symlink_metadata().is_ok() {
+            let text = format!(
+                "{} is not from Zack or was changed, so it stays",
+                path.display()
+            );
+            commands::print_line(&text)?;
+        }
+    }
     if store.home().entry(legacy::KEPT).is_ok() {
         let place = store.root().join(legacy::KEPT);
         commands::print_line(&format!(
@@ -427,107 +450,182 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     commands::print_line("This computer is signed out of Zack.")?;
     Ok(stays)
 }
-/// Whether Zack itself writes something of this name into its private folder. These files change
-/// all the time, so their place tells whose they are and no digest. Any other name is not ours.
-fn is_own(folders: &[String], name: &str, folder: bool) -> bool {
-    let id = |id: &str| id.parse::<Id>().is_ok();
-    // An unfinished write, see `Dir::replace`.
-    let unfinished = || {
-        let (name, unique) = name
-            .strip_prefix('.')?
-            .strip_suffix(".tmp")?
-            .rsplit_once('.')?;
-        id(unique).then_some(name)
+/// What a file that Zack writes for itself holds. These files change all the time, so the receipt
+/// has no digest of them.
+#[derive(Clone, Copy)]
+enum Holds {
+    Nothing,
+    Profile,
+    /// The name of a profile that is there.
+    ProfileId,
+    Object,
+    /// An object with this text in it.
+    Text(&'static str),
+    /// Lines of objects with this text in it.
+    Lines(&'static str),
+    Anything,
+    Socket,
+    /// Goes last, by `Receipt::close`, or not at all.
+    Stays,
+}
+/// Every file of Zack in its private folder. A folder is ours when one of these is below it.
+const OWN: [(&str, Holds); 17] = [
+    (RECEIPT, Holds::Stays),
+    (SERVER_FILE, Holds::Stays),
+    ("clients.lock", Holds::Nothing),
+    ("default-profile", Holds::ProfileId),
+    ("daemon-<profile>.sock", Holds::Socket),
+    ("app/profile.json", Holds::Profile),
+    ("app/profile.lock", Holds::Nothing),
+    ("app/agents.json", Holds::Text("text")),
+    ("profiles/<profile>/profile.json", Holds::Profile),
+    ("profiles/<profile>/profile.lock", Holds::Nothing),
+    ("profiles/<profile>/daemon.lock", Holds::Nothing),
+    ("profiles/<profile>/sessions.json", Holds::Object),
+    (
+        "profiles/<profile>/journal.jsonl",
+        Holds::Lines("session_id"),
+    ),
+    (
+        "profiles/<profile>/offloads/zack-result-<id>-<id>.json",
+        Holds::Anything,
+    ),
+    (
+        "profiles/<profile>/connections/<id>/daemon.lock",
+        Holds::Nothing,
+    ),
+    (
+        "profiles/<profile>/connections/<id>/sessions.json",
+        Holds::Object,
+    ),
+    (
+        "profiles/<profile>/connections/<id>/journal.jsonl",
+        Holds::Lines("session_id"),
+    ),
+];
+/// Whether a path has the form of one in `OWN`.
+fn fits(form: &str, path: &str) -> bool {
+    let Some((head, rest)) = form.split_once('<') else {
+        return form == path;
     };
-    let cut = unfinished();
-    let name = cut.unwrap_or(name);
-    let part = |start: &str, end: &str| name.strip_prefix(start)?.strip_suffix(end);
-    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
-    match (&*folders, folder) {
-        ([], true) => ["profiles", APP_DIR].contains(&name),
-        ([], false) => {
-            ["default-profile", "clients.lock"].contains(&name)
-                || part("daemon-", ".sock").is_some_and(valid_profile_id)
-                || cut.is_some_and(|name| [RECEIPT, SERVER_FILE].contains(&name))
+    let (Some(path), Some((kind, rest))) = (path.strip_prefix(head), rest.split_once('>')) else {
+        return false;
+    };
+    let is = |part: &str| match kind {
+        "profile" => valid_profile_id(part),
+        _ => part.parse::<Id>().is_ok(),
+    };
+    let ends = path.char_indices().map(|(at, _)| at).chain([path.len()]);
+    ends.into_iter()
+        .any(|end| is(&path[..end]) && fits(rest, &path[end..]))
+}
+impl Holds {
+    fn is(self, home: &Dir, bytes: &[u8]) -> bool {
+        let text = |bytes: &[u8], field: &str| {
+            serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v[field].is_string())
+        };
+        match self {
+            Self::Nothing => bytes.is_empty(),
+            Self::Profile => serde_json::from_slice::<Profile>(bytes).is_ok(),
+            Self::ProfileId => std::str::from_utf8(bytes).is_ok_and(|id| {
+                let profiles = home.child("profiles").and_then(|all| all.child(id));
+                valid_profile_id(id) && profiles.is_ok()
+            }),
+            Self::Object => serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.is_object()),
+            Self::Text(field) => text(bytes, field),
+            // Whoever is stopped cuts the last line.
+            Self::Lines(field) => {
+                let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+                lines.all(|line| match line.ends_with(b"\n") {
+                    true => text(line, field),
+                    false => line.starts_with(b"{\""),
+                })
+            }
+            Self::Anything => true,
+            Self::Socket | Self::Stays => false,
         }
-        ([APP_DIR], false) => ["profile.json", "profile.lock", "agents.json"].contains(&name),
-        (["profiles"], true) => valid_profile_id(name),
-        (["profiles", _], true) => ["connections", "offloads"].contains(&name),
-        (["profiles", _, "connections"], true) => id(name),
-        (["profiles", _, "offloads"], false) => part("zack-result-", ".json").is_some(),
-        (["profiles", _] | ["profiles", _, "connections", _], false) => [
-            "profile.json",
-            "profile.lock",
-            "daemon.lock",
-            "journal.jsonl",
-            "sessions.json",
-        ]
-        .contains(&name),
-        _ => false,
     }
 }
-/// Empties Zack's private folder of what Zack wrote there.
-pub fn sweep(home: &Dir) -> Result<()> {
-    fn below(dir: &Dir, folders: &mut Vec<String>) -> Result<()> {
-        for name in dir.names()? {
-            let Some(name) = name.to_str() else { continue };
-            let Ok(meta) = dir.entry(name) else { continue };
-            if !is_own(folders, name, meta.is_dir()) {
+/// Empties Zack's private folder of what Zack wrote there. `false`: something of it is left.
+pub fn sweep(home: &Dir) -> Result<bool> {
+    fn below(home: &Dir, dir: &Dir, above: &str) -> Result<bool> {
+        let mut all = true;
+        let mut names = dir.names()?;
+        // Files first. `default-profile` counts as long as its profile is there.
+        names.sort_by_key(|name| dir.entry(name).is_ok_and(|meta| meta.is_dir()));
+        for name in names {
+            let (Some(name), Ok(meta)) = (name.to_str(), dir.entry(&name)) else {
                 continue;
-            }
+            };
             let at = dir.path().join(name);
-            if meta.is_dir() {
-                folders.push(name.into());
-                below(&dir.child(name)?, folders)?;
-                folders.pop();
-                // Goes only when nothing else is in it.
-                let _ = std::fs::remove_dir(at);
+            let path = format!("{above}{name}");
+            let gone = if meta.is_dir() {
+                let ours = |form: &str| {
+                    let mut ends = form.match_indices('/');
+                    ends.any(|(end, _)| fits(&form[..end], &path))
+                };
+                if !OWN.iter().any(|(form, _)| ours(form)) {
+                    continue;
+                }
+                all &= below(home, &dir.child(name)?, &format!("{path}/"))?;
+                take(&at, Ours::Empty)
+            } else if let Some((_, holds)) = OWN.iter().find(|(form, _)| fits(form, &path)) {
+                match holds {
+                    Holds::Socket => take(&at, Ours::Socket),
+                    _ => take(&at, Ours::File(&|bytes| holds.is(home, bytes))),
+                }
             } else {
-                dir.remove(name).at(at.display())?;
+                // Half of a file that `Dir::replace` did not finish. Nobody else picks such a name.
+                let cut = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
+                let cut = cut.and_then(|n| n.rsplit_once('.'));
+                let cut = cut.is_some_and(|(name, id)| {
+                    let path = format!("{above}{name}");
+                    id.parse::<Id>().is_ok() && OWN.iter().any(|(form, _)| fits(form, &path))
+                });
+                take(&at, Ours::File(&|_| cut))
+            };
+            if let Err(e) = gone {
+                all = false;
+                commands::print_line(&format!("{} is still there: {e}", at.display()))?;
             }
         }
-        Ok(())
+        Ok(all)
     }
-    below(home, &mut vec![])
+    below(home, home, "")
 }
 /// Sets the listener up, unless somebody else has a file in its place.
 async fn start_listener(store: &Store, id: &str, options: &Options) -> Result<(), String> {
+    let (exe, homes) = (&options.exe, &options.homes);
     let _lock = store.lock_clients().await.map_err(|e| e.to_string())?;
-    let noted = async {
-        let receipt = Receipt::of(store)?;
-        let file = listener_files(id, &options.homes);
-        let file = file[usize::from(!cfg!(target_os = "macos"))].clone();
-        let text = listener_text(store, id, options).await?;
-        let same = std::fs::read(&file).is_ok_and(|old| old == text);
-        if !same && receipt.state(&file) == State::Theirs {
-            return Err(Error::invalid(format!(
-                "The listener is not set up, because {} is not from here. Remove that file, then run zack connect",
-                file.display()
-            )));
-        }
-        if let Some(dir) = file.parent() {
-            receipt.folder(dir)?;
-        }
-        if receipt.state(&file) != State::Theirs {
-            receipt.expect(What::Listener, &file, &digest(&text))?;
-        }
-        Ok((receipt, file))
-    };
-    let (receipt, file) = noted.await.map_err(|e: Error| e.to_string())?;
-    let running = daemon::ensure_running(store, id, &options.exe, &options.homes).await;
-    receipt.settled(&file).map_err(|e| e.to_string())?;
-    running
+    let placed = place_listener(store, id, exe, homes).map_err(|e| e.to_string())?;
+    daemon::ensure_running(store, id, exe, homes, placed.1).await
 }
-/// What `daemon` will write for the service manager. It writes it into an empty home first.
-async fn listener_text(store: &Store, id: &str, options: &Options) -> Result<Vec<u8>> {
-    let name = format!("zack-{}", uuid::Uuid::new_v4().simple());
-    let home = std::env::temp_dir().join(name);
-    std::fs::create_dir(&home).at(home.display())?;
-    let homes = Homes::at(&home);
-    let written = daemon::install_service(store, id, &options.exe, &homes).await;
-    let text = written.and_then(|path| std::fs::read(&path).at(path.display()));
-    let _ = std::fs::remove_dir_all(&home);
-    text
+/// `zack daemon --install-service`
+pub async fn install_listener(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    homes: &Homes,
+) -> Result<PathBuf> {
+    let _lock = store.lock_clients().await?;
+    let (file, changed) = place_listener(store, id, exe, homes)?;
+    daemon::install_service(store, id, homes, changed).await?;
+    Ok(file)
+}
+/// Returns the file and whether it is new.
+fn place_listener(store: &Store, id: &str, exe: &Path, homes: &Homes) -> Result<(PathBuf, bool)> {
+    let (file, text) = daemon::service_file(store, id, exe, homes)?;
+    // Somebody else may have put the same there. It is theirs, and it works.
+    if std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok((file, false));
+    }
+    match Receipt::of(store)?.place(What::Listener, &file, text.as_bytes(), 0o644)? {
+        Outcome::Collision(_) => Err(Error::invalid(format!(
+            "The listener is not set up, because {} is not as Zack left it. Remove that file, then run zack connect",
+            file.display()
+        ))),
+        outcome => Ok((file, outcome != Outcome::Unchanged)),
+    }
 }
 /// Stops the listener of a profile. Returns its files that are still there.
 async fn end_listener(
@@ -536,26 +634,18 @@ async fn end_listener(
     id: &str,
     homes: &Homes,
 ) -> Result<Vec<PathBuf>> {
-    let files = listener_files(id, homes);
+    let mut files = daemon::service_files(id, homes).to_vec();
     if files.iter().all(|f| receipt.state(f) != State::Theirs) {
-        daemon::remove_service(id, homes);
-        for file in &files {
-            receipt.settled(file)?;
-        }
+        daemon::end_service(id, homes, || {
+            // What cannot be removed is named by the caller.
+            files
+                .iter()
+                .try_for_each(|file| receipt.take_one(file, "listener", &mut |_, _| {}))
+        })?;
     }
     daemon::stop(store, id).await;
-    Ok(files
-        .into_iter()
-        .filter(|f| f.symlink_metadata().is_ok())
-        .collect())
-}
-/// Where `daemon` sets up the listener of a profile.
-fn listener_files(id: &str, homes: &Homes) -> [PathBuf; 2] {
-    let agent = format!("io.github.duozokker.zack.listener.{id}.plist");
-    [
-        homes.home.join("Library/LaunchAgents").join(agent),
-        homes.config.join(format!("systemd/user/zack-{id}.service")),
-    ]
+    files.retain(|file| file.symlink_metadata().is_ok());
+    Ok(files)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
     let http = http_client(&profile.origin)?;

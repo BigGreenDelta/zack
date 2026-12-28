@@ -4,7 +4,7 @@
 use crate::{
     adapters::{Homes, Launch, Outcome},
     dir::{Dir, effective_uid},
-    door::{Edit, Form, Rules, edit_file},
+    door::{Edit, Form, Ours, Rules, edit_file, put, take},
     error::{Context, Error, Result},
     jsonc,
     receipt::{Receipt, digest},
@@ -12,7 +12,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
@@ -217,14 +217,28 @@ fn client_is_flat(hooks: &Hooks) -> bool {
     hooks.0 == "Cursor"
 }
 
-/// Removes the standing instructions between version 1's markers.
-fn without_blocks(text: &str) -> (String, usize) {
+/// What version 1 put in front of its block in the rule file for Cursor.
+const RULE: &str = "---\ndescription: Zack workspace instructions\nalwaysApply: true\n---\n\n";
+/// The digests of the blocks that version 1 wrote, from its own list.
+fn written(home: &Dir) -> BTreeSet<String> {
+    let list = home.read_private("connect-install.json").ok();
+    let list = list.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let list = list.unwrap_or_default();
+    let entries = list["entries"].as_array().into_iter().flatten();
+    entries
+        .filter(|e| e["id"] == "standing block")
+        .filter_map(|e| Some(e["hash"].as_str()?.to_owned()))
+        .collect()
+}
+/// Removes the standing instructions between version 1's markers. Also returns how many there
+/// were, and whether all of them are as version 1 wrote them.
+fn without_blocks(text: &str, written: &BTreeSet<String>) -> (String, usize, bool) {
     let begins = |line: &str| {
         let version = line.strip_prefix("<!-- zack:begin v");
-        let digit = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
-        version.is_some_and(digit) && line.ends_with("-->")
+        let version = version.and_then(|v| v.strip_suffix(" -->"));
+        version.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
     };
-    let (mut out, mut count) = (text.to_owned(), 0);
+    let (mut out, mut count, mut known) = (text.to_owned(), 0, true);
     let mut from = 0;
     while let Some(start) = line_start(&out, from, begins) {
         let body = start + out[start..].find('\n').map_or(0, |n| n + 1);
@@ -235,14 +249,38 @@ fn without_blocks(text: &str) -> (String, usize) {
             continue;
         };
         let after = out[end..].find('\n').map_or(out.len(), |n| end + n + 1);
+        let start = if out[..start] == *RULE { 0 } else { start };
+        // Version 1 put a line feed behind it when something followed.
+        let wide = after + usize::from(out[after..].starts_with('\n'));
+        let mut ways = [after, wide].into_iter();
+        known &= ways.any(|to| written.contains(&digest(&out.as_bytes()[start..to])));
         // The blank line in front separated the block.
         let gap = out[..start].ends_with("\n\n")
             && (out[after..].is_empty() || out[after..].starts_with('\n'));
+        // At the top of the file the one behind it did.
+        let after = if start == 0 { wide } else { after };
         out.replace_range(start - usize::from(gap)..after, "");
         count += 1;
         from = start - usize::from(gap);
     }
-    (out, count)
+    (out, count, known)
+}
+/// Saves a whole file beside itself, for the person. Zack never touches that copy again.
+fn save_beside(receipt: &Receipt, path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for n in 1.. {
+        let more = if n == 1 {
+            String::new()
+        } else {
+            format!(".{n}")
+        };
+        let free = path.with_file_name(format!("{name}.zack-old{more}"));
+        if free.symlink_metadata().is_err() {
+            put(receipt, &free, bytes, 0o600, || Ok(()))?;
+            return Ok(free);
+        }
+    }
+    Err(Error::invalid("there is no free name for a copy"))
 }
 fn line_start(text: &str, from: usize, is: impl Fn(&str) -> bool) -> Option<usize> {
     let mut at = 0;
@@ -279,6 +317,11 @@ fn files_below(dir: &Path) -> Option<BTreeSet<PathBuf>> {
     }
     Some(found)
 }
+/// Removes a folder in which there are only folders.
+fn clear_folders(dir: &Path) -> bool {
+    let mut inner = fs::read_dir(dir).into_iter().flatten().flatten();
+    inner.all(|entry| clear_folders(&entry.path())) && take(dir, Ours::Empty).is_ok_and(|gone| gone)
+}
 /// Removes skills that still are what version 1 downloaded. An edited one belongs to the user.
 fn clean_skills(root: &Path, cleaned: &mut Cleaned) {
     for ledger in [root.join(LEDGER), root.join("zack").join(LEDGER)] {
@@ -310,8 +353,14 @@ fn clean_skills(root: &Path, cleaned: &mut Cleaned) {
                         fs::read(dir.join(file)).is_ok_and(|bytes| digest(&bytes) == *hash)
                     })
             };
-            let same = real && files_below(&dir).is_some_and(|found| found.iter().all(own));
-            if same && fs::remove_dir_all(&dir).is_ok() {
+            // Checked as a whole and then once more for each file, at the door.
+            let found = files_below(&dir).filter(|found| real && found.iter().all(own));
+            let gone = found.is_some_and(|found| {
+                let mut files = found.iter();
+                files.all(|file| take(&dir.join(file), Ours::File(&|_| own(file))).is_ok_and(|g| g))
+                    && clear_folders(&dir)
+            });
+            if gone {
                 cleaned.removed += 1;
             } else {
                 all = false;
@@ -322,7 +371,12 @@ fn clean_skills(root: &Path, cleaned: &mut Cleaned) {
             }
         }
         if all {
-            let _ = fs::remove_file(ledger);
+            let same = |bytes: &[u8]| serde_json::from_slice::<Ledger>(bytes).is_ok();
+            if let Err(e) = take(&ledger, Ours::File(&same)) {
+                cleaned
+                    .kept
+                    .push(format!("{} stayed: {e}", ledger.display()));
+            }
         }
     }
 }
@@ -383,6 +437,7 @@ fn places(homes: &Homes) -> [Place; 5] {
 /// Callers hold the `lock_clients` lock. Lists only clients that had something old.
 pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
     let mut all = vec![];
+    let written = written(receipt.home());
     for Place {
         name,
         files,
@@ -399,6 +454,8 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
                 continue;
             }
             let count = Cell::new(0);
+            let known = Cell::new(true);
+            let saved = RefCell::new(None);
             let hooks = old_hooks(name);
             let rules = Rules {
                 form,
@@ -409,21 +466,42 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
                 },
                 ready: &|text| {
                     let place = fs::canonicalize(&path).at(path.display())?;
-                    receipt.copy(&place, text.unwrap_or_default().as_bytes())
+                    let bytes = text.unwrap_or_default().as_bytes();
+                    if known.get() {
+                        return receipt.copy(&place, bytes);
+                    }
+                    if saved.borrow().is_none() {
+                        saved.replace(Some(save_beside(receipt, &place, bytes)?));
+                    }
+                    Ok(())
                 },
             };
-            let edited = edit_file(&path, &rules, |text, _| {
-                let (text, n) = match form {
-                    Form::Text => without_blocks(text),
-                    _ => jsonc::prune(text, &hooks)?,
+            let edited = edit_file(receipt, &path, &rules, |text, _| {
+                let (text, n, as_written) = match form {
+                    Form::Text => without_blocks(text, &written),
+                    _ => {
+                        let (text, n) = jsonc::prune(text, &hooks)?;
+                        (text, n, true)
+                    }
                 };
                 count.set(n);
+                known.set(as_written);
                 Ok(Edit::Write(text, Outcome::Updated))
             });
             match edited {
                 Ok(Outcome::Updated) => {
                     cleaned.removed += count.get();
-                    remove_if_empty(&path);
+                    // Version 1 created some text files only for its block.
+                    if let Err(e) = take(&path, Ours::File(&|b| b.trim_ascii().is_empty())) {
+                        cleaned.kept.push(format!("{} stayed: {e}", path.display()));
+                    }
+                    if let Some(copy) = saved.take() {
+                        cleaned.kept.push(format!(
+                            "The old Zack instructions in {} were changed. They are out, and the file as it was is {}",
+                            path.display(),
+                            copy.display()
+                        ));
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => cleaned
@@ -439,15 +517,6 @@ pub fn clean(homes: &Homes, receipt: &Receipt) -> Vec<Cleaned> {
         }
     }
     all
-}
-/// Version 1 created some text files only for its block.
-fn remove_if_empty(path: &Path) {
-    let text = fs::read_to_string(path).unwrap_or_else(|_| "x".into());
-    let own_rule = path.ends_with("rules/zack.mdc") && text.trim() == "---\nalwaysApply: true\n---";
-    let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
-    if plain && (text.trim().is_empty() || own_rule) {
-        let _ = fs::remove_file(path);
-    }
 }
 
 /// Holds what `retire` took away. Only the person ever deletes it.
@@ -547,7 +616,9 @@ fn end(path: &Path, service: &str, homes: &Homes, home: &Dir) -> Result<()> {
             }
         }
     }
-    fs::remove_file(path).at(path.display())?;
+    if !take(path, Ours::File(&|now| now == bytes)).at(path.display())? {
+        return Err(Error::invalid("The file was changed just now."));
+    }
     if unit && !homes.isolated {
         // It is stopped and disabled already. This only forgets its name.
         let _ = call("systemctl", &["--user", "daemon-reload"]);
@@ -578,9 +649,11 @@ fn move_caches(home: &Dir) -> Result<usize> {
         let path = home.path().join(&name);
         let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
         if plain && name.to_str().is_some_and(is_cache) {
-            keep(home, &path, &fs::read(&path).at(path.display())?)?;
-            home.remove(&name).at(path.display())?;
-            moved += 1;
+            let bytes = fs::read(&path).at(path.display())?;
+            keep(home, &path, &bytes)?;
+            if take(&path, Ours::File(&|now| now == bytes)).at(path.display())? {
+                moved += 1;
+            }
         }
     }
     Ok(moved)
@@ -638,7 +711,8 @@ mod tests {
     }
     #[test]
     fn blocks_go_and_neighbours_stay() {
-        let block = "<!-- zack:begin v8 (managed) -->\nx\n<!-- zack:end -->\n";
+        let block = "<!-- zack:begin v4 -->\nx\n<!-- zack:end -->\n";
+        let known = [digest(block.as_bytes())].into();
         for (before, after, count) in [
             (format!("a\n\n{block}\nb\n"), "a\n\nb\n".to_owned(), 1),
             (format!("a\n\n{block}"), "a\n".into(), 1),
@@ -651,7 +725,7 @@ mod tests {
                 0,
             ),
         ] {
-            assert_eq!(without_blocks(&before), (after, count), "{before}");
+            assert_eq!(without_blocks(&before, &known), (after, count, true));
         }
     }
 }

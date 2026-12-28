@@ -1,4 +1,4 @@
-<!-- zack:begin v8 (managed by zack connect, edits are overwritten) -->
+<!-- zack:begin v4 -->
 ## Zack
 
 Run `zack prime` when a session starts.
