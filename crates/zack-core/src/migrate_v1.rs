@@ -89,7 +89,8 @@ const READ: &[&str] = &[
 /// Read for what [`rest`] carries over. The archive keeps every row of them too.
 const REST: &[&str] = &["request", "doc_suggestion"];
 
-/// One target row and the v1 row it came from.
+/// One target row and the v1 row it came from. Without a table there is nothing to write: the row is
+/// only remembered, so that a copy of v1 without it is noticed.
 struct Item {
     source: &'static str,
     id: String,
@@ -940,6 +941,8 @@ impl Mapper<'_> {
                         "doc_version",
                         "last versions that are the current text of their page",
                     );
+                    let page = object("page", id);
+                    self.push("doc_version", v, version, "", page, Value::Null);
                     continue;
                 }
                 let (was, text) = (self::title(v, &name), compile(v));
@@ -1093,12 +1096,10 @@ impl Mapper<'_> {
         Ok(())
     }
 
-    fn keys(
-        &mut self,
-        identity: Id,
-        kek: Option<&[u8; 32]>,
-        previous: Option<&[u8; 32]>,
-    ) -> Result<(), String> {
+    /// Without `keys` nothing is opened. The rows then only serve to be compared.
+    fn keys(&mut self, identity: Id, keys: Option<Keys<'_>>) -> Result<(), String> {
+        let compared = keys.is_none();
+        let (kek, previous) = keys.map_or((None, None), |k| (k.current, k.previous));
         let groups: HashMap<&str, Vec<Id>> = self
             .source
             .rows("key_group")
@@ -1189,6 +1190,11 @@ impl Mapper<'_> {
             );
             for v in versions {
                 let source = key(v)?;
+                if compared {
+                    let target = object("secret", id);
+                    self.push("key_version", v, source, "", target, Value::Null);
+                    continue;
+                }
                 let number = v["version"].as_i64().unwrap_or(0);
                 let opened = match (kek, i32::try_from(number)) {
                     (Some(kek), Ok(n)) => unseal_v1(
@@ -1334,7 +1340,7 @@ pub async fn migrate_v1(
             compare(&mut tx, &mut report, items).await?;
         }
         None => {
-            for item in items {
+            for item in items.iter().filter(|i| !i.table.is_empty()) {
                 report
                     .tables
                     .entry(item.source.into())
@@ -1380,7 +1386,7 @@ struct Mapped<'a> {
     plan: rest::Plan<'a>,
     lead: Id,
 }
-/// Every v1 row in its v2 form. Stored keys only take part when their keys are given.
+/// Every v1 row in its v2 form. Without `keys` the stored keys stay closed.
 fn map<'a>(
     source: &'a Source,
     report: &mut MigrationReport,
@@ -1416,9 +1422,7 @@ fn map<'a>(
     mapper.tasks()?;
     mapper.requests()?;
     mapper.files()?;
-    if let Some(keys) = keys {
-        mapper.keys(workspace, keys.current, keys.previous)?;
-    }
+    mapper.keys(workspace, keys)?;
     let archive = archive::plan(&mapper, source);
     mapper.report.notes.extend(archive.columns());
     Ok(Mapped {
@@ -1461,6 +1465,9 @@ async fn compare(
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
         let entry = report.tables.entry(item.source.into()).or_default();
         match earlier {
+            // Counted as skipped already.
+            None if item.table.is_empty() => fresh.push(item),
+            Some(digest) if item.table.is_empty() && digest[..] == item.digest => {}
             None => {
                 entry.imported += 1;
                 fresh.push(item);
@@ -1634,7 +1641,7 @@ async fn apply(
             insert(&mut tx, item.table, &row, Some(data))
                 .await
                 .map_err(|e| fail(&what, &e))?;
-        } else {
+        } else if !item.table.is_empty() {
             insert(&mut tx, item.table, &row, None)
                 .await
                 .map_err(|e| fail(&what, &e))?;

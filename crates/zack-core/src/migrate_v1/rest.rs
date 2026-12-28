@@ -14,8 +14,9 @@ use crate::access::{object, scope_tx};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
 use chrono::Duration;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use zack_proto::*;
 
 const DONE: &str = "done dates";
@@ -26,6 +27,16 @@ const REQUESTS: &str = "open requests";
 const SUGGESTIONS: &str = "page suggestions";
 
 const ARCHIVED_PAGE: &str = "the page was already archived in v1";
+/// What this file records in `migration_map`, next to the entries of the archive.
+const ADDED: &[&str] = &[
+    "task#done",
+    "comment#resolved",
+    "doc#parent",
+    "doc#verified",
+    "request",
+    "doc_suggestion",
+];
+
 /// The relation of a page to the one above it.
 const PART_OF: &str = "part of";
 
@@ -48,10 +59,19 @@ pub struct Archived {
     pub written: u64,
     pub already_there: u64,
 }
+/// The v1 copy as a whole. The same copy gives the same digest, so an apply can be held against the
+/// dry run before it. This also covers what the first import never recorded.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Copy {
+    pub tables: u64,
+    pub rows: u64,
+    pub digest: String,
+}
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct RestReport {
     pub workspace: Id,
     pub dry_run: bool,
+    pub copy: Option<Copy>,
     /// True only after a commit, or when there was nothing left to do.
     pub applied: bool,
     pub kinds: BTreeMap<String, Kind>,
@@ -402,6 +422,7 @@ pub async fn migrate_v1_rest(
     let mut report = RestReport {
         workspace,
         dry_run,
+        copy: Some(copy(&mut snapshot, &source.tables).await?),
         blockers: std::mem::take(&mut read.blockers),
         ..RestReport::default()
     };
@@ -433,19 +454,24 @@ pub async fn migrate_v1_rest(
         return Err("this v1 workspace was never imported here, run migrate-v1 first".into());
     }
     // The texts and times below have to belong to the rows that were imported.
-    let known: std::collections::HashMap<_, _> =
-        known.into_iter().map(|(t, id, d)| ((t, id), d)).collect();
-    let (mut other, mut missing) = (0_u64, 0_u64);
+    // What a run of this command recorded has no counterpart in the first import.
+    let mut known: HashMap<_, _> = known
+        .into_iter()
+        .filter(|(t, ..)| !t.starts_with("legacy:") && !ADDED.contains(&t.as_str()))
+        .map(|(t, id, d)| ((t, id), d))
+        .collect();
+    let (mut other, mut new) = (0_u64, 0_u64);
     for item in &mapped.items {
-        match known.get(&(item.source.to_owned(), item.id.clone())) {
+        match known.remove(&(item.source.to_owned(), item.id.clone())) {
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
-            None => missing += 1,
+            None => new += 1,
         }
     }
-    if other + missing > 0 {
+    let gone = known.len();
+    if other + new > 0 || gone > 0 {
         report.blockers.push(format!(
-            "this is not the v1 copy that was imported: {other} rows differ and {missing} were never imported"
+            "this is not the v1 copy that was imported: {other} rows differ, {new} were never imported and {gone} imported ones are missing"
         ));
     }
     if !report.blockers.is_empty() {
@@ -468,6 +494,30 @@ pub async fn migrate_v1_rest(
     }
     report.applied = true;
     Ok(report)
+}
+
+async fn copy(snapshot: &mut PgConnection, tables: &HashSet<String>) -> Result<Copy, String> {
+    let mut whole = Sha256::new();
+    let mut copy = Copy::default();
+    let mut tables: Vec<_> = tables.iter().collect();
+    tables.sort();
+    for table in tables {
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let (rows, digest): (i64, Vec<u8>) = sqlx::query_as(&format!(
+            "SELECT count(*),sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''))
+             FROM (SELECT sha256(convert_to(t::text,'UTF8')) AS h FROM {quoted} t) x"
+        ))
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(|e| fail("taking the digest of the copy", &e))?;
+        copy.tables += 1;
+        copy.rows += rows.unsigned_abs();
+        whole.update(table.as_bytes());
+        whole.update([0]);
+        whole.update(digest);
+    }
+    copy.digest = hex::encode(whole.finalize());
+    Ok(copy)
 }
 
 /// One event for the whole import. Replicas start over, because rows of any age changed.
