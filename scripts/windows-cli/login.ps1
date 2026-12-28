@@ -70,6 +70,8 @@ function Agree($window) {
             Write-Host "pressed $($now.Name) in $($top.Current.Name) by $way"
             return
         }
+        # The desktop of the person is there, so nothing asks any more.
+        if ($parts | Where-Object { $_.Current.ClassName -eq 'TscShellAxHostClass' }) { continue }
         Write-Host "nothing to press in '$($top.Current.Name)': $(@($parts | ForEach-Object { "$($_.Current.ClassName)/$($_.Current.Name)/$($_.Current.IsEnabled)" }) -join '; ')"
     }
 }
@@ -103,7 +105,8 @@ desktopheight:i:700
 foreach ($round in 1..$Rounds) {
     $window = Start-Process mstsc.exe -ArgumentList 'C:\probe\person.rdp' -PassThru
     $log = "C:\probe\out\inside-$round.log"
-    $until = (Get-Date).AddSeconds(100)
+    # The first login makes the profile of the person and runs the tests.
+    $until = (Get-Date).AddSeconds($(if ($round -eq 1) { 300 } else { 150 }))
     $shots = 0
     while (-not ((Test-Path $log) -and (Select-String -Quiet 'done' $log))) {
         if ((Get-Date) -gt $until) { Shot "login-$round-end"; query user; Get-Content C:\probe\out\*.log -ErrorAction SilentlyContinue; throw "login $round did not finish" }
