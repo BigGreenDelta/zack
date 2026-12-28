@@ -3982,6 +3982,8 @@ fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let device = Device::new(&origin);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
+    // It waits for this person, so it makes the sound of a new question.
+    assert_eq!(ui.state.ask(I1).unwrap().asked, ui.state.db.me);
     face(&mut ui, I1);
     (fake, device, ui)
 }

@@ -3567,6 +3567,7 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         kind: AskKind::Review,
         from: person(&card["requester"]),
         to: String::new(),
+        asked: person(&card["recipient"]),
         at: i.up.clone(),
         q: text(&card["summary"]),
         cx: String::new(),
