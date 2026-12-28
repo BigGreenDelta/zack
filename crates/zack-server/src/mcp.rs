@@ -21,14 +21,14 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, task::JoinSet};
 use zack_core::{
     Deadline, Output, Tx,
-    access::{self, Viewer},
+    access::{self, Standing, Viewer},
 };
 use zack_proto::{
     ApiError, ErrorCode, Id, Input, Kind, MCP_CODE_TOOLS_LIST_JSON, MCP_GROUPED_TOOLS_LIST_JSON,
