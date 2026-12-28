@@ -519,11 +519,11 @@ mod tests {
         let half = Minutes::Thirty;
         let says = |keys: &[(KeyName, Option<Host>)], show| release_says(keys, half, show);
         assert_eq!(
-            says(&[stripe.clone()], false),
+            says(std::slice::from_ref(&stripe), false),
             ["The agent may call api.stripe.com for 30 minutes. It never sees the key."]
         );
         assert_eq!(
-            says(&[stripe.clone()], true),
+            says(std::slice::from_ref(&stripe), true),
             ["The agent will see this key."]
         );
         assert_eq!(

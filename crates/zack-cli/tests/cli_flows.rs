@@ -1195,12 +1195,6 @@ fn scrubber(values: &[&str]) -> Scrubber {
     let bytes = values.iter().map(|v| v.as_bytes().to_vec());
     Scrubber::new(bytes.map(zeroize::Zeroizing::new).collect())
 }
-fn secrets(values: &[&str]) -> SecretMap {
-    let pairs = values.iter().enumerate();
-    pairs
-        .map(|(i, v)| (format!("K{i}"), Secret::new(v.to_string()).unwrap()))
-        .collect()
-}
 fn scrub(values: &[&str], chunks: &[&[u8]]) -> String {
     let mut scrubber = scrubber(values);
     let mut clean = vec![];

@@ -197,6 +197,7 @@ impl Lab {
             home: Default::default(),
             limiter: Default::default(),
             mcp: Default::default(),
+            calls: crate::calls::Desk::new(None),
             core,
             slack: Api { base, ..Api::new() },
             config: ServerConfig {
