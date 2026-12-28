@@ -532,6 +532,20 @@ fn edit_title(ui: &mut Window, id: &str, title: &str) {
     ui.state.apply(Act::Close);
 }
 
+/// Replace one paragraph of the page and leave it.
+fn paragraph(ui: &mut Window, index: usize, text: &str) {
+    ui.state.apply(Act::OpenPage("notes".into()));
+    ui.update(|s, tx| {
+        let id = s.wiki.ed.doc.blocks[index].id;
+        let field = s.wiki.ed.field(id.into()).unwrap();
+        field.text.clear();
+        field.set_caret(0);
+        field.insert(text);
+        s.wiki_typed(id.into(), tx);
+    });
+    ui.state.apply(Act::Go(Screen::Wiki));
+}
+
 #[tokio::test]
 async fn a_second_edit_cannot_accept_a_revision_hidden_by_the_first() {
     let stack = Stack::new().await;
@@ -798,19 +812,17 @@ async fn e_refused_draft_after_escape_and_restart() {
     })
     .await;
     ui.state.apply(Act::OpenPage("notes".into()));
-    ui.state.apply(Act::Edit(0));
-    ui.state.block_edit.text = "My notes".into();
     stack.op("page.save", save("1", "Their notes")).await;
-    ui.state.apply(Act::EndEdit);
-    until(
-        &mut ui,
-        "page conflict",
-        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="page.save"),
-    )
-    .await;
+    paragraph(&mut ui, 0, "My notes");
+    until(&mut ui, "page conflict", |s| s.kept().is_some()).await;
     drop(ui);
     let mut ui = window(&login, &file);
-    until(&mut ui,"page restored",|s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["markdown"].as_str().is_some_and(|t|t.contains("My notes")))).await;
+    until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+    ui.state.apply(Act::OpenPage("notes".into()));
+    until(&mut ui, "page restored", |s| {
+        s.kept().is_some_and(|k| k.mine.md.contains("My notes"))
+    })
+    .await;
     ui.frame(0.);
     assert!(
         ui.elements()

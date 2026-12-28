@@ -248,51 +248,58 @@ async fn hidden_title(stored: bool, in_flight: bool) {
     );
 }
 
+/// Two edits meet a change nobody has seen. In another paragraph both stay. In the same one a
+/// person decides, and until then the page is theirs.
 #[tokio::test]
 async fn b_page_edited_twice_over_a_hidden_change() {
-    let stack = Stack::new().await;
-    let id = Id::new_v4();
-    let page = |rev: &str, text: &str| json!({"id":id,"expected":rev,"slug":"notes","title":"Notes","markdown":text,"purpose":"knowledge","scope":"workspace"});
-    stack.op("page.save", page("0", "One\n\nTwo")).await;
-    let (login, rules) = intercept(&stack).await;
-    let home = Temp::new();
-    let file = home.0.join("db");
-    let mut ui = window(&login, &file);
-    until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
-    ui.state.apply(Act::OpenPage("notes".into()));
-    let edit = |ui: &mut Window, t: &str| {
-        ui.state.apply(Act::Edit(0));
-        ui.state.block_edit.text = t.into();
-        ui.state.apply(Act::EndEdit);
-    };
-    rules.lock().unwrap().block = Some("/page.save");
-    edit(&mut ui, "First");
-    until(&mut ui, "blocked", |s| s.unconfirmed).await;
-    stack
-        .op("page.save", page("1", "One\n\nTheir paragraph"))
+    for (theirs, merged) in [
+        ("One\n\nTheir paragraph", Some("Last\n\nTheir paragraph")),
+        ("Their line\n\nTwo", None),
+    ] {
+        let stack = Stack::new().await;
+        let id = Id::new_v4();
+        let page = |rev: &str, text: &str| json!({"id":id,"expected":rev,"slug":"notes","title":"Notes","markdown":text,"purpose":"knowledge","scope":"workspace"});
+        stack.op("page.save", page("0", "One\n\nTwo")).await;
+        let (login, rules) = intercept(&stack).await;
+        let home = Temp::new();
+        let file = home.0.join("db");
+        let mut ui = window(&login, &file);
+        until(&mut ui, "page", |s| s.db.page("notes").is_some()).await;
+        rules.lock().unwrap().block = Some("/page.save");
+        paragraph(&mut ui, 0, "First");
+        until(&mut ui, "blocked", |s| s.unconfirmed).await;
+        stack.op("page.save", page("1", theirs)).await;
+        wake(&mut ui);
+        until(&mut ui, "new page under overlay", |s| {
+            s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "2"
+        })
         .await;
-    wake(&mut ui);
-    until(&mut ui, "new page under overlay", |s| {
-        s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "2"
-    })
-    .await;
-    edit(&mut ui, "Last");
-    until(&mut ui, "two edits", |s| s.queued == 2).await;
-    rules.lock().unwrap().block = None;
-    wake(&mut ui);
-    until(&mut ui,"last page",|s|matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["markdown"].as_str().unwrap().contains("Last"))).await;
-    assert_eq!(
-        stack
-            .op("page.get", json!({"ref":format!("page:{id}")}))
-            .await["markdown"],
-        "One\n\nTheir paragraph"
-    );
-    ui.frame(0.);
-    assert!(
-        ui.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Use mine"))
-    );
+        paragraph(&mut ui, 0, "Last");
+        until(&mut ui, "two edits", |s| s.queued == 2).await;
+        rules.lock().unwrap().block = None;
+        wake(&mut ui);
+        ui.state.apply(Act::OpenPage("notes".into()));
+        until(&mut ui, "settled", |s| {
+            s.queued == 0
+                && match merged {
+                    Some(all) => s.db.page("notes").unwrap().md == all,
+                    None => s.kept().is_some_and(|k| k.mine.md == "Last\n\nTwo"),
+                }
+        })
+        .await;
+        assert_eq!(
+            stack
+                .op("page.get", json!({"ref":format!("page:{id}")}))
+                .await["markdown"],
+            merged.unwrap_or(theirs)
+        );
+        let kept = Store::open(Some(&file)).unwrap().conflicts().unwrap();
+        assert_eq!(kept.len(), usize::from(merged.is_none()), "{kept:?}");
+        ui.frame(0.);
+        let shown = |t: &str| ui.elements().iter().any(|e| e.text.as_deref() == Some(t));
+        assert!(shown("Last"));
+        assert_eq!(shown("Their line"), merged.is_none());
+    }
 }
 
 #[tokio::test]
@@ -631,13 +638,6 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
     }
 }
 
-fn paragraph(ui: &mut Window, index: usize, text: &str) {
-    ui.state.apply(Act::OpenPage("notes".into()));
-    ui.state.apply(Act::Edit(index));
-    ui.state.block_edit.text = text.into();
-    ui.state.apply(Act::EndEdit);
-}
-
 /// For each network wait, keep typing while the exchange is still suspended.
 /// Then fail every read-back, restart, and save a different paragraph.
 #[tokio::test]
@@ -708,8 +708,8 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
             Duration::from_secs(3),
             until(&mut ui, point, |s| {
                 assert_eq!(
-                    s.db.page("notes").unwrap().body[0].source(),
-                    "Mine first",
+                    s.db.page("notes").unwrap().md,
+                    "Mine first\n\nTwo",
                     "{point}"
                 );
                 assert_eq!(s.db.issue("Z-1").unwrap().title, "During wait", "{point}");
@@ -749,7 +749,7 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
                     s.poll(0., tx);
                 });
                 let p = ui.state.db.page("notes").unwrap();
-                assert_eq!(p.body[0].source(), "Mine first", "{point}");
+                assert_eq!(p.md, "Mine first\n\nTwo", "{point}");
                 if p.remote.as_ref().unwrap().rev == "2" {
                     break;
                 }
@@ -764,8 +764,8 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
         })
         .await;
         assert_eq!(
-            ui.state.db.page("notes").unwrap().body[0].source(),
-            "Mine first",
+            ui.state.db.page("notes").unwrap().md,
+            "Mine first\n\nTwo",
             "{point}"
         );
         assert_eq!(
@@ -801,8 +801,8 @@ async fn words_survive_every_wait_and_a_restart_before_read_back() {
     }
 }
 
-/// The real server rejects an obsolete base. Whole documents need a comparison.
-/// Independent contact fields can be retried after reading the current revision.
+/// The real server rejects an obsolete base. Projects need a comparison. Independent contact fields
+/// and paragraphs of a page can be retried after reading the current revision.
 #[tokio::test]
 async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     let stack = Stack::new().await;
@@ -855,48 +855,31 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
     ui.state.apply(Act::Contact(ContactAct::Open(id.clone())));
     ui.state.contacts.phone.text = "555123".into();
     ui.state.apply(Act::Contact(ContactAct::Close));
-    until(&mut ui, "second three", |s| s.offline && s.queued == 6).await;
+    until(&mut ui, "second three", |s| s.offline && s.queued == 5).await;
     rules.lock().unwrap().block = None;
     wake(&mut ui);
 
     // Keep the colleague's version and reapply only the two local changes
-    // from each preserved draft. Never retry an old whole document blindly.
-    let mut drafts = Vec::new();
-    for op in ["page.save", "project.save"] {
-        until(
-            &mut ui,
-            op,
-            |s| matches!(&s.ov, Some(Overlay::Conflict(p)) if p.op == op),
-        )
-        .await;
-        let Some(Overlay::Conflict(p)) = &ui.state.ov else {
-            unreachable!()
-        };
-        assert_eq!(p.base_rev, "1");
-        drafts.push(p.input.clone());
-        ui.state.apply(Act::CloseOverlay);
-    }
-    assert_eq!(
-        ui.state.db.page("notes").unwrap().body[0].source(),
-        "Their paragraph"
-    );
-    assert_eq!(drafts[0]["markdown"], "One\n\nMy third\n\nMy fifth");
-    for (index, text) in drafts[0]["markdown"]
-        .as_str()
-        .unwrap()
-        .split("\n\n")
-        .enumerate()
-        .skip(1)
-    {
-        paragraph(&mut ui, index, text);
-    }
+    // from the preserved draft. Never retry an old whole document blindly.
+    until(
+        &mut ui,
+        "project.save",
+        |s| matches!(&s.ov, Some(Overlay::Conflict(p)) if p.op == "project.save"),
+    )
+    .await;
+    let Some(Overlay::Conflict(p)) = &ui.state.ov else {
+        unreachable!()
+    };
+    assert_eq!(p.base_rev, "1");
+    let draft = p.input.clone();
+    ui.state.apply(Act::CloseOverlay);
     assert_eq!(ui.state.db.project("shop").unwrap().goal, "Their goal");
-    assert_eq!(drafts[1]["name"], "My shop");
-    assert_eq!(drafts[1]["health"], "at_risk");
+    assert_eq!(draft["name"], "My shop");
+    assert_eq!(draft["health"], "at_risk");
     ui.state.live.as_mut().unwrap().send(
         "project.save",
         "2".into(),
-        json!({"id":project,"expected":"2","name":drafts[1]["name"],"health":drafts[1]["health"]}),
+        json!({"id":project,"expected":"2","name":draft["name"],"health":draft["health"]}),
     );
     until(&mut ui, "all three", |s| {
         let c = s.db.contact(&id).unwrap();
@@ -909,7 +892,7 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
             && p.name == "My shop"
             && p.health == Health::Risk
             && p.remote.as_ref().unwrap().rev == "3"
-            && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "4"
+            && s.db.page("notes").unwrap().remote.as_ref().unwrap().rev == "3"
     })
     .await;
     assert_eq!(
@@ -918,6 +901,7 @@ async fn a_failed_pull_between_edits_cannot_hide_somebody_elses_words() {
             .await["markdown"],
         "Their paragraph\n\nMy third\n\nMy fifth"
     );
+    assert!(ui.state.kept().is_none() && ui.state.ov.is_none());
     assert_eq!(stack.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND goal='Their goal' AND name='My shop' AND health='at_risk'").await, 1);
     assert_eq!(stack.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND name='Their name' AND company='My company' AND phone='555123'").await, 1);
 }
