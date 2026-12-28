@@ -688,7 +688,7 @@ impl State {
         }
         if text.chars().count() > NOTE {
             self.contacts.fix = Some(id);
-            return self.say(TOO_LONG, ToastAct::None);
+            return self.warn(TOO_LONG, ToastAct::None);
         }
         let patch = json!({ "text": text });
         self.change("Note edited", |db| {
@@ -813,7 +813,7 @@ impl State {
         }
         if lines.len() > 100 {
             let all = lines.len();
-            return self.say(
+            return self.warn(
                 format!("That would be {all} contacts. Paste at most 100 lines at a time."),
                 ToastAct::None,
             );
@@ -824,7 +824,7 @@ impl State {
             let most = MOST.into_iter().chain([NOTE]);
             let mut all = parts.iter().zip(names).zip(most);
             if let Some(((_, what), _)) = all.find(|((t, _), most)| t.chars().count() > *most) {
-                return self.say(format!("That {what} is too long"), ToastAct::None);
+                return self.warn(format!("That {what} is too long"), ToastAct::None);
             }
         }
         self.contacts.add.clear();
@@ -940,7 +940,7 @@ impl State {
             remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
-        let name = issue.called();
+        let name = issue.new_name("Next step");
         let remote = known.map(|r| r.id);
         let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
@@ -957,7 +957,7 @@ impl State {
             o.retain(|_, v| !v.is_null());
         }
         let on = c.id.clone();
-        self.change(format!("{name} created"), |db| {
+        self.create(&name, |db| {
             db.issues.insert(0, issue);
             if let Some(c) = db.contact_mut(&on) {
                 c.next = id;
@@ -981,7 +981,7 @@ impl State {
             return;
         }
         if text.chars().count() > NOTE {
-            return self.say(TOO_LONG, ToastAct::None);
+            return self.warn(TOO_LONG, ToastAct::None);
         }
         let meeting = self.contacts.meeting;
         let ago = if meeting { self.contacts.day } else { 0 };
@@ -1125,7 +1125,7 @@ impl State {
                 self.menu(About::Contact(id), &name, "contact-more", items);
             }
             Private(id, on) => {
-                let Some(c) = self.db.contact(&id).cloned() else {
+                let Some(c) = self.db.contact(&id).filter(|c| c.private != on).cloned() else {
                     return;
                 };
                 let (msg, scope) = if on {

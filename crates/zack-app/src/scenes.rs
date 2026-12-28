@@ -162,7 +162,7 @@ pub static SCENES: &[Scene] = &[
     ("card-read-on", |s| card(s, "i2", read_on)),
     ("card-refused", |s| {
         card(s, "i2", read_on);
-        s.say(REST, ToastAct::None);
+        s.warn(REST, ToastAct::None);
     }),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("issues-dark", issues),

@@ -218,13 +218,6 @@ fn interactive(e: El, s: &State, c: &Contact) -> El {
         .on_press(on(act(ContactAct::Open(open))));
     actions::menu(e, On::Contact(c.id.clone()))
 }
-fn lock(s: &State, c: &Contact) -> Option<El> {
-    c.private.then(|| {
-        ic(&icons::LOCK, 12.0, s.t.ink3)
-            .role("image")
-            .label("Private")
-    })
-}
 
 /// Only a `wide` row says more than who it is.
 fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
@@ -243,7 +236,7 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
     let half = || row().grow(1.0).w(0.0).min_w(0.0).gap(8.0).items_center();
     let mut who = half()
         .child(cut(&c.name, MEDIUM, t.ink))
-        .children(lock(s, c));
+        .children(lock(&s.t, c.private));
     if !c.company.is_empty() {
         who = who.child(cut(&c.company, BODY, t.ink3));
     }
@@ -326,7 +319,7 @@ fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {
                     .w(0.0)
                     .min_w(0.0),
             )
-            .children(lock(s, c).map(|l| row().h(20.0).items_center().child(l)))
+            .children(lock(&s.t, c.private).map(|l| row().h(20.0).items_center().child(l)))
             .child(badge(s, &c.owner)),
     );
     if !c.company.is_empty() {
@@ -345,7 +338,7 @@ fn contact(s: &State, c: &Contact) -> El {
     let t = &s.t;
     let head = head(t)
         .child(txt("Contact", BODY, t.ink3))
-        .children(lock(s, c))
+        .children(lock(&s.t, c.private))
         .child(gap())
         .child(
             icon_button(
@@ -627,8 +620,6 @@ fn composer(s: &State) -> El {
         .label(hint)
         .placeholder(hint, t.ink3)
         .color(t.ink)
-        .wrap()
-        .max_h(160.0)
         .on_edit(|s: &mut State| &mut s.contacts.note)
         .on_submit(|s: &mut State, tx| {
             tx.instant();
@@ -642,9 +633,9 @@ fn composer(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(top)
         .child(
-            field(t, input, x.note.focused)
+            field(t, lines(input, 160.0), x.note.focused)
                 .py(7.0)
-                .children(caps(t, "ret")),
+                .children(caps(t, "cmd ret")),
         )
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             if (s.contacts.foot - rect[3]).abs() > 0.5 {

@@ -36,6 +36,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         wake: s(wake),
         access: s(access),
         target: None,
+        heard: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
@@ -264,6 +265,7 @@ pub fn db() -> Db {
             note: s("18 of 20 done"),
         }],
         in_cycle: std::collections::HashSet::new(),
+        clock: None,
     };
     db.in_cycle = db
         .issues

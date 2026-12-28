@@ -1945,6 +1945,7 @@ async fn versioned(
             if now.rev == s.rev {
                 **s = AgentSession {
                     receipts: std::mem::take(&mut s.receipts),
+                    since: s.since,
                     ..now
                 };
             } else if let Some(issue) = s.issue

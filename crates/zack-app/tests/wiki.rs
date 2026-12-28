@@ -970,3 +970,32 @@ fn a_diagram_does_not_close_while_it_is_written() {
         "it is drawn once nobody writes it"
     );
 }
+
+#[test]
+fn the_insert_menu_shows_that_it_goes_on_and_follows_the_keys() {
+    let mut ui = Ui::of("Start\n");
+    ui.enter(0);
+    ui.write("\n/");
+    let last = ui.0.state.wiki_choices().len() - 1;
+    // Top and bottom of what has this key.
+    let edges = |ui: &Ui, key: &str| {
+        let all = ui.0.elements();
+        let found = all.iter().find(|e| e.key.as_deref() == Some(key));
+        found.map(|e| (e.rect[1], e.rect[1] + e.rect[3]))
+    };
+    let (top, end) = edges(&ui, "choices").unwrap();
+    let cut = |n| {
+        let row = edges(&ui, &format!("choice-{n}"));
+        row.is_some_and(|r| r.0 < end - 8.0 && r.1 > end + 8.0)
+    };
+    assert!(
+        (0..=last).any(cut),
+        "the last row in sight is a part of one"
+    );
+
+    // From the first one up is the last one, which is out of sight.
+    ui.key(Key::Up);
+    ui.frames();
+    let row = edges(&ui, &format!("choice-{last}")).unwrap();
+    assert!(row.0 >= top && row.1 <= end, "{row:?} in {top} to {end}");
+}

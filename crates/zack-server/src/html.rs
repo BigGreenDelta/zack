@@ -377,6 +377,9 @@ struct Form {
     host: String,
     place: String,
     with: String,
+    /// The ticked options of a question, `on0` and so on.
+    #[serde(flatten)]
+    ticks: std::collections::HashMap<String, String>,
 }
 
 /// The signed-in person. Agents and API tokens have no business on these pages.
@@ -1044,6 +1047,8 @@ struct Decision {
     recommended: Option<String>,
     /// Something to know that cannot be answered here.
     notice: bool,
+    /// More than one of the options can be the answer.
+    several: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1414,6 +1419,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         options: vec![],
         recommended: field("recommended"),
         notice: body["notice"] == true,
+        several: body["several"] == true,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1809,6 +1815,7 @@ async fn proposal(
         options: vec![],
         recommended: None,
         notice: false,
+        several: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2034,9 +2041,20 @@ fn card(
         }
         Kind::Ask if agreed => {
             for (n, option) in d.options.iter().enumerate() {
+                if d.several {
+                    let _ = write!(
+                        out,
+                        "<label class=\"c\"><input type=\"checkbox\" name=\"on{n}\" value=\"1\"><span>{}</span></label>",
+                        esc(option)
+                    );
+                    continue;
+                }
                 let best = d.recommended.as_ref() == Some(option);
                 let class = if best { "p" } else { "" };
                 out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
+            }
+            if d.several {
+                out.push_str(&button("p", "several", "Send answer"));
             }
             // Its own form: Enter in the field must not press the first option.
             let _ = write!(out, "</form>{form}");
@@ -2130,6 +2148,16 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
                 return Err(ErrorCode::InvalidInput);
             }
             Some(answer(Reply::Answer { text: text.into() }))
+        }
+        (Kind::Ask, "several") if d.several => {
+            let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
+            let picked = d.options.iter().enumerate().filter(on);
+            let picked: Vec<_> = picked.map(|(_, text)| text.as_str()).collect();
+            if picked.is_empty() {
+                return Err(ErrorCode::InvalidInput);
+            }
+            let text = picked.join(", ");
+            Some(answer(Reply::Answer { text }))
         }
         (Kind::Ask, _) => action
             .strip_prefix("option:")
@@ -2412,7 +2440,7 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
         ),
         (_, None) => format!(
-            "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre>cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
+            "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre class=\"line\">cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
         ),
         (Machine::Mac, _) if app.config.release_notarized => format!(
             "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications and open it.</p>{}{address}<details><summary>Install with one command</summary>{line}{signs}</details>",
@@ -2540,6 +2568,7 @@ mod tests {
             options: vec!["Yes".into()],
             recommended: None,
             notice: false,
+            several: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,
@@ -2570,6 +2599,19 @@ mod tests {
         assert!(matches!(press(&d, "option:0", None), Ok(Some(_))));
         assert!(matches!(press(&d, "option:1", None), Ok(None)));
         assert!(press(&d, "answer", None).is_err());
+        assert!(matches!(press(&d, "several", None), Ok(None)));
+        d.several = true;
+        d.options = ["A", "B", "C"].map(String::from).into();
+        assert!(press(&d, "several", None).is_err());
+        let form = Form {
+            action: "several".into(),
+            ticks: ["on0", "on2", "on9"].map(|k| (k.into(), "1".into())).into(),
+            ..Form::default()
+        };
+        assert!(
+            matches!(command(&d, &form), Ok(Some(Input::RequestAnswer(v)))
+            if v.reply == Reply::Answer { text: "A, C".into() })
+        );
         d.kind = Kind::Key;
         // Without a target there is nothing to grant.
         assert!(matches!(press(&d, "approve", None), Ok(None)));

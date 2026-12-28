@@ -203,7 +203,14 @@ impl State {
         let note = due.as_ref().map_or("removed the due date".into(), |d| {
             format!("set the due date to {}", d.label)
         });
-        let done = self.set(&ids, verb, |_, _| note.clone(), |i| i.due.clone_from(&due));
+        let day = due.as_ref().map(|d| d.day);
+        let done = self.set(
+            &ids,
+            verb,
+            |i| i.due.as_ref().map(|d| d.day) == day,
+            |_, _| note.clone(),
+            |i| i.due.clone_from(&due),
+        );
         for id in done {
             let r = self.remote(&id);
             self.send(

@@ -193,6 +193,9 @@ record! {
         /// a field they do not know.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub receipts: Vec<AnswerReceipt>,
+        /// Only in replica rows, for the same reason: when the agent last said something new. Its
+        /// computer moves `last_seen` alone.
+        pub since: Option<Time>,
         /// Only in the reply to a beat with receipts: requests that are not decided yet. The caller
         /// keeps those receipts and says them again.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1056,6 +1059,9 @@ pub enum RequestBody {
         /// Something to know that cannot be answered here.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notice: bool,
+        /// More than one of the options can be the answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        several: bool,
     },
     Handoff {
         #[serde(
@@ -2056,6 +2062,9 @@ record! {
         /// Something to know that cannot be answered here. It has no options and takes no answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub notice: bool,
+        /// The person may pick more than one option. The answer names them all, with commas between.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub several: bool,
         pub deadline: Time,
     }
 }

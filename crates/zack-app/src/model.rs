@@ -195,6 +195,8 @@ pub struct Issue {
     pub remote: Option<Remote>,
     /// Of a draft: the ID the issue has once somebody approves it.
     pub becomes: String,
+    /// Only its owner and their agents see it.
+    pub private: bool,
 }
 impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
@@ -220,6 +222,7 @@ impl Issue {
             act: vec![],
             remote: None,
             becomes: String::new(),
+            private: false,
         }
     }
     pub fn canceled(&self) -> bool {
@@ -248,6 +251,14 @@ impl Issue {
             title.push('…');
         }
         format!("“{title}”")
+    }
+    /// What a message calls one that was made just now: by its number where that is certain, and
+    /// otherwise by what `kind` of thing it is.
+    pub fn new_name(&self, kind: &str) -> String {
+        match self.unnumbered() {
+            true => kind.into(),
+            false => self.number().into(),
+        }
     }
     /// What it is called for good, on every device. A number comes later, and a draft becomes an
     /// issue. The sample knows only its own IDs.
@@ -348,6 +359,22 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
+    /// The last word of it. The computer under it sends signs of its own.
+    pub heard: Option<chrono::DateTime<chrono::Utc>>,
+}
+impl Agent {
+    /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
+    pub fn quiet(&self, db: &Db) -> Option<String> {
+        let (then, since) = db.clock?;
+        let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
+        let min = (now - self.heard?).num_minutes();
+        let time = match min {
+            ..5 => return None,
+            5..60 => format!("{min} min"),
+            _ => format!("{} h", min / 60),
+        };
+        (self.state == AgentState::Working).then(|| format!("Quiet for {time}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +387,17 @@ pub enum AskKind {
     Proposal,
     /// Something to know that cannot be answered here.
     Notice,
+    /// An issue that leaves the backlog soon: keep it or let it go.
+    Backlog,
+}
+/// The kind of a project in words.
+pub fn tier(k: &str) -> &str {
+    match k {
+        "firma" => "Company",
+        "produkt" => "Product",
+        "beratung" => "Consulting",
+        k => k,
+    }
 }
 /// What pressing an option does. The label is only what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,7 +468,7 @@ pub struct Opt {
     pub does: Does,
 }
 impl Opt {
-    fn new(label: &str, does: Does) -> Self {
+    pub fn new(label: &str, does: Does) -> Self {
         Self {
             label: label.into(),
             note: String::new(),
@@ -709,6 +747,8 @@ pub struct Db {
     pub earlier: Vec<Cycle>,
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
+    /// What the server's clock said, and when. The one of this computer may be wrong.
+    pub clock: Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>,
 }
 
 macro_rules! named {
@@ -784,6 +824,7 @@ impl Db {
             cycle: None,
             earlier: vec![],
             in_cycle: HashSet::new(),
+            clock: None,
         }
     }
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the
@@ -907,10 +948,17 @@ impl Db {
         }
         p
     }
+    /// Agents that wait for an answer of this person.
     pub fn waiting(&self) -> impl Iterator<Item = &Agent> {
         self.agents
             .iter()
-            .filter(|a| a.state == AgentState::Waiting)
+            .filter(|a| a.state == AgentState::Waiting && self.waits_for_me(a))
+    }
+    /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
+    pub fn waits_for_me(&self, a: &Agent) -> bool {
+        self.inbox
+            .iter()
+            .any(|q| q.from == a.id || (!a.on.is_empty() && q.issue == a.on))
     }
     pub fn working(&self) -> impl Iterator<Item = &Agent> {
         self.agents

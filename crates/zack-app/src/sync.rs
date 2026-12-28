@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
@@ -74,6 +75,8 @@ pub enum News {
     Say(String),
     /// What the server found for exactly this text, best first.
     Found(String, Vec<Hit>),
+    /// Something did not happen. It is said as a warning.
+    Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
@@ -566,7 +569,7 @@ impl Login {
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
         }
-        response(r.body(body), Some(op)).await
+        response(r.body(body), Some(op), &mut None).await
     }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
@@ -703,6 +706,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
+    /// See [`Db::clock`].
+    clock: Option<(DateTime<Utc>, Instant)>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -798,6 +803,7 @@ impl Worker {
             told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            clock: None,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -828,7 +834,7 @@ impl Worker {
             return;
         }
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
             ));
         };
@@ -935,7 +941,7 @@ impl Worker {
             return;
         }
         let Ok(rows) = self.store.conflicts() else {
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1046,7 +1052,7 @@ impl Worker {
         }) = self.store.view()
         else {
             self.stale = true;
-            return self.tell(News::Say(
+            return self.tell(News::Warn(
                 "Cannot read local changes. Check disk space and restart Zack.".into(),
             ));
         };
@@ -1057,7 +1063,8 @@ impl Worker {
             }
         }
         let rows = overlay(rows, &pending);
-        let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        let mut db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        db.clock = self.clock;
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         let mut editable: HashMap<_, _> = rows
@@ -1302,7 +1309,7 @@ impl Worker {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
                 let text = format!("Sync refused: {why}");
-                self.tell(News::Say(text.clone()));
+                self.tell(News::Warn(text.clone()));
                 text
             }
             Fail::Lost(why) => {
@@ -1312,7 +1319,7 @@ impl Worker {
             }
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "Cannot sync local changes. Check disk space and retry.".into(),
                     ));
                 }
@@ -1382,7 +1389,7 @@ impl Worker {
         if !returns {
             self.unstored.push(one);
             if !self.store_rest() {
-                self.tell(News::Say(UNSAVED.into()));
+                self.tell(News::Warn(UNSAVED.into()));
             }
         } else if !self.enqueue(&mut one) {
             self.unsaved = Some(UNSAVED.into());
@@ -1453,7 +1460,7 @@ impl Worker {
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
                     self.publish();
                     self.restore_conflicts();
-                    self.tell(News::Say(
+                    self.tell(News::Warn(
                         "This changed again. Check the latest version.".into(),
                     ));
                 } else {
@@ -1472,7 +1479,7 @@ impl Worker {
     fn noted(&mut self, done: rusqlite::Result<bool>) {
         match done {
             Err(_) => self.refused(UNSAVED),
-            Ok(false) => self.tell(News::Say(
+            Ok(false) => self.tell(News::Warn(
                 "That edit is no longer waiting for retry.".into(),
             )),
             Ok(true) => {}
@@ -1497,7 +1504,10 @@ impl Worker {
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
             Ok(true) => "Undo queued",
             Ok(false) => "Unsent changes cancelled",
-            Err(rusqlite::Error::QueryReturnedNoRows) => "This action has no further undo.",
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                let why = "This action has no further undo.";
+                return self.tell(News::Warn(why.into()));
+            }
             Err(_) => return self.refused("Undo failed. Check disk space and try again."),
         };
         self.tell(News::Say(msg.into()));
@@ -1618,7 +1628,7 @@ impl Worker {
                         own.1 = to;
                     }
                     if inverse && event.is_none() {
-                        self.tell(News::Say(
+                        self.tell(News::Warn(
                             "No undo available. Check the original change.".into(),
                         ));
                     }
@@ -1639,7 +1649,7 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Say(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Warn(format!("Not sent yet. {UNCONFIRMED}")));
                         }
                         return Err(lost);
                     }
@@ -1894,7 +1904,17 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let v = match self.receiving(reply(r)).await {
+            let mut clock = None;
+            let v = self.receiving(response(r, None, &mut clock)).await;
+            // The header has whole seconds, so only more than that is news.
+            let news = clock.filter(|(at, now)| {
+                let old = self.clock.map(|(at, then)| at + (*now - then));
+                old.is_none_or(|old| (*at - old).num_seconds().abs() > 1)
+            });
+            if news.is_some() {
+                (self.clock, self.stale) = (news, true);
+            }
+            let v = match v {
                 Err(Fail::No(e))
                     if e["code"] == "cursor_expired"
                         && (since != Seq::ZERO || cursor.is_some()) =>
@@ -2074,9 +2094,13 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
-    response(r, None).await
+    response(r, None, &mut None).await
 }
-async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
+async fn response(
+    r: reqwest::RequestBuilder,
+    op: Option<&str>,
+    clock: &mut Option<(DateTime<Utc>, Instant)>,
+) -> Res<Value> {
     let res = r.send().await.map_err(|e| {
         if op.is_some() && !e.is_connect() {
             Fail::Uncertain
@@ -2084,6 +2108,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>) -> Res<Value> {
             Fail::Later(e.without_url().to_string())
         }
     })?;
+    let date = res.headers().get("date").and_then(|d| d.to_str().ok());
+    let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
+    *clock = date.map(|d| (d.to_utc(), Instant::now()));
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -2875,6 +2902,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -3076,6 +3104,9 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             .flatten()
             .map(&s)
             .collect();
+        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
+        let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
+        let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
@@ -3092,6 +3123,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3119,6 +3151,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            heard: None,
         });
     }
 
@@ -3158,6 +3191,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             Some("handoff" | "takeover") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
             _ if b["notice"] == true => AskKind::Notice,
+            _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);
@@ -3291,6 +3325,41 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             asks.push((s(&r.data["expires_at"]), ask, false));
         }
     }
+    for r in all("issue").filter(|r| r.data["status"] == "backlog") {
+        let d = &r.data;
+        let due = d["expires_at"].as_str();
+        let due = due.and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+        let left = due.map(|t| t.to_utc() - Utc::now());
+        let soon = left.is_some_and(|t| t > Duration::zero() && t <= Duration::days(2));
+        let from = person([&d["assignee"], &d["creator"]][usize::from(d["assignee"].is_null())]);
+        let boss = db.person(&from).map(|w| &w.boss);
+        if !soon || d["renew_backlog"] == true || from != db.me && boss != Some(&db.me) {
+            continue;
+        }
+        let at = clock(&d["expires_at"]).unwrap_or_default();
+        let ask = Ask {
+            id: format!("backlog-{}", r.id),
+            issue: number(&json!(r.id)),
+            kind: AskKind::Backlog,
+            from,
+            to: db.me.clone(),
+            asked: db.me.clone(),
+            at: String::new(),
+            q: format!("Keep “{}”?", s(&d["title"])),
+            cx: format!("Without an answer it is canceled at {at}."),
+            key: String::new(),
+            collection: String::new(),
+            opts: ["Keep", "Let it go"]
+                .map(|x| Opt::new(x, Does::Answer))
+                .into(),
+            suggested: None,
+            keys: vec![],
+            minutes: None,
+            remote: remote(r),
+            target: None,
+        };
+        asks.push((s(&d["expires_at"]), ask, false));
+    }
     // Nearest deadline first, open-ended questions last.
     asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
     for (_, a, snoozed) in asks {
@@ -3306,6 +3375,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
     for (from, to, id) in all("request").filter_map(waiting_agent) {
         let (from, to) = (person(from), person(to));
         let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
+        let cards = cards.filter(|c| c.kind != AskKind::Backlog);
         for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
             let also = format!("{from} waits for {to}.");
             if !card.cx.contains(&also) {
