@@ -125,6 +125,16 @@ jobs:
             }
           done
           cat "$RUNNER_TEMP/verify.txt"
+      # The browser is the one of the runner. No profile of anybody, no network but this computer.
+      - name: A customer shows a screen, in two real browsers
+        timeout-minutes: 4
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+          HELP_TEST_CHANNEL: chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browsers"
+          "$RUNNER_TEMP/browsers/bin/pip" install --quiet playwright==1.66.1
+          "$RUNNER_TEMP/browsers/bin/python" scripts/help-test/run.py
       - run: cargo test --locked -p zack-cli --features migration
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2

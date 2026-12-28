@@ -55,7 +55,10 @@ const show = async minutes => {
       find("seen").hidden = !data.watching;
       find("unseen").hidden = !!data.watching;
     }
-    if ("away" in data) find("away").hidden = !data.away;
+    if ("away" in data) {
+      find("away").hidden = !data.away;
+      if (data.away) find("looks").hidden = true;
+    }
     if (data.looked) {
       find("looks").hidden = false;
       clearTimeout(show.looks);

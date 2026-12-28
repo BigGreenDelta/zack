@@ -13,6 +13,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
 - `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
+- `POST /api/v1/help/look` takes `{visit?:Id}` and answers `{visit:Id,contact?:Id,until:Time,picture:{mime:str,base64:str}}`: the screen that a customer shows right now, if they allowed agents to look. It is not an operation. Over MCP it is `help.look` in `zack_read`, and `ops` tells about it. `GET /api/v1/help/show` and `GET /api/v1/help/:id/watch` are the WebSockets of the two pages. See [HELP.md](HELP.md).
+- A field `picture:{mime,base64}` in the `data` of an answer becomes an image in the tool result, next to the text without it. This holds for both MCP transports. Such a result is never offloaded or written to a file, whatever its size.
 
 ## Registry
 

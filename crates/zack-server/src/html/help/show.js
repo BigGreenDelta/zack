@@ -40,7 +40,7 @@ const connect = () => {
       postMessage({ away: false });
     }
     if ("watching" in news) {
-      if (news.watching > watching) whole = true, since = performance.now();
+      if (news.watching > watching) since = performance.now();
       postMessage({ watching: watching = news.watching });
     }
     if (news.whole) whole = true;
@@ -50,7 +50,7 @@ const connect = () => {
     if (own !== socket || over) return;
     if (!live) return end("lost");
     watching = 0;
-    postMessage({ away: true });
+    postMessage({ away: true, watching });
   };
 };
 

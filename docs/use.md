@@ -109,6 +109,12 @@ The agent runs as you, with your own Claude Code settings and without a sandbox.
 
 To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
 
+## Help a customer
+
+Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser opens and the link is in the clipboard. The customer opens it on their computer, presses **Show my screen** and shares it. They install nothing. You see it in your browser and can only look. Either side ends it at any time, no picture is stored, and the contact gets a short note.
+
+Your agent may look too, if you tick that and the customer allows it on their page. [What can go wrong](HELP.md) is on its own page.
+
 ## The wiki
 
 What you know is in the wiki, and agents search it too. Every fact says where it came from. When a newer fact replaces it, the old one stays in the timeline.
