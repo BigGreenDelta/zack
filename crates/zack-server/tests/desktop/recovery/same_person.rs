@@ -36,21 +36,23 @@ async fn revoke(stack: &Stack, login: &sync::Login, ui: &mut Window) {
 async fn signing_in_again_finds_the_same_persons_work() {
     // Changing the environment of the whole test runner would redirect other windows too.
     if std::env::var_os("ZACK_TEST_NEW_CONNECTION").is_none() {
-        let home = Temp::new();
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "writes::recovery::same_person::signing_in_again_finds_the_same_persons_work",
-                "--nocapture",
-            ])
-            .env("ZACK_TEST_NEW_CONNECTION", "1")
-            .env("XDG_DATA_HOME", &home.0)
-            .env("HOME", &home.0)
-            .env("XDG_CONFIG_HOME", &home.0)
-            .status()
-            .await
-            .unwrap();
-        assert!(status.success());
+        for layout in ["current", "upgrade"] {
+            let home = Temp::new();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "writes::recovery::same_person::signing_in_again_finds_the_same_persons_work",
+                    "--nocapture",
+                ])
+                .env("ZACK_TEST_NEW_CONNECTION", layout)
+                .env("XDG_DATA_HOME", &home.0)
+                .env("HOME", &home.0)
+                .env("XDG_CONFIG_HOME", &home.0)
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success(), "{layout}");
+        }
         return;
     }
     let stack = Stack::new().await;
@@ -60,7 +62,17 @@ async fn signing_in_again_finds_the_same_persons_work() {
     let home = Temp::new();
     let path = home.0.join("profile.json");
     let first = approve(&stack, &relay.origin, &path).await;
-    let mut ui = launch(first.clone());
+    let mut ui = if std::env::var("ZACK_TEST_NEW_CONNECTION").unwrap() == "upgrade" {
+        // The previous release wrote into a file named after all four identity parts.
+        let mut dir = PathBuf::from(std::env::var_os("HOME").unwrap());
+        if cfg!(target_os = "macos") {
+            dir.push("Library/Application Support");
+        }
+        let old = dir.join("zack-app").join(first.identity().file_name());
+        window(&first, &old)
+    } else {
+        launch(first.clone())
+    };
     until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
     ui.state.apply(Act::Open("Z-1".into()));
     ui.state.comment.text = "Still typing".into();
@@ -126,7 +138,10 @@ async fn signing_in_again_finds_the_same_persons_work() {
         if cold {
             ui.state.apply(Act::CloseOverlay);
             ui.state.apply(Act::Open("Z-1".into()));
-            assert_eq!(ui.state.comment.text, "Still typing");
+            until(&mut ui, "draft restored", |s| {
+                s.comment.text == "Still typing"
+            })
+            .await;
             // An inverse carries only the event id. Its original receipt cannot
             // be queried with the next approval. Never try the inverse silently.
             let key = ui.state.live.as_mut().unwrap().send(

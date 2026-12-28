@@ -1045,22 +1045,25 @@ impl Store {
             )?;
         }
         // Another window may have settled this same idempotent receipt.
-        let settled = tx.query_row(
+        let inverse = tx.query_row(
             "DELETE FROM pending WHERE key=?1 RETURNING key,op,input,base_rev,undo_after,order_no,restores",
             [key],
-            |r| Ok((r.get::<_,bool>(4)?,r.get::<_,i64>(5)?,r.get::<_,Option<String>>(6)?,pending_row(r)?)),
-        ).optional()?;
-        let inverse = settled.as_ref().is_some_and(|row| row.0);
-        if let (Some((true, position, restores, original)), Some(event)) = (settled, event) {
+            |r| {
+                if !r.get::<_,bool>(4)? {return Ok(None);}
+                Ok(Some((r.get::<_,i64>(5)?,r.get(6)?,pending_row(r)?.draft_text())))
+            },
+        ).optional()?.flatten();
+        let requested = inverse.is_some();
+        if let (Some((position, restores, text)), Some(event)) = (inverse, event) {
             let receipt = UndoReceipt {
                 event: event.into(),
-                text: original.draft_text(),
+                text,
                 restores,
             };
             Self::inverse(&tx, &receipt, Some(position))?;
         }
         tx.commit()?;
-        Ok(inverse)
+        Ok(requested)
     }
 
     /// A rejected write leaves the queue and is kept for Retry.

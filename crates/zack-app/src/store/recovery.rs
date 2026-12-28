@@ -60,8 +60,13 @@ pub(crate) fn export(path: &Path) -> Result<Vec<Value>> {
 }
 
 fn owner(db: &Connection, who: &Identity) -> Result<Option<String>> {
-    db.query_row("SELECT connection_id FROM checkpoint WHERE workspace=?1 AND origin=?2 AND workspace_id=?3 AND actor_id=?4",
-        params![MAIN,who.origin,who.workspace_id,who.actor_id], |r|r.get(0)).optional()
+    db.query_row(
+        "SELECT connection_id FROM checkpoint WHERE workspace=?1
+         AND origin=?2 AND workspace_id=?3 AND actor_id=?4",
+        params![MAIN, who.origin, who.workspace_id, who.actor_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 impl Store {
@@ -293,17 +298,36 @@ impl Store {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         let generation = restores(&tx)?;
-        let waiting=tx.prepare(
-            "SELECT key,op,input,base_rev,undo_after,restores FROM pending WHERE sent_on NOT IN ('',?1) ORDER BY order_no"
-        )?.query_map([&who.connection_id], |r|Ok((pending_row(r)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?)))?
+        let waiting = tx
+            .prepare(
+                "SELECT key,op,input,base_rev,undo_after,restores,before_json FROM pending
+             WHERE sent_on NOT IN ('',?1) ORDER BY order_no",
+            )?
+            .query_map([&who.connection_id], |r| {
+                let p = pending_row(r)?;
+                let text = if p.op == "event.undo" {
+                    r.get::<_, Option<String>>(6)?.map(super::json)
+                } else {
+                    None
+                };
+                Ok((
+                    p,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    text,
+                ))
+            })?
             .collect::<Result<Vec<_>>>()?;
-        for (p, undo, epoch) in waiting {
+        for (p, undo, epoch, undo_text) in waiting {
             let kind = match p.op.as_str() {
                 "issue.create" => Some("issue"),
                 "issue.comment" => Some("comment"),
                 "request.ask" => Some("request"),
                 "view.save" if p.input["expected"] == "0" => Some("saved_view"),
-                op if p.input["expected"] == "0" => replacement(op),
+                // An edit queued behind a new contact or note can also have revision zero.
+                "contact.save" if !p.input["project"].is_string() => None,
+                "note.save" if !p.input["contact"].is_string() => None,
+                op if p.is_save() && p.input["expected"] == "0" => replacement(op),
                 _ => None,
             };
             let id = p.input["id"].as_str();
@@ -313,10 +337,11 @@ impl Store {
                     .prepare_cached("SELECT 1 FROM replica WHERE kind=?1 AND id=?2")?
                     .exists(params![kind, id])?;
             // A proposed edit need not have changed the target row yet.
-            let proposed=matches!(p.op.as_str(),"issue.create"|"issue.update"|"page.save") &&
-                tx.prepare_cached("SELECT 1 FROM replica WHERE kind='proposal' AND json_extract(json,'$.author')=?1
-                    AND json_extract(json,'$.op')=?2 AND json_extract(json,'$.input')=?3")?
-                    .exists(params![who.actor_id,p.op,p.input.to_string()])?;
+            let proposed = matches!(p.op.as_str(), "issue.create" | "issue.update" | "page.save")
+                && tx.prepare_cached(
+                    "SELECT 1 FROM replica WHERE kind='proposal' AND json_extract(json,'$.author')=?1
+                     AND json_extract(json,'$.op')=?2 AND json_extract(json,'$.input')=?3"
+                )?.exists(params![who.actor_id, p.op, p.input.to_string()])?;
             let delivered = exists || proposed;
             if same && ((!undo && delivered) || (undo && kind.is_some() && !delivered)) {
                 tx.execute("DELETE FROM pending WHERE key=?1", [&p.key])?;
@@ -326,21 +351,15 @@ impl Store {
                 // The original restore counter and revision still guard the operation.
                 // Matching fields cannot establish whether a deadline was renewed.
                 // Keep the revision guard, but do not automatically rebase that command.
-                tx.execute("UPDATE pending SET sent_on='',before_json=CASE WHEN ?2 THEN NULL ELSE before_json END WHERE key=?1", params![p.key,p.has_command()])?;
+                tx.execute(
+                    "UPDATE pending SET sent_on='',before_json=CASE WHEN ?2 THEN NULL ELSE before_json END
+                     WHERE key=?1",
+                    params![p.key,p.has_command()]
+                )?;
                 continue;
             }
             // Never resend an original after Undo. Its inverse would require the missing
             // event id. Keep the text for review without inventing a receipt.
-            let undo_text = if p.op == "event.undo" {
-                tx.query_row(
-                    "SELECT before_json FROM pending WHERE key=?1",
-                    [&p.key],
-                    |r| r.get::<_, Option<String>>(0),
-                )?
-                .map(super::json)
-            } else {
-                None
-            };
             let local = json!({"op":p.op,"input":p.input,"restores":epoch,"undo":undo,"undo_text":undo_text});
             tx.execute(
                 "INSERT INTO conflicts(key,local,remote) VALUES(?1,?2,?3)",
@@ -416,14 +435,16 @@ mod tests {
         let initial = person("first");
         assert!(first.bind(&initial)?);
         first.prove("old")?;
+        let existing = pending("already here", "issue.comment", json!({"body":"waiting"}));
+        first.push(&existing)?;
+        let typed = json!({"comments":{"here":"in this file"}});
+        first.set_drafts(Some(&typed))?;
         assert!(!first.same_person(&other)?);
         first.db.execute_batch("CREATE TRIGGER stop BEFORE UPDATE OF imports ON checkpoint BEGIN SELECT RAISE(ABORT,'crash'); END;")?;
         assert!(first.resume(&who).is_err());
-        assert!(
-            first.pending()?.is_empty()
-                && first.conflicts()?.is_empty()
-                && first.drafts()?.is_none()
-        );
+        assert_eq!(first.pending()?.as_slice(), std::slice::from_ref(&existing));
+        assert!(first.conflicts()?.is_empty());
+        assert_eq!(first.drafts()?, Some(typed));
         assert!(first.belongs_to(&initial)? && first.is_proven("old")?);
         first.db.execute_batch("DROP TRIGGER stop")?;
         drop(first);
@@ -436,13 +457,17 @@ mod tests {
         });
         assert!(!first.is_proven("old")?);
         assert!(first.belongs_to(&who)?);
-        assert_eq!(first.pending()?.len(), 2);
+        let queue = first.pending()?;
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue[0], existing);
         assert_eq!(first.conflicts()?.len(), 2);
         let text = first.drafts()?.unwrap();
         assert_eq!(text["dialogs"].as_array().unwrap().len(), 2);
         let words = text["comments"]["i"].as_str().unwrap();
         assert!(words.contains("one") && words.contains("two"));
-        assert_eq!(export(&file)?.len(), 5);
+        assert_eq!(text["comments"]["here"], "in this file");
+        assert_eq!(export(&file)?.len(), 6);
+        first.settle(&existing.key, None, None)?;
         assert!(first.needs_recovery("new")?);
         first.replace_from(MAIN, &[], "10", "3", Some("5"))?;
         first.reconcile(&who)?;
