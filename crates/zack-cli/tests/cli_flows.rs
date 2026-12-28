@@ -1914,7 +1914,7 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(
             hello["result"]["serverInfo"],
-            json!({"name":"zack","version":"2.0.0"})
+            json!({"name":"zack","version":env!("CARGO_PKG_VERSION")})
         );
         let list = lines[1]
             .strip_prefix(r#"{"jsonrpc":"2.0","id":"a","result":"#)

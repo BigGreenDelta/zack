@@ -59,6 +59,12 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 
 The image sets `MIGRATIONS_DIR` and `ZACK_COMMIT`. Never set `ZACK_DEV_MODE` on a server: it prints sign-in codes and allows a public vault key.
 
+### The published image
+
+Publishing a release `v2-desktop-<version>` also publishes `ghcr.io/duozokker/zack:<version>` through [server-image.yml](../.github/workflows/server-image.yml). `latest` moves only to the latest release on GitHub, so not to a prerelease. The image brings `ZACK_RELEASE_BASE_URL` and `ZACK_RELEASE_PUBLIC_KEY` of its release along. The first push creates the package as private: make it public once, the workflow names the page.
+
+[`deploy/up.sh`](../deploy/up.sh) starts it with a Postgres on this computer, or with a domain and a certificate. `backup.sh` beside it saves the database, `.env` and the exact image, and `restore.sh` brings them back.
+
 ### People
 
 - **The first owner.** While nobody is here, every start prints one link to the log. Whoever opens it and types a name and an address is the owner. It works once, for one hour. Keep the log private until then.

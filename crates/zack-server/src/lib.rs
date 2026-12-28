@@ -43,7 +43,7 @@ fn lock<T>(map: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The release this server speaks for in health and MCP `serverInfo`.
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Largest page save is 256 KiB of Markdown, up to six times that as JSON escapes.
 pub(crate) const BODY_LIMIT: usize = 4 * 1024 * 1024;
 

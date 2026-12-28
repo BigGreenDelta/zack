@@ -555,7 +555,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": pgvector,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector,
         "slack":{"running":false,"oldest_due_seconds":null} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -604,7 +604,7 @@ async fn health_tells_the_truth() {
     let empty = PgPoolOptions::new().connect_lazy_with(empty);
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
-    let meta = json!({ "version": "2.0.0", "commit": "unknown", "pgvector": false,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
         "slack":{"running":false,"oldest_due_seconds":null} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
@@ -1424,7 +1424,7 @@ async fn mcp_sessions_are_bound_to_their_caller() {
     ] {
         let reply = device.mcp(&lab, "/mcp", hello(asked)).await.is(200);
         assert_eq!(reply.json()["result"]["protocolVersion"], answered);
-        let server = json!({ "name": "zack", "version": "2.0.0" });
+        let server = json!({ "name": "zack", "version": env!("CARGO_PKG_VERSION") });
         assert_eq!(reply.json()["result"]["serverInfo"], server);
     }
     let opened = device.mcp(&lab, "/mcp", hello("2025-03-26")).await;

@@ -36,7 +36,7 @@ use zack_proto::{
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// The release in `serverInfo`, the same as `VERSION` in zack-server.
-pub const SERVER_VERSION: &str = "2.0.0";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const OFFLOAD_ABOVE: usize = 8_000;
 const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
