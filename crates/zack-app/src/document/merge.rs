@@ -209,14 +209,36 @@ fn within(a: &Range<usize>, b: &Range<usize>) -> bool {
 fn text(x: &[Block]) -> String {
     x.iter().map(Block::source).collect()
 }
-/// Both did the same to these blocks, and none of what they wrote could be meant twice.
+/// Both did the same to these blocks, and it cannot be meant twice: no new line, and none of several
+/// equal ones gone.
 fn agree(old: &[Block], mine: &[Block], theirs: &[Block]) -> bool {
     text(mine).trim_end() == text(theirs).trim_end()
-        && (old.len() == 1 && mine.len() == 1 || added(old, mine).is_empty())
+        && (old.len() == 1 && mine.len() == 1
+            || added(old, mine).is_empty()
+                && added(mine, old)
+                    .iter()
+                    .all(|gone| mine.iter().all(|b| face(b) != face(gone))))
 }
 
 /// The page with what both sides changed since `base`.
 pub fn merge(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
+    let mut out = once(base, mine, theirs);
+    // Between equal lines a question can grow once everything around it is settled. It has to look the
+    // same whenever somebody opens the page, so go on until it does.
+    for _ in 0..8 {
+        if out.1.is_empty() {
+            break;
+        }
+        let from = resolved(theirs, out.1.iter().map(|c| (&c.there, &*c.base)));
+        let again = once(&from, &out.0, theirs);
+        if again == out {
+            break;
+        }
+        out = again;
+    }
+    out
+}
+fn once(base: &str, mine: &str, theirs: &str) -> (String, Vec<Clash>) {
     if let Some(same) = field(&base, &mine, &theirs) {
         return (same.into(), vec![]);
     }

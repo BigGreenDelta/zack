@@ -175,9 +175,10 @@ impl Work {
         if self.kept.is_empty() || !self.queue.iter().any(more) {
             return false;
         }
-        let (more, rest) = std::mem::take(&mut self.queue).into_iter().partition(more);
+        let all = std::mem::take(&mut self.queue).into_iter();
+        let (more, rest): (Vec<_>, Vec<_>) = all.partition(more);
         self.queue = rest;
-        for q in Vec::<Queued>::from(more) {
+        for q in more {
             self.join(&original(&q.write.input));
         }
         // Nothing is left to keep when it was typed back to what it was.

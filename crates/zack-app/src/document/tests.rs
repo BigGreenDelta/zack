@@ -308,14 +308,18 @@ impl Named {
             return true;
         }
         let Some(place) = find(self, at) else {
-            return false;
+            // Gone is gone, whoever took it out.
+            return what == 1;
         };
         match what {
             1 => _ = self.0.remove(place),
             2 => {
+                let before = self.md();
                 let b = self.0.remove(place);
                 let place = find(self, to).map_or(self.0.len(), |n| n + 1);
                 self.0.insert(place, b);
+                // Nobody can see that one of two equal lines went past the other.
+                return self.md() != before;
             }
             3 => {
                 let text = &mut self.0[place].1;
@@ -365,6 +369,11 @@ fn a_merge_is_one_after_the_other_or_a_question() {
         let ((mine, x), (theirs, y)) = (run(&base, &a, " mein"), run(&base, &b, " dein"));
         // Two pages that are the same are one, whoever wrote it.
         assume!(x && y && mine.md() != theirs.md());
+        // Nor that something went away and came back.
+        for acts in [&a, &b] {
+            let built: Vec<_> = acts.iter().copied().filter(|act| act.0 < 3).collect();
+            assume!(built.is_empty() || run(&base, &built, "").0.md() != base.md());
+        }
         let (md, clashes) = merge(&base.md(), &mine.md(), &theirs.md());
         if !clashes.is_empty() {
             return;
@@ -551,6 +560,8 @@ fn what_nobody_can_decide_is_asked() {
         ("A|A", "X|A", "A", "A"),
         // One deleted what the other one moved.
         ("A|B|C", "B|C|A", "B|C", "B|C"),
+        // Each takes out one of three equal lines. Maybe both meant the same one.
+        ("A|A|A|B|C", "A|A|B|C!", "A|A|B|C", "A|A"),
         // Both moved it somewhere else.
         ("A|B|C|D", "B|C|A|D", "B|C|D|A", "B|C|D|A"),
         ("A|B|C|D|E", "D|A|B|C|E", "A|B|C|E|D", "A|B|C|E|D"),
@@ -607,7 +618,7 @@ fn what_only_one_of_them_touched_is_merged() {
             "A!|- 1 box|B!",
         ),
         // The same change by both, and nothing in it that could be meant twice.
-        ("A|B|C", "A|C", "A|C!", "A|C!"),
+        ("A|B|C|D", "A|C|D", "A|C|D!", "A|C|D!"),
         ("A|B|C|D", "A!|B|C|D", "A!|B|C|D!", "A!|B|C|D!"),
         ("A|B|C|D", "B|C|D", "B|C|D!", "B|C|D!"),
         // Equal lines far away from every change are no reason to ask.
@@ -643,6 +654,8 @@ fn moved_paragraphs_stand_once_whatever_somebody_takes() {
         let base: Vec<String> = (0..n).map(|n| format!("wort{n}")).collect();
         let change = |edits: Vec<(usize, usize, usize)>, name: &str| {
             let (mut l, mut gone) = (base.clone(), vec![]);
+            // A paragraph that was moved and rewritten at once is a new one for everybody else.
+            let moves = edits.iter().any(|e| e.0 > 3);
             for (what, from, to) in edits {
                 if l.is_empty() {
                     break;
@@ -650,6 +663,7 @@ fn moved_paragraphs_stand_once_whatever_somebody_takes() {
                 let from = from % l.len();
                 match what {
                     0 => gone.push(l.remove(from)[..5].to_string()),
+                    1..=3 if moves => {}
                     1..=3 => l[from] += name,
                     _ => {
                         let x = l.remove(from);

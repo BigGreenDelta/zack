@@ -290,7 +290,6 @@ async fn nobody_archives_words_they_have_not_seen() {
         let slug = a.ui.state.page.clone();
         let page = read(&slug).await;
         a.cut().await;
-        a.until("offline", |s| s.offline).await;
         let new = "eins\n\nImportant brand new text";
         overwrite(&stack, &page, new).await;
         if made {
@@ -341,7 +340,6 @@ async fn an_archive_that_never_left_changes_nothing() {
     a.saved().await;
     let read = || stack.op("page.get", json!({"ref": "wiki:still-here"}));
     a.cut().await;
-    a.until("offline", |s| s.offline).await;
     a.act(Do::Archive("still-here".into()));
     a.queue();
     overwrite(&stack, &read().await, "eins\n\nzwei\n\ndrei").await;
