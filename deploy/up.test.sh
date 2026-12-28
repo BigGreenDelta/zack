@@ -60,6 +60,10 @@ older
 PATH="$dir/bin:$PATH" ./up.sh > "$dir/small" || fail "an update on a small computer"
 { has 'ZACK_WEB_URL=' && has 'COMPOSE_PROFILES=' && keeps && web 0 false; } || fail "the web on a small computer"
 grep -q 'set ZACK_WEB_URL=http://web:7317' "$dir/small" || fail "nobody said how to add the web"
+# A Zack without web access, such as an older version. An unusable token has the same effect.
+sed -i 's|^ZACK_WEB_URL=$|ZACK_WEB_URL=http://web:7317|' .env && echo 'ZACK_WEB_TOKEN=ü' >> .env
+./up.sh > "$dir/without" || fail "a Zack without web access does not start"
+{ grep -q 'no web access yet' "$dir/without" && web 0 false; } || fail "containers for a Zack that has no web access"
 older
 ./up.sh > "$dir/large" || fail "an update"
 { grep -q 'two more containers' "$dir/large" && keeps && web 2 true; } || fail "the web after an update"
