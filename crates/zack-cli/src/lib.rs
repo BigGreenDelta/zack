@@ -585,7 +585,13 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let name = name.as_deref();
             match remote {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
-                false => commands::local_ops(name, kind, output)?,
+                false => {
+                    let web = match (name, open()) {
+                        (None, Ok(client)) => client.web().await == Some(true),
+                        _ => false,
+                    };
+                    commands::local_ops(name, kind, output, web)?
+                }
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,

@@ -1,5 +1,19 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
+use std::borrow::Cow;
+
 pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
+
+/// The `tools/list` result of a server, with or without the two operations for the web. Nothing
+/// else ever changes in it.
+pub fn tools_list(web: bool) -> Cow<'static, str> {
+    const LAST: &str = r#""connector.list"]"#;
+    match web {
+        true => MCP_TOOLS_LIST_JSON
+            .replacen(LAST, r#""connector.list","web.search","web.read"]"#, 1)
+            .into(),
+        false => MCP_TOOLS_LIST_JSON.into(),
+    }
+}
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -50,23 +64,27 @@ mod tests {
     /// A client may allow `zack_read` once for good, so nothing that writes may stand there.
     #[test]
     fn the_tools_hold_the_registry() {
-        let list: Value = serde_json::from_str(MCP_TOOLS_LIST_JSON).unwrap();
-        let tools = list["tools"].as_array().unwrap();
-        let names = |tool: &Value| -> Vec<String> {
-            let ops = tool["inputSchema"]["properties"]["op"]["enum"].clone();
-            serde_json::from_value(ops).unwrap()
-        };
-        assert_eq!(tools.len(), 2);
-        for tool in tools {
-            let listed = described().filter(|op| op.listed);
-            let own = listed.filter(|op| op.tool() == tool["name"].as_str());
-            let own: Vec<_> = own.map(|op| op.name).collect();
-            assert_eq!(names(tool), own);
-            let reads = names(tool)
-                .iter()
-                .all(|n| operation(n).is_some_and(|op| op.kind == Kind::Read));
-            assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
-            assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
+        for web in [false, true] {
+            let list: Value = serde_json::from_str(&tools_list(web)).unwrap();
+            let tools = list["tools"].as_array().unwrap();
+            let names = |tool: &Value| -> Vec<String> {
+                let ops = tool["inputSchema"]["properties"]["op"]["enum"].clone();
+                serde_json::from_value(ops).unwrap()
+            };
+            assert_eq!(tools.len(), 2);
+            for tool in tools {
+                let listed = offered(web).filter(|op| op.listed);
+                let own = listed.filter(|op| op.tool() == tool["name"].as_str());
+                let own: Vec<_> = own.map(|op| op.name).collect();
+                assert_eq!(names(tool), own);
+                let reads = names(tool)
+                    .iter()
+                    .all(|n| callable(n).is_some_and(|op| op.kind == Kind::Read));
+                assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
+                assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
+            }
         }
+        assert_eq!(tools_list(false), MCP_TOOLS_LIST_JSON);
+        assert!(!MCP_TOOLS_LIST_JSON.contains("web."));
     }
 }

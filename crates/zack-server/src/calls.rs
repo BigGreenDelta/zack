@@ -139,7 +139,29 @@ impl Resolve for Lookup {
 }
 
 /// Who is on a call, as a workspace and an actor.
-type Open = Arc<Mutex<Vec<(Id, Id)>>>;
+#[derive(Clone, Default)]
+pub(crate) struct Open(Arc<Mutex<Vec<(Id, Id)>>>);
+impl Open {
+    pub fn enter(&self, workspace: Id, actor: Id) -> Result<Seat, ApiError> {
+        let mut open = crate::lock(&self.0);
+        let theirs = open.iter().filter(|(w, _)| *w == workspace);
+        let mine = theirs.clone().filter(|(_, a)| *a == actor);
+        let taken = [mine.count(), theirs.count(), open.len()];
+        if taken
+            .iter()
+            .zip(AT_ONCE)
+            .any(|(taken, most)| *taken >= most)
+        {
+            return Err(refuse(
+                ErrorCode::RateLimited,
+                "Too many calls are running.",
+                "Wait until one of them is done.",
+            ));
+        }
+        open.push((workspace, actor));
+        Ok(Seat(self.clone(), (workspace, actor)))
+    }
+}
 /// The way out, and who is on it.
 pub(crate) struct Desk {
     http: reqwest::Client,
@@ -169,37 +191,26 @@ impl Desk {
                 .dns_resolver(Arc::new(Lookup(outside)))
                 .build()
                 .expect("HTTP client"),
-            open: Arc::default(),
+            open: Open::default(),
         }
-    }
-    fn enter(&self, workspace: Id, actor: Id) -> Option<Seat> {
-        let mut open = crate::lock(&self.open);
-        let theirs = open.iter().filter(|(w, _)| *w == workspace);
-        let mine = theirs.clone().filter(|(_, a)| *a == actor);
-        let taken = [mine.count(), theirs.count(), open.len()];
-        if taken
-            .iter()
-            .zip(AT_ONCE)
-            .any(|(taken, most)| *taken >= most)
-        {
-            return None;
-        }
-        open.push((workspace, actor));
-        Some(Seat(self.open.clone(), (workspace, actor)))
     }
 }
 /// One running call. Leaves when it ends, whether somebody reads its answer or not.
-struct Seat(Open, (Id, Id));
+pub(crate) struct Seat(Open, (Id, Id));
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut open = crate::lock(&self.0);
+        let mut open = crate::lock(&self.0.0);
         if let Some(at) = open.iter().position(|who| *who == self.1) {
             open.swap_remove(at);
         }
     }
 }
 
-fn refuse(code: ErrorCode, message: impl Into<String>, next: impl Into<String>) -> ApiError {
+pub(crate) fn refuse(
+    code: ErrorCode,
+    message: impl Into<String>,
+    next: impl Into<String>,
+) -> ApiError {
     let mut error = problem(code, Some(message.into()));
     error.next_step = next.into();
     // Trying again is never automatic here.
@@ -437,13 +448,7 @@ async fn send(
     }
     let draft = draft(input)?;
     let p = caller.principal;
-    let seat = app.calls.enter(p.workspace, p.actor).ok_or_else(|| {
-        refuse(
-            ErrorCode::RateLimited,
-            "Too many calls are running.",
-            "Wait until one of them is done.",
-        )
-    })?;
+    let seat = app.calls.open.enter(p.workspace, p.actor)?;
     let names: Vec<String> = draft.headers.keys().map(|n| n.as_str().into()).collect();
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let root = app.core.root.as_ref().ok_or(ErrorCode::Unavailable)?;
@@ -684,19 +689,19 @@ mod tests {
 
     #[test]
     fn seats_count_for_an_actor_and_for_a_workspace() {
-        let desk = Desk::new(None);
+        let desk = Open::default();
         let id = Id::from_u128;
         // Another connection of the same agent is the same agent.
         let mut taken: Vec<_> = (0..4).map(|_| desk.enter(id(1), id(1)).unwrap()).collect();
-        assert!(desk.enter(id(1), id(1)).is_none());
+        assert!(desk.enter(id(1), id(1)).is_err());
         for actor in 2..=4 {
             taken.extend((0..4).map(|_| desk.enter(id(1), id(actor)).unwrap()));
         }
-        assert!(desk.enter(id(1), id(5)).is_none(), "the workspace is full");
-        assert!(desk.enter(id(2), id(5)).is_some(), "another one is not");
+        assert!(desk.enter(id(1), id(5)).is_err(), "the workspace is full");
+        assert!(desk.enter(id(2), id(5)).is_ok(), "another one is not");
         taken.clear();
-        assert!(desk.enter(id(1), id(1)).is_some());
-        assert!(crate::lock(&desk.open).is_empty());
+        assert!(desk.enter(id(1), id(1)).is_ok());
+        assert!(crate::lock(&desk.0).is_empty());
     }
 
     #[test]

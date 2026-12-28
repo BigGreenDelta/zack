@@ -12,11 +12,16 @@ pub mod proof;
 pub mod registry;
 pub mod scrub;
 pub mod types;
+pub mod web;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
-pub use registry::{Input, OPERATIONS, Operation, described, operation, ops_for_agents};
+pub use registry::{
+    Input, OPERATIONS, Operation, callable, described, offered, operation, ops_for_agents,
+    web_operation,
+};
 pub use types::*;
+pub use web::*;
 
 /// What approving means, the same words on every card. The sentence starts with who it is, and
 /// each key then says whether that agent receives it.

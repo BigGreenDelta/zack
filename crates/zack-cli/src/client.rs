@@ -672,7 +672,7 @@ impl Client {
         body: &[u8],
         key: Option<&str>,
     ) -> Result<(u16, Zeroizing<Vec<u8>>)> {
-        let op = zack_proto::operation(name).ok_or_else(|| {
+        let op = zack_proto::callable(name).ok_or_else(|| {
             Error::invalid(format!(
                 "Unknown operation {name:?}. Run zack ops --names for the list."
             ))
@@ -691,15 +691,17 @@ impl Client {
             }
             (_, None) => Some(new_idempotency_key()),
         };
+        // The server gives a page up to a minute, and has told why there is none.
+        let web = zack_proto::web_operation(name).is_some();
         // A lost redeem or receive reply is gone. Repeating it can only report consumed.
-        let one_shot = op.channel == OpChannel::Private && name != "key.set";
+        let one_shot = web || op.channel == OpChannel::Private && name != "key.set";
         let target = format!("/api/v1/op/{name}");
         let request = Request {
             method: Method::POST,
             target: &target,
             body,
             headers: key.iter().map(|k| ("Idempotency-Key", k.clone())).collect(),
-            timeout: Some(TIMEOUT),
+            timeout: Some(if web { TIMEOUT * 5 / 2 } else { TIMEOUT }),
         };
         let mut attempt = 0;
         loop {
@@ -749,6 +751,18 @@ impl Client {
             timeout: Some(TIMEOUT * 2),
         };
         Ok(self.fetch(&request).await?.1)
+    }
+    /// Whether this server searches and reads the web. `None` if it did not say so in time.
+    /// Asked without the sign-in, so a session that only starts renews no token.
+    pub async fn web(&self) -> Option<bool> {
+        let request = self.http.get(format!("{}/api/health", self.origin));
+        let response = request.timeout(Duration::from_secs(2)).send().await.ok()?;
+        let bytes = read_body(response, &self.origin).await.ok()?;
+        let health: Value = serde_json::from_slice(&bytes).ok()?;
+        // An older server does not name it.
+        health["meta"]
+            .is_object()
+            .then(|| health["meta"]["web"] == true)
     }
     pub async fn get_ops(
         &self,
