@@ -195,6 +195,11 @@ fn replica(login: &Login) -> Option<PathBuf> {
 
 static WAKER: OnceLock<Waker> = OnceLock::new();
 
+fn wake() {
+    if let Some(w) = WAKER.get() {
+        w();
+    }
+}
 fn setup(_: &mut State, waker: Waker) {
     // The first poll arms timers and drains what the worker already has.
     waker();
@@ -255,11 +260,7 @@ pub fn run(args: Args) -> Result<(), String> {
         Start::Demo(problem) => State::demo(problem),
         Start::Live(login) => {
             let path = replica(&login);
-            let handle = sync::start(*login, path, || {
-                if let Some(w) = WAKER.get() {
-                    w();
-                }
-            })?;
+            let handle = sync::start(*login, path, wake)?;
             State::live(handle)
         }
     };
