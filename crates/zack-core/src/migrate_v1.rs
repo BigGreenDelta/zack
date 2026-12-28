@@ -9,6 +9,8 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod issue_keys;
+pub use issue_keys::import_issue_keys;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};

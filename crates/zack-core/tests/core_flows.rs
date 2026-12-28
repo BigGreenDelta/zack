@@ -5386,3 +5386,42 @@ async fn project_keys_follow_the_issue_and_its_audience() {
         json!(["ALPHA-1", "B2-1", "BETA-1"])
     );
 }
+
+#[tokio::test]
+async fn imported_project_keys_reserve_numbers_and_never_reassign_them() {
+    use zack_core::migrate_v1::import_issue_keys;
+
+    let w = World::new().await;
+    let project = Id::new_v4();
+    let save = json!({"id":project,"expected":"0","name":"App","slug":"app",
+                      "tier":"firma","health":"unknown","archived":false});
+    w.ok(w.ada, "project.save", save).await;
+    let fields = json!({"title":"Existing","project":project});
+    let a = w.issue_with(w.ada, fields.clone()).await;
+    let b = w.issue(w.ada, "Moved away").await;
+    let first: Id = s(&a["id"]).parse().unwrap();
+    let second: Id = s(&b["id"]).parse().unwrap();
+    let names = ["PAST".to_owned()];
+    for expected in [4, 0] {
+        let mut tx = w.admin.begin().await.unwrap();
+        let changed = import_issue_keys(
+            &mut tx,
+            w.ws,
+            project,
+            Some("NOW"),
+            &names,
+            &[(first, 12), (second, 15)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed, expected);
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(w.get(w.ada, "PAST-12").await["key"], "NOW-12");
+    assert_eq!(w.get(w.ada, "PAST-15").await["id"], b["id"]);
+    assert_eq!(w.issue_with(w.ada, fields).await["key"], "NOW-16");
+    let mut tx = w.admin.begin().await.unwrap();
+    let clash = import_issue_keys(&mut tx, w.ws, project, None, &[], &[(first, 15)]).await;
+    assert_eq!(clash, Err(InvalidInput));
+    tx.rollback().await.unwrap();
+}

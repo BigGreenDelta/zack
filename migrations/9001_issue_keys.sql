@@ -40,6 +40,7 @@ DECLARE
     moved uuid;
 BEGIN
     IF TG_TABLE_NAME='projects' THEN
+        IF TG_OP='UPDATE' AND OLD.prefix IS NOT DISTINCT FROM NEW.prefix THEN RETURN NULL; END IF;
         IF NEW.prefix IS NULL THEN RETURN NULL; END IF;
         project := NEW.id;
         INSERT INTO project_prefixes VALUES (NEW.workspace_id,NEW.prefix,project)
@@ -49,6 +50,7 @@ BEGIN
             RAISE unique_violation USING MESSAGE='This prefix is taken.';
         END IF;
     ELSE
+        IF TG_OP='UPDATE' AND OLD.project_id IS NOT DISTINCT FROM NEW.project_id THEN RETURN NULL; END IF;
         project := NEW.project_id;
         moved := NEW.id;
         IF NOT EXISTS (SELECT FROM projects WHERE workspace_id=NEW.workspace_id
@@ -71,7 +73,7 @@ CREATE TRIGGER number_issue AFTER INSERT OR UPDATE OF project_id ON issues
 
 -- These names identify an issue. The caller still checks its audience.
 CREATE VIEW issue_aliases WITH (security_invoker=true) AS
-    SELECT workspace_id,issue_id,prefix||'-'||number AS key
+    SELECT workspace_id,project_id,issue_id,prefix||'-'||number AS key
     FROM issue_keys JOIN project_prefixes USING (workspace_id,project_id);
 
 CREATE FUNCTION zack_issue_key(i issues) RETURNS text LANGUAGE sql STABLE AS $$
