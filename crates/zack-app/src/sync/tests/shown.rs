@@ -53,10 +53,11 @@ impl Desk {
             s.poll(tx.clock(), tx);
         });
     }
-    /// Time passes. What has come into sight is reported one frame later, and a window draws that one
-    /// at once, before it rests.
+    /// Time passes. After news a new card fades in, so it comes into sight with the second frame, and
+    /// the third one reports it. A window draws these at once, before it rests.
     fn wait(&mut self, secs: f64) {
         self.ui.frame(0.0);
+        self.ui.frame(1.0 / 60.0);
         self.ui.frame(secs);
         self.ui.frame(0.0);
     }
@@ -107,7 +108,7 @@ impl Desk {
     fn scroll(&mut self, to: f32) {
         self.ui.update(|s, tx| {
             tx.instant();
-            tx.scroll_key_to(format!("card-{}", s.item.as_ref().unwrap()), to);
+            tx.scroll_to_y(format!("card-{}", s.item.as_ref().unwrap()), to);
         });
         self.wait(0.0);
     }
