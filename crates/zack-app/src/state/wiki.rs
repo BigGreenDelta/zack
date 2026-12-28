@@ -206,9 +206,14 @@ fn changes(old: &Version, new: &Version) -> String {
 }
 
 impl Wiki {
-    /// An edit that waited for evidence is on its way.
+    /// An edit that waited for evidence is on its way. Moving or archiving the page is not that edit.
     pub(super) fn sent(&mut self, input: &serde_json::Value) -> Option<String> {
-        let k = self.kept.remove(input["id"].as_str()?)?;
+        let id = input["id"].as_str()?;
+        let k = self.kept.get(id)?;
+        if input["title"] != k.mine.title || input["markdown"] != k.mine.md {
+            return None;
+        }
+        let k = self.kept.remove(id)?;
         self.base = k.mine;
         Some(k.key)
     }

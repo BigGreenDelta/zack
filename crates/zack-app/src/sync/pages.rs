@@ -122,11 +122,13 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
                 .into(),
         ),
     };
-    Some(Kept {
+    let (base, mine) = (Text::of(base), Text::of(input));
+    // A page that only moved or went away has no words to keep. It must not hide an edit that has.
+    (base != mine).then_some(Kept {
         key: p.key.clone(),
         page: input["id"].as_str()?.into(),
-        base: Text::of(base),
-        mine: Text::of(input),
+        base,
+        mine,
         why,
     })
 }
@@ -254,9 +256,12 @@ impl Worker {
 
     /// The server did not take this edit of a page. False when it is not one we could show again.
     pub(super) fn keep(&mut self, p: &Pending, e: &Value) -> Res<bool> {
+        let Some(k) = kept(p, e) else {
+            return Ok(false);
+        };
         self.store.conflict(p, e).map_err(sql)?;
-        let kept = kept(p, e);
-        Ok(kept.map(|k| self.tell(News::Kept(k))).is_some())
+        self.tell(News::Kept(k));
+        Ok(true)
     }
     /// A later edit of a page that already has a kept one belongs to it.
     pub(super) fn keep_more(&mut self, p: &Pending) -> Res<bool> {
@@ -281,7 +286,11 @@ impl Worker {
             ..p.clone()
         };
         self.store.settle(&p.key, None, None).map_err(sql)?;
-        self.keep(&q, &remote)
+        if !self.keep(&q, &remote)? {
+            // Typed back to what it was.
+            self.store.forget(&q.key).map_err(sql)?;
+        }
+        Ok(true)
     }
     /// Tell the window about edits that are still waiting for a decision.
     pub(super) fn tell_kept(&self) {

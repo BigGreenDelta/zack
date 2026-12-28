@@ -438,6 +438,21 @@ async fn desktop_writes() {
     agent.state.apply(Act::CloseOverlay);
     let mine = |s: &State| s.kept().map(|k| k.mine.title.clone());
     assert_eq!(mine(&agent.state).as_deref(), Some("Invoice notes"));
+    // Putting the page away is another matter. The server says no, and the words are still here.
+    agent.state.apply(Act::Wiki(Do::Archive("notes".into())));
+    assert!(matches!(agent.state.ov, Some(Overlay::Evidence)));
+    agent.state.source_ref.text = "Z-1".into();
+    agent.state.evidence.text = "Check invoice details".into();
+    agent.state.apply(Act::SubmitEvidence);
+    until(&mut agent, "refused", |s| {
+        matches!(s.ov, Some(Overlay::Evidence))
+    })
+    .await;
+    agent.state.apply(Act::CloseOverlay);
+    until(&mut agent, "page", |s| s.db.page("notes").is_some()).await;
+    agent.state.apply(Act::OpenPage("notes".into()));
+    assert_eq!(mine(&agent.state).as_deref(), Some("Invoice notes"));
+    assert_eq!(agent.state.wiki.title.text, "Invoice notes");
     agent.state.apply(Act::Wiki(Do::Again));
     send_proof(&mut agent, "Sent for review").await;
     assert_eq!(mine(&agent.state), None);

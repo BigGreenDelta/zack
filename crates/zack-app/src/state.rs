@@ -1481,7 +1481,6 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
-        let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
             && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
         {
@@ -1493,6 +1492,7 @@ impl State {
         self.wiki_sync();
     }
     fn act(&mut self, act: Act) {
+        let was_vault = self.screen == Screen::Agents && self.vault_tab;
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
