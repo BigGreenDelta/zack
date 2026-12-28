@@ -654,11 +654,52 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
         "",
         Act::CloseOverlay,
     ));
-    let current = s.db.issues.iter().find(|i| {
-        i.remote
-            .as_ref()
-            .is_some_and(|r| p.input["id"] == r.id && r.rev != p.base_rev)
-    });
+    bar = bar.child(button(
+        t,
+        Kind::Quiet,
+        None,
+        "Copy draft",
+        "",
+        Act::CopyDraft,
+    ));
+    if p.op != "issue.update" {
+        body = body.child(para("Your draft", BODY, t.ink3)).child(para(
+            p.draft_text().unwrap_or_default(),
+            SECTION,
+            t.ink,
+        ));
+        if p.op == "page.save"
+            && let Some(page) =
+                s.db.pages
+                    .iter()
+                    .find(|page| page.remote.as_ref().is_some_and(|r| p.input["id"] == r.id))
+        {
+            body = body.child(para("Current page", BODY, t.ink3)).child(para(
+                markdown(page),
+                SECTION,
+                t.ink,
+            ));
+        }
+        bar = bar.child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Retry",
+            "",
+            Act::Retry(p.key.clone()),
+        ));
+        return dialog(
+            s,
+            size,
+            "Edit not saved",
+            560.,
+            col().child(body).child(bar),
+        );
+    }
+    let current =
+        s.db.issues
+            .iter()
+            .find(|i| i.remote.as_ref().is_some_and(|r| p.input["id"] == r.id));
     for (field, label) in [("title", "title"), ("body", "description")] {
         if let Some(mine) = patch[field].as_str() {
             let theirs = current.map(|i| {
@@ -688,7 +729,14 @@ fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
     dialog(
         s,
         size,
-        "This issue changed",
+        if current
+            .and_then(|i| i.remote.as_ref())
+            .is_some_and(|r| r.rev != p.base_rev)
+        {
+            "This issue changed"
+        } else {
+            "Edit not saved"
+        },
         560.,
         col().child(body).child(bar),
     )

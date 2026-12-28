@@ -97,6 +97,14 @@ pub fn init(db: &mut Connection) -> Result<()> {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    // 0.1.0 used an invalid mode and included null optional create fields.
+    // These bytes could never produce a receipt. Keep the local identity.
+    tx.execute_batch(
+        "UPDATE pending SET input=json_set(json_patch('{}',input),'$.mode','commit')
+         WHERE op='issue.create' AND json_extract(input,'$.mode')='create';
+         UPDATE conflicts SET local=json_set(json_patch('{}',local),'$.input.mode','commit')
+         WHERE json_extract(local,'$.op')='issue.create' AND json_extract(local,'$.input.mode')='create';"
+    )?;
     tx.commit()
 }
 
@@ -182,6 +190,27 @@ pub(crate) enum Resolution {
 }
 
 impl Pending {
+    /// Only user-authored text can be copied out of a refused edit.
+    pub(crate) fn draft_text(&self) -> Option<String> {
+        let v = &self.input;
+        let mut parts = match self.op.as_str() {
+            "issue.update" => vec![&v["patch"]["title"], &v["patch"]["body"]],
+            "issue.create" => vec![&v["fields"]["title"], &v["fields"]["body"]],
+            "issue.comment" => vec![&v["body"]],
+            "page.save" => vec![&v["title"], &v["markdown"]],
+            "project.save" => vec![&v["name"], &v["goal"]],
+            "request.ask" => vec![&v["question"]],
+            "request.answer" => vec![&v["reply"]["text"]],
+            _ => vec![],
+        };
+        parts.extend([&v["evidence"]["source_ref"], &v["evidence"]["note"]]);
+        let text = parts
+            .into_iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        (!text.is_empty()).then(|| text.join("\n\n"))
+    }
+
     fn issue_patch(&self) -> Option<Value> {
         match self.op.as_str() {
             "issue.update" => Some(self.input["patch"].clone()),

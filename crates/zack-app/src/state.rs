@@ -180,6 +180,7 @@ pub enum Act {
     NewProject,
     CreateProject,
     CopyLink(String),
+    CopyDraft,
     Shortcuts,
     ToggleOffline,
     ToggleBound,
@@ -218,6 +219,7 @@ enum Timer {
 /// Fields of the New issue and New project dialogs.
 #[derive(Clone, Debug)]
 pub struct Draft {
+    replaces: Option<String>,
     pub title: TextEdit,
     pub desc: TextEdit,
     pub project: String,
@@ -362,6 +364,7 @@ pub struct PalItem {
 
 fn draft() -> Draft {
     Draft {
+        replaces: None,
         title: TextEdit::default(),
         desc: TextEdit::default(),
         project: String::new(),
@@ -643,6 +646,8 @@ impl State {
         }
         let key = if op == "issue.comment" {
             live.send_replacing(op, base, input, self.editing_comment.clone())
+        } else if op == "issue.create" {
+            live.send_replacing(op, base, input, self.draft.replaces.take())
         } else {
             live.send(op, base, input)
         };
@@ -1040,6 +1045,27 @@ impl State {
         }
     }
 
+    fn leave_comment(&mut self) {
+        if let Some(key) = self.editing_comment.take() {
+            if self.comment.text.trim().is_empty() {
+                self.refused_comments.retain(|p| p.key != key);
+                if let Some(live) = &mut self.live {
+                    live.keep(key, true);
+                }
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| matches!(t.act, ToastAct::Comment(_)))
+                {
+                    self.toast = None;
+                }
+            } else if let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key) {
+                p.input["body"] = json!(self.comment.text);
+            }
+        }
+        self.comment.clear();
+    }
+
     fn offer_comment(&mut self) {
         if self.refused_comments.is_empty() {
             return;
@@ -1211,6 +1237,12 @@ impl State {
 
     /// Run an action and arm its timers.
     pub fn run(&mut self, act: Act, tx: &mut Tx) {
+        if let Act::CopyDraft = act
+            && let Some(Overlay::Conflict(p)) = &self.ov
+            && let Some(text) = p.draft_text()
+        {
+            tx.copy(text);
+        }
         if let Act::CopyLink(id) = &act {
             let draft = self.db.issue(id).is_some_and(|i| i.draft);
             tx.copy(format!(
@@ -1325,11 +1357,14 @@ impl State {
                 sync::News::Retired(key) => self.forget_write(&key),
                 sync::News::Rejected { write, text, stale } => {
                     self.forget_write(&write.key);
-                    if stale
-                        && write.op == "issue.update"
-                        && (write.input["patch"].get("title").is_some()
-                            || write.input["patch"].get("body").is_some())
+                    if write.op != "issue.create"
+                        && write.op != "issue.comment"
+                        && (stale || write.input.get("evidence").is_none() || self.ov.is_some())
+                        && write.draft_text().is_some()
                     {
+                        if !stale {
+                            self.say(text, ToastAct::None);
+                        }
                         self.conflicts.push_back(write);
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
@@ -1337,8 +1372,16 @@ impl State {
                             self.toast = None;
                         }
                     } else if write.op == "issue.comment" {
-                        self.refused_comments.push_back(write);
-                        self.offer_comment();
+                        if self.db.issues.iter().any(|i| {
+                            i.remote
+                                .as_ref()
+                                .is_some_and(|r| write.input["issue"] == r.id)
+                        }) {
+                            self.refused_comments.push_back(write);
+                            self.offer_comment();
+                        } else {
+                            self.conflicts.push_back(write);
+                        }
                     } else if write.input.get("evidence").is_some() && self.ov.is_none() {
                         self.source_ref = TextEdit::new(
                             write.input["evidence"]["source_ref"]
@@ -1355,6 +1398,7 @@ impl State {
                     } else if write.op == "issue.create" {
                         let f = &write.input["fields"];
                         let mut d = draft();
+                        d.replaces = Some(write.key);
                         d.title = TextEdit::new(f["title"].as_str().unwrap_or_default());
                         d.desc = TextEdit::new(f["body"].as_str().unwrap_or_default());
                         d.prio = PRIORITY_WIRE
@@ -1709,12 +1753,7 @@ impl State {
                 }
                 self.commit_inspector();
                 if self.open.as_ref() != Some(&id) {
-                    if let Some(key) = self.editing_comment.take()
-                        && let Some(p) = self.refused_comments.iter_mut().find(|p| p.key == key)
-                    {
-                        p.input["body"] = json!(self.comment.text);
-                    }
-                    self.comment.clear();
+                    self.leave_comment();
                 }
                 self.cur = id.clone();
                 self.open = Some(id);
@@ -1725,6 +1764,9 @@ impl State {
             }
             Act::Close => {
                 self.commit_inspector();
+                if self.editing_comment.is_some() {
+                    self.leave_comment();
+                }
                 self.open = None;
             }
             Act::Pick(id) => {
@@ -2301,6 +2343,14 @@ impl State {
                         self.kept = Some(p);
                         None
                     }
+                    Some(Overlay::NewIssue) => {
+                        if let Some(key) = self.draft.replaces.take()
+                            && let Some(live) = &mut self.live
+                        {
+                            live.keep(key, true);
+                        }
+                        None
+                    }
                     Some(Overlay::Evidence) => {
                         let create = self
                             .awaiting_proof
@@ -2409,6 +2459,7 @@ impl State {
                 self.ov = Some(Overlay::NewProject);
             }
             Act::CreateProject => self.create_project(),
+            Act::CopyDraft => self.say("Draft copied", ToastAct::None),
             Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {

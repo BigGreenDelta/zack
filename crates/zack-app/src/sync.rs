@@ -627,21 +627,23 @@ impl Worker {
             let input = &local["input"];
             let op = local["op"].as_str().unwrap_or_default();
             let stale = error["code"] == "stale_revision";
-            if op == "issue.comment"
-                || (stale
-                    && op == "issue.update"
-                    && (input["patch"].get("title").is_some()
-                        || input["patch"].get("body").is_some()))
-            {
+            let write = Pending {
+                key,
+                op: op.into(),
+                input: input.clone(),
+                base_rev: input["expected"].as_str().unwrap_or("0").into(),
+            };
+            let restored = error["code"] == "cursor_expired";
+            if restored || write.draft_text().is_some() {
                 self.tell(News::Rejected {
-                    write: Pending {
-                        key,
-                        op: op.into(),
-                        input: input.clone(),
-                        base_rev: input["expected"].as_str().unwrap_or("0").into(),
-                    },
+                    write,
                     stale,
-                    text: "Not saved. Edit and resend.".into(),
+                    text: if restored {
+                        "Workspace changed. Review your unsaved edit before retrying."
+                    } else {
+                        "Not saved. Review your edit."
+                    }
+                    .into(),
                 });
             }
         }

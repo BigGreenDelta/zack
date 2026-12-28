@@ -773,7 +773,12 @@ fn a_cleartext_server_gets_no_request_and_no_key_value() {
             text.contains("was not saved") && text.contains("Use https"),
             "{text}"
         );
-        assert!(w.post("key.set", "k", b"{}".to_vec()).await.is_err());
+        assert!(
+            w.login
+                .post(&w.http, "key.set", Some("k"), None, b"{}".to_vec())
+                .await
+                .is_err()
+        );
         assert!(!w.round().await && w.pull().await.is_err());
     });
     assert!(fake.lock().unwrap().seen.is_empty());

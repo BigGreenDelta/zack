@@ -608,3 +608,185 @@ async fn privacy_change_replaces_snapshot_without_losing_offline_edits() {
     assert_eq!(saved["body"], "Kept body");
     proxy.abort();
 }
+
+#[tokio::test]
+async fn rejected_drafts_return_with_their_text_after_restart() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    let page = Id::new_v4();
+    let save = |rev: &str, text: &str| json!({"id":page,"expected":rev,"slug":"notes","title":"Notes","markdown":text,"purpose":"knowledge","scope":"workspace"});
+    stack.op("page.save", save("0", "Before")).await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.page("notes").is_some()).await;
+    let cache = Store::open(Some(&file)).unwrap();
+    let title = "a".repeat(200);
+    ui.state.apply(Act::New(title.clone()));
+    ui.state.draft.desc.text = "Details".into();
+    ui.state.apply(Act::Create);
+    until(&mut ui, "reopened", |s| {
+        matches!(s.ov, Some(Overlay::NewIssue))
+    })
+    .await;
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(&mut ui, "draft restored", |s| {
+        matches!(s.ov, Some(Overlay::NewIssue))
+    })
+    .await;
+    assert_eq!(ui.state.draft.title.text, title);
+    assert_eq!(ui.state.draft.desc.text, "Details");
+    ui.state.draft.title.text = "Shorter".into();
+    write(&stack, &mut ui, &file, Act::Create).await;
+    assert!(cache.conflicts().unwrap().is_empty());
+    edit_title(&mut ui, "Z-1", &title);
+    until(&mut ui, "invalid title", |s| {
+        matches!(s.ov, Some(Overlay::Conflict(_)))
+    })
+    .await;
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(
+        &mut ui,
+        "title restored",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"] == title),
+    )
+    .await;
+    ui.state.apply(Act::CloseOverlay);
+    until(&mut ui, "discard", |_| {
+        cache.conflicts().unwrap().is_empty()
+    })
+    .await;
+    ui.state.apply(Act::OpenPage("notes".into()));
+    ui.state.apply(Act::Edit(0));
+    ui.state.block_edit.text = "My notes".into();
+    stack.op("page.save", save("1", "Their notes")).await;
+    ui.state.apply(Act::EndEdit);
+    until(
+        &mut ui,
+        "page conflict",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.op=="page.save"),
+    )
+    .await;
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(&mut ui,"page restored",|s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["markdown"].as_str().is_some_and(|t|t.contains("My notes")))).await;
+    ui.frame(0.);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("My notes")))
+    );
+}
+
+#[tokio::test]
+async fn clearing_a_refused_comment_retires_it() {
+    let stack = Stack::new().await;
+    stack.issue("Alpha").await;
+    stack.issue("Beta").await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-2").is_some()).await;
+    let cache = Store::open(Some(&file)).unwrap();
+    ui.state.apply(Act::Open("Z-1".into()));
+    ui.state.comment.text = "a".repeat(20000);
+    ui.state.apply(Act::Comment);
+    until(&mut ui, "refused", |s| !s.comment.text.is_empty()).await;
+    ui.state.comment.text.clear();
+    ui.state.apply(Act::Open("Z-2".into()));
+    until(&mut ui, "discarded", |_| {
+        cache.conflicts().unwrap().is_empty()
+    })
+    .await;
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(&mut ui, "restart", |s| s.db.issue("Z-1").is_some()).await;
+    ui.state.apply(Act::Open("Z-1".into()));
+    assert!(ui.state.comment.text.is_empty() && ui.state.toast.is_none());
+}
+
+#[tokio::test]
+async fn an_undone_unconfirmed_edit_never_opens_a_comparison() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Alpha").await;
+    let (login, rules) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    rules.lock().unwrap().block_updates = true;
+    edit_title(&mut ui, "Z-1", "Cancelled");
+    until(&mut ui, "unconfirmed", |s| s.unconfirmed).await;
+    ui.state.apply(Act::Undo { sure: false });
+    until(&mut ui, "undo queued", |s| {
+        s.toast.as_ref().is_some_and(|t| t.text == "Undo queued")
+    })
+    .await;
+    stack
+        .op(
+            "issue.update",
+            json!({"id":issue["id"],"expected":"1","patch":{"title":"Theirs"}}),
+        )
+        .await;
+    rules.lock().unwrap().block_updates = false;
+    ui.state.live.as_mut().unwrap().vault(false);
+    until(&mut ui, "settled", |s| {
+        s.queued == 0 && s.db.issue("Z-1").unwrap().title == "Theirs"
+    })
+    .await;
+    assert!(
+        ui.state.ov.is_none()
+            && Store::open(Some(&file))
+                .unwrap()
+                .conflicts()
+                .unwrap()
+                .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn old_creates_are_migrated_without_resending_refused_drafts() {
+    let stack = Stack::new().await;
+    let (login, _) = intercept(&stack).await;
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| !s.db.me.is_empty()).await;
+    drop(ui);
+    let mut cache = Store::open(Some(&file)).unwrap();
+    let legacy = |title: &str| store::Pending {
+        key: Id::new_v4().to_string(),
+        op: "issue.create".into(),
+        base_rev: "0".into(),
+        input: json!({"id":Id::new_v4(),"mode":"create","fields":{"title":title,"project":null,"assignee":null,"body":"Details"}}),
+    };
+    let refused = legacy("Previously refused");
+    cache.push(&refused).unwrap();
+    cache
+        .conflict(&refused, &json!({"code":"invalid_input"}))
+        .unwrap();
+    cache.push(&legacy("Offline")).unwrap();
+    let mut ui = window(&login, &file);
+    until(&mut ui, "recovery", |s| {
+        matches!(s.ov, Some(Overlay::NewIssue))
+            && cache.pending().unwrap().is_empty()
+            && s.db.issue("Z-1").is_some()
+    })
+    .await;
+    assert_eq!(ui.state.draft.title.text, "Previously refused");
+    assert_eq!(ui.state.draft.desc.text, "Details");
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Offline"
+    );
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM issues WHERE workspace_id=$1")
+            .await,
+        1
+    );
+}
