@@ -542,6 +542,10 @@ impl State {
     pub fn ask(&self, id: &str) -> Option<&Ask> {
         self.db.inbox.iter().find(|a| a.id == id)
     }
+    /// Whether this card is finished work. It stays until it is accepted or sent back.
+    fn reviews(&self, id: &str) -> bool {
+        self.ask(id).is_some_and(|a| a.kind == AskKind::Review)
+    }
     /// Access time picked on a card: 8 h for a handoff, 1 h for a key request.
     pub fn access_of(&self, a: &Ask) -> u16 {
         if a.kind == AskKind::Keys
@@ -733,6 +737,21 @@ impl State {
     }
 
     fn send_answer(&mut self, ask: &Ask, choice: usize, text: Option<&str>, min: u16) {
+        if ask.kind == AskKind::Review {
+            let Some(issue) = self.remote(&ask.issue) else {
+                return;
+            };
+            let Some(text) = text else {
+                return self.send("issue.transition", Some(issue), json!({"status": "done"}));
+            };
+            if let Some(live) = &mut self.live {
+                let keys = live.send_back(&issue, text);
+                if let Some(step) = self.undo.last_mut() {
+                    step.2.extend(keys);
+                }
+            }
+            return;
+        }
         let reply = match (text, ask.kind, choice) {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
             (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
@@ -756,7 +775,9 @@ impl State {
                     .collect();
                 json!({"type": "answer", "text": on.join(", ")})
             }
-            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Single | AskKind::Review, c) => {
+                json!({"type": "answer", "text": ask.opts[c].label})
+            }
         };
         self.send(
             "request.answer",
@@ -1583,6 +1604,8 @@ impl State {
                     .unwrap_or_default();
                 if !text.is_empty() {
                     self.decide(&id, 0, Some(text));
+                } else if self.reviews(&id) {
+                    self.say("Say in one sentence what is missing.", ToastAct::None);
                 }
             }
             Act::Tick(id, n) => {
@@ -1624,6 +1647,12 @@ impl State {
                     );
                 }
                 self.access.insert(id, min);
+            }
+            Act::SnoozeMenu(id) | Act::Dismiss(id) if self.reviews(&id) => {
+                self.say(
+                    "Accept it, or send it back with one sentence.",
+                    ToastAct::None,
+                );
             }
             Act::SnoozeMenu(id) => {
                 let item = |t: &str, z| MenuItem {
@@ -1675,7 +1704,7 @@ impl State {
                         },
                     );
                     match a.kind {
-                        AskKind::Single | AskKind::Multi => self.send(
+                        AskKind::Single | AskKind::Multi | AskKind::Review => self.send(
                             "request.stop",
                             a.remote,
                             json!({"reason":"Closed without an answer"}),
@@ -1833,6 +1862,7 @@ impl State {
                 }
                 let me = self.db.me.clone();
                 let ask = Ask {
+                    facts: vec![],
                     minutes: None,
                     id: self.id("ask"),
                     issue: id.clone(),
@@ -2997,7 +3027,19 @@ fn answer(
     let mut stand: Option<Change> = None;
     let mut grant = false;
     let (msg, result, note);
-    if let Some(t) = text {
+    if a.kind == AskKind::Review {
+        if let Some(t) = text {
+            stored = Some(Stored::Todo);
+            msg = format!("Sent {} back.", a.issue);
+            result = format!("You sent it back: “{t}”");
+            note = format!("sent it back: “{t}”");
+        } else {
+            stored = Some(Stored::Done);
+            msg = format!("Accepted. {} is done.", a.issue);
+            result = "You accepted it.".into();
+            note = "accepted the work".into();
+        }
+    } else if let Some(t) = text {
         msg = if a.from == me {
             "Answered.".into()
         } else {
@@ -3101,7 +3143,7 @@ fn answer(
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
             }
-            (AskKind::Multi, _) => {
+            (AskKind::Multi | AskKind::Review, _) => {
                 let on: Vec<&str> = a
                     .opts
                     .iter()

@@ -196,6 +196,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     let verb = match a.kind {
         AskKind::Handoff => "hands over",
         AskKind::Keys => "asks for keys",
+        AskKind::Review => "finished",
         _ => "asks",
     };
     let ago = match a.at.as_str() {
@@ -222,8 +223,11 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
                 .mt(14.0)
                 .mb(6.0)
                 .role("heading"),
-        )
-        .child(para(whole(s, &a.cx), CONTEXT, t.ink2));
+        );
+    let review = a.kind == AskKind::Review;
+    if !review {
+        body = body.child(para(whole(s, &a.cx), CONTEXT, t.ink2));
+    }
     body = match a.kind {
         AskKind::Handoff => body
             .child(route(s, a))
@@ -234,6 +238,7 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             .child(access(s, a, true, tight))
             .child(options(s, a, tight)),
         AskKind::Single => body.child(options(s, a, tight)),
+        AskKind::Review => body.child(facts(s, a, tight)).child(options(s, a, tight)),
         AskKind::Multi => body.child(ticks(s, a, tight)).child(confirm(s, a)),
     };
     let none = TextEdit::default();
@@ -242,7 +247,14 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
     let input = text_input(edit, BODY)
         .key("reply")
         .label("Answer in your own words")
-        .placeholder("Or answer in your own words", t.ink3)
+        .placeholder(
+            if review {
+                "Or say what is missing"
+            } else {
+                "Or answer in your own words"
+            },
+            t.ink3,
+        )
         .color(t.ink)
         .on_edit(move |s: &mut State| s.reply.entry(id.clone()).or_default())
         .on_submit(move |s: &mut State, tx| {
@@ -252,32 +264,38 @@ fn decision(s: &State, a: &Ask, tight: bool) -> El {
             tx.blur();
         });
     let focused = edit.focused;
-    body = body.child(
-        field(t, input, focused)
-            .child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false))
-            .mt(12.0),
-    );
-    let mut foot = footer(s)
-        .child(
-            button(
+    let mut answer =
+        field(t, input, focused).child(cap(t, Cap::T(if focused { "Enter" } else { "R" }), false));
+    if review {
+        let act = Act::Reply(a.id.clone());
+        answer = answer.child(button(t, Kind::Quiet, None, "Send back", "", act).key("send-back"));
+    }
+    body = body.child(answer.mt(12.0));
+    let mut foot = footer(s);
+    // Finished work stays until it is accepted or sent back.
+    if !review {
+        foot = foot
+            .child(
+                button(
+                    t,
+                    Kind::Quiet,
+                    Some(&icons::CLOCK),
+                    "Snooze",
+                    "H",
+                    Act::SnoozeMenu(a.id.clone()),
+                )
+                .key("snooze"),
+            )
+            .child(button(
                 t,
                 Kind::Quiet,
-                Some(&icons::CLOCK),
-                "Snooze",
-                "H",
-                Act::SnoozeMenu(a.id.clone()),
-            )
-            .key("snooze"),
-        )
-        .child(button(
-            t,
-            Kind::Quiet,
-            Some(&icons::X),
-            "Dismiss",
-            "E",
-            Act::Dismiss(a.id.clone()),
-        ))
-        .child(gap());
+                Some(&icons::X),
+                "Dismiss",
+                "E",
+                Act::Dismiss(a.id.clone()),
+            ));
+    }
+    foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         foot = foot.child(txt(format!("Unblocks {}", i.blocks.join(", ")), META, t.ink3).pr(10.0));
     }
@@ -390,6 +408,16 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
     if !stand.next.is_empty() {
         rows.push(("Next", line(&stand.next)));
     }
+    for (name, value, more) in &a.facts {
+        let mut fact = col().child(line(value));
+        if more.starts_with("https://") {
+            let open = Act::OpenUrl(more.clone());
+            fact = row().child(button(t, Kind::Secondary, None, value, "", open).key("open-work"));
+        } else if !more.is_empty() {
+            fact = fact.child(para(whole(s, more), META, t.ink3));
+        }
+        rows.push((name, fact));
+    }
     col()
         .mt(16.0)
         .radius(8.0)
@@ -397,7 +425,11 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
         .children(rows.into_iter().enumerate().map(|(n, (k, v))| {
             let e = row().px(12.0).py(9.5).child(
                 row()
-                    .w(76.0)
+                    .w(if a.kind == AskKind::Review {
+                        92.0
+                    } else {
+                        76.0
+                    })
                     .h(if k == "Access" { 28.0 } else { 20.0 })
                     .items_center()
                     .child(txt(k, BODY, t.ink3)),
