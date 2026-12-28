@@ -18,6 +18,7 @@ use zack_proto::{Id, Seq};
 
 /// Worker to UI.
 pub enum News {
+    Unreadable(Legacy),
     Db(Box<Db>),
     VaultUnavailable(bool),
     Link {
@@ -786,7 +787,7 @@ impl Worker {
                 if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
                     return Ok(false);
                 }
-                self.resumed = true;
+                self.resumed_work();
             }
             self.stale |= self.actor != Some(actor);
             self.actor = Some(actor);
@@ -980,11 +981,37 @@ impl Worker {
         }
     }
 
+    fn resumed_work(&mut self) {
+        self.resumed = true;
+        for file in std::mem::take(&mut self.store.unreadable) {
+            self.tell(News::Unreadable(file));
+        }
+    }
+
     async fn run(&mut self) {
-        // Without a connection, only an installation the server confirmed before sees its rows.
-        let known = self.login.reload().map(|l| l.installation());
-        self.shown =
-            self.owned() && known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
+        // Import before the first Drafts message. The editor must never be replaced
+        // after the person starts typing. Recheck the proof under the import lock.
+        if let Some(known) = self.login.reload()
+            && self.owned()
+        {
+            let proof = known.installation();
+            match self.store.is_proven(&proof).and_then(|confirmed| {
+                if confirmed {
+                    self.store.resume_for(&known.identity(), Some(&proof))
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => {
+                    self.resumed_work();
+                    self.shown = true;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.failed(sql(e));
+                }
+            }
+        }
         self.publish();
         self.restore_conflicts();
         let (hint, mut hints) = chan::channel::<()>(1);
@@ -1322,6 +1349,14 @@ impl Worker {
                 if !self.owned() {
                     return Err(Fail::Lost(MISMATCH));
                 }
+                // Another window may have imported a queue between recovery and flush.
+                if self
+                    .store
+                    .needs_recovery(&self.login.identity().connection_id)
+                    .map_err(sql)?
+                {
+                    return Err(Fail::Uncertain);
+                }
                 continue;
             }
             let fresh = self.uncertain.insert(p.key.clone());
@@ -1429,6 +1464,9 @@ impl Worker {
                         Some("cursor_expired") => {
                             "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
+                        Some("stale_revision") if p.is_decision() => {
+                            "This was already decided. Check the current state.".into()
+                        }
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
                         }
@@ -1439,7 +1477,7 @@ impl Worker {
                     };
                     let before = self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
-                    if self.shown {
+                    if self.shown || (e["code"] == "stale_revision" && p.is_decision()) {
                         self.rejected.push(News::Rejected {
                             write: p,
                             before,

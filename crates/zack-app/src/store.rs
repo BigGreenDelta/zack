@@ -248,6 +248,18 @@ impl Pending {
             || !full_fields(&self.op).is_empty()
     }
 
+    pub(crate) fn is_decision(&self) -> bool {
+        matches!(
+            self.op.as_str(),
+            "key.grant"
+                | "key.extend"
+                | "key.revoke"
+                | "request.stop"
+                | "issue.relate"
+                | "proposal.resolve"
+        ) || (self.op == "request.answer" && self.input["reply"]["text"].is_null())
+    }
+
     pub(crate) fn reviewable(&self) -> bool {
         self.is_save() || self.has_command() || self.draft_text().is_some()
     }
@@ -475,6 +487,7 @@ fn private_dir(dir: &Path) {
 static HANDOFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Store {
     db: Connection,
+    pub(crate) unreadable: Vec<Legacy>,
 }
 impl Store {
     pub(crate) fn close(self) {
@@ -501,7 +514,10 @@ impl Store {
             db.pragma_update(None, "journal_mode", "WAL")?;
         }
         init(&mut db)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            unreadable: Vec::new(),
+        })
     }
 
     /// Claim an empty store for `who`. False when it already holds anything of somebody else, or
@@ -1097,15 +1113,15 @@ impl Store {
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
     pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
-        Self::write_drafts(&self.db, drafts)
+        Self::write_drafts(&self.db, drafts, Value::Null)
     }
-    fn write_drafts(db: &Connection, drafts: Option<&Value>) -> Result<()> {
+    fn write_drafts(db: &Connection, drafts: Option<&Value>, joins: Value) -> Result<()> {
         match drafts {
             Some(d) => db.execute(
                 "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
                 params![
                     DRAFTS,
-                    serde_json::json!({"op": DRAFTS, "input": d}).to_string()
+                    serde_json::json!({"op": DRAFTS, "input": d, "joins":joins}).to_string()
                 ],
             ),
             None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),

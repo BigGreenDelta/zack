@@ -1773,8 +1773,15 @@ impl State {
                                 ToastAct::None,
                             );
                         }
+                    } else if stale && write.is_decision() {
+                        self.say(text, ToastAct::None);
                     } else {
                         self.say(text, ToastAct::Retry(write.key));
+                    }
+                }
+                sync::News::Unreadable(file) => {
+                    if !self.legacy.contains(&file) {
+                        self.legacy.push(file);
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),

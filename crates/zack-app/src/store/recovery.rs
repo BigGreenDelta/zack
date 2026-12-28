@@ -1,6 +1,7 @@
 //! A person's work survives a new approval. Receipts, unlike work, belong to one connection.
 use super::*;
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Identity {
     pub(crate) fn work_file(&self) -> String {
@@ -24,7 +25,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         .prepare("SELECT 1 FROM pragma_table_info('checkpoint') WHERE name='imports'")?
         .exists([])?
     {
-        db.execute_batch("ALTER TABLE checkpoint ADD COLUMN imports TEXT NOT NULL DEFAULT '[]'")?;
+        db.execute_batch("ALTER TABLE checkpoint ADD COLUMN imports TEXT NOT NULL DEFAULT '{}'")?;
     }
     if !db
         .prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='sent_on'")?
@@ -49,7 +50,7 @@ pub(crate) fn export(path: &Path) -> Result<Vec<Value>> {
         .exists([])?
     {
         let mut q = db.prepare(
-            "SELECT json_set(json_remove(local,'$.before'),'$.key',key) FROM conflicts
+            "SELECT json_set(json_remove(local,'$.before','$.joins'),'$.key',key) FROM conflicts
              WHERE coalesce(json_extract(local,'$.kept'),0)=0 ORDER BY rowid",
         )?;
         for entry in q.query_map([], |r| r.get(0).map(super::json))? {
@@ -80,9 +81,17 @@ impl Store {
         Ok(self.directory(who).is_some() && owner(&self.db, who)?.is_some())
     }
 
-    /// Called only after whoami. Keep the sources read-only. Work and the record of which
-    /// sources have already been taken over commit together, even across competing starts.
+    /// Only after whoami may a connection change. A previously confirmed installation
+    /// can pick up later work from the old app before showing its offline drafts.
     pub(crate) fn resume(&mut self, who: &Identity) -> Result<bool> {
+        self.resume_for(who, None)
+    }
+
+    pub(crate) fn resume_for(
+        &mut self,
+        who: &Identity,
+        installation: Option<&str>,
+    ) -> Result<bool> {
         let Some(dir) = self.directory(who) else {
             return self.belongs_to(who);
         };
@@ -92,14 +101,30 @@ impl Store {
         let Some(previous) = owner(&tx, who)? else {
             return Ok(false);
         };
-        let mut sources: Vec<String> = tx
-            .query_row(
-                "SELECT imports FROM checkpoint WHERE workspace=?1",
-                [MAIN],
-                |r| r.get::<_, String>(0),
-            )
-            .and_then(|s| serde_json::from_str(&s).map_err(|_| rusqlite::Error::InvalidQuery))?;
-        let initial = sources.len();
+        if let Some(proof) = installation
+            && (previous != who.connection_id
+                || !tx
+                    .prepare("SELECT 1 FROM checkpoint WHERE workspace=?1 AND proven=?2")?
+                    .exists(params![MAIN, proof])?)
+        {
+            return Ok(false);
+        }
+        let raw: String = tx.query_row(
+            "SELECT imports FROM checkpoint WHERE workspace=?1",
+            [MAIN],
+            |r| r.get(0),
+        )?;
+        // A pre-release build only recorded file names. Baseline these once without
+        // replaying work that may have already been settled.
+        let mut sources: BTreeMap<String, Option<Imported>> = if raw.starts_with('[') {
+            serde_json::from_str::<Vec<String>>(&raw)
+                .map(|files| files.into_iter().map(|name| (name, None)).collect())
+        } else {
+            serde_json::from_str(&raw)
+        }
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut changed = previous != who.connection_id;
+        self.unreadable.clear();
         let unreadable = |_| rusqlite::Error::InvalidPath(dir.clone());
         let mut files = std::fs::read_dir(&dir)
             .map_err(unreadable)?
@@ -111,41 +136,35 @@ impl Store {
             let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
                 continue;
             };
-            if !bound(&path)
-                || !name.ends_with(".sqlite3")
-                || name.starts_with("work-")
-                || sources.iter().any(|s| s == name)
-                || !entry.file_type().map_err(unreadable)?.is_file()
-            {
+            if !bound(&path) || !name.ends_with(".sqlite3") || name.starts_with("work-") {
                 continue;
             }
-            let mut source = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let read = source.transaction()?;
-            if !read
-                .prepare(
-                    "SELECT 1 FROM pragma_table_info('checkpoint') WHERE name='connection_id'",
-                )?
-                .exists([])?
-            {
-                continue;
-            }
-            let Some(connection_id) = owner(&read, who)? else {
-                continue;
+            let prior = sources.get(name);
+            let mut imported = prior.cloned().flatten().unwrap_or_default();
+            let old = match read_source(&entry, name, who, &mut imported) {
+                Ok(Some(old)) => old,
+                Ok(None) => continue,
+                Err(_) => {
+                    self.unreadable.push(Legacy { path, unsent: None });
+                    continue;
+                }
             };
-            let old = Identity {
-                connection_id,
-                ..who.clone()
-            };
-            if old.file_name() != name {
+            if prior.and_then(Option::as_ref) == Some(&imported) {
                 continue;
             }
-            import(&tx, &read, &old.connection_id)?;
-            sources.push(name.into());
+            // Only reads of individual sources may fail independently. Every destination
+            // write, including the record of imported keys, belongs to one transaction.
+            if prior != Some(&None) {
+                old.import(&tx, prior.and_then(Option::as_ref))?;
+            }
+            sources.insert(name.into(), Some(imported));
+            changed = true;
         }
-        if previous != who.connection_id || sources.len() != initial {
+        if changed {
             fix_old_queue(&tx)?;
             tx.execute(
-                "UPDATE checkpoint SET connection_id=?1,imports=?2,proven=NULL WHERE workspace=?3",
+                "UPDATE checkpoint SET proven=CASE WHEN connection_id=?1 THEN proven END,
+                 connection_id=?1,imports=?2 WHERE workspace=?3",
                 params![who.connection_id, json!(sources).to_string(), MAIN],
             )?;
         }
@@ -168,10 +187,87 @@ impl Store {
     }
 }
 
-fn import(db: &Connection, source: &Connection, connection: &str) -> Result<()> {
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Imported {
+    keys: BTreeSet<String>,
+    drafts: BTreeSet<String>,
+}
+
+impl Imported {
+    // Drafts share a single key. Fingerprint each editor separately so typing a new
+    // comment in the old app cannot resurrect an unrelated, already sent answer.
+    fn new_drafts(&mut self, input: &mut Value) -> Result<bool> {
+        let previous = std::mem::take(&mut self.drafts);
+        for (kind, group) in input.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)? {
+            let mut fresh = |id: &str, value: &Value| {
+                let key = hex(json!([kind, id, value]).to_string());
+                let new = !previous.contains(&key);
+                self.drafts.insert(key);
+                new
+            };
+            match group {
+                Value::Object(map) => map.retain(|id, v| fresh(id, v)),
+                Value::Array(list) => list.retain(|v| fresh("", v)),
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
+        Ok(!self.drafts.is_subset(&previous))
+    }
+}
+
+struct Write {
+    pending: Pending,
+    attempt: Option<String>,
+    before: Option<String>,
+    restores: Option<String>,
+    undo: bool,
+    sent_on: String,
+}
+
+#[derive(Default)]
+struct Source {
+    writes: Vec<Write>,
+    conflicts: Vec<(String, Value, Value)>,
+}
+
+fn parse(s: String) -> Result<Value> {
+    serde_json::from_str(&s).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn read_source(
+    entry: &std::fs::DirEntry,
+    name: &str,
+    who: &Identity,
+    imported: &mut Imported,
+) -> Result<Option<Source>> {
+    if !entry
+        .file_type()
+        .map_err(|_| rusqlite::Error::InvalidPath(entry.path()))?
+        .is_file()
+    {
+        return Ok(None);
+    }
+    let mut db = Connection::open_with_flags(entry.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let source = db.transaction()?;
+    let Some(connection_id) = owner(&source, who)? else {
+        return Ok(None);
+    };
+    let old = Identity {
+        connection_id,
+        ..who.clone()
+    };
+    if old.file_name() != name {
+        return Ok(None);
+    }
+    let mut data = Source::default();
+    let mut saves = BTreeSet::new();
     let mut pending = source.prepare("SELECT * FROM pending ORDER BY order_no")?;
     let mut rows = pending.query([])?;
     while let Some(row) = rows.next()? {
+        let key: String = row.get("key")?;
+        if !imported.keys.insert(key.clone()) {
+            continue;
+        }
         let optional = |field: &str| -> Result<Option<String>> {
             match row.as_ref().column_index(field) {
                 Ok(i) => row.get(i),
@@ -185,42 +281,109 @@ fn import(db: &Connection, source: &Connection, connection: &str) -> Result<()> 
             .map(|i| row.get::<_, bool>(i))
             .transpose()?
             .unwrap_or(false);
-        db.execute("INSERT INTO pending(key,op,input,base_rev,order_no,attempt,before_json,restores,undo_after,sent_on)
-            VALUES(?1,?2,?3,?4,(SELECT coalesce(max(order_no),0)+1 FROM pending),?5,?6,?7,?8,?9)
-            ON CONFLICT(key) DO NOTHING",
-            params![row.get::<_,String>("key")?,row.get::<_,String>("op")?,row.get::<_,String>("input")?,
-                row.get::<_,String>("base_rev")?,optional("attempt")?,optional("before_json")?,optional("restores")?,
-                undo,optional("sent_on")?.as_deref().unwrap_or(connection)])?;
+        let pending = Pending {
+            key,
+            op: row.get("op")?,
+            input: parse(row.get("input")?)?,
+            base_rev: row.get("base_rev")?,
+        };
+        let before = optional("before_json")?;
+        if let Some(value) = &before {
+            parse(value.clone())?;
+        }
+        let attempt = optional("attempt")?;
+        // The old queue blocked later saves of the same object until the first
+        // receipt. Only those successors can safely follow its revision in settle.
+        let mut sent_on = optional("sent_on")?;
+        if sent_on.is_none()
+            && matches!(pending.op.as_str(), "page.save" | "project.save")
+            && let Some(id) = pending.input["id"].as_str()
+            && !saves.insert((pending.op.clone(), id.to_owned(), pending.base_rev.clone()))
+            && !undo
+            && attempt.is_none()
+        {
+            sent_on = Some(String::new());
+        }
+        data.writes.push(Write {
+            pending,
+            attempt,
+            before,
+            restores: optional("restores")?,
+            undo,
+            sent_on: sent_on.unwrap_or_else(|| old.connection_id.clone()),
+        });
     }
     let mut questions = source.prepare("SELECT key,local,remote FROM conflicts ORDER BY rowid")?;
     let mut rows = questions.query([])?;
+    let mut drafts = false;
     while let Some(row) = rows.next()? {
-        let (key, mut local, remote) = (
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        );
-        if key == DRAFTS
-            && let Some(mut old) = db
-                .query_row("SELECT local FROM conflicts WHERE key=?1", [DRAFTS], |r| {
-                    r.get(0).map(super::json)
-                })
-                .optional()?
-        {
-            combine(
-                &mut old["input"],
-                &super::json(local)["input"],
-                &Value::Null,
-            );
-            local = old.to_string();
+        let key: String = row.get(0)?;
+        if key != DRAFTS && !imported.keys.insert(key.clone()) {
+            continue;
         }
-        db.execute(
-            "INSERT INTO conflicts(key,local,remote) VALUES(?1,?2,?3)
-            ON CONFLICT(key) DO UPDATE SET local=excluded.local WHERE key='drafts'",
-            params![key, local, remote],
-        )?;
+        let mut local = parse(row.get(1)?)?;
+        if !local.is_object() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        if key == DRAFTS {
+            drafts = true;
+            if !imported.new_drafts(&mut local["input"])? {
+                continue;
+            }
+        }
+        data.conflicts.push((key, local, parse(row.get(2)?)?));
     }
-    Ok(())
+    if !drafts {
+        imported.drafts.clear()
+    }
+    Ok(Some(data))
+}
+
+impl Source {
+    fn import(self, db: &Connection, prior: Option<&Imported>) -> Result<()> {
+        for write in self.writes {
+            let p = write.pending;
+            db.execute("INSERT INTO pending(key,op,input,base_rev,order_no,attempt,before_json,restores,undo_after,sent_on)
+                VALUES(?1,?2,?3,?4,(SELECT coalesce(max(order_no),0)+1 FROM pending),?5,?6,?7,?8,?9)
+                ON CONFLICT(key) DO NOTHING",
+                params![p.key,p.op,p.input.to_string(),p.base_rev,write.attempt,write.before,write.restores,write.undo,write.sent_on])?;
+        }
+        for (key, mut local, remote) in self.conflicts {
+            if key == DRAFTS
+                && let Some(mut old) = db
+                    .query_row("SELECT local FROM conflicts WHERE key=?1", [DRAFTS], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .map(parse)
+                    .transpose()?
+            {
+                // Continuing to type in the old editor replaces its own unmodified
+                // draft. Keep both versions if the new editor has changed it too.
+                for kind in ["comments", "answers"] {
+                    for (id, value) in local["input"][kind].as_object().into_iter().flatten() {
+                        let current = &old["input"][kind][id];
+                        if current.is_string()
+                            && prior.is_some_and(|p| {
+                                p.drafts
+                                    .contains(&hex(json!([kind, id, current]).to_string()))
+                            })
+                        {
+                            old["input"][kind][id] = value.clone();
+                        }
+                    }
+                }
+                combine(&mut old["input"], &local["input"], &Value::Null);
+                local = old;
+            }
+            db.execute(
+                "INSERT INTO conflicts(key,local,remote) VALUES(?1,?2,?3)
+                ON CONFLICT(key) DO UPDATE SET local=excluded.local WHERE key='drafts'",
+                params![key, local.to_string(), remote.to_string()],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 // A second window may have saved text after this one opened. Only replace what
@@ -261,6 +424,44 @@ fn combine(into: &mut Value, other: &Value, seen: &Value) {
     }
 }
 
+// Two open editors can share a comment or answer. Remember the exact join
+// in the stored value. A blank line in someone's prose is not proof of a join.
+fn merge_editors(next: &Value, other: &mut Value, seen: &Value, previous: &Value) -> Value {
+    let mut joins = Value::Null;
+    for kind in ["comments", "answers"] {
+        let Some(fields) = other.get_mut(kind).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (id, value) in fields {
+            let Some(text) = value.as_str() else { continue };
+            let mine = next[kind][id].as_str();
+            let last = seen[kind][id].as_str();
+            if let Some(at) = previous[kind][id].as_u64()
+                && let Some((a, rest)) = text.split_at_checked(at as usize)
+                && let Some(b) = rest.strip_prefix("\n\n")
+            {
+                if mine == last {
+                    joins[kind][id] = json!(at);
+                    continue;
+                }
+                if last == Some(a) {
+                    *value = json!(b);
+                } else if last == Some(b) {
+                    *value = json!(a);
+                }
+            }
+            if let Some(mine) = mine
+                && Some(mine) != last
+                && value.as_str() != last
+                && value.as_str() != Some(mine)
+            {
+                joins[kind][id] = json!(mine.len());
+            }
+        }
+    }
+    joins
+}
+
 impl Store {
     pub(crate) fn save_drafts(
         &mut self,
@@ -273,18 +474,21 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let other = tx
-            .query_row(
-                "SELECT json_extract(local,'$.input') FROM conflicts WHERE key=?1",
-                [DRAFTS],
-                |r| r.get(0).map(super::json),
-            )
-            .optional()?;
+        let mut saved = tx
+            .query_row("SELECT local FROM conflicts WHERE key=?1", [DRAFTS], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .map(parse)
+            .transpose()?
+            .unwrap_or_default();
         let mut next = drafts.cloned().unwrap_or_default();
-        if let Some(other) = other {
-            combine(&mut next, &other, seen.unwrap_or(&Value::Null));
-        }
-        Self::write_drafts(&tx, (!next.is_null()).then_some(&next))?;
+        let seen = seen.unwrap_or(&Value::Null);
+        let previous = saved["joins"].take();
+        let other = &mut saved["input"];
+        let joins = merge_editors(&next, other, seen, &previous);
+        combine(&mut next, other, seen);
+        Self::write_drafts(&tx, (!next.is_null()).then_some(&next), joins)?;
         tx.commit()
     }
 
@@ -394,6 +598,181 @@ mod tests {
             input,
         }
     }
+    #[test]
+    fn unreadable_old_files_are_named_and_retried_without_blocking_healthy_work() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+        let who = person("now");
+        let mut dest = Store::open(Some(&dir.join(who.work_file())))?;
+        assert!(dest.bind(&who)?);
+        let stranger = Identity {
+            actor_id: "another".into(),
+            ..who.clone()
+        };
+        let foreign = dir.join(stranger.file_name());
+        std::fs::write(&foreign, b"broken SQLite header").unwrap();
+        let broken = dir.join(person("broken").file_name());
+        let denied = dir.join(person("denied").file_name());
+        for login in ["good", "broken", "denied"] {
+            let old = person(login);
+            let mut store = Store::open(Some(&dir.join(old.file_name())))?;
+            assert!(store.bind(&old)?);
+            store.push(&pending(login, "issue.comment", json!({"body":login})))?;
+            if login == "broken" {
+                // A read fails after the queue was read. Import none of this file yet.
+                store
+                    .db
+                    .execute_batch("INSERT INTO conflicts VALUES('bad','{','{}')")?;
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let no_access = std::fs::File::open(&denied).is_err();
+        assert!(dest.resume(&who)?);
+        let imports: String = dest
+            .db
+            .query_row("SELECT imports FROM checkpoint", [], |row| row.get(0))?;
+        let mut skipped = vec![broken.clone(), foreign.clone()];
+        if no_access {
+            skipped.push(denied.clone())
+        }
+        assert_eq!(dest.unreadable.len(), skipped.len());
+        for path in skipped {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(dest.unreadable.iter().any(|f| f.notice().contains(name)));
+            assert!(!imports.contains(name));
+        }
+        let writes = dest.pending()?;
+        assert!(writes.iter().any(|p| p.key == "good"));
+        assert!(
+            !writes
+                .iter()
+                .any(|p| p.key == "broken" || no_access && p.key == "denied")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        Connection::open(broken)?.execute("DELETE FROM conflicts", [])?;
+        assert!(dest.resume(&who)?);
+        assert_eq!(dest.pending()?.len(), 3);
+        assert_eq!(
+            dest.unreadable,
+            vec![Legacy {
+                path: foreign,
+                unsent: None
+            }]
+        );
+        drop(dest);
+        std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn older_app_can_add_work_later_without_replaying_settled_keys_or_drafts() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+        let who = person("same");
+        let mut old = Store::open(Some(&dir.join(who.file_name())))?;
+        assert!(old.bind(&who)?);
+        old.push(&pending("done", "issue.comment", json!({"body":"first"})))?;
+        old.set_drafts(Some(
+            &json!({"answers":{"a":"already sent"},"comments":{"i":"early"}}),
+        ))?;
+        let file = dir.join(who.work_file());
+        let mut dest = Store::open(Some(&file))?;
+        assert!(dest.bind(&who)? && dest.resume(&who)?);
+        dest.prove("confirmed")?;
+        dest.settle("done", None, None)?;
+        dest.set_drafts(Some(&json!({"answers":{},"comments":{"i":"early"}})))?;
+        drop(dest);
+        old.push(&pending("late", "issue.comment", json!({"body":"second"})))?;
+        old.set_drafts(Some(
+            &json!({"answers":{"a":"already sent"},"comments":{"i":"later"}}),
+        ))?;
+        let mut dest = Store::open(Some(&file))?;
+        assert!(!dest.resume_for(&who, Some("unknown"))?);
+        assert!(dest.pending()?.is_empty());
+        assert_eq!(dest.drafts()?.unwrap()["comments"]["i"], "early");
+        assert!(dest.resume_for(&who, Some("confirmed"))?);
+        assert!(dest.is_proven("confirmed")?);
+        assert_eq!(dest.pending()?.len(), 1);
+        assert_eq!(dest.pending()?[0].key, "late");
+        assert_eq!(
+            dest.drafts()?,
+            Some(json!({"answers":{},"comments":{"i":"later"}}))
+        );
+        dest.settle("late", None, None)?;
+        dest.set_drafts(None)?;
+        assert!(dest.resume(&who)?);
+        assert!(dest.pending()?.is_empty() && dest.drafts()?.is_none());
+        drop((dest, old));
+        std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_successive_saves_follow_the_first_receipt() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
+        let who = person("same");
+        let mut old = Store::open(Some(&dir.join(who.file_name())))?;
+        assert!(old.bind(&who)?);
+        for op in ["page.save", "project.save"] {
+            for number in [1, 2] {
+                old.push(&pending(
+                    &format!("{op}{number}"),
+                    op,
+                    json!({"id":op,"expected":"1","title":number.to_string()}),
+                ))?;
+            }
+        }
+        old.db
+            .execute_batch("ALTER TABLE pending DROP COLUMN sent_on")?;
+        drop(old);
+        let mut dest = Store::open(Some(&dir.join(who.work_file())))?;
+        assert!(dest.bind(&who)? && dest.resume(&who)?);
+        for op in ["page.save", "project.save"] {
+            dest.settle(&format!("{op}1"), None, Some((op, "1", "2")))?;
+        }
+        let writes = dest.pending()?;
+        assert_eq!(writes.len(), 2);
+        assert!(
+            writes
+                .iter()
+                .all(|p| p.base_rev == "2" && p.input["expected"] == "2")
+        );
+        drop(dest);
+        std::fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_last_draft_from_each_window_survives() -> Result<()> {
+        let mut store = Store::open(None)?;
+        for kind in ["comments", "answers"] {
+            let draft = |text: &str| json!({(kind):{"i":text}});
+            let a = draft("one\n\nparagraph");
+            let b = draft("mine");
+            let c = draft("mine 2");
+            let d = draft("mine 3");
+            let e = draft("theirs");
+            store.save_drafts(Some(&a), None)?;
+            store.save_drafts(Some(&b), None)?;
+            store.save_drafts(Some(&c), Some(&b))?;
+            store.save_drafts(Some(&d), Some(&c))?;
+            assert_eq!(store.drafts()?, Some(draft("mine 3\n\none\n\nparagraph")));
+            store.save_drafts(Some(&e), Some(&a))?;
+            assert_eq!(store.drafts()?, Some(draft("theirs\n\nmine 3")));
+            store.save_drafts(None, Some(&d))?;
+            assert_eq!(store.drafts()?, Some(e.clone()));
+            store.save_drafts(None, Some(&e))?;
+            assert!(store.drafts()?.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn takeover_is_atomic_for_two_windows_and_multiple_old_files() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));

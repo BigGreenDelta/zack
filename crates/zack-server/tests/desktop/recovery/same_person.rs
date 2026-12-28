@@ -62,14 +62,17 @@ async fn signing_in_again_finds_the_same_persons_work() {
     let home = Temp::new();
     let path = home.0.join("profile.json");
     let first = approve(&stack, &relay.origin, &path).await;
-    let mut ui = if std::env::var("ZACK_TEST_NEW_CONNECTION").unwrap() == "upgrade" {
+    let upgrade = std::env::var("ZACK_TEST_NEW_CONNECTION").unwrap() == "upgrade";
+    let mut old_file = PathBuf::new();
+    let damaged = format!("{}.sqlite3", "a".repeat(64));
+    let mut ui = if upgrade {
         // The previous release wrote into a file named after all four identity parts.
         let mut dir = PathBuf::from(std::env::var_os("HOME").unwrap());
         if cfg!(target_os = "macos") {
             dir.push("Library/Application Support");
         }
-        let old = dir.join("zack-app").join(first.identity().file_name());
-        window(&first, &old)
+        old_file = dir.join("zack-app").join(first.identity().file_name());
+        window(&first, &old_file)
     } else {
         launch(first.clone())
     };
@@ -116,7 +119,24 @@ async fn signing_in_again_finds_the_same_persons_work() {
         second.identity().connection_id
     );
     assert_eq!(first.identity().actor_id, second.identity().actor_id);
+    if upgrade {
+        fs::write(old_file.with_file_name(&damaged), b"broken").unwrap();
+    }
     for cold in [false, true] {
+        if cold && upgrade {
+            // Somebody went back to the old version between starts.
+            let store = zack_app::store::Store::open(Some(&old_file)).unwrap();
+            let mut drafts = store.drafts().unwrap().unwrap();
+            let comment = drafts["comments"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap();
+            assert_eq!(comment.as_str(), Some("Still typing"));
+            *comment = json!("Continued in the old app");
+            store.set_drafts(Some(&drafts)).unwrap();
+        }
         let mut ui = launch(sync::Login::from_profile(&path).unwrap());
         until(&mut ui, "reopened", |s| {
             s.db.issue("Z-1").is_some()
@@ -135,11 +155,24 @@ async fn signing_in_again_finds_the_same_persons_work() {
         .await
         .unwrap();
         assert_eq!(receipts, 1);
+        if upgrade {
+            assert!(
+                ui.state
+                    .legacy
+                    .iter()
+                    .any(|file| file.notice().contains(&damaged))
+            );
+        }
         if cold {
             ui.state.apply(Act::CloseOverlay);
             ui.state.apply(Act::Open("Z-1".into()));
             until(&mut ui, "draft restored", |s| {
-                s.comment.text == "Still typing"
+                s.comment.text
+                    == if upgrade {
+                        "Continued in the old app"
+                    } else {
+                        "Still typing"
+                    }
             })
             .await;
             // An inverse carries only the event id. Its original receipt cannot
@@ -171,9 +204,11 @@ async fn signing_in_again_finds_the_same_persons_work() {
     .await;
     ui.frame(0.);
     for label in [
+        "Was this undone?",
+        "The connection ended before Zack got an answer. If you still see it, undo it again.",
         "Undo this change\nCancel this comment",
-        "It is already there",
-        "Send again",
+        "It is already undone",
+        "Undo again",
     ] {
         assert!(
             ui.elements()
@@ -205,5 +240,31 @@ async fn signing_in_again_finds_the_same_persons_work() {
             .unwrap()
             .len(),
         2
+    );
+
+    // Repeating a decision under a different receipt key does not mean the
+    // earlier decision was rolled back. Check the message and the actual edge.
+    let source = stack.issue("Blocker").await;
+    let relation =
+        json!({"id":source["id"], "expected":"1", "to":id, "relation":"blocks", "remove":false});
+    stack.op("issue.relate", relation.clone()).await;
+    ui.state
+        .live
+        .as_mut()
+        .unwrap()
+        .send("issue.relate", "1".into(), relation);
+    until(&mut ui, "already decided", |s| {
+        s.queued == 0
+            && s.toast.as_ref().is_some_and(|t| {
+                t.text == "This was already decided. Check the current state."
+                    && t.act == ToastAct::None
+            })
+    })
+    .await;
+    assert_eq!(
+        stack
+            .count("SELECT count(*) FROM issue_relations WHERE workspace_id=$1")
+            .await,
+        1
     );
 }

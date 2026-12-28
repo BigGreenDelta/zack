@@ -306,7 +306,7 @@ mod tests {
         fn profile(&self, path: &str, token: &str, key: &str) {
             self.profile_as(path, token, key, "http://127.0.0.1:1", [1, 2, 3]);
         }
-        /// `ids` are workspace, and actor.
+        /// `ids` are workspace, actor and connection.
         fn profile_as(&self, path: &str, token: &str, key: &str, origin: &str, ids: [u128; 3]) {
             let [workspace, actor, connection] = ids.map(uuid::Uuid::from_u128);
             let v = serde_json::json!({"origin": origin, "access_token": token,

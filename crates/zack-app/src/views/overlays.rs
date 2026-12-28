@@ -754,12 +754,12 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     if let Some(question) = p.delivery {
         let resend = question == DeliveryQuestion::Resend;
         let heading = if resend {
-            "Did this change go through?"
+            "Was this undone?"
         } else {
             "Check the change you wanted to undo"
         };
         let reason = if resend {
-            "The connection ended before Zack got an answer. Send again only if the change is missing."
+            "The connection ended before Zack got an answer. If you still see it, undo it again."
         } else {
             "Zack lost the receipt and cannot undo this change automatically. Check the current version and edit it if needed."
         };
@@ -788,7 +788,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             "keep",
             Kind::Quiet,
             if resend {
-                "It is already there"
+                "It is already undone"
             } else {
                 "Close"
             },
@@ -798,7 +798,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             bar = bar.child(choice(
                 "retry",
                 Kind::Primary,
-                "Send again",
+                "Undo again",
                 Act::Retry(p.key.clone()),
             ));
         }
