@@ -274,6 +274,7 @@ export class Audit {
   readonly touched = {
     projects: new Set<string>(),
     tasks: new Set<string>(),
+    taskEdits: new Set<string>(),
     docs: new Set<string>(),
     /** Projects this operation put to sleep, such as reverting a wake. */
     slept: new Set<string>(),
@@ -480,6 +481,13 @@ export class Audit {
     irreversible = false,
   ) {
     const row = after ?? before;
+    if (
+      entity === "task" &&
+      before &&
+      after &&
+      ["title", "body", "side"].some((key) => before[key] !== after[key])
+    )
+      this.touched.taskEdits.add(String(after.id));
     if (row && activityEntities.has(entity)) {
       if (entity === "project") {
         this.touched.projects.add(String(row.id));

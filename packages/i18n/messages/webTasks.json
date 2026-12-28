@@ -667,6 +667,10 @@
     "en": "Suggestions",
     "de": "Vorschläge"
   },
+  "webTasks.suggestionConflict": {
+    "en": "The suggestion no longer fits.",
+    "de": "Der Vorschlag passt nicht mehr."
+  },
   "webTasks.suggestsChange": {
     "en": "suggests a change",
     "de": "schlägt eine Änderung vor"

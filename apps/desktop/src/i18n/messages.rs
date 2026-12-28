@@ -18731,6 +18731,8 @@ pub fn web_tasks_still_saving_in(l: Lang) -> &'static str { match l { Lang::En =
 pub fn web_tasks_still_saving() -> &'static str { web_tasks_still_saving_in(lang()) }
 pub fn web_tasks_suggestion_applied_in(l: Lang) -> &'static str { match l { Lang::En => "Applied.", Lang::De => "Übernommen." } }
 pub fn web_tasks_suggestion_applied() -> &'static str { web_tasks_suggestion_applied_in(lang()) }
+pub fn web_tasks_suggestion_conflict_in(l: Lang) -> &'static str { match l { Lang::En => "The suggestion no longer fits.", Lang::De => "Der Vorschlag passt nicht mehr." } }
+pub fn web_tasks_suggestion_conflict() -> &'static str { web_tasks_suggestion_conflict_in(lang()) }
 pub fn web_tasks_suggestion_dismissed_in(l: Lang) -> &'static str { match l { Lang::En => "Discarded.", Lang::De => "Verworfen." } }
 pub fn web_tasks_suggestion_dismissed() -> &'static str { web_tasks_suggestion_dismissed_in(lang()) }
 pub fn web_tasks_suggestions_aria_in(l: Lang) -> &'static str { match l { Lang::En => "Suggestions", Lang::De => "Vorschläge" } }

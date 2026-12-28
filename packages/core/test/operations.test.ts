@@ -906,6 +906,10 @@ describe("policy", () => {
       side: "sales",
       suggestion: { patch: { title: "Revised field note", side: "produkt" } },
     });
+    const sideOnly = await callOp(context(agent), "task.update", {
+      id: task.num,
+      side: "produkt",
+    });
     // API clients read the comment as main wrote it, in a German workspace too.
     const comments = await callOp(context(), "comment.list", { id: task.num });
     expect(
@@ -914,6 +918,11 @@ describe("policy", () => {
     await callOp(context(), "suggestion.apply", {
       id: proposed.suggestion?.id ?? "",
     });
+    const settled = await callOp(context(), "comment.list", { id: task.num });
+    expect(
+      settled.find((comment) => comment.id === sideOnly.suggestion?.id)
+        ?.resolvedAt,
+    ).toBeTruthy();
     await expect(
       callOp(context(), "task.get", { id: task.num }),
     ).resolves.toMatchObject({
@@ -936,6 +945,150 @@ describe("policy", () => {
       title: "Revised draft",
       suggestion: null,
     });
+  });
+
+  it.each(["apply", "direct"])(
+    "closes matching title suggestions after a %s edit",
+    async (edit) => {
+      const { num: id } = await callOp(context(), "task.create", {
+        title: "A",
+      });
+      const first = await callOp(context(agent), "task.update", {
+        id,
+        title: "B",
+        body: "New text",
+      });
+      const second = await callOp(context(agent, after(1)), "task.update", {
+        id,
+        title: "B",
+      });
+      if (edit === "apply")
+        await callOp(context(owner, after(2)), "suggestion.apply", {
+          id: first.suggestion?.id ?? "",
+        });
+      else
+        await callOp(context(owner, after(2)), "task.update", {
+          id,
+          title: "B",
+        });
+      const comments = await callOp(context(), "comment.list", { id });
+      expect(
+        comments.find((c) => c.id === second.suggestion?.id)?.resolvedAt,
+      ).toBeTruthy();
+      expect(
+        Boolean(
+          comments.find((c) => c.id === first.suggestion?.id)?.resolvedAt,
+        ),
+      ).toBe(edit === "apply");
+      const items = await database.db
+        .select()
+        .from(schema.inboxItem)
+        .where(eq(schema.inboxItem.commentId, second.suggestion?.id ?? ""));
+      expect(items.length).toBeGreaterThan(0);
+      for (const item of items) {
+        expect(item.action).toBe("applied");
+        expect(item.clearedAt).toBeTruthy();
+      }
+    },
+  );
+
+  it("accepts an already matching suggestion without touching the task", async () => {
+    const { id, num, updatedAt } = await callOp(context(), "task.create", {
+      title: "A",
+    });
+    const { suggestion } = await callOp(context(agent), "task.update", {
+      id: num,
+      title: "B",
+    });
+    // Simulate a matching edit made before automatic resolution existed.
+    await database.db
+      .update(schema.task)
+      .set({ title: "B" })
+      .where(eq(schema.task.id, id));
+    const resolved = await callOp(
+      context(owner, after(1)),
+      "suggestion.apply",
+      {
+        id: suggestion?.id ?? "",
+      },
+    );
+    expect(resolved.resolvedAt).toBeTruthy();
+    expect(await callOp(context(), "task.get", { id: num })).toMatchObject({
+      title: "B",
+      updatedAt,
+    });
+  });
+
+  it("applies only the remaining fields, including clearing text", async () => {
+    const { num: id } = await callOp(context(), "task.create", {
+      title: "First",
+      body: "Old",
+    });
+    const { suggestion } = await callOp(context(agent), "task.update", {
+      id,
+      title: "Second",
+      body: null,
+    });
+    await callOp(context(), "task.update", { id, title: "Second" });
+    await callOp(context(), "suggestion.apply", { id: suggestion?.id ?? "" });
+    expect(await callOp(context(), "task.get", { id })).toMatchObject({
+      title: "Second",
+      body: null,
+    });
+  });
+
+  it("reuses an agent's open suggestion without notifying again", async () => {
+    const { num: id } = await callOp(context(), "task.create", {
+      title: "Note",
+    });
+    const propose = (title: string) =>
+      callOp(context(agent), "task.update", { id, title });
+    const first = (await propose("Revised")).suggestion;
+    expect((await propose("Revised")).suggestion?.id).toBe(first?.id);
+    expect(await callOp(context(), "comment.list", { id })).toHaveLength(1);
+    expect(
+      (await callOp(context(), "inbox.list", {})).filter(
+        (item) => item.commentId === first?.id,
+      ),
+    ).toHaveLength(1);
+    expect((await propose("Other")).suggestion?.id).not.toBe(first?.id);
+    await callOp(context(), "suggestion.dismiss", { id: first?.id ?? "" });
+    expect((await propose("Revised")).suggestion?.id).not.toBe(first?.id);
+  });
+
+  it("files a fresh suggestion when the previous proposal no longer fits", async () => {
+    const { num: id } = await callOp(context(), "task.create", { title: "A" });
+    const propose = () =>
+      callOp(context(agent), "task.update", { id, title: "B" });
+    const first = await propose();
+    await callOp(context(), "task.update", { id, title: "C" });
+    const retry = await propose();
+    expect(retry.suggestion?.id).not.toBe(first.suggestion?.id);
+    await callOp(context(), "suggestion.apply", {
+      id: retry.suggestion?.id ?? "",
+    });
+    expect(await callOp(context(), "task.get", { id })).toMatchObject({
+      title: "B",
+    });
+  });
+
+  it("reuses a suggestion when only its description is still pending", async () => {
+    const { num: id } = await callOp(context(), "task.create", { title: "A" });
+    const propose = () =>
+      callOp(context(agent), "task.update", {
+        id,
+        title: "B",
+        body: "New text",
+      });
+    const first = await propose();
+    await callOp(context(), "task.update", { id, title: "B" });
+    expect((await propose()).suggestion?.id).toBe(first.suggestion?.id);
+    const inbox = await callOp(context(), "inbox.list", {});
+    expect(
+      inbox.find((item) => item.commentId === first.suggestion?.id)
+        ?.suggestionPending,
+    ).toEqual({ body: "New text" });
+    expect(await callOp(context(), "comment.list", { id })).toHaveLength(1);
   });
 
   it("stores suggestions, dismisses them and reverts an applied suggestion atomically", async () => {
@@ -1998,6 +2151,9 @@ describe("write safeguards", () => {
       id: task.num,
       body: "Human edit",
     });
+    expect(await callOp(context(), "inbox.list", {})).toContainEqual(
+      expect.objectContaining({ commentId: id, suggestionConflict: true }),
+    );
     await expect(
       callOp(context(), "suggestion.apply", { id }),
     ).rejects.toMatchObject({ code: "conflict" });

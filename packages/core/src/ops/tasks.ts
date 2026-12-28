@@ -109,6 +109,7 @@ import {
   requireStand,
   taskStand,
 } from "./task-stand.ts";
+import { suggestTaskEdit } from "./task-suggestions.ts";
 import { taskSignalTransition } from "./wait.ts";
 
 const claimableStatuses: readonly Task["status"][] = [
@@ -1704,30 +1705,19 @@ export const update = defineOp({
       ...(suggestedSide === undefined ? {} : { side: suggestedSide }),
     };
     if (needsReview && Object.keys(patch).length) {
-      suggestion = await addComment(ctx, task, {
-        body: "Suggested task edit.",
-        kind: "suggestion",
-        patch: {
-          ...patch,
-          base: {
-            ...(title === undefined ? {} : { title: task.title }),
-            ...(body === undefined ? {} : { body: task.body }),
-            ...(suggestedSide === undefined
-              ? {}
-              : {
-                  side: change.side === undefined ? task.side : change.side,
-                  projectId: change.projectId ?? task.projectId,
-                }),
-          },
+      suggestion = await suggestTaskEdit(ctx, task, {
+        ...patch,
+        base: {
+          ...(title === undefined ? {} : { title: task.title }),
+          ...(body === undefined ? {} : { body: task.body }),
+          ...(suggestedSide === undefined
+            ? {}
+            : {
+                side: change.side === undefined ? task.side : change.side,
+                projectId: change.projectId ?? task.projectId,
+              }),
         },
       });
-      await notify(
-        ctx,
-        task,
-        "suggestion",
-        await reviewers(ctx, task),
-        suggestion.id,
-      );
     } else {
       Object.assign(change, patch);
     }

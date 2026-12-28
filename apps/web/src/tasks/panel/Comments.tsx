@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OpOutput } from "@zack/core";
+import { taskSuggestionState } from "@zack/core/task-suggestion";
 import { useState } from "react";
 import { type PlainKey, useLanguage, useT } from "../../i18n";
 import { errorText, op, opKey, opQuery } from "../../lib/api";
@@ -62,6 +63,11 @@ export function Suggestions({ task }: { task: TaskDetail }) {
     >
       {open.map((suggestion) => {
         const author = actors.byHandle.get(suggestion.author);
+        const state = taskSuggestionState(task, suggestion.patch);
+        const { conflict } = state;
+        const pending = state.matches
+          ? (suggestion.patch ?? {})
+          : state.pending;
         return (
           <div key={suggestion.id} className="glass-tile rounded-card p-3.5">
             <p className="flex items-center gap-1.5 text-meta text-text-2">
@@ -72,45 +78,51 @@ export function Suggestions({ task }: { task: TaskDetail }) {
               )}
               <span>{t("webTasks.suggestsChange")}</span>
             </p>
-            {suggestion.patch?.title !== undefined && (
+            {pending.title !== undefined && (
               <div className="mt-2 space-y-0.5">
-                {suggestion.patch.base?.title &&
-                  suggestion.patch.base.title !== suggestion.patch.title && (
-                    <p className="text-meta text-text-3 line-through">
-                      {suggestion.patch.base.title}
-                    </p>
-                  )}
+                {task.title && task.title !== pending.title && (
+                  <p className="text-meta text-text-3 line-through">
+                    {task.title}
+                  </p>
+                )}
                 <p className="text-body font-medium text-text">
-                  {suggestion.patch.title}
+                  {pending.title}
                 </p>
               </div>
             )}
-            {suggestion.patch?.body !== undefined && (
+            {pending.body !== undefined && (
               <StoredText compact className="mt-1.5 text-meta text-text-2">
-                {suggestion.patch.body || t("webTasks.clearDescription")}
+                {pending.body || t("webTasks.clearDescription")}
               </StoredText>
             )}
-            {suggestion.patch?.side && (
+            {pending.side && (
               <p className="mt-1.5 text-meta text-text-2">
                 {t(
-                  suggestion.patch.side === "sales"
+                  pending.side === "sales"
                     ? "projectTaskSide.moveSales"
                     : "projectTaskSide.moveProduct",
                 )}
               </p>
             )}
+            {conflict && (
+              <p className="mt-2 text-meta text-danger">
+                {t("webTasks.suggestionConflict")}
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="primary"
-                className="max-sm:h-11 max-sm:px-4 pointer-coarse:h-11 pointer-coarse:px-4"
-                disabled={resolve.isPending}
-                onClick={() =>
-                  resolve.mutate({ id: suggestion.id, apply: true })
-                }
-              >
-                {t("webTasks.apply")}
-              </Button>
+              {!conflict && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="max-sm:h-11 max-sm:px-4 pointer-coarse:h-11 pointer-coarse:px-4"
+                  disabled={resolve.isPending}
+                  onClick={() =>
+                    resolve.mutate({ id: suggestion.id, apply: true })
+                  }
+                >
+                  {t("webTasks.apply")}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="ghost"
