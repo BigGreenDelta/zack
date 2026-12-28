@@ -4,7 +4,7 @@
 use crate::{
     adapters::{Homes, Launch, Outcome, Wish},
     dir::Dir,
-    door::{Edit, Form, Ours, Rules, Spot, edit_file, is_there, put, take},
+    door::{Edit, Form, Ours, Put, Rules, Spot, Was, edit_file, is_there, put, take},
     error::{Context, Error, Result},
     jsonc, os,
     receipt::{Receipt, digest},
@@ -274,8 +274,8 @@ fn save_beside(receipt: &Receipt, path: &Path, bytes: &[u8]) -> Result<PathBuf> 
             format!(".{n}")
         };
         let free = path.with_file_name(format!("{name}.zack-old{more}"));
-        if free.symlink_metadata().is_err() {
-            put(receipt, &free, bytes, 0o600, || Ok(()))?;
+        let done = put(receipt, &free, bytes, 0o600, |now| Ok(*now == Was::Nothing))?;
+        if done == Put::Done {
             return Ok(free);
         }
     }

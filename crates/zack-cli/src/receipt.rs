@@ -4,7 +4,9 @@
 use crate::{
     adapters::{Installed, Launch, Outcome},
     dir::Dir,
-    door::{Ours, may_replace, own, put, take, tree_digest},
+    door::{
+        Left, Ours, Put, Was, is_aside, may_replace, own, put, settle_aside, take, tree_digest,
+    },
     error::{Context, Error, Result},
     os,
     profile::Store,
@@ -236,13 +238,18 @@ impl<'a> Receipt<'a> {
             self.folder(dir)?;
         }
         self.expect(what, path, &new)?;
-        put(self, path, bytes, mode, || match self.state(path) {
-            State::Theirs => Err(Error::invalid(format!(
-                "somebody else changed {} just now",
-                path.display()
-            ))),
-            _ => Ok(()),
-        })?;
+        let known = |now: &Was| match now {
+            Was::Nothing => true,
+            Was::File(bytes) => self.wrote(path, &digest(bytes)),
+            Was::Link(to) => self.list().links.get(path) == Some(to),
+            Was::Else => false,
+        };
+        if put(self, path, bytes, mode, |now| Ok(known(now)))? == Put::Raced {
+            let at = path.display();
+            return Err(Error::invalid(format!(
+                "somebody else changed {at} just now"
+            )));
+        }
         self.note(|list| {
             list.links.remove(path);
             list.files.insert(path.into(), placed(what, [new]))
@@ -336,14 +343,25 @@ impl<'a> Receipt<'a> {
         }
     }
     /// Takes away what an earlier run did not finish. Nothing else ever had one of these names.
-    pub fn clear(&self) -> Result<()> {
+    /// Returns a sentence about each version of somebody else that stays there.
+    pub fn clear(&self) -> Result<Vec<String>> {
         let left = self.list().unfinished.clone();
+        let mut theirs = vec![];
         for path in left {
-            if let Ok(true) = take(&path, Ours::File(&|_| true)) {
+            let gone = match is_aside(&path) {
+                true => settle_aside(&path).map(|left| {
+                    if let Left::Theirs(text) = left {
+                        theirs.push(text);
+                    }
+                    true
+                }),
+                false => take(&path, Ours::File(&|_| true)).at(path.display()),
+            };
+            if let Ok(true) = gone {
                 self.note(|list| list.unfinished.remove(&path))?;
             }
         }
-        Ok(())
+        Ok(theirs)
     }
 
     /// Keeps a file as it is now, unless there is a copy of it from earlier. It may hold

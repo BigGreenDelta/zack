@@ -159,38 +159,48 @@ pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 /// Gives an open file another name in its folder. Whatever has that name goes, also while somebody
 /// reads it. The handle may delete.
 pub fn rename(file: &File, to: &OsStr) -> io::Result<()> {
+    rename_as(file, to, FILE_RENAME_REPLACE_IF_EXISTS)
+}
+/// The same, but only if nothing has that name.
+pub fn rename_new(file: &File, to: &OsStr) -> io::Result<()> {
+    rename_as(file, to, 0)
+}
+fn rename_as(file: &File, to: &OsStr, replace: u32) -> io::Result<()> {
     let name = entry_name(to)?;
     let start = offset_of!(FILE_RENAME_INFO, FileName);
     let len = start + name.len() * 2;
     // Aligned like the pointer in it, and never shorter than the whole form.
     let mut form = vec![0_u64; len.max(size_of::<FILE_RENAME_INFO>()).div_ceil(8)];
     let at = form.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    let flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
     // SAFETY: the form has room for its head and the name behind it. Without a folder in it the
     // file stays in its own.
     unsafe {
-        (*at).Anonymous.Flags = flags;
         (*at).FileNameLength = (name.len() * 2) as u32;
         let to = at.cast::<u8>().add(start).cast::<u16>();
         to.copy_from_nonoverlapping(name.as_ptr(), name.len());
     }
     let size = size_of_val(form.as_slice()) as u32;
-    let set = |class| {
+    let set = |class, flags| {
         let mut state = IO_STATUS_BLOCK::default();
-        // SAFETY: the handle is open, and the size is that of the form.
+        // SAFETY: the form is as above, the handle is open, and the size is that of the form.
         done(unsafe {
+            (*at).Anonymous.Flags = flags;
             NtSetInformationFile(
                 file.as_raw_handle(),
                 &mut state,
-                form.as_ptr().cast(),
+                at.cast_const().cast(),
                 size,
                 class,
             )
         })
     };
-    // A file system that does not know the second kind reads the flags as "replace".
-    set(FileRenameInformationEx).or_else(|e| match unknown(&e) {
-        true => set(FileRenameInformation),
+    // A file system that does not know the first kind reads any flag as "replace".
+    set(
+        FileRenameInformationEx,
+        replace | FILE_RENAME_POSIX_SEMANTICS,
+    )
+    .or_else(|e| match unknown(&e) {
+        true => set(FileRenameInformation, replace),
         false => Err(e),
     })
 }

@@ -432,7 +432,7 @@ fn a_link_that_changes_in_between_stops_the_edit() {
         }
     }
     // Whoever puts a whole file somewhere does not replace a link either.
-    assert!(put(&receipt, &name, b"2", 0o600, || Ok(())).is_err());
+    assert!(put(&receipt, &name, b"2", 0o600, |_| Ok(true)).is_err());
     assert_eq!(fs::read_link(&name).unwrap(), two);
     let left = fs::read_dir(&home.0).unwrap().count();
     assert_eq!(left, 3, "no half of a file is left");

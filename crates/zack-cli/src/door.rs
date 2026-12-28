@@ -5,7 +5,8 @@
 //! 1. Files among those of other tools. `take` removes a thing that still is what the receipt says,
 //!    `shift` renames one, `put` replaces a file, and `edit_file` changes one of another tool: read,
 //!    check strictly, change, check again, write. A file that its own tool could not read is never
-//!    touched, and neither is a link: the file behind it changes in its own folder.
+//!    touched, and neither is a link: the file behind it changes in its own folder. What somebody
+//!    else saves at the same moment is never lost: `put` keeps what it replaced until it has looked.
 //! 2. `own`: the state in Zack's private folder, which it rewrites all the time, and the
 //!    unfinished folder of `zack export`.
 //!
@@ -130,36 +131,283 @@ pub fn shift(from: &Path, to: &Path, ours: &dyn Fn(&str) -> bool) -> io::Result<
     }
     fs::rename(from, to).map(|()| true)
 }
-/// Puts a file in its place in one step. `check` looks right before that whether it still may. The
-/// directory may be reached through links. From then on its handle counts. A link in the place
-/// itself stays, unless it is one of Zack's.
+/// What is in the place of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Was {
+    Nothing,
+    File(Vec<u8>),
+    Link(PathBuf),
+    Else,
+}
+impl Was {
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let kind = match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::Nothing),
+            meta => meta?.file_type(),
+        };
+        if kind.is_symlink() {
+            return fs::read_link(path).map(Self::Link);
+        }
+        match kind.is_file() {
+            true => fs::read(path).map(Self::File),
+            false => Ok(Self::Else),
+        }
+    }
+    /// Enough to know it again by a name.
+    fn mark(&self) -> String {
+        let mut mark = match self {
+            Self::Nothing => "nothing".into(),
+            Self::File(bytes) => digest(bytes),
+            Self::Link(to) => digest(format!("link {}", to.display()).as_bytes()),
+            Self::Else => "else".into(),
+        };
+        mark.truncate(16);
+        mark
+    }
+    /// Removes it, if it still is this.
+    fn drop_at(&self, path: &Path) -> io::Result<bool> {
+        match self {
+            Self::Nothing => Ok(!is_there(path)),
+            Self::File(bytes) => take(path, Ours::File(&|now| now == bytes)),
+            Self::Link(to) => take(path, Ours::Link(to)),
+            Self::Else => Ok(false),
+        }
+    }
+}
+/// What came of a file for a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Put {
+    Done,
+    /// Somebody else was there at the same moment. That version is in the place, and not ours.
+    Raced,
+}
+/// Puts a file in its place. `may` says whether what is there may go. It is asked right before
+/// that, and once more about what really went: if that is another version, it returns to its place.
+/// A place with nothing in it is only taken as long as nothing is there. The directory may be
+/// reached through links. From then on its handle counts. A link in the place itself stays, unless
+/// it is one of Zack's.
 pub fn put(
     receipt: &Receipt,
     path: &Path,
     bytes: &[u8],
     mode: u32,
-    check: impl FnOnce() -> Result<()>,
-) -> Result<()> {
+    may: impl Fn(&Was) -> Result<bool>,
+) -> Result<Put> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(Error::invalid(format!("{} is no file.", path.display())));
     };
     let dir = Dir::open(&os::canonicalize(dir).at(dir.display())?)?;
-    let unique = format!(".{}.{}.tmp", name.display(), uuid::Uuid::new_v4().simple());
-    // Whoever is stopped before the last step leaves this one behind.
-    let unfinished = dir.path().join(&unique);
-    receipt.note(|list| list.unfinished.insert(unfinished.clone()))?;
-    let done = dir.replace_through(unique.as_ref(), name, bytes, mode, || {
-        check()?;
-        let link = dir.entry(name).is_ok_and(|now| now.is_symlink());
-        if link && !receipt.list().links.contains_key(path) {
+    let new = Was::File(bytes.into());
+    let old = Was::at(&dir.path().join(name)).at(path.display())?;
+    // Whoever is stopped before the last step leaves these behind, and `clear` has to know what
+    // each of them is.
+    let id = uuid::Uuid::new_v4().simple();
+    let start = format!(".{}.{id}", name.display());
+    let marks = format!("{}-{}", new.mark(), old.mark());
+    let names = [
+        format!("{start}.tmp"),
+        format!("{start}.{marks}{}", ASIDE[0]),
+        format!("{start}.{marks}{}", ASIDE[1]),
+    ];
+    let all = names.each_ref().map(|name| dir.path().join(name));
+    receipt.note(|list| list.unfinished.extend(all.iter().cloned()))?;
+    let trade = Trade {
+        dir: &dir,
+        name,
+        names: names.each_ref().map(OsStr::new),
+        new,
+    };
+    let done = trade.run(bytes, mode, |now| {
+        if matches!(now, Was::Link(_)) && !receipt.list().links.contains_key(path) {
             return Err(Error::invalid(format!("{} is a link now", path.display())));
         }
-        Ok(())
+        may(now)
     });
-    if fs::symlink_metadata(&unfinished).is_err() {
-        receipt.note(|list| list.unfinished.remove(&unfinished))?;
+    let _ = take(&all[0], Ours::File(&|_| true));
+    let mut kept = vec![];
+    for aside in &all[1..] {
+        // One that cannot go yet stays on the list.
+        if let Ok(Left::Theirs(_)) = settle_aside(aside) {
+            kept.push(aside.display().to_string());
+            receipt.note(|list| list.unfinished.remove(aside))?;
+        }
     }
-    done
+    receipt.note(|list| {
+        for path in all.iter().filter(|path| !is_there(path)) {
+            list.unfinished.remove(path);
+        }
+    })?;
+    match kept.is_empty() {
+        true => done,
+        false => Err(Error::invalid(theirs(path, kept.join(" and ")))),
+    }
+}
+/// The ends of the two names for what was in a place.
+const ASIDE: [&str; 2] = [".old", ".back"];
+fn theirs(place: &Path, aside: impl std::fmt::Display) -> String {
+    format!(
+        "another program saved {} while Zack was changing it. What it saved before is {aside}",
+        place.display()
+    )
+}
+struct Trade<'a> {
+    dir: &'a Dir,
+    name: &'a OsStr,
+    /// For the new file, for what it replaces, and for what comes back.
+    names: [&'a OsStr; 3],
+    new: Was,
+}
+impl Trade<'_> {
+    fn run(&self, bytes: &[u8], mode: u32, may: impl Fn(&Was) -> Result<bool>) -> Result<Put> {
+        let (dir, name) = (self.dir, self.name);
+        let [temp, aside, back] = self.names;
+        let place = dir.path().join(name);
+        let at = |name: &OsStr| Was::at(&dir.path().join(name)).at(place.display());
+        // Theirs is gone from the place, or one of theirs came there between two steps.
+        let raced = |e: &io::Error| {
+            [io::ErrorKind::NotFound, io::ErrorKind::AlreadyExists].contains(&e.kind())
+        };
+        dir.prepare(temp, name, bytes, mode)?;
+        let now = at(name)?;
+        if !may(&now)? {
+            return Ok(Put::Raced);
+        }
+        hook::now(&place);
+        if now == Was::Nothing {
+            return match dir.rename_new(temp, name) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Put::Raced),
+                done => {
+                    done.at(place.display())?;
+                    dir.settle().map(|()| Put::Done)
+                }
+            };
+        }
+        match dir.swap(temp, name, aside) {
+            Err(e) if raced(&e) => return Ok(Put::Raced),
+            done => done.at(place.display())?,
+        }
+        let was = at(aside)?;
+        let fine = may(&was);
+        if matches!(fine, Ok(true)) {
+            // It is what `may` knows, so nobody needs it.
+            let _ = was.drop_at(&dir.path().join(aside));
+            return dir.settle().map(|()| Put::Done);
+        }
+        // Somebody saved this between the look and the step, so it goes back.
+        hook::now(&place);
+        match dir.swap(aside, name, back) {
+            // `settle_aside` gives it the place if that is free now.
+            Err(e) if raced(&e) => return fine.map(|_| Put::Raced),
+            done => done.at(place.display())?,
+        }
+        if at(back)? != self.new {
+            // They saved once more, over ours. The last one stays in the place.
+            dir.swap(back, name, aside).at(place.display())?;
+        }
+        dir.settle()?;
+        fine.map(|_| Put::Raced)
+    }
+}
+/// What became of a file that `put` set aside.
+pub enum Left {
+    Gone,
+    /// It is from somebody else, and for this place.
+    Theirs(String),
+}
+/// Decides about what `put` set aside, also for one that was stopped in the middle. Only what is
+/// known goes: the new file, and the one that it was made from.
+pub fn settle_aside(aside: &Path) -> Result<Left> {
+    let name = aside.file_name().unwrap_or_default().to_string_lossy();
+    let parts: Vec<&str> = name.rsplitn(4, '.').collect();
+    let (Some(dir), &[_, marks, _, name]) = (aside.parent(), &*parts) else {
+        return Err(Error::invalid(format!(
+            "{} is no such file",
+            aside.display()
+        )));
+    };
+    let place = dir.join(name.strip_prefix('.').unwrap_or(name));
+    let was = Was::at(aside).at(aside.display())?;
+    let mark = was.mark();
+    let (new, old) = marks.split_once('-').unwrap_or_default();
+    if was == Was::Nothing {
+        return Ok(Left::Gone);
+    }
+    if mark != new && !is_there(&place) {
+        // Stopped between the two steps of a system that has no single one.
+        let dir = Dir::open(dir)?;
+        let (from, to) = (aside.file_name(), place.file_name());
+        dir.rename_new(from.unwrap_or_default(), to.unwrap_or_default())
+            .at(place.display())?;
+        return Ok(Left::Gone);
+    }
+    if (mark == new || mark == old) && was.drop_at(aside).at(aside.display())? {
+        return Ok(Left::Gone);
+    }
+    Ok(Left::Theirs(theirs(&place, aside.display())))
+}
+/// Whether `put` gave a file this name.
+pub fn is_aside(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    ASIDE.iter().any(|end| name.ends_with(end))
+}
+/// Lets a test act between the last look at a place and the step after it.
+#[cfg(not(test))]
+mod hook {
+    use std::path::Path;
+    pub fn now(_: &Path) {}
+    pub fn between(_: &Path) {}
+    #[cfg(unix)]
+    pub const fn is_plain() -> bool {
+        false
+    }
+}
+#[cfg(test)]
+pub mod hook {
+    use std::{cell::Cell, cell::RefCell, path::Path};
+    type Act = Box<dyn FnMut(&Path)>;
+    thread_local! {
+        static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+        static BETWEEN: RefCell<Option<Act>> = const { RefCell::new(None) };
+        static PLAIN: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn now(place: &Path) {
+        // Taken out, because it may write through the door itself.
+        let act = ACT.take();
+        if let Some(mut act) = act {
+            act(place);
+            ACT.with(|now| {
+                now.borrow_mut().get_or_insert(act);
+            });
+        }
+    }
+    /// Between two steps, where there is no single one: nothing is in the place.
+    pub fn between(place: &Path) {
+        if let Some(mut act) = BETWEEN.take() {
+            act(place);
+        }
+    }
+    /// Only the next time.
+    pub fn set_between(act: impl FnMut(&Path) + 'static) {
+        BETWEEN.set(Some(Box::new(act)));
+    }
+    pub fn set(act: impl FnMut(&Path) + 'static) {
+        ACT.set(Some(Box::new(act)));
+    }
+    pub fn end() {
+        ACT.set(None);
+        BETWEEN.set(None);
+        PLAIN.set(false);
+    }
+    /// As on a file system that knows nothing but a plain rename.
+    #[cfg(unix)]
+    pub fn plain() {
+        PLAIN.set(true);
+    }
+    #[cfg(unix)]
+    pub fn is_plain() -> bool {
+        PLAIN.get()
+    }
 }
 /// Every name, kind, link target and byte below a folder in one word.
 pub fn tree_digest(root: &Path) -> io::Result<String> {
@@ -327,9 +575,8 @@ pub fn edit_file(
         // An empty document says as much as none.
         if data == json!({}) { Value::Null } else { data }
     };
-    let changing = || Error::invalid("the client keeps changing this file. Try again");
     let path = spot.place();
-    for _ in 0..3 {
+    for _ in 0..5 {
         let before = read_text(path)?;
         let text = before.as_deref().unwrap_or_default();
         let (mark, windows, plain) = plain(text);
@@ -358,18 +605,22 @@ pub fn edit_file(
             false => after,
         };
         let after = [mark, &after].concat();
-        let mut raced = false;
-        let written = put(receipt, path, after.as_bytes(), mode, || {
+        let was = before.map_or(Was::Nothing, |text| Was::File(text.into_bytes()));
+        let put = put(receipt, path, after.as_bytes(), mode, |now| {
             if !spot.is_still_there() {
                 return Err(Error::invalid("the file is somewhere else now. Try again"));
             }
-            raced = read_text(path)? != before;
-            if raced { Err(changing()) } else { Ok(()) }
+            Ok(*now == was)
         });
-        if !raced {
-            return written.map(|()| outcome);
+        if put? == Put::Done {
+            return Ok(outcome);
         }
     }
-    Err(changing())
+    Err(Error::invalid(
+        "the client keeps changing this file, so it stays as the client wrote it. Try again",
+    ))
 }
 const MARK: &str = "\u{feff}";
+
+#[cfg(test)]
+mod tests;
