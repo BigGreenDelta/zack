@@ -642,13 +642,7 @@ fn paragraph(ui: &mut Window, index: usize, text: &str) {
 /// Then fail every read-back, restart, and save a different paragraph.
 #[tokio::test]
 async fn words_survive_every_wait_and_a_restart_before_read_back() {
-    for point in [
-        "/whoami",
-        "/page.save",
-        "answer",
-        "/sync",
-        "/sync?since=0&",
-    ] {
+    for point in ["/whoami", "/page.save", "answer", "/sync", "/sync?since=0&"] {
         let stack = Stack::new().await;
         stack.issue("Alpha").await;
         let page = Id::new_v4();
