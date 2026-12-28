@@ -1,6 +1,6 @@
 //! Adds the managed `zack` MCP entry and the base skill to installed agent clients.
 use crate::{
-    door::{Edit, Form, Rules, edit_file},
+    door::{Edit, Form, Ours, Rules, edit_file, take},
     error::{Context, Error, Result},
     jsonc, legacy,
     receipt::{Gone, Receipt, What, digest},
@@ -109,6 +109,7 @@ impl fmt::Display for Report {
 /// The command and arguments of a managed entry. An entry counts as ours only when it equals
 /// one on the receipt for that file, the one we are about to write, or what version 1 wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
@@ -332,32 +333,39 @@ fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {
 }
 /// What we wrote into one file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Installed {
-    #[serde(default)]
     client: String,
-    #[serde(flatten)]
     launch: Launch,
     /// What stood there before. It still does when the last edit was cut short.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<Launch>,
     /// The way back to the file without the entry, byte for byte. Without it the entry goes by
     /// its structure.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<Undo>,
     /// The section came with the entry.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     made: bool,
     /// The file was not there before.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     created: bool,
 }
 impl Installed {
+    /// What the list of 0.1.0 says about it.
+    pub fn earlier(launch: Launch) -> Self {
+        Self {
+            client: String::new(),
+            launch,
+            earlier: None,
+            back: None,
+            made: false,
+            created: false,
+        }
+    }
     fn wrote(&self, launch: &Launch) -> bool {
         self.launch == *launch || self.earlier.as_ref() == Some(launch)
     }
 }
 /// Takes one edit back, as long as the whole file still is the one that it made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Undo {
     /// Of the file with the edit.
     digest: String,
@@ -490,7 +498,7 @@ fn install_client(
             record()
         },
     };
-    let outcome = edit_file(&place, &rules, |text, data| {
+    let outcome = edit_file(receipt, &place, &rules, |text, data| {
         let (text, hooks) = match client.form {
             Form::Json => jsonc::prune(text, &gone)?,
             _ => (text.to_owned(), 0),
@@ -604,7 +612,7 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
             forget()?;
             continue;
         };
-        match remove_client(name, &place, &mine) {
+        match remove_client(receipt, name, &place, &mine) {
             Err(e) => {
                 let at = place.display();
                 say(true, format!("{name} still has its Zack entry. {at}: {e}"));
@@ -622,8 +630,8 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
             }
             Ok(Found::Nothing) => {}
             Ok(Found::Ours(own)) => {
-                if mine.created && fs::read(&place).is_ok_and(|bytes| bytes.is_empty()) {
-                    let _ = fs::remove_file(&place);
+                if mine.created {
+                    take(&place, Ours::File(&|bytes| bytes.is_empty())).at(place.display())?;
                 }
                 let own = match own.len() {
                     0 => String::new(),
@@ -639,7 +647,36 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
     receipt.settle(&mut say)?;
     Ok(gone)
 }
-fn remove_client(name: &str, place: &Path, mine: &Installed) -> Result<Found> {
+/// Entries that start Zack although nothing on the list says so. Only looks.
+pub fn unlisted(homes: &Homes, receipt: &Receipt) -> Vec<(&'static str, PathBuf)> {
+    let starts = |target: &Target| {
+        let client = Client::of(target.name);
+        let place = real(&target.path);
+        if receipt.list().clients.contains_key(&place) {
+            return None;
+        }
+        let data = client.form.read(&fs::read_to_string(place).ok()?).ok()?;
+        let entry = &data[client.section]["zack"];
+        let words = [&entry["command"], &entry["args"]];
+        let words = words.into_iter().flat_map(|v| match v {
+            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+            one => Vec::from_iter(one.as_str()),
+        });
+        let words: Vec<&str> = words.collect();
+        // `Launch::new` writes nothing else.
+        let (exe, args) = words.split_first()?;
+        let ours = matches!(
+            args,
+            ["mcp", "--profile", _] | ["mcp", "--code", "--profile", _]
+        );
+        (ours && exe.rsplit('/').next() == Some("zack")).then_some(())
+    };
+    let all = targets(homes, receipt).into_iter();
+    all.filter(|t| starts(t).is_some())
+        .map(|t| (t.name, t.path))
+        .collect()
+}
+fn remove_client(receipt: &Receipt, name: &str, place: &Path, mine: &Installed) -> Result<Found> {
     let client = Client::of(name);
     let found = RefCell::new(Found::Nothing);
     let rules = Rules {
@@ -647,7 +684,7 @@ fn remove_client(name: &str, place: &Path, mine: &Installed) -> Result<Found> {
         without: &|data| client.others(data),
         ready: &|_| Ok(()),
     };
-    edit_file(place, &rules, |text, data| {
+    edit_file(receipt, place, &rules, |text, data| {
         let entry = &data[client.section]["zack"];
         let launches = [Some(&mine.launch), mine.earlier.as_ref()];
         let mut launches = launches.into_iter().flatten();

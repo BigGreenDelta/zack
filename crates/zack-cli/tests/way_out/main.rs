@@ -1,6 +1,7 @@
 //! What `zack disconnect` leaves behind: the person's files as if Zack had never been there. It
 //! takes away only what Zack put there, and says what it could not take away.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
 mod home;
 mod install;
 use serde_json::{Value, json};
@@ -14,9 +15,11 @@ use zack_cli::{
     adapters::{self, Homes, Launch},
     dir::{Accounts, Dir},
     document, jsonc, legacy,
-    profile::Store,
+    profile::{Profile, Store},
+    proof::ProofKey,
     receipt::Receipt,
 };
+use zack_proto::{Id, Seq};
 
 const PROFILE: &str = "test-0a1b2c3d";
 const CODEX: &str = ".codex/config.toml";
@@ -83,6 +86,29 @@ impl Drop for Home {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// Saves a sign-in as `zack connect` would.
+fn sign_in(store: &Store, origin: &str) {
+    let key = ProofKey::generate();
+    let now: zack_proto::Time = std::time::SystemTime::now().into();
+    let profile = Profile {
+        profile_id: PROFILE.into(),
+        origin: origin.into(),
+        label: "test".into(),
+        workspace_id: Id::from_u128(1),
+        actor_id: Id::from_u128(2),
+        connection_id: Id::from_u128(3),
+        access_token: "at".into(),
+        refresh_token: "rt".into(),
+        token_expires_at: now + chrono::Duration::hours(2),
+        proof_private_key_b64: key.private_b64(),
+        proof_public_key_b64: key.public_b64(),
+        replica_seq: Seq::ZERO,
+        briefing_seq: Seq::ZERO,
+        signal_seq: Seq::ZERO,
+        refresh_unknown_since: None,
+    };
+    store.save(&profile).unwrap();
+}
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -138,6 +164,97 @@ fn backups_of_somebody_else_are_not_read_replaced_or_removed() {
     assert_eq!(fs::read_to_string(&notes[1]).unwrap(), "my notes too");
     assert_eq!(home.read(CURSOR), "{\"theme\":1}");
     assert!(!home.root().exists(), "the copy went with the way back");
+}
+
+/// The person wrote into the copy, and it happens to be what the file is now.
+#[test]
+fn an_edited_copy_stays() {
+    let home = Home::new();
+    home.write(CURSOR, "{}");
+    home.connect(false);
+    let mut now = document::json(&home.read(CURSOR)).unwrap();
+    now["theme"] = json!("custom");
+    home.write(CURSOR, now.to_string());
+    let copy = home.write("zack/config-backup/mcp.json", r#"{"theme":"custom"}"#);
+    chmod(&copy, 0o600);
+    let (gone, said) = home.disconnect();
+    assert!(gone && said.contains("mcp.json of "), "{said}");
+    assert_eq!(home.read(CURSOR), r#"{"theme":"custom"}"#);
+    assert!(copy.exists());
+}
+
+/// Whoever loses the list still learns which clients start Zack.
+#[test]
+fn entries_without_a_list_are_named_and_not_touched() {
+    let home = Home::new();
+    for file in [CODEX, HERMES, CURSOR, OPENCODE] {
+        home.write(file, "");
+    }
+    // Somebody's own server of that name.
+    let own = r#"{"mcpServers":{"zack":{"command":"/opt/zack","args":["serve"]}}}"#;
+    home.write(".claude/settings.json", "{}");
+    home.connect(false);
+    home.write(".claude.json", own);
+    let with = [CODEX, HERMES, CURSOR, OPENCODE].map(|file| home.read(file));
+    fs::remove_file(home.root().join("receipt.json")).unwrap();
+    let (gone, said) = home.disconnect();
+    assert!(!gone, "{said}");
+    for (file, with) in [CODEX, HERMES, CURSOR, OPENCODE].into_iter().zip(with) {
+        assert!(said.contains(file), "{file}: {said}");
+        assert_eq!(home.read(file), with);
+    }
+    assert!(!said.contains(".claude.json"), "{said}");
+}
+
+/// Both ways to set the listener up ask the same list.
+#[test]
+fn a_changed_listener_stays() {
+    let home = Home::new();
+    sign_in(&home.store(), "http://127.0.0.1:1");
+    let unit = ".config/systemd/user/zack-test-0a1b2c3d.service";
+    let agent = "Library/LaunchAgents/io.github.duozokker.zack.listener.test-0a1b2c3d.plist";
+    let file = if cfg!(target_os = "macos") {
+        agent
+    } else {
+        unit
+    };
+    let install = || home.zack(&["daemon", "--install-service"]);
+    assert!(install().status.success() && install().status.success());
+    let changed = home.read(file) + "# my change\n";
+    home.write(file, &changed);
+    let output = install();
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("is not as Zack left it"), "{said}");
+    assert_eq!(home.read(file), changed);
+    let (gone, said) = home.disconnect();
+    assert!(!gone && said.contains(file), "{said}");
+    assert_eq!(home.read(file), changed);
+}
+
+/// Old instructions break agents, so a block of version 1 goes also when somebody wrote into it.
+/// Then the whole file is kept beside it. Another marker is not one of version 1.
+#[test]
+fn a_changed_block_goes_and_the_file_is_kept_beside() {
+    let home = Home::new();
+    let block = "head\n<!-- zack:begin v4 -->\nmy notes\n<!-- zack:end -->\nfoot\n";
+    let other = "head\n<!-- zack:begin v8 personal example -->\nmy notes\n<!-- zack:end -->\n";
+    let file = home.write(".codex/AGENTS.md", block);
+    home.write(".claude/CLAUDE.md", other);
+    home.write(".codex/AGENTS.md.zack-old", "an older one");
+    let store = home.store();
+    let receipt = Receipt::of(&store).unwrap();
+    let cleaned = legacy::clean(&home.homes(), &receipt);
+    assert_eq!(cleaned.len(), 1, "{cleaned:?}");
+    let place = fs::canonicalize(&file).unwrap();
+    let copy = format!("{}.zack-old.2", place.display());
+    assert!(cleaned[0].kept[0].contains(&copy), "{cleaned:?}");
+    assert_eq!(home.read(".codex/AGENTS.md"), "head\nfoot\n");
+    assert_eq!(home.read(".claude/CLAUDE.md"), other);
+    let (gone, said) = home.disconnect();
+    assert!(gone, "{said}");
+    assert_eq!(home.read(".codex/AGENTS.md.zack-old"), "an older one");
+    assert_eq!(fs::read_to_string(copy).unwrap(), block);
 }
 
 #[test]
@@ -226,6 +343,8 @@ fn the_lists_of_the_first_release_still_count() {
     );
     old("installed-skills.json", json!({ (skill.clone()): digest }));
     fs::remove_file(home.root().join("receipt.json")).unwrap();
+    // That release would have listed this one too.
+    fs::remove_file(home.at(".claude.json")).unwrap();
     let (gone, said) = home.disconnect();
     assert!(gone, "{said}");
     assert!(said.contains("Codex disconnected\n"), "{said}");

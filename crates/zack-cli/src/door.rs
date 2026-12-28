@@ -1,13 +1,127 @@
-//! The one way into the files of other tools: read, check strictly, change, check again, write.
-//! A file that its own tool could not read is never touched.
+//! The one door. Nothing outside of this file removes, renames or replaces a file of this
+//! computer, see `clippy.toml`. `take` removes a thing that still is what the receipt says, `put`
+//! replaces a file, and `edit_file` changes one of another tool: read, check strictly, change,
+//! check again, write. A file that its own tool could not read is never touched.
+//!
+//! Besides, only `Dir` removes and replaces, and only entries of Zack's own private folder: the
+//! state it rewrites all the time, old connections and offloaded results. `zack skill export`
+//! uses it for the folder that the person names.
+#![allow(clippy::disallowed_methods)]
 use crate::{
     adapters::Outcome,
-    dir::atomic_replace,
+    dir::Dir,
     document,
     error::{Context, Error, Result},
+    receipt::{Receipt, digest},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fs, io,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
+
+/// What has to be true of a thing right before it goes.
+pub enum Ours<'a> {
+    /// A plain file with these bytes.
+    File(&'a dyn Fn(&[u8]) -> bool),
+    /// A link to this place.
+    Link(&'a Path),
+    Socket,
+    /// A folder with nothing in it.
+    Empty,
+    /// A folder with everything in it, by its `tree_digest`.
+    Tree(&'a dyn Fn(&str) -> bool),
+}
+/// Removes something. `false`: it is not what it should be, so it is still there.
+pub fn take(path: &Path, ours: Ours) -> io::Result<bool> {
+    let kind = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        meta => meta?.file_type(),
+    };
+    match ours {
+        Ours::File(is) if kind.is_file() && is(&fs::read(path)?) => fs::remove_file(path)?,
+        Ours::Link(to) if kind.is_symlink() && fs::read_link(path)? == to => fs::remove_file(path)?,
+        Ours::Socket if kind.is_socket() => fs::remove_file(path)?,
+        Ours::Tree(is) if kind.is_dir() && is(&tree_digest(path)?) => {
+            // Or everything in it would be gone before the folder itself cannot go.
+            if !path.parent().is_some_and(writable) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::remove_dir_all(path)?;
+        }
+        Ours::Empty if kind.is_dir() => {
+            if fs::read_dir(path)?.next().is_some() {
+                return Ok(false);
+            }
+            fs::remove_dir(path)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+/// Whether entries of this folder can come and go.
+pub fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".zack-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir(&probe).is_ok() && fs::remove_dir(&probe).is_ok()
+}
+/// Gives something of ours another name that is free.
+pub fn shift(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    }
+}
+/// Puts a file in its place in one step. `check` looks right before that whether it still may. The
+/// directory may be reached through links. From then on its handle counts.
+pub fn put(
+    receipt: &Receipt,
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Error::invalid(format!("{} is no file.", path.display())));
+    };
+    let dir = Dir::open(&fs::canonicalize(dir).at(dir.display())?)?;
+    let unique = format!(".{}.{}.tmp", name.display(), uuid::Uuid::new_v4().simple());
+    // Whoever is stopped before the last step leaves this one behind.
+    let unfinished = dir.path().join(&unique);
+    receipt.note(|list| list.unfinished.insert(unfinished.clone()))?;
+    let done = dir.replace_through(unique.as_ref(), name, bytes, mode, check);
+    if fs::symlink_metadata(&unfinished).is_err() {
+        receipt.note(|list| list.unfinished.remove(&unfinished))?;
+    }
+    done
+}
+/// Every name, kind, link target and byte below a folder in one word.
+pub fn tree_digest(root: &Path) -> io::Result<String> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![PathBuf::new()];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            let entry = entry?;
+            let (name, path) = (dir.join(entry.file_name()), entry.path());
+            let kind = entry.file_type()?;
+            let what = if kind.is_dir() {
+                open.push(name.clone());
+                "folder".into()
+            } else if kind.is_symlink() {
+                format!("link {:?}", fs::read_link(path)?)
+            } else if kind.is_file() {
+                digest(&fs::read(path)?)
+            } else {
+                "other".into()
+            };
+            found.insert(name, what);
+        }
+    }
+    Ok(digest(format!("{found:?}").as_bytes()))
+}
 
 /// How the tool reads its file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +189,7 @@ pub fn may_replace(path: &Path) -> Result<()> {
 /// plain line feeds and no byte order mark, and what it says. A file that has the mark or Windows
 /// line endings keeps them.
 pub fn edit_file(
+    receipt: &Receipt,
     path: &Path,
     rules: &Rules,
     edit: impl Fn(&str, &Value) -> Result<Edit, String>,
@@ -123,7 +238,7 @@ pub fn edit_file(
         };
         let after = [mark, &after].concat();
         let mut raced = false;
-        let written = atomic_replace(path, after.as_bytes(), mode, || {
+        let written = put(receipt, path, after.as_bytes(), mode, || {
             raced = read_text(path)? != before;
             if raced { Err(changing()) } else { Ok(()) }
         });
