@@ -2798,7 +2798,8 @@ async fn only_agents_carry_the_logo_of_a_tool() {
     assert!(home.body.contains("<small>From Claude"));
     let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
     assert!(card.body.contains("<div class=\"top\"><b>Claude</b>"));
-    assert!(!card.body.contains("mk-claudecode"));
+    // The element, not the class name: the style sheet on every page names all classes.
+    assert!(!card.body.contains("<i class=\"mk"));
 
     // The consent page names the agent in the colours of its tool.
     for (label, class) in [("Codex", "col-codex"), ("build-01", "one mk-agent")] {
