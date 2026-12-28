@@ -3,7 +3,7 @@
 One line per wish or conflict. No drafts, no mockups. The integrator answers in the last column and changes the contract if needed.
 Status: `open`, `accepted`, `declined`, `done`.
 
-Items 1 to 8 come from `docs/qa/p0-sanity-and-cold-read.md`. "Done" means changed in `approved.html` and `DESIGN_SYSTEM.md` and checked in Chromium. It does not mean built in Rune.
+Items 1 to 8 come from a cold read of the design. "Done" means changed in `approved.html` and `DESIGN_SYSTEM.md` and checked in Chromium. It does not mean built in Rune.
 
 | Date | From | Screen or section | What you saw or need | Why it matters to the user | Status and answer |
 |---|---|---|---|---|---|
