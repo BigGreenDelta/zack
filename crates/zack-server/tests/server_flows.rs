@@ -2021,6 +2021,114 @@ async fn queued_writes_check_the_restore_counter_but_committed_retries_still_rep
     send(pending, &[], "2").await.is(200);
 }
 
+/// Count SQLx executions in this request future, independent of other
+/// workspaces, pool maintenance and machine speed. Never record query text.
+async fn within_budget<T>(name: &str, max: usize, request: impl Future<Output = T>) -> T {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::{
+        Layer, Registry,
+        layer::{Context, SubscriberExt},
+    };
+
+    struct Count(Arc<AtomicUsize>);
+    impl Layer<Registry> for Count {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, Registry>) {
+            if event.metadata().target() == "sqlx::query" {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let subscriber = Registry::default().with(Count(count.clone()));
+    let response = request.with_subscriber(subscriber).await;
+    let used = count.load(Relaxed);
+    eprintln!("{name} executed {used} statements (budget {max})");
+    assert!(
+        (1..=max).contains(&used),
+        "{name} executed {used} statements (budget {max})"
+    );
+    response
+}
+
+#[tokio::test]
+async fn database_round_trips_stay_within_operation_budgets() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let id = Id::new_v4();
+    within_budget(
+        "issue.create",
+        60,
+        app.op(
+            &lab,
+            "issue.create",
+            json!({"id":id,"mode":"commit","fields":{"title":"First"}}),
+            "create-for-budget-01",
+        ),
+    )
+    .await
+    .is(200);
+    within_budget(
+        "issue.comment",
+        48,
+        app.op(
+            &lab,
+            "issue.comment",
+            json!({"id":Id::new_v4(),"issue":id,"body":"Count this"}),
+            "comment-for-budget-01",
+        ),
+    )
+    .await
+    .is(200);
+    // A real, offloaded MCP page catches an authorization lookup per item.
+    sqlx::query("INSERT INTO issues(workspace_id,id,number,title,body,creator_id)
+        SELECT $1,gen_random_uuid(),n,'Issue '||n,repeat('body ',100),$2 FROM generate_series(2,60) n")
+        .bind(lab.ws).bind(owner).execute(&lab.pool).await.unwrap();
+    let list = within_budget(
+        "issue.list",
+        18,
+        app.op(
+            &lab,
+            "issue.list",
+            json!({"limit":50}),
+            "read-for-budget-01",
+        ),
+    )
+    .await
+    .is(200)
+    .json();
+    assert_eq!(list["data"]["items"].as_array().unwrap().len(), 50);
+    let args = json!({"op":"issue.list","input":{"limit":50}});
+    let (result, error) = within_budget(
+        "MCP issue.list",
+        20,
+        app.tool(&lab, "/mcp", "zack_issue", args),
+    )
+    .await;
+    assert!(!error && result["file"].is_string(), "{result}");
+    within_budget(
+        "event.list",
+        20,
+        app.op(&lab, "event.list", json!({}), "events-for-budget-01"),
+    )
+    .await
+    .is(200);
+    within_budget(
+        "search",
+        20,
+        app.op(
+            &lab,
+            "search",
+            json!({"query":"First"}),
+            "search-for-budget-01",
+        ),
+    )
+    .await
+    .is(200);
+}
+
 #[tokio::test]
 async fn rest_operations_answer_with_exact_codes() {
     let lab = Lab::new().await;
