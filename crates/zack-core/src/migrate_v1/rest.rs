@@ -26,6 +26,9 @@ const REQUESTS: &str = "open requests";
 const SUGGESTIONS: &str = "page suggestions";
 
 const ARCHIVED_PAGE: &str = "the page was already archived in v1";
+/// The relation of a page to the one above it.
+const PART_OF: &str = "part of";
+
 const TOO_LARGE: &str = "the page would be larger than 256 KiB";
 
 /// What happened to one kind of thing. The numbers add up to `found`.
@@ -88,10 +91,12 @@ pub(super) enum Want {
         child: Id,
         parent: Id,
     },
-    Request,
+    /// The people it needs, each with their accountable human.
+    Request(Vec<(Id, Id)>),
     /// The page as it was imported, with the suggested text.
     Text {
         page: Id,
+        people: Vec<(Id, Id)>,
         title: Option<String>,
         purpose: Option<&'static str>,
     },
@@ -195,7 +200,7 @@ impl Mapper<'_> {
             let edge = derived(self.workspace, "doc#parent", &id.to_string());
             let target = ("memory_edges", object("page", id));
             let want = Want::Link { child: id, parent };
-            let row = json!({"id":edge,"predicate":"part of"});
+            let row = json!({"id":edge});
             self.extra(HIERARCHY, ("doc#parent", id), doc, target, row, want);
         }
         if let Some(at) = time(doc, "verified_at") {
@@ -249,7 +254,7 @@ impl Mapper<'_> {
             } else if text(question, "question").is_none() {
                 Want::Never("it has no question")
             } else {
-                Want::Request
+                Want::Request(self.people([asker, person]))
             };
             let mut asked = question["question"].as_str().unwrap_or_default().to_owned();
             for (field, name) in [
@@ -312,10 +317,16 @@ impl Mapper<'_> {
             let markdown = compile(&next);
             let reviewer =
                 uuid(s, "recipient_id").filter(|r| self.enabled.contains(r) && self.is_human(*r));
+            let author = uuid(s, "author_id");
+            // v2 applies nothing for an author who left, so the reviewer stands in and the note says who it was.
+            let active = author.filter(|a| self.enabled.contains(a));
             let want = match (page, doc) {
                 (Some(page), Some(doc)) => {
                     if !doc["archived_at"].is_null() {
                         Want::Never(ARCHIVED_PAGE)
+                    } else if doc["draft"] == true {
+                        // A proposal carries the whole page, and more people read it than the page.
+                        Want::Never("the page is private")
                     } else if !s["merge_doc_id"].is_null() {
                         Want::Never("v2 cannot merge two pages")
                     } else if fields == 0 {
@@ -329,6 +340,7 @@ impl Mapper<'_> {
                     } else {
                         Want::Text {
                             page,
+                            people: self.people([reviewer, active]),
                             title: s["base"]
                                 .get("title")
                                 .and_then(|_| text(s, "title"))
@@ -343,12 +355,9 @@ impl Mapper<'_> {
                 _ => Want::Never("its page was not imported"),
             };
             let reviewer = reviewer.unwrap_or(self.lead);
-            let author = uuid(s, "author_id");
             let handle = author
                 .and_then(|a| self.handles.get(&a))
                 .map_or("?", String::as_str);
-            // v2 applies nothing for an author who left, so the reviewer stands in and the note says who it was.
-            let active = author.filter(|a| self.enabled.contains(a));
             let note = format!(
                 "Suggested by @{handle} in Zack v1.{}",
                 text(s, "reason")
@@ -365,6 +374,12 @@ impl Mapper<'_> {
             self.extra(SUGGESTIONS, ("doc_suggestion", id), s, target, row, want);
         }
         Ok(())
+    }
+    fn people(&self, actors: [Option<Id>; 2]) -> Vec<(Id, Id)> {
+        let known = actors.into_iter().flatten();
+        known
+            .filter_map(|a| Some((a, *self.owners.get(&a)?)))
+            .collect()
     }
     fn is_human(&self, actor: Id) -> bool {
         self.owners.get(&actor) == Some(&actor)
@@ -620,6 +635,26 @@ impl Place {
     }
 }
 
+/// Are all of them still there, with the same person behind them? The import knows v1's answer only.
+async fn unchanged(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    people: &[(Id, Id)],
+) -> Result<bool, sqlx::Error> {
+    let (actors, humans): (Vec<Id>, Vec<Id>) = people.iter().copied().unzip();
+    sqlx::query_scalar(
+        "SELECT count(*)=cardinality($2::uuid[]) FROM unnest($2::uuid[],$3::uuid[]) p(actor,human)
+         JOIN actors a ON a.workspace_id=$1 AND a.id=p.actor AND a.enabled AND a.archived_at IS NULL
+         JOIN actors h ON h.workspace_id=$1 AND h.id=p.human AND h.enabled AND h.archived_at IS NULL
+         WHERE h.id=coalesce(a.owner_id,a.id)",
+    )
+    .bind(workspace)
+    .bind(actors)
+    .bind(humans)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Outcome, sqlx::Error> {
     let mut row = extra.item.row.clone();
     row["workspace_id"] = json!(workspace);
@@ -628,7 +663,12 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
     };
     let index = match &extra.want {
         Want::Never(reason) => return Ok(Outcome::Never(reason)),
-        Want::Request => None,
+        Want::Request(people) => {
+            if !unchanged(tx, workspace, people).await? {
+                return Ok(Outcome::Changed);
+            }
+            None
+        }
         Want::Issue(issue) => {
             let there: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND id=$2)",
@@ -649,6 +689,7 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
         },
         Want::Text {
             page,
+            people,
             title,
             purpose,
         } => {
@@ -662,6 +703,9 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
                 } else {
                     Outcome::Changed
                 });
+            }
+            if p.private || !unchanged(tx, workspace, people).await? {
+                return Ok(Outcome::Changed);
             }
             let mut input = p.fields;
             input["markdown"] = row["frozen_input"]["markdown"].take();
@@ -712,29 +756,45 @@ async fn link(
         (_, true) => Some(p.owner),
         _ => None,
     };
+    // Where the page belongs was decided in v2: by linking it, to this parent or another, or by
+    // taking such a link back.
+    let decided: Option<bool> = sqlx::query_scalar(
+        "SELECT bool_or(e.archived_at IS NULL AND b.object_id=$3) FROM memory_edges e
+         JOIN memory_entities a ON a.workspace_id=$1 AND a.id=e.from_id AND a.kind='page' AND a.object_id=$2
+         JOIN memory_entities b ON b.workspace_id=$1 AND b.id=e.to_id
+         WHERE e.workspace_id=$1 AND lower(e.predicate)=$4",
+    )
+    .bind(workspace)
+    .bind(child)
+    .bind(parent)
+    .bind(PART_OF)
+    .fetch_one(&mut **tx)
+    .await?;
+    match decided {
+        Some(true) => return Ok(Outcome::There),
+        Some(false) => return Ok(Outcome::Changed),
+        None => {}
+    }
     let source = object("page", child).to_string();
-    // Somebody may have linked the two again in v2. Then theirs counts, also when they removed it.
     let added = sqlx::query(
         "INSERT INTO memory_edges(workspace_id,id,from_id,to_id,predicate,source_ref,source_rev,source_at,scope,owner_id)
          SELECT $1,$2,a.id,b.id,$5,$6,$7,$8,CASE WHEN $9::uuid IS NULL THEN 'workspace' ELSE 'private' END,$9
          FROM memory_entities a JOIN memory_entities b ON b.workspace_id=$1 AND b.kind='page' AND b.object_id=$4
-         WHERE a.workspace_id=$1 AND a.kind='page' AND a.object_id=$3
-         ON CONFLICT (workspace_id,from_id,to_id,predicate,source_ref,owner_id) DO NOTHING",
+         WHERE a.workspace_id=$1 AND a.kind='page' AND a.object_id=$3",
     )
     .bind(workspace)
     .bind(row["id"].as_str().and_then(|id| id.parse::<Id>().ok()))
     .bind(child)
     .bind(parent)
-    .bind(row["predicate"].as_str())
+    .bind(PART_OF)
     .bind(source)
     .bind(c.rev)
     .bind(c.updated_at)
     .bind(owner)
     .execute(&mut **tx)
     .await?;
-    Ok(if added.rows_affected() == 1 {
-        Outcome::Added(None)
-    } else {
-        Outcome::There
-    })
+    if added.rows_affected() != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    Ok(Outcome::Added(None))
 }
