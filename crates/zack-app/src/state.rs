@@ -76,8 +76,15 @@ pub struct Menu {
     /// The dialog that opened the menu and comes back after it.
     pub back: Option<Box<Overlay>>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeliveryQuestion {
+    Resend,
+    CheckUndo,
+}
+
 #[derive(Clone, Debug)]
 pub struct Conflict {
+    pub(crate) delivery: Option<DeliveryQuestion>,
     write: Pending,
     pub(crate) before: Option<Value>,
 }
@@ -1632,6 +1639,19 @@ impl State {
                     self.current = !offline;
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
+                sync::News::UnknownDelivery { write, undo } => {
+                    self.forget_write(&write.key);
+                    let question = if undo {
+                        DeliveryQuestion::CheckUndo
+                    } else {
+                        DeliveryQuestion::Resend
+                    };
+                    self.keep_conflict(Conflict {
+                        write,
+                        before: None,
+                        delivery: Some(question),
+                    });
+                }
                 sync::News::Rejected {
                     write,
                     before,
@@ -1648,7 +1668,11 @@ impl State {
                         if !stale {
                             self.say(text, ToastAct::None);
                         }
-                        self.keep_conflict(Conflict { write, before });
+                        self.keep_conflict(Conflict {
+                            write,
+                            before,
+                            delivery: None,
+                        });
                         if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::Undo)
                             && self.kept.is_none()
                         {
@@ -1665,7 +1689,11 @@ impl State {
                             }
                             self.offer_comment();
                         } else {
-                            self.keep_conflict(Conflict { write, before });
+                            self.keep_conflict(Conflict {
+                                write,
+                                before,
+                                delivery: None,
+                            });
                         }
                     } else if write.input.get("evidence").is_some() {
                         let open = self.refused_proof.as_ref() == Some(&write.key);
@@ -2653,7 +2681,14 @@ impl State {
                         if let Some(live) = &mut self.live {
                             live.keep(p.key.clone(), true);
                         }
-                        self.say("Kept current version", ToastAct::Undo);
+                        self.say(
+                            if p.delivery.is_some() {
+                                "Nothing sent"
+                            } else {
+                                "Kept current version"
+                            },
+                            ToastAct::Undo,
+                        );
                         self.kept = Some(p);
                         None
                     }

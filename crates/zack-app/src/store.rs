@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use zack_proto::{REPLICA_KINDS, ReplicaRow, Rev};
 
+mod recovery;
+pub(crate) use recovery::export;
+
 pub const SCHEMA: &str = r#"
  CREATE TABLE IF NOT EXISTS replica(
   kind TEXT NOT NULL,id TEXT NOT NULL,rev TEXT NOT NULL,json TEXT NOT NULL CHECK(json_valid(json)),
@@ -98,6 +101,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    recovery::migrate(&tx)?;
+    fix_old_queue(&tx)?;
+    tx.commit()
+}
+
+fn fix_old_queue(tx: &Connection) -> Result<()> {
     // The first generation of every workspace is zero. Never bless legacy
     // pending edits with the generation of a later snapshot.
     tx.execute("UPDATE pending SET restores='0' WHERE restores IS NULL", [])?;
@@ -109,7 +118,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
          UPDATE conflicts SET local=json_set(json_patch('{}',local),'$.input.mode','commit')
          WHERE json_extract(local,'$.op')='issue.create' AND json_extract(local,'$.input.mode')='create';"
     )?;
-    tx.commit()
+    Ok(())
 }
 
 /// Strict decoding against the shared protocol types.
@@ -395,16 +404,11 @@ impl Legacy {
 /// Legacy caches in `dir` with unsent edits. `open` is the replica in use. Bound replicas are named
 /// after a hash, everything else is from before.
 pub fn legacy(dir: &Path, open: &Path) -> Vec<Legacy> {
-    let bound = |p: &Path| {
-        p.file_stem().is_some_and(|s| {
-            s.len() == 64 && s.to_string_lossy().bytes().all(|b| b.is_ascii_hexdigit())
-        })
-    };
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut found: Vec<Legacy> = files
         .map(|f| f.path())
         .filter(|p| p.extension().is_some_and(|x| x == "sqlite3") && p.is_file())
-        .filter(|p| p.file_name() != open.file_name() && !bound(p))
+        .filter(|p| p.file_name() != open.file_name() && !recovery::bound(p))
         .map(|path| {
             let unsent = unsent(&path).map(|q| q.len());
             if let Err(e) = &unsent {
@@ -763,8 +767,8 @@ impl Store {
             }
         }
         db.execute(
-            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
-             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6)",
+            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores,sent_on)
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6,'')",
             params![p.key, p.op, input.to_string(), base, before, restores],
         )?;
         Ok(())
@@ -912,7 +916,7 @@ impl Store {
     /// and queue position, but commit a new idempotency key with the new bytes.
     pub fn rebase(&self, p: &Pending, rev: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3
+            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3,sent_on=''
              WHERE key=?1 AND base_rev=?4 AND undo_after=0",
             params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev],
         )?;
@@ -964,7 +968,11 @@ impl Store {
             if let Some(event) = done.get(key) {
                 Self::inverse(&tx, event, None)?;
                 queued = true;
-            } else if uncertain.contains(key) {
+            } else if uncertain.contains(key)
+                || tx
+                    .prepare_cached("SELECT 1 FROM pending WHERE key=?1 AND sent_on<>''")?
+                    .exists([key])?
+            {
                 tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
                 queued = true;
             } else if tx.execute("DELETE FROM pending WHERE key=?1", [key])? == 0 {
@@ -988,7 +996,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
         }
@@ -1067,17 +1075,18 @@ impl Store {
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
     pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+        Self::write_drafts(&self.db, drafts)
+    }
+    fn write_drafts(db: &Connection, drafts: Option<&Value>) -> Result<()> {
         match drafts {
-            Some(d) => self.db.execute(
+            Some(d) => db.execute(
                 "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
                 params![
                     DRAFTS,
                     serde_json::json!({"op": DRAFTS, "input": d}).to_string()
                 ],
             ),
-            None => self
-                .db
-                .execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
+            None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
         }
         .map(drop)
     }
@@ -1144,7 +1153,9 @@ impl Store {
         if write.input.get("expected").is_some() {
             write.input["expected"] = serde_json::json!(write.base_rev);
         }
-        Self::insert(&tx, &write, restores(&tx)?.as_deref(), None, before)?;
+        let epoch = restores(&tx)?;
+        let original = local["restores"].as_str().or(epoch.as_deref());
+        Self::insert(&tx, &write, original, None, before)?;
         tx.commit()?;
         Ok(true)
     }

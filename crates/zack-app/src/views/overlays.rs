@@ -691,6 +691,58 @@ fn comparison(field: &str, now: &serde_json::Value, mine: &serde_json::Value) ->
 
 fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let t = &s.t;
+    if let Some(question) = p.delivery {
+        let resend = question == DeliveryQuestion::Resend;
+        let heading = if resend {
+            "Did this change go through?"
+        } else {
+            "Check the change you wanted to undo"
+        };
+        let reason = if resend {
+            "The connection ended before Zack got an answer. Send again only if the change is missing."
+        } else {
+            "Zack lost the receipt and cannot undo this change automatically. Check the current version and edit it if needed."
+        };
+        let detail = p.draft_text().unwrap_or_else(|| {
+            if let Some(event) = p.input["event_id"].as_str() {
+                format!("Undo change {event}")
+            } else {
+                format!("{} · {}", p.op, p.subject())
+            }
+        });
+        let body = pane("delivery-text")
+            .max_h(size.1 * 0.52)
+            .px(20.)
+            .pt(18.)
+            .pb(14.)
+            .gap(8.)
+            .child(para(heading, SECTION, t.ink))
+            .child(para(reason, BODY, t.ink3))
+            .child(para(detail, SECTION, t.ink));
+        let mut bar = foot(s).child(button(
+            t,
+            Kind::Quiet,
+            None,
+            if resend {
+                "It is already there"
+            } else {
+                "Close"
+            },
+            "",
+            Act::CloseOverlay,
+        ));
+        if resend {
+            bar = bar.child(button(
+                t,
+                Kind::Primary,
+                None,
+                "Send again",
+                "",
+                Act::Retry(p.key.clone()),
+            ));
+        }
+        return dialog(s, size, heading, 560., col().child(body).child(bar));
+    }
     let patch = &p.input["patch"];
     let current =
         s.db.issues

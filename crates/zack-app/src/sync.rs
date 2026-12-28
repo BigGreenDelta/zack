@@ -26,6 +26,10 @@ pub enum News {
         unconfirmed: bool,
     },
     Retired(String),
+    UnknownDelivery {
+        write: Pending,
+        undo: bool,
+    },
     Rejected {
         write: Pending,
         before: Option<Value>,
@@ -549,7 +553,9 @@ pub fn start(
     let broken = |e| format!("local replica: {e}");
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
     let file = path.unwrap_or_default();
-    if !store.bind(&login.identity()).map_err(broken)? {
+    if !store.bind(&login.identity()).map_err(broken)?
+        && !store.same_person(&login.identity()).map_err(broken)?
+    {
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
@@ -609,6 +615,7 @@ struct Worker {
     unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
+    resumed: bool,
     actor: Option<Id>,
     /// The rows may be on screen.
     shown: bool,
@@ -621,6 +628,7 @@ struct Worker {
     unstored: Vec<(Pending, Option<String>, Seen)>,
     /// The same for typed text.
     undrafted: Option<Option<Value>>,
+    seen_drafts: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
@@ -677,6 +685,7 @@ impl Worker {
             wake,
             unstored: vec![],
             undrafted: None,
+            seen_drafts: None,
             unsaved: None,
             seen: 0,
             cmds,
@@ -691,6 +700,7 @@ impl Worker {
             offline: false,
             unconfirmed: false,
             proven: false,
+            resumed: false,
             actor,
             shown: false,
             locked: false,
@@ -708,6 +718,9 @@ impl Worker {
         }
     }
     fn link(&self) {
+        if !self.owned() {
+            return;
+        }
         let Ok(pending) = self.store.pending() else {
             return self.tell(News::Say(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
@@ -737,7 +750,11 @@ impl Worker {
             self.receiving(crate::signin::renew(&http, file, None))
                 .await;
         }
-        let Some(new) = self.login.reload().filter(|_| self.owned()) else {
+        let Some(new) = self
+            .login
+            .reload()
+            .filter(|_| !self.resumed || self.owned())
+        else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
@@ -761,6 +778,12 @@ impl Worker {
             let Some(actor) = confirmed? else {
                 return Ok(false);
             };
+            if !self.resumed {
+                if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
+                    return Ok(false);
+                }
+                self.resumed = true;
+            }
             self.stale |= self.actor != Some(actor);
             self.actor = Some(actor);
             self.login = new;
@@ -799,7 +822,7 @@ impl Worker {
         }
     }
 
-    fn restore_conflicts(&self) {
+    fn restore_conflicts(&mut self) {
         if !self.shown || !self.owned() {
             return;
         }
@@ -818,6 +841,13 @@ impl Worker {
                 input: input.clone(),
                 base_rev: input["expected"].as_str().unwrap_or("0").into(),
             };
+            if error["code"] == "delivery_unknown" {
+                self.tell(News::UnknownDelivery {
+                    write,
+                    undo: local["undo"] == true,
+                });
+                continue;
+            }
             let restored = error["code"] == "cursor_expired";
             if restored || write.reviewable() {
                 self.tell(News::Rejected {
@@ -835,7 +865,10 @@ impl Worker {
             }
         }
         match self.store.drafts() {
-            Ok(d) => self.tell(News::Drafts(d)),
+            Ok(d) => {
+                self.seen_drafts = d.clone();
+                self.tell(News::Drafts(d));
+            }
             Err(e) => tracing::warn!("drafts not read: {e}"),
         }
     }
@@ -945,7 +978,8 @@ impl Worker {
     async fn run(&mut self) {
         // Without a connection, only an installation the server confirmed before sees its rows.
         let known = self.login.reload().map(|l| l.installation());
-        self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
+        self.shown =
+            self.owned() && known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
         self.publish();
         self.restore_conflicts();
         let (hint, mut hints) = chan::channel::<()>(1);
@@ -1011,6 +1045,20 @@ impl Worker {
             }
         }
         self.store_rest();
+        let who = self.login.identity();
+        match self.store.needs_recovery(&who.connection_id) {
+            Ok(true) => {
+                if let Err(e) = self.pull().await {
+                    return self.failed(e);
+                }
+                if let Err(e) = self.store.reconcile(&who) {
+                    return self.failed(sql(e));
+                }
+                self.stale = true;
+            }
+            Ok(false) => {}
+            Err(e) => return self.failed(sql(e)),
+        }
         let flushed = match self.flush().await {
             Err(e @ (Fail::No(_) | Fail::Lost(_))) => return self.failed(e),
             done => done,
@@ -1045,7 +1093,7 @@ impl Worker {
                 self.leases = leases;
             }
             // Locked by a command since `admit`: this round may not open the window again.
-            if !self.proven {
+            if !self.proven || !self.owned() {
                 return false;
             }
             self.show();
@@ -1149,9 +1197,12 @@ impl Worker {
             }
         }
         if let Some(d) = &self.undrafted
-            && self.store.set_drafts(d.as_ref()).is_ok()
+            && self
+                .store
+                .save_drafts(d.as_ref(), self.seen_drafts.as_ref())
+                .is_ok()
         {
-            self.undrafted = None;
+            self.seen_drafts = self.undrafted.take().flatten();
         }
         self.undrafted.is_none()
     }
@@ -1258,8 +1309,21 @@ impl Worker {
             }) = self.store.next_write(&blocked).map_err(sql)?
         {
             let id = p.input["id"].as_str().unwrap_or_default();
+            if !self
+                .store
+                .sending(&p, &attempt, &self.login.identity().connection_id)
+                .map_err(sql)?
+            {
+                if !self.owned() {
+                    return Err(Fail::Lost(MISMATCH));
+                }
+                continue;
+            }
             let fresh = self.uncertain.insert(p.key.clone());
             let response = self.call(&p, &attempt, restores.as_deref()).await;
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
             if fresh && !matches!(response, Err(Fail::Uncertain)) {
                 self.uncertain.remove(&p.key);
             }
@@ -1499,6 +1563,9 @@ impl Worker {
                 }
                 x => x?,
             };
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
                 return Err(invalid());
