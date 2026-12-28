@@ -13,7 +13,10 @@ use zack_proto::{
 struct Ui(Runtime<State>);
 impl Ui {
     fn of(s: State) -> Self {
-        let mut rt = Runtime::new(s, views::view, (1440.0, 900.0), Env::new(true, 1.0));
+        Self::sized(s, (1440.0, 900.0))
+    }
+    fn sized(s: State, size: (f32, f32)) -> Self {
+        let mut rt = Runtime::new(s, views::view, size, Env::new(true, 1.0));
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.enable_key_warnings();
         let mut ui = Self(rt);
@@ -153,11 +156,44 @@ fn the_large_view_shows_who_needs_somebody_first_and_only_shows() {
     // A key of the list behind it does nothing here.
     ui.keys("x");
     assert!(ui.s().sel.is_empty() && ui.s().wall);
+    ui.keys("ga");
+    assert!(ui.s().wall && ui.s().screen == Screen::Inbox);
     ui.key(Key::Escape);
     assert!(!ui.s().wall);
-    ui.keys("gn");
-    ui.keys("ga");
-    assert!(!ui.s().wall && ui.s().screen == Screen::Issues);
+}
+#[test]
+fn a_long_line_stays_in_its_place_and_keeps_its_age() {
+    for (width, board) in [(960.0, false), (1440.0, false), (1000.0, true)] {
+        let mut s = State::mock();
+        let [one, _] = plain(&s);
+        let mut long = life("codex-mini", &one, Presence::Working, 125);
+        long.doing = Some(Doing {
+            verb: Verb::Edit,
+            object: Some(format!("{}.rs", "a_long_name_".repeat(4))),
+        });
+        s.lives = Lives::new(vec![long], Utc::now());
+        let mut ui = Ui::sized(s, (width, 900.0));
+        ui.run(Act::Go(Screen::Issues));
+        ui.run(Act::Board(board));
+        let all = ui.0.elements();
+        let of = |start: &str| {
+            let mut texts = all.iter().filter(|e| e.text.is_some());
+            let found = texts.find(|e| e.text.as_deref().unwrap().starts_with(start));
+            found.unwrap_or_else(|| panic!("no {start}")).rect
+        };
+        let key = format!("row-{one}");
+        let row = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some(&*key) && e.label.is_some());
+        let row = row.unwrap().rect;
+        let (words, age) = (of("Last: "), of("· 2 min"));
+        assert!(words[2] >= 40.0, "{width}: {words:?}");
+        assert!(words[0] + words[2] <= age[0], "{width}: {words:?} {age:?}");
+        assert!(
+            age[0] + age[2] <= row[0] + row[2],
+            "{width}: {age:?} {row:?}"
+        );
+    }
 }
 
 #[test]

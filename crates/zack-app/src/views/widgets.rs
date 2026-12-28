@@ -208,6 +208,7 @@ pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
         .map(|age| txt(format!("· {age}"), style, ink));
     row()
         .min_w(0.0)
+        .shrink()
         .gap((style.size * 0.3).round())
         .child(cut(&line.words, style, ink))
         .children(age)
