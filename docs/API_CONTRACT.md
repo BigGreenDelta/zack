@@ -14,7 +14,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+54 operations. 20 reads, 30 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -70,6 +70,18 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 50 | `key.receive` | destructive | `V` | `Secret` | none |
 | 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 53 | `file.add` | write | `name?:str,id?:Id,offset?:uint,data:str,last:bool` | `{id:Id,offset:uint,markdown?:str}` | zack_write |
+| 54 | `file.get` | read | `id:Id,offset?:uint,limit?:uint` | `{name:str,mime:str,size:uint,data:str,next?:uint}` | zack_read |
+
+## Files
+
+Send standard base64 in `file.add`. Give the name on the first part. Send exactly 196608 raw bytes per part except the last, which takes 1 to 196608 bytes and sets `last` to true. Continue with the returned id and offset. Give each part its own idempotency key. Repeat a lost call with the same key.
+
+Save the returned Markdown with the same connection in an issue body, comment or page. The first such save attaches the file. Until then it is unreadable. A different parent needs a fresh upload. A copied URL never grants access. The ordinary save publishes the link through sync. File bytes never enter sync.
+
+Read with `file.get` starting at offset zero. Decode each part separately and continue at `next` until that field is absent. The largest answer contains 196608 bytes, or 3072 over MCP. The browser reads `GET /api/v1/files/{id}`. Each part requires a current link on a readable parent. Only PNG, JPEG, GIF and WebP signatures allow inline display.
+
+Set `ZACK_FILE_LIMIT_BYTES` on the server to limit both uploads and downloads. The default is 52428800 bytes (50 MiB). Zero disables nonempty transfers.
 
 ## Shared records
 
@@ -299,7 +311,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod calls;
+mod files;
 pub mod health;
 pub mod html;
 pub mod keys;

@@ -309,6 +309,7 @@ impl Cell {
                 json!({"id":self.id}),
                 json!({"id":self.root.1}),
             ],
+            "file.get" => vec![json!({"id":self.id})],
             "issue.get" => vec![
                 json!({"ref":format!("issue:{}", self.board)}),
                 json!({"ref":format!("issue:{}", self.id)}),

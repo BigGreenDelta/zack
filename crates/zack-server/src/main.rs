@@ -123,6 +123,13 @@ async fn serve() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     tracing::info!(?vector, dev, %origin, epoch = root.epoch(), "database ready");
     let mut core = Core::new(pool.clone(), Some(root));
+    if let Some(bytes) = setting("ZACK_FILE_LIMIT_BYTES") {
+        core.file_limit = bytes
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n <= i32::MAX as u32)
+            .ok_or("ZACK_FILE_LIMIT_BYTES must be between 0 and 2147483647")?;
+    }
     core.pgvector_enabled = vector.is_some();
     core.public_origin = origin;
     core.dev_mode = dev;
