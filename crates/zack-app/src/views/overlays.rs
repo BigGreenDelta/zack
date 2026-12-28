@@ -110,6 +110,8 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         Overlay::AddKey { col } => add_key(s, size, col),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
+        Overlay::Conflict(p) => conflict(s, size, p),
+        Overlay::Evidence => evidence(s, size),
         Overlay::Question { issue } => question(s, size, issue),
     })
 }
@@ -635,6 +637,112 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
+fn conflict(s: &State, size: (f32, f32), p: &crate::store::Pending) -> El {
+    let t = &s.t;
+    let patch = &p.input["patch"];
+    let mut body = pane("conflict-text")
+        .max_h(size.1 * 0.52)
+        .px(20.)
+        .pt(18.)
+        .pb(14.)
+        .gap(8.);
+    let mut bar = foot(s).child(button(
+        t,
+        Kind::Quiet,
+        None,
+        "Keep current",
+        "",
+        Act::CloseOverlay,
+    ));
+    let current = s.db.issues.iter().find(|i| {
+        i.remote
+            .as_ref()
+            .is_some_and(|r| p.input["id"] == r.id && r.rev != p.base_rev)
+    });
+    for (field, label) in [("title", "title"), ("body", "description")] {
+        if let Some(mine) = patch[field].as_str() {
+            let theirs = current.map(|i| {
+                if field == "title" {
+                    i.title.as_str()
+                } else {
+                    i.desc.as_str()
+                }
+            });
+            body = body
+                .child(para(format!("Current {label}"), BODY, t.ink3))
+                .child(para(theirs.unwrap_or("Waiting for sync…"), SECTION, t.ink))
+                .child(para(format!("Your {label}"), BODY, t.ink3))
+                .child(para(mine, SECTION, t.ink));
+        }
+    }
+    if current.is_some() {
+        bar = bar.child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Use mine",
+            "",
+            Act::Retry(p.key.clone()),
+        ));
+    }
+    dialog(
+        s,
+        size,
+        "This issue changed",
+        560.,
+        col().child(body).child(bar),
+    )
+}
+
+fn evidence(s: &State, size: (f32, f32)) -> El {
+    let t = &s.t;
+    let source = text_input(&s.source_ref, SECTION)
+        .key("proof-source")
+        .label("Source")
+        .placeholder("Source, e.g. Z-1 or wiki:notes", t.ink3)
+        .color(t.ink)
+        .autofocus()
+        .on_edit(|s: &mut State| &mut s.source_ref);
+    let note = text_input(&s.evidence, BODY)
+        .key("proof-note")
+        .label("Evidence")
+        .placeholder("What supports this change?", t.ink3)
+        .color(t.ink)
+        .wrap()
+        .on_edit(|s: &mut State| &mut s.evidence)
+        .on_submit(on(Act::SubmitEvidence));
+    let body = col()
+        .px(20.)
+        .pt(18.)
+        .pb(14.)
+        .gap(14.)
+        .child(source)
+        .child(note)
+        .child(para(
+            "This profile is an agent. Changes may need human review.",
+            BODY,
+            t.ink3,
+        ));
+    let bar = foot(s)
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Cancel",
+            "",
+            Act::CloseOverlay,
+        ))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Send",
+            "ret",
+            Act::SubmitEvidence,
+        ));
+    dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
+}
+
 fn question(s: &State, size: (f32, f32), issue: &str) -> El {
     let t = &s.t;
     let id = issue.to_string();
@@ -956,6 +1064,14 @@ pub fn toast(s: &State) -> Option<El> {
             let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
             e.pr(11.0).gap(12.0).child(open)
         }
+        ToastAct::Comment(id) => e.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            "Edit",
+            "",
+            Act::EditComment(id.clone()),
+        )),
         ToastAct::Retry(k) => e.child(button(
             t,
             Kind::Quiet,
