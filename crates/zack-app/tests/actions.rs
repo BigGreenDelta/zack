@@ -139,9 +139,14 @@ fn a_list_and_a_board_are_grouped_and_sorted_by_a_field() {
     ui.act(Act::SortBy(By::Who));
     let groups = ui.s().groups();
     let week = groups.iter().find(|(g, _)| *g == Group::Due(When::Week));
-    assert!(week.unwrap().1.iter().any(|i| i.id == "Z-58"));
+    assert!(
+        week.unwrap()
+            .1
+            .iter()
+            .any(|n| ui.s().db.issues[*n].id == "Z-58")
+    );
     for (_, list) in &groups {
-        let who = |i: &&Issue| ui.s().db.name(&i.who).to_lowercase();
+        let who = |n: &usize| ui.s().db.name(&ui.s().db.issues[*n].who).to_lowercase();
         assert!(list.iter().map(who).is_sorted());
     }
 }

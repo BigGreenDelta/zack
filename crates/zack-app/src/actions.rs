@@ -259,6 +259,12 @@ fn app(s: &State) -> Vec<Row> {
             Act::ThemePicker,
         ),
     ]);
+    let sounds = if s.sounds {
+        "Turn sounds off"
+    } else {
+        "Turn sounds on"
+    };
+    v.push(c(&icons::PALETTE, sounds, "", Act::Sounds));
     v.extend(Theme::ALL.map(|t| {
         let name = format!("Theme: {}", t.name());
         c(&icons::PALETTE, &name, "", Act::Theme(t))

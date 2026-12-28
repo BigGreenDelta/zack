@@ -103,22 +103,23 @@ impl State {
         }
         .into()
     }
-    /// The issues of the screen in their groups, as they are drawn. A person or a project without
-    /// issues has no group.
-    pub fn groups(&self) -> Vec<(Group, Vec<&Issue>)> {
+    /// Where the issues of the screen stand in the database, in the groups that are drawn. A person or
+    /// a project without issues has no group.
+    pub fn groups(&self) -> Vec<(Group, Vec<usize>)> {
         let d = &self.db;
-        let mut pool = self.pool();
+        let all = d.issues.iter().enumerate();
+        let mut pool: Vec<_> = all.filter(|(_, i)| self.shows(i)).collect();
         // From the workspace they come by priority.
         match self.sort {
             By::Priority => {}
             _ if !self.arranged() => {}
-            By::Status => pool.sort_by_key(|i| i.st as u8),
-            By::Who => pool.sort_by_cached_key(|i| d.name(&i.who).to_lowercase()),
-            By::Project => pool.sort_by_cached_key(|i| {
+            By::Status => pool.sort_by_key(|(_, i)| i.st as u8),
+            By::Who => pool.sort_by_cached_key(|(_, i)| d.name(&i.who).to_lowercase()),
+            By::Project => pool.sort_by_cached_key(|(_, i)| {
                 let p = d.project(&i.project);
                 (p.is_none(), p.map(|p| p.name.to_lowercase()))
             }),
-            By::Due => pool.sort_by_key(|i| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
+            By::Due => pool.sort_by_key(|(_, i)| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
         }
         let some = matches!(self.group_by(), By::Who | By::Project);
         let nobody = std::iter::once(String::new());
@@ -137,9 +138,9 @@ impl State {
                 .map(Group::Due)
                 .into(),
         };
-        let mut lists: HashMap<Group, Vec<&Issue>> = HashMap::new();
-        for i in pool {
-            lists.entry(self.group_of(i)).or_default().push(i);
+        let mut lists: HashMap<Group, Vec<usize>> = HashMap::new();
+        for (n, i) in pool {
+            lists.entry(self.group_of(i)).or_default().push(n);
         }
         all.into_iter()
             .map(|g| {
@@ -153,12 +154,16 @@ impl State {
     pub fn folded(&self, g: &Group) -> bool {
         self.fold.contains(g) && (!self.is_board() || *g == Group::Status(St::Done))
     }
-    /// Issue IDs in the order they are drawn.
-    pub fn order(&self) -> Vec<String> {
+    /// Issues in the order they are drawn.
+    pub fn ordered(&self) -> Vec<&Issue> {
         let open = self.groups().into_iter().filter(|(g, _)| !self.folded(g));
         open.flat_map(|(_, list)| list)
-            .map(|i| i.id.clone())
+            .map(|n| &self.db.issues[n])
             .collect()
+    }
+    /// The IDs of [`State::ordered`].
+    pub fn order(&self) -> Vec<String> {
+        self.ordered().into_iter().map(|i| i.id.clone()).collect()
     }
 
     // ── Due date ───────────────────────────────────────────────────────────
