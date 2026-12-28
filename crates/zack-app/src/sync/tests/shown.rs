@@ -130,11 +130,16 @@ impl Desk {
             self.next(1.0 / 30.0);
         }
     }
-    /// Scrolls the card. There is more on it than fits.
+    /// Scrolls the card. There is more on it than fits. In a low window only the part above the answers
+    /// scrolls, and the answers stay.
     fn scroll(&mut self, to: f32) {
-        self.ui.update(|s, tx| {
+        let id = self.ui.state.item.clone().unwrap();
+        let part = format!("question-{id}");
+        let low = self.ui.find(&part).is_some();
+        let pane = if low { part } else { format!("card-{id}") };
+        self.ui.update(|_, tx| {
             tx.instant();
-            tx.scroll_to_y(format!("card-{}", s.item.as_ref().unwrap()), to);
+            tx.scroll_to_y(pane, to);
         });
         self.wait(0.0);
     }
@@ -966,13 +971,20 @@ fn an_empty_inbox_has_nowhere_to_walk() {
 
 #[test]
 fn only_words_in_sight_are_read() {
-    let long = "The contacts came from three exports. ".repeat(60);
+    // The part above the answers scrolls, or the whole card.
+    for (height, low) in [(500.0, true), (800.0, false)] {
+        words_in_sight(height, low);
+    }
+}
+fn words_in_sight(height: f32, low: bool) {
+    let long = "The contacts came from three exports. ".repeat(120);
     let desk = || {
         let mut d = Desk::new("i2");
-        d.ui.set_viewport((1440.0, 500.0), 1.0);
+        d.ui.set_viewport((1440.0, height), 1.0);
         d.sync(|d| d.inbox[0].cx = long.clone());
         d.wait(0.0);
         d.wait(0.5);
+        assert_eq!(d.ui.find("question-i2").is_some(), low);
         d
     };
     // Whoever has read the question and scrolled on to the answers can answer.
