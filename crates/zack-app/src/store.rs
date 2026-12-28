@@ -1,6 +1,8 @@
 //! Local replica in SQLite: `replica`, `pending`, `checkpoint`, `conflicts`. Nothing else is persisted,
 //! and secret values never reach this file.
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Result, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -49,6 +51,44 @@ impl Identity {
         ];
         format!("{}.sqlite3", hex(serde_json::json!(parts).to_string()))
     }
+}
+/// The drafts of this window, `mine`, together with those that another one wrote to `disk` since
+/// `base`. What the other one sent or threw away goes, unless it was changed here.
+fn both(base: Option<&Value>, mine: Option<&Value>, disk: Option<&Value>) -> Option<Value> {
+    if base == disk {
+        return mine.cloned();
+    }
+    let none = Value::Null;
+    let [base, mine, disk] = [base, mine, disk].map(|v| v.unwrap_or(&none));
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let map = |v: &Value| v.as_object().cloned().unwrap_or_default();
+    let mut all = serde_json::Map::new();
+    let mut any = false;
+    let kinds = map(mine).into_iter().chain(map(disk));
+    for kind in kinds.map(|(k, _)| k) {
+        let (base, mine, disk) = (&base[&kind], &mine[&kind], &disk[&kind]);
+        let merged = if mine.is_object() || disk.is_object() {
+            let (base, mut mine, disk) = (map(base), map(mine), map(disk));
+            mine.retain(|k, v| base.get(k) != Some(v) || disk.contains_key(k));
+            for (k, theirs) in disk {
+                if base.get(&k) != Some(&theirs) && mine.get(&k) == base.get(&k) {
+                    mine.insert(k, theirs);
+                }
+            }
+            any |= !mine.is_empty();
+            Value::Object(mine)
+        } else {
+            let (base, mut mine, disk) = (list(base), list(mine), list(disk));
+            mine.retain(|v| !base.contains(v) || disk.contains(v));
+            let theirs = disk.into_iter().filter(|v| !base.contains(v));
+            let theirs: Vec<_> = theirs.filter(|v| !mine.contains(v)).collect();
+            mine.extend(theirs);
+            any |= !mine.is_empty();
+            Value::Array(mine)
+        };
+        all.insert(kind, merged);
+    }
+    any.then_some(Value::Object(all))
 }
 /// SHA-256 in lowercase hex.
 pub fn hex(bytes: impl AsRef<[u8]>) -> String {
@@ -1066,8 +1106,11 @@ impl Store {
             .prepare_cached("SELECT json_extract(local,'$.input') FROM conflicts WHERE key=?1")?;
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
-    pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
-        match drafts {
+    /// `base` is what this window last read or wrote. Whatever else is there by now comes from another
+    /// window of the same person and stays.
+    pub fn set_drafts(&self, base: Option<&Value>, drafts: Option<&Value>) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        match both(base, drafts, self.drafts()?.as_ref()) {
             Some(d) => self.db.execute(
                 "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
                 params![
@@ -1078,8 +1121,8 @@ impl Store {
             None => self
                 .db
                 .execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
-        }
-        .map(drop)
+        }?;
+        tx.commit()
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
@@ -1218,6 +1261,41 @@ mod tests {
             rev: rev.into(),
             data: json!({"title": id, "rev": rev}),
         }
+    }
+
+    /// Two windows of one person write to one row.
+    #[test]
+    fn drafts_of_another_window_stay_and_what_it_sent_goes() {
+        let d = |dialogs: Value, comments: Value| json!({"dialogs": dialogs, "comments": comments});
+        let all = |b: &Value, m: &Value, t: &Value| both(Some(b), Some(m), Some(t));
+        let base = d(json!(["old"]), json!({"a": "1"}));
+        // Nobody else wrote, so this window alone decides.
+        let mine = d(json!(["new"]), json!({}));
+        assert_eq!(all(&base, &mine, &base), Some(mine.clone()));
+        assert_eq!(both(Some(&base), None, Some(&base)), None);
+        // The other one typed something new on top.
+        let theirs = d(json!(["old", "theirs"]), json!({"a": "1", "b": "2"}));
+        assert_eq!(
+            all(&base, &mine, &theirs),
+            Some(d(json!(["new", "theirs"]), json!({"b": "2"})))
+        );
+        assert_eq!(
+            both(Some(&base), None, Some(&theirs)),
+            Some(d(json!(["theirs"]), json!({"b": "2"})))
+        );
+        assert_eq!(both(None, None, Some(&base)), Some(base.clone()));
+        // It sent what this one still remembers, but what was changed here since is a text of its own.
+        assert_eq!(both(Some(&base), Some(&base), None), None);
+        let more = d(json!(["old"]), json!({"a": "1 and more"}));
+        let left = d(json!([]), json!({"a": "1 and more"}));
+        assert_eq!(both(Some(&base), Some(&more), None), Some(left));
+        // The same comment in both: the last one that writes.
+        let other = d(json!([]), json!({"a": "3"}));
+        assert_eq!(
+            all(&base, &more, &other).unwrap()["comments"]["a"],
+            "1 and more"
+        );
+        assert_eq!(all(&base, &base, &other), Some(other.clone()));
     }
 
     #[test]

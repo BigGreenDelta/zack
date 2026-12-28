@@ -149,6 +149,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.run(Act::EndEdit, tx);
             } else {
                 s.commit_inspector();
+                s.refresh_drafts();
             }
             return true;
         }

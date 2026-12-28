@@ -60,9 +60,33 @@ fn typed_in(of: &HashMap<String, TextEdit>) -> Value {
     let open = of.iter().filter(|(_, e)| typed(e));
     open.map(|(id, e)| (id.clone(), json!(e.text))).collect()
 }
-fn dialog(kind: &str, d: &Draft) -> Value {
+pub(super) fn dialog(kind: &str, d: &Draft) -> Value {
     json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text, "project": d.project,
-        "prio": d.prio, "who": d.who, "lead": d.lead, "target": d.target})
+        "prio": d.prio, "who": d.who, "lead": d.lead, "target": d.target, "proof": d.proof})
+}
+/// It waits until somebody opens it, also after a restart. One that was open comes back by itself.
+pub(super) fn laid(mut d: Value) -> Value {
+    d["shut"] = json!(true);
+    d
+}
+/// What the search calls it.
+pub(super) fn name(d: &Value) -> String {
+    let of = |k: &str| {
+        let words = d[k].as_str().unwrap_or_default();
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (kind, words) = match d["kind"].as_str() {
+        Some("project") => ("new project", [of("title"), of("body")]),
+        Some("question") => ("question", [of("text"), String::new()]),
+        Some("evidence") => ("evidence", [of("note"), of("source_ref")]),
+        _ => ("new issue", [of("title"), of("body")]),
+    };
+    let [first, second] = words;
+    let words = if first.is_empty() { second } else { first };
+    match words.is_empty() {
+        true => format!("Continue {kind}"),
+        false => format!("Continue {kind}: {words}"),
+    }
 }
 fn draft_of(d: &Value) -> Draft {
     let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
@@ -75,6 +99,7 @@ fn draft_of(d: &Value) -> Draft {
         lead: s("lead"),
         target: s("target"),
         replaces: d["key"].as_str().map(String::from),
+        proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
     }
 }
 
@@ -96,31 +121,24 @@ impl State {
             refused.retain(|p| p["key"] != json!(key));
         }
         let mut dialogs = vec![];
-        if self.holding() {
-            match self.dialog() {
-                Some(Overlay::NewIssue) => dialogs.push(dialog("issue", &self.draft)),
-                Some(Overlay::NewProject) => dialogs.push(dialog("project", &self.draft)),
-                Some(Overlay::Question { issue }) => dialogs
-                    .push(json!({"kind": "question", "issue": issue, "text": self.question.text})),
-                _ => {}
-            }
+        if self.holding()
+            && let Some(open) = self.dialog()
+            && !matches!(open, Overlay::Evidence)
+        {
+            dialogs.extend(self.written(open));
         }
         dialogs.extend(self.returning.iter().cloned());
-        dialogs.extend(self.refused_drafts.iter().map(|d| dialog("issue", d)));
+        dialogs.extend(self.laid.iter().cloned());
         // The evidence somebody is writing belongs to every change it is for.
-        let proof = json!({"note": self.evidence.text, "source_ref": self.source_ref.text});
-        let mut proofs: Vec<_> = self
-            .awaiting_proof
-            .iter()
-            .enumerate()
-            .map(|(n, (op, base, input, _))| {
-                let mut input = input.clone();
-                input["evidence"] = proof.clone();
-                // What it takes the place of, as in `Act::SubmitEvidence`.
-                let key = self.refused_proof.as_deref().filter(|_| n == 0);
-                json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base})
-            })
-            .collect();
+        let mut proofs = self.changes();
+        // The store offers a refused change again whenever it opens, so its words go with it.
+        dialogs.retain(|d| match d["changes"].as_array() {
+            Some(changes) if d["changes"][0]["key"] != "" => {
+                proofs.extend(changes.iter().cloned());
+                false
+            }
+            _ => true,
+        });
         proofs.extend(self.refused_proofs.iter().map(waiting));
         let mut contacts = self.contacts.half.clone();
         contacts.extend(self.contacts.typed_half());
@@ -141,6 +159,7 @@ impl State {
                 let kind = match d["kind"].as_str() {
                     Some("project") => "new project",
                     Some("question") => "question",
+                    Some("evidence") => "change",
                     _ => "new issue",
                 };
                 all.add(kind, &[&d.to_string()]);
@@ -169,9 +188,29 @@ impl State {
         self.drafts_known && self.live.as_ref().is_some_and(|l| !l.gone())
     }
     fn keep_drafts(&mut self) {
-        if !self.stored() {
-            return;
+        if self.stored() {
+            let now = self.drafts_now();
+            self.hand_over(now);
         }
+    }
+    /// After every action: what was typed until then is on the disk, and what was sent or thrown away
+    /// is not offered again.
+    pub(crate) fn refresh_drafts(&mut self) {
+        if self.stored() {
+            let now = self.drafts_now();
+            if now != self.drafts_last {
+                self.hand_over(now);
+            }
+        }
+    }
+    fn hand_over(&mut self, drafts: Option<Value>) {
+        self.drafts_last.clone_from(&drafts);
+        if let Some(live) = &mut self.live {
+            live.drafts(drafts);
+        }
+    }
+    /// `None` if nobody typed anything.
+    fn drafts_now(&self) -> Option<Value> {
         let drafts = self.drafts();
         let empty = |v: &Value| match v {
             Value::Array(a) => a.is_empty(),
@@ -179,16 +218,7 @@ impl State {
             _ => true,
         };
         let none = drafts.as_object().is_some_and(|o| o.values().all(empty));
-        self.drafts_kept = !none;
-        if let Some(live) = &mut self.live {
-            live.drafts((!none).then_some(drafts));
-        }
-    }
-    /// After something was sent, the disk must not offer it again.
-    pub(super) fn refresh_drafts(&mut self) {
-        if self.drafts_kept {
-            self.keep_drafts();
-        }
+        (!none).then_some(drafts)
     }
     /// Puts every typed word on this disk and waits until it is there. Never waits for the network.
     /// Whoever clears the screen asks this first, and clears nothing if it fails.
@@ -208,7 +238,7 @@ impl State {
         let Some(d) = self.typed_last.take().or(drafts) else {
             return;
         };
-        self.drafts_kept = true;
+        self.drafts_last = Some(d.clone());
         let list = |k: &str| d[k].as_array().cloned().unwrap_or_default();
         for (of, to) in [
             ("comments", &mut self.comments),
@@ -244,11 +274,20 @@ impl State {
             }
         }
         for d in list("dialogs") {
-            let open = std::iter::once(&mut self.draft).chain(&mut self.refused_drafts);
-            let mut open = open.filter(|x| x.replaces.is_some());
-            match open.find(|x| d["key"].as_str() == x.replaces.as_deref()) {
-                Some(x) => *x = draft_of(&d),
-                None => self.returning.push_back(d),
+            // The store may have brought a refused one already, without what was typed since.
+            let key = d["key"].as_str();
+            if key.is_some() && key == self.draft.replaces.as_deref() {
+                self.draft = draft_of(&d);
+            } else if let Some(x) = self
+                .laid
+                .iter_mut()
+                .find(|x| key.is_some() && x["key"].as_str() == key)
+            {
+                *x = laid(d);
+            } else if d["shut"] == true {
+                self.laid.push(d);
+            } else {
+                self.returning.push_back(d);
             }
         }
         self.contacts.half.extend(list("contacts"));
@@ -268,18 +307,189 @@ impl State {
         let Some(d) = self.returning.pop_front() else {
             return;
         };
-        let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
-        if d["kind"] == "question" {
-            self.question = text(&d, "text");
-            self.ov = Some(Overlay::Question { issue: s("issue") });
-            return;
+        self.resume(d);
+    }
+
+    // ── Dialogs ────────────────────────────────────────────────────────────
+
+    /// The changes that wait for evidence, with what is typed of it.
+    fn changes(&self) -> Vec<Value> {
+        let proof = json!({"note": self.evidence.text, "source_ref": self.source_ref.text});
+        let each = self.awaiting_proof.iter().enumerate();
+        each.map(|(n, (op, base, input, _))| {
+            let mut input = input.clone();
+            input["evidence"] = proof.clone();
+            // What it takes the place of, as in `Act::SubmitEvidence`.
+            let key = self.refused_proof.as_deref().filter(|_| n == 0);
+            json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base})
+        })
+        .collect()
+    }
+    /// A dialog the way the disk has it. `None` if nobody typed in it.
+    fn written(&self, open: &Overlay) -> Option<Value> {
+        let issue = |kind, d: &Draft| {
+            (typed(&d.title) || typed(&d.desc) || d.replaces.is_some()).then(|| dialog(kind, d))
+        };
+        match open {
+            Overlay::NewIssue => issue("issue", &self.draft),
+            Overlay::NewProject => issue("project", &self.draft),
+            Overlay::Question { issue } => typed(&self.question)
+                .then(|| json!({"kind": "question", "issue": issue, "text": self.question.text})),
+            Overlay::Evidence => {
+                // A new title or text was typed as well.
+                let text = |(_, _, i, _): &(String, String, Value, Option<sync::Seen>)| {
+                    let words = [&i["patch"]["title"], &i["patch"]["body"], &i["markdown"]];
+                    words.iter().any(|v| v.is_string())
+                };
+                (typed(&self.evidence)
+                    || typed(&self.source_ref)
+                    || self.awaiting_proof.iter().any(text))
+                .then(|| {
+                    json!({"kind": "evidence", "note": self.evidence.text,
+                        "source_ref": self.source_ref.text, "changes": self.changes()})
+                })
+            }
+            _ => None,
         }
-        self.draft = draft_of(&d);
-        self.ov = Some(if d["kind"] == "project" {
-            Overlay::NewProject
-        } else {
-            Overlay::NewIssue
+    }
+    /// Closes a dialog. That is not discarding: what was typed waits, here and on the disk, until the
+    /// same dialog opens again. Returns the dialog behind it.
+    pub(super) fn lay_by(&mut self, open: Overlay) -> Option<Overlay> {
+        if matches!(open, Overlay::Evidence)
+            && self.awaiting_proof.iter().any(|c| c.0 == "issue.create")
+        {
+            self.awaiting_proof.clear();
+            self.draft.proof = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
+            self.draft.replaces = self.refused_proof.take();
+            self.brought = true;
+            return Some(Overlay::NewIssue);
+        }
+        if let Some(d) = self.written(&open) {
+            self.laid.push(laid(d));
+            let said = match &open {
+                Overlay::NewIssue => "Draft kept. Open New issue to continue.",
+                Overlay::NewProject => "Draft kept. Open New project to continue.",
+                Overlay::Evidence => "Not sent. Search for the change to continue.",
+                _ => "Draft kept",
+            };
+            self.say(said, ToastAct::None);
+        }
+        self.wipe(&open);
+        None
+    }
+    fn wipe(&mut self, open: &Overlay) {
+        self.brought = false;
+        match open {
+            Overlay::NewIssue | Overlay::NewProject => self.draft = draft(),
+            Overlay::Question { .. } => self.question.clear(),
+            Overlay::Evidence => {
+                self.awaiting_proof.clear();
+                self.refused_proof = None;
+                self.evidence.clear();
+                self.source_ref.clear();
+            }
+            _ => {}
+        }
+    }
+    /// Something else opens, so every dialog with text in it closes. A choice between two versions
+    /// stays.
+    pub(crate) fn lay_all(&mut self) {
+        while self.holding() && !self.deciding() {
+            self.ov = match self.ov.take() {
+                Some(Overlay::Menu(m)) => m.back.map(|b| *b),
+                Some(o) => self.lay_by(o),
+                None => None,
+            };
+        }
+    }
+    /// The latest one that fits.
+    pub(super) fn take_laid(&mut self, fits: impl Fn(&Value) -> bool) -> Option<Value> {
+        let at = self.laid.iter().rposition(fits)?;
+        Some(self.laid.remove(at))
+    }
+    /// Evidence somebody typed before for a change that this one takes the place of.
+    pub(super) fn take_proof(&mut self, op: &str, input: &Value) -> [String; 2] {
+        let fits = |d: &Value| {
+            let old = &d["changes"][0];
+            let mut fields = old["input"]["patch"].as_object().into_iter().flatten();
+            d["changes"].as_array().is_some_and(|c| c.len() == 1)
+                && old["op"] == op
+                && old["input"]["id"] == input["id"]
+                && fields.all(|(k, _)| input["patch"].get(k).is_some())
+        };
+        let Some(d) = self.take_laid(fits) else {
+            return Default::default();
+        };
+        let key = d["changes"][0]["key"].as_str().unwrap_or_default();
+        self.refused_proof = (!key.is_empty()).then(|| key.into());
+        ["note", "source_ref"].map(|k| d[k].as_str().unwrap_or_default().into())
+    }
+    /// Somebody opens it. A notice that said how is answered.
+    pub(super) fn reopen(&mut self, d: Value) {
+        if self.toast.as_ref().is_some_and(|t| t.act == ToastAct::None) {
+            self.toast = None;
+        }
+        self.resume(d);
+    }
+    /// Opens it again with every word, the caret behind the last one.
+    pub(super) fn resume(&mut self, d: Value) {
+        self.brought = true;
+        self.ov = Some(match d["kind"].as_str() {
+            Some("question") => {
+                self.question = text(&d, "text");
+                let issue = d["issue"].as_str().unwrap_or_default().into();
+                Overlay::Question { issue }
+            }
+            Some("evidence") => {
+                (self.evidence, self.source_ref) = (text(&d, "note"), text(&d, "source_ref"));
+                let changes = d["changes"].as_array().into_iter().flatten().map(write_of);
+                let changes: Vec<_> = changes.collect();
+                let key = changes.first().map(|p| p.key.clone());
+                self.refused_proof = key.filter(|k| !k.is_empty());
+                let changes = changes.into_iter();
+                self.awaiting_proof = changes.map(|p| (p.op, p.base_rev, p.input, None)).collect();
+                Overlay::Evidence
+            }
+            Some("project") => {
+                self.draft = draft_of(&d);
+                Overlay::NewProject
+            }
+            _ => {
+                self.draft = draft_of(&d);
+                Overlay::NewIssue
+            }
         });
+    }
+    /// The one way to throw typed text away. Undo brings it back.
+    pub(super) fn discard(&mut self) {
+        self.ov = match self.ov.take() {
+            // Evidence for a new issue goes with the issue.
+            Some(Overlay::Evidence)
+                if self.awaiting_proof.iter().any(|c| c.0 == "issue.create") =>
+            {
+                self.lay_by(Overlay::Evidence)
+            }
+            o => o,
+        };
+        let Some(open) = self.ov.take() else { return };
+        let Some(d) = self.written(&open) else {
+            return self.wipe(&open);
+        };
+        self.wipe(&open);
+        self.keep_refused(&d, true);
+        self.say("Draft discarded", ToastAct::Undo);
+        self.kept = Some(Kept::Draft(d));
+    }
+    /// The store offers what was refused until somebody decided about it.
+    pub(super) fn keep_refused(&mut self, d: &Value, kept: bool) {
+        let changes = d["changes"].as_array().into_iter().flatten();
+        for one in std::iter::once(d).chain(changes) {
+            if let Some(key) = one["key"].as_str().filter(|k| !k.is_empty())
+                && let Some(live) = &mut self.live
+            {
+                live.keep(key.into(), kept);
+            }
+        }
     }
 
     /// The login ended. The screen is cleared once every word on it is on the disk, and not before.

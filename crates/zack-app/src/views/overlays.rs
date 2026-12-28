@@ -221,6 +221,19 @@ fn foot(s: &State) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], s.t.line)
 }
 
+/// Closes the dialog and keeps what is in it, so it does not say "Cancel".
+fn leave(t: &Tokens) -> El {
+    button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
+}
+/// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
+fn discard(s: &State) -> Vec<El> {
+    if !s.brought {
+        return vec![];
+    }
+    let throw = button(&s.t, Kind::Quiet, None, "Discard draft", "", Act::DropDraft);
+    vec![throw, gap()]
+}
+
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     let t = &s.t;
     let mut top = row()
@@ -566,23 +579,14 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create issue",
-            "ret",
-            Act::Create,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create issue",
+        "ret",
+        Act::Create,
+    ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
@@ -616,23 +620,14 @@ fn new_project(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Goal", "What is true when it is done?", 2.0))
         .child(props);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Create project",
-            "ret",
-            Act::CreateProject,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Create project",
+        "ret",
+        Act::CreateProject,
+    ));
     dialog(s, size, "New project", 560.0, col().child(body).child(bar))
 }
 fn reference<'a>(db: &'a Db, field: &str, id: &str) -> Option<&'a str> {
@@ -947,23 +942,14 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
             BODY,
             t.ink3,
         ));
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(
-            t,
-            Kind::Primary,
-            None,
-            "Send",
-            "ret",
-            Act::SubmitEvidence,
-        ));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Send",
+        "ret",
+        Act::SubmitEvidence,
+    ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
 }
 
@@ -985,16 +971,14 @@ fn question(s: &State, size: (f32, f32), issue: &str) -> El {
         t.ink3,
     )
     .mt(6.0);
-    let bar = foot(s)
-        .child(button(
-            t,
-            Kind::Quiet,
-            None,
-            "Cancel",
-            "",
-            Act::CloseOverlay,
-        ))
-        .child(button(t, Kind::Primary, None, "Ask", "ret", Act::Ask(id)));
+    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
+        t,
+        Kind::Primary,
+        None,
+        "Ask",
+        "ret",
+        Act::Ask(id),
+    ));
     let body = col().px(20.0).pt(18.0).pb(14.0).child(input).child(note);
     dialog(s, size, "Needs you", 560.0, col().child(body).child(bar))
 }

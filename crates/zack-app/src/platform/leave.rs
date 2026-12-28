@@ -347,10 +347,14 @@ mod tests {
         let (mut s, mut tx) = (State::mock(), Tx::default());
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
-        s.run(Act::CloseOverlay, &mut tx);
+        s.run(Act::DropDraft, &mut tx);
         s.poll(0.0, &mut tx);
         super::super::poll(&mut s, 0.0, &mut tx);
-        assert!(s.toast.is_none(), "it still offers to discard something");
+        let said = &s.toast.as_ref().unwrap().text;
+        assert_eq!(
+            said, "Draft discarded",
+            "it still offers to quit without it"
+        );
         s.run(Act::New("DraftAlpha".into()), &mut tx);
         assert_eq!(quit(&mut s, user, &mut tx), STAY);
     }

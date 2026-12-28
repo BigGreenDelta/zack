@@ -222,7 +222,12 @@ pub enum Act {
     PaletteRun(usize),
     MenuRun(usize),
     SubmitEvidence,
+    /// Closes what is open. Typed text stays, see [`State::lay_by`].
     CloseOverlay,
+    /// Throws away what the open dialog holds.
+    DropDraft,
+    /// Opens the n-th dialog somebody closed with text in it.
+    Resume(usize),
     ThemePicker,
     CheckUpdates,
     Theme(Theme),
@@ -299,6 +304,8 @@ enum Timer {
 #[derive(Clone, Debug)]
 pub struct Draft {
     replaces: Option<String>,
+    /// Evidence typed for it so far: the note and its source.
+    proof: [String; 2],
     pub title: TextEdit,
     pub desc: TextEdit,
     pub project: String,
@@ -306,6 +313,13 @@ pub struct Draft {
     pub who: String,
     pub lead: String,
     pub target: String,
+}
+
+/// What Undo brings back into its dialog.
+enum Kept {
+    Conflict(Box<Conflict>),
+    /// As in [`State::laid`].
+    Draft(Value),
 }
 
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
@@ -395,9 +409,12 @@ pub struct State {
     awaiting_proof: Vec<(String, String, Value, Option<sync::Seen>)>,
     refused_proof: Option<String>,
     pub draft: Draft,
-    refused_drafts: Vec<Draft>,
+    /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
+    laid: Vec<Value>,
+    /// The open dialog shows text that was kept.
+    pub brought: bool,
     conflicts: VecDeque<Conflict>,
-    kept: Option<Box<Conflict>>,
+    kept: Option<Kept>,
     refused_comments: VecDeque<Pending>,
     /// Changes with evidence that nobody took. Each comes back in its dialog once none is open.
     refused_proofs: VecDeque<Pending>,
@@ -405,7 +422,8 @@ pub struct State {
     returning: VecDeque<Value>,
     /// The store said what it had. Only then may something else take its place.
     drafts_known: bool,
-    drafts_kept: bool,
+    /// What this window last gave the store. `None` if there was nothing.
+    drafts_last: Option<Value>,
     /// The login ended, but not everything typed is on the disk yet.
     closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
@@ -457,6 +475,7 @@ pub struct PalItem {
 fn draft() -> Draft {
     Draft {
         replaces: None,
+        proof: Default::default(),
         title: TextEdit::default(),
         desc: TextEdit::default(),
         project: String::new(),
@@ -534,14 +553,15 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             draft: draft(),
-            refused_drafts: vec![],
+            laid: vec![],
+            brought: false,
             conflicts: VecDeque::new(),
             kept: None,
             refused_comments: VecDeque::new(),
             refused_proofs: VecDeque::new(),
             returning: VecDeque::new(),
             drafts_known: false,
-            drafts_kept: false,
+            drafts_last: None,
             closing: None,
             typed_last: None,
             editing_comment: None,
@@ -779,8 +799,13 @@ impl State {
             if self.awaiting_proof.is_empty() {
                 // A proposal cannot change the underlying object before review.
                 self.undo(true);
-                self.source_ref.clear();
-                self.evidence.clear();
+                let [note, source] = match op {
+                    "issue.create" => std::mem::take(&mut self.draft.proof),
+                    _ => self.take_proof(op, &input),
+                };
+                self.brought = !note.is_empty() || !source.is_empty();
+                self.evidence = TextEdit::new(note);
+                self.source_ref = TextEdit::new(source);
             }
             if op == "issue.create" {
                 input["mode"] = json!(zack_proto::Mode::Draft);
@@ -1133,7 +1158,7 @@ impl State {
             o => o.as_ref(),
         }
     }
-    /// The open dialog holds something typed or undecided, so nothing may take its place.
+    /// The open dialog holds something typed or undecided.
     pub(crate) fn holding(&self) -> bool {
         match self.dialog() {
             Some(Overlay::NewIssue | Overlay::NewProject) => {
@@ -1144,6 +1169,10 @@ impl State {
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
+    }
+    /// It asks which of two versions stays. Closing it is an answer, so only a person does that.
+    pub(crate) fn deciding(&self) -> bool {
+        matches!(self.ov, Some(Overlay::Conflict(_)))
     }
     /// What an issue is called for good. Its number changes once the server has it.
     fn thread(&self, id: &str) -> String {
@@ -1258,6 +1287,7 @@ impl State {
             (self.source_ref, self.evidence) = (text("source_ref"), text("note"));
             self.awaiting_proof.push((p.op, p.base_rev, p.input, None));
             self.ov = Some(Overlay::Evidence);
+            self.brought = true;
         }
     }
 
@@ -1314,13 +1344,23 @@ impl State {
     }
 
     pub fn undo(&mut self, sure: bool) {
-        if self.kept.is_some()
-            && self
-                .ov
-                .as_ref()
-                .is_none_or(|o| matches!(o, Overlay::Conflict(_)))
-            && let Some(p) = self.kept.take()
-        {
+        let free = self
+            .ov
+            .as_ref()
+            .is_none_or(|o| matches!(o, Overlay::Conflict(_)));
+        if let Some(Kept::Draft(v)) = &self.kept {
+            let v = v.clone();
+            self.lay_all();
+            if let Some(Overlay::Conflict(current)) = self.ov.take() {
+                self.conflicts.push_front(*current);
+            }
+            self.keep_refused(&v, false);
+            self.resume(v);
+            self.toast = None;
+            self.kept = None;
+            return;
+        }
+        if free && let Some(Kept::Conflict(p)) = self.kept.take() {
             if let Some(Overlay::Conflict(current)) = self.ov.take() {
                 self.conflicts.push_front(*current);
             }
@@ -1561,6 +1601,8 @@ impl State {
         if let Some(k) = jump {
             tx.scroll_key_to(k, 20.0);
         }
+        // What somebody left half-typed anywhere is on the disk from here on.
+        self.refresh_drafts();
         self.arm(tx);
         crate::platform::links::poll(self, tx);
     }
@@ -1728,9 +1770,10 @@ impl State {
                         if self.ov.is_none() {
                             self.draft = d;
                             self.ov = Some(Overlay::NewIssue);
+                            self.brought = true;
                             self.say(text, ToastAct::None);
                         } else {
-                            self.refused_drafts.push(d);
+                            self.laid.push(drafts::laid(drafts::dialog("issue", &d)));
                             self.say(
                                 "Not saved. Open New issue to edit your draft.",
                                 ToastAct::None,
@@ -1972,11 +2015,14 @@ impl State {
     }
 
     pub fn apply(&mut self, act: Act) {
-        // One rule for menus, keys, links and clicks: unsent text survives. What a dialog does itself
-        // and what leaves it open is named here, so a new action cannot break the rule.
+        // One rule for menus, keys, links and clicks: whatever opens something else closes the dialog
+        // and keeps its text. What a dialog does itself and what leaves it open is named here, so a
+        // new action cannot break the rule.
         let stays = matches!(
             act,
             Act::CloseOverlay
+                | Act::DropDraft
+                | Act::CheckUpdates
                 | Act::MenuRun(_)
                 | Act::DraftMenu(_)
                 | Act::DraftSet(..)
@@ -1994,8 +2040,20 @@ impl State {
                 | Act::Accent(_)
                 | Act::Mini
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
-        if !stays && self.holding() {
+        let same = match (&act, self.dialog()) {
+            (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
+            (Act::NewProject, Some(Overlay::NewProject)) => true,
+            (Act::Connect, Some(Overlay::Connect)) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if !stays && self.deciding() {
             return self.say("Finish or close this dialog first", ToastAct::None);
+        }
+        if !stays {
+            self.lay_all();
         }
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         if self.sure.is_some()
@@ -2675,41 +2733,26 @@ impl State {
                 self.refresh_drafts();
             }
             Act::CloseOverlay => {
-                self.question.clear();
                 self.ov = match self.ov.take() {
                     Some(Overlay::Conflict(p)) => {
                         if let Some(live) = &mut self.live {
                             live.keep(p.key.clone(), true);
                         }
                         self.say("Kept current version", ToastAct::Undo);
-                        self.kept = Some(p);
+                        self.kept = Some(Kept::Conflict(p));
                         None
-                    }
-                    Some(Overlay::NewIssue) => {
-                        if self.draft.replaces.is_some() {
-                            self.refused_drafts
-                                .push(std::mem::replace(&mut self.draft, draft()));
-                            self.say("Draft kept. Open New issue to continue.", ToastAct::None);
-                        }
-                        None
-                    }
-                    Some(Overlay::Evidence) => {
-                        let create = self
-                            .awaiting_proof
-                            .iter()
-                            .any(|(op, ..)| op == "issue.create");
-                        self.awaiting_proof.clear();
-                        if create {
-                            self.draft.replaces = self.refused_proof.take();
-                        } else {
-                            self.refused_proof = None;
-                        }
-                        create.then_some(Overlay::NewIssue)
                     }
                     Some(Overlay::Menu(m)) => m.back.map(|b| *b),
-                    _ => None,
+                    Some(o) => self.lay_by(o),
+                    None => None,
                 };
-                self.refresh_drafts();
+            }
+            Act::DropDraft => self.discard(),
+            Act::Resume(n) => {
+                if n < self.laid.len() {
+                    let v = self.laid.remove(n);
+                    self.reopen(v);
+                }
             }
             Act::CheckUpdates => self.shell.update.wanted = true,
             Act::ThemePicker => {
@@ -2724,12 +2767,11 @@ impl State {
             Act::Undo { sure } => self.undo(sure),
             Act::New(title) => {
                 if title.is_empty()
-                    && let Some(draft) = self.refused_drafts.pop()
+                    && let Some(v) = self.take_laid(|v| v["kind"] == "issue")
                 {
-                    self.draft = draft;
-                    self.ov = Some(Overlay::NewIssue);
-                    return;
+                    return self.reopen(v);
                 }
+                self.brought = false;
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
                 self.draft.project = self
@@ -2803,6 +2845,10 @@ impl State {
                 self.send("issue.create", None, input);
             }
             Act::NewProject => {
+                if let Some(v) = self.take_laid(|v| v["kind"] == "project") {
+                    return self.reopen(v);
+                }
+                self.brought = false;
                 self.draft = draft();
                 self.draft.lead = self.db.me.clone();
                 self.ov = Some(Overlay::NewProject);
@@ -2827,7 +2873,8 @@ impl State {
                 (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
             }
             Act::Connect => {
-                self.server.clear();
+                // Nobody is signed in there, so an address stays in this window and on no disk.
+                self.server = TextEdit::new(std::mem::take(&mut self.server.text));
                 self.ov = Some(Overlay::Connect);
             }
             Act::SignIn => self.sign_in(),
@@ -2890,6 +2937,11 @@ impl State {
                 return self.say("Approve the draft first", ToastAct::None);
             }
             if st == St::Needs {
+                let of = |v: &Value| v["kind"] == "question" && v["issue"] == *id;
+                if let Some(v) = self.take_laid(of) {
+                    return self.reopen(v);
+                }
+                self.brought = false;
                 self.question.clear();
                 self.ov = Some(Overlay::Question { issue: id });
             } else {
@@ -3273,6 +3325,13 @@ impl State {
             keys: "",
             act,
         };
+        // Dialogs somebody closed half-way.
+        let laid = self.laid.iter().enumerate().rev();
+        let laid = laid.map(|(n, v)| {
+            let act = Act::Resume(n);
+            plain(Glyph::Icon(&icons::PLUS), &drafts::name(v), act)
+        });
+        let laid = laid.filter(|c| hit(&c.text)).take(4).collect();
         let cmds = self.commands().into_iter().filter(|c| hit(&c.text));
         if q.is_empty() {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
@@ -3280,6 +3339,7 @@ impl State {
                 "Waiting for you",
                 waiting.map(|i| row(i, Act::Answer(i.id.clone()))).collect(),
             );
+            group("Drafts", laid);
             group("Commands", cmds.take(8).collect());
             return out;
         }
@@ -3314,6 +3374,7 @@ impl State {
             group("Commands", cmds);
         }
         group("Contacts", contacts);
+        group("Drafts", laid);
         let projects = self.db.projects.iter().filter(|p| hit(&p.name));
         group(
             "Projects",

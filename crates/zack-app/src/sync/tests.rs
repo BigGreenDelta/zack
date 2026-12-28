@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 
+mod kept;
 mod shown;
 
 /// Objects as the server names them.
@@ -2840,7 +2841,7 @@ fn evidence_the_disk_refuses_waits_for_the_open_dialog() {
     wait(&mut ui, "the issue", |s| {
         s.holding() && s.draft.title.text == "Something else"
     });
-    ui.update(|s, tx| s.run(Act::CloseOverlay, tx));
+    ui.update(|s, tx| s.run(Act::DropDraft, tx));
     wait(&mut ui, "the evidence", |s| {
         s.evidence.text == "Because of this" && s.source_ref.text == "Z-1"
     });

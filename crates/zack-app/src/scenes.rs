@@ -106,6 +106,11 @@ pub static SCENES: &[Scene] = &[
         issues(s);
         s.ov = Some(Overlay::Peek { id: "Z-42".into() });
     }),
+    ("draft-kept", |s| {
+        let words = "Invoice PDFs are empty in Safari";
+        at(s, [Act::New(words.into()), Act::CloseOverlay]);
+        at(s, [Act::New(String::new())]);
+    }),
     ("theme-light", |s| theme(s, Theme::Light)),
     ("theme-obsidian", |s| theme(s, Theme::Dark)),
     ("theme-black", |s| theme(s, Theme::Black)),

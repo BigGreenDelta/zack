@@ -624,6 +624,8 @@ struct Worker {
     unstored: Vec<(Pending, Option<String>, Seen)>,
     /// The same for typed text.
     undrafted: Option<Option<Value>>,
+    /// The drafts this window last read or wrote.
+    drafted: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
@@ -680,6 +682,7 @@ impl Worker {
             wake,
             unstored: vec![],
             undrafted: None,
+            drafted: None,
             unsaved: None,
             seen: 0,
             cmds,
@@ -802,7 +805,7 @@ impl Worker {
         }
     }
 
-    fn restore_conflicts(&self) {
+    fn restore_conflicts(&mut self) {
         if !self.shown || !self.owned() {
             return;
         }
@@ -838,7 +841,10 @@ impl Worker {
             }
         }
         match self.store.drafts() {
-            Ok(d) => self.tell(News::Drafts(d)),
+            Ok(d) => {
+                self.drafted.clone_from(&d);
+                self.tell(News::Drafts(d));
+            }
             Err(e) => tracing::warn!("drafts not read: {e}"),
         }
     }
@@ -1152,9 +1158,10 @@ impl Worker {
             }
         }
         if let Some(d) = &self.undrafted
-            && self.store.set_drafts(d.as_ref()).is_ok()
+            && let last = self.drafted.as_ref()
+            && self.store.set_drafts(last, d.as_ref()).is_ok()
         {
-            self.undrafted = None;
+            self.drafted = self.undrafted.take().flatten();
         }
         self.undrafted.is_none()
     }
