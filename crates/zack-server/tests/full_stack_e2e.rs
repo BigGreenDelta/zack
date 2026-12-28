@@ -781,7 +781,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
         assert_eq!(value["data"]["items"][0]["name"], op.name, "offloaded");
         mcp.push((result.to_string().len(), op.name));
     }
-    assert_eq!((rest.len(), mcp.len()), (58, 55));
+    assert_eq!((rest.len(), mcp.len()), (57, 54));
     rest.sort();
     mcp.sort();
     println!("BYTES largest ops over REST: {:?}", &rest[rest.len() - 5..]);
