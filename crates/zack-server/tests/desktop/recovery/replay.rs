@@ -38,7 +38,7 @@ async fn play(trace: Vec<u8>) {
     }
     let disk = Store::open(Some(&left)).unwrap();
     // A real invalid write must return its full text before it can be dismissed.
-    let rejected = "too long ".repeat(24);
+    let rejected = "too long".repeat(26);
     edit_title(&mut online, "Z-1", &rejected);
     until(
         &mut online,

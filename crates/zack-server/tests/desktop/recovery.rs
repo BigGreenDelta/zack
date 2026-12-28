@@ -14,6 +14,8 @@ struct Faults {
     cut_comment: bool,
     lose_priority: bool,
     block_updates: bool,
+    // Upgrade fixture for a server from before restore counters.
+    legacy_restore: bool,
     attempts: Vec<(String, Bytes, String)>,
     vault_reads: usize,
 }
@@ -47,6 +49,16 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 if path.ends_with("/issue.update") && rules.lock().unwrap().block_updates {
                     return StatusCode::FORBIDDEN.into_response();
                 }
+                if path.ends_with("/issue.update")
+                    && rules.lock().unwrap().legacy_restore
+                    && headers["if-zack-restore"] == "0"
+                {
+                    return (
+                        StatusCode::GONE,
+                        axum::Json(json!({"error":{"code":"cursor_expired"}})),
+                    )
+                        .into_response();
+                }
                 let response = client
                     .request(method, format!("{origin}{uri}"))
                     .headers(headers.clone())
@@ -60,7 +72,11 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     // Verify our server before exercising a newer server's additions.
                     serde_json::from_value::<zack_proto::SyncPage>(value.clone()).unwrap();
                     if value.get("restores").is_none() {
-                        value["restores"] = json!("0");
+                        value["restores"] = json!(if rules.lock().unwrap().legacy_restore {
+                            "1"
+                        } else {
+                            "0"
+                        });
                     }
                     let row =
                         json!({"kind":"future_object","id":"other-format","rev":"1","data":{}});
@@ -833,4 +849,78 @@ async fn two_windows_can_receive_the_same_receipt() {
         stack.op("issue.get", json!({"ref":"Z-2"})).await["title"],
         "Window B"
     );
+}
+
+#[tokio::test]
+async fn restored_workspace_does_not_accept_a_pre_restore_edit_at_the_same_revision() {
+    let stack = Stack::new().await;
+    stack.issue("Original").await;
+    let (mut login, rules) = intercept(&stack).await;
+    let upstream = login.origin.clone();
+    let (port, proxy) = relay(&upstream, 0).await;
+    login.origin = format!("http://127.0.0.1:{port}");
+    let home = Temp::new();
+    let file = home.0.join("db");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "snapshot", |s| s.db.issue("Z-1").is_some()).await;
+    proxy.abort();
+    assert!(proxy.await.unwrap_err().is_cancelled());
+    edit_title(&mut ui, "Z-1", "Local text");
+    until(&mut ui, "queued", |s| s.offline && s.queued == 1).await;
+    drop(ui);
+
+    // Reproduce a restore that reuses both the issue revision and the cursor.
+    let supports_restore = stack
+        .get("/api/v1/sync?since=0&limit=500")
+        .await
+        .is(200)
+        .json()
+        .get("restores")
+        .is_some();
+    let mut tx = stack.pool.begin().await.unwrap();
+    sqlx::query("UPDATE issues SET title='Restored' WHERE workspace_id=$1 AND number=1")
+        .bind(stack.ws)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let bump = if supports_restore {
+        "UPDATE workspaces SET restores=restores+1,access_epoch=access_epoch+1 WHERE id=$1"
+    } else {
+        rules.lock().unwrap().legacy_restore = true;
+        "UPDATE workspaces SET access_epoch=access_epoch+1 WHERE id=$1"
+    };
+    sqlx::query(bump)
+        .bind(stack.ws)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (_, proxy) = relay(&upstream, port).await;
+    let mut ui = window(&login, &file);
+    until(&mut ui, "restore conflict", |s| {
+        s.queued == 0
+            && s.db.issue("Z-1").is_some_and(|i| i.title == "Restored")
+            && matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="Local text")
+    })
+    .await;
+    let cache = Store::open(Some(&file)).unwrap();
+    let conflicts = cache.conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].2["code"], "cursor_expired");
+    assert_eq!(
+        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
+        "Restored"
+    );
+    drop(ui);
+    let mut ui = window(&login, &file);
+    until(
+        &mut ui,
+        "edit still offered",
+        |s| matches!(&s.ov,Some(Overlay::Conflict(p)) if p.input["patch"]["title"]=="Local text"),
+    )
+    .await;
+    write(&stack, &mut ui, &file, Act::Retry(conflicts[0].0.clone())).await;
+    assert_eq!(ui.state.db.issue("Z-1").unwrap().title, "Local text");
+    proxy.abort();
 }
