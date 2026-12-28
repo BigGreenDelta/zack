@@ -1298,7 +1298,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
     if !pending {
         return Ok(status("duplicate"));
     }
-    let row=sqlx::query(
+    let row=sqlx::query(&format!(
         "SELECT r.id,r.rev,r.state,r.body,r.deadline<=clock_timestamp() AS expired,a.id AS person FROM notification_outbox o
          JOIN notification_outbox receipt ON receipt.workspace_id=o.workspace_id AND receipt.id=coalesce(o.slack_batch,o.id)
            AND receipt.recipient=o.recipient AND receipt.connector_id=o.connector_id AND receipt.status='sent'
@@ -1308,8 +1308,8 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
            AND NOT EXISTS(SELECT FROM removed_logins l WHERE l.workspace_id=a.workspace_id AND lower(l.email)=lower(a.verified_email))
            AND lower(a.verified_email)=lower($5) AND receipt.dm=$6 AND receipt.provider_receipt=$7 AND o.status='sent'
-           AND r.kind='ask' AND r.archived_at IS NULL AND (r.issue_id IS NULL OR EXISTS(
-             SELECT FROM issues i WHERE i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.scope='workspace' AND i.archived_at IS NULL))")
+           AND r.kind='ask' AND r.archived_at IS NULL AND {}",
+         zack_core::slack_request_visible_sql(None)))
         .bind(ws).bind(outbox).bind(team).bind(uid).bind(email).bind(channel).bind(ts)
         .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
     let actor: Id = row.get("person");

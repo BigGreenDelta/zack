@@ -619,3 +619,57 @@ async fn unconfirmed_press_returns_503_and_retry_counts_once() {
     assert_eq!(answers, 1);
     assert_eq!(l.fake.lock().unwrap().edits.len(), 1);
 }
+
+#[tokio::test]
+async fn archiving_an_issue_leaves_its_questions_answerable_in_slack_and_in_zack() {
+    let l = setup().await;
+    let issue = l.issue(l.a.actor).await;
+    let ask = |id, question| {
+        l.op(l.agent,"request.ask",json!({"id":id,"issue":issue,"to":l.a.actor,"question":question,"options":["Yes","No"],"deadline":soon()}))
+    };
+    ask(Id::new_v4(), "Before?").await;
+    let before = l.last().await;
+    let in_app = Id::new_v4();
+    ask(in_app, "After?").await;
+    l.sql("UPDATE issues SET archived_at=now(),rev=rev+1 WHERE workspace_id=$1")
+        .await;
+    let after = l.last().await;
+    assert!(after.to_string().contains("After?"));
+    assert!(after.to_string().contains("zack.answer"));
+    assert!(!after.to_string().contains("Deploy"));
+    assert_eq!(l.press(&before, "UA", "1").await.1["status"], "answered");
+    l.answer(in_app).await;
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    assert_eq!(f.edits.len(), 2);
+    assert!(
+        f.edits
+            .iter()
+            .all(|edit| edit.to_string().contains("Answered by A"))
+    );
+}
+
+#[tokio::test]
+async fn archiving_a_private_issue_does_not_restore_access_to_the_question() {
+    let l = setup().await;
+    let issue = l.issue(l.a.actor).await;
+    l.op(l.a,"request.ask",json!({"id":Id::new_v4(),"issue":issue,"to":l.b.actor,"question":"Sensitive?","options":["Yes"],"deadline":soon()})).await;
+    let before = l.last().await;
+    l.sql("UPDATE connections SET scopes=ARRAY['private'] WHERE workspace_id=$1")
+        .await;
+    l.op(
+        l.a,
+        "issue.update",
+        json!({"id":issue,"expected":"1","patch":{"scope":"private"}}),
+    )
+    .await;
+    l.sql("UPDATE issues SET archived_at=now(),rev=rev+1 WHERE workspace_id=$1")
+        .await;
+    assert_eq!(l.press(&before, "UB", "1").await.0, 403);
+    l.drain().await;
+    let f = l.fake.lock().unwrap();
+    let edit = f.edits.last().unwrap();
+    assert_eq!(edit["ts"], before["ts"]);
+    assert!(!edit.to_string().contains("Sensitive"));
+    assert!(!edit.to_string().contains("zack.answer"));
+}

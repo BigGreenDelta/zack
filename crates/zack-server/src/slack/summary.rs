@@ -78,7 +78,7 @@ pub(super) async fn render(
 ) -> Result<Value, Failure> {
     // Only unlinked questions can contribute text. A group never contains
     // a title that a later privacy change would have to redact.
-    let row=sqlx::query(
+    let row=sqlx::query(&format!(
         "WITH members AS (
            SELECT o.id,o.item,o.template_args->>'event' AS event,o.created_at,
                   split_part(a.name,' ',1) AS author
@@ -90,11 +90,8 @@ pub(super) async fn render(
            SELECT m.*,r.deadline,(r.issue_id IS NULL AND r.kind='ask' AND m.event='request.opened') AS actionable
            FROM members m JOIN requests r ON r.workspace_id=$1
              AND m.item LIKE 'request:%' AND r.id=split_part(m.item,':',2)::uuid
-           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
-           LEFT JOIN actors creator ON creator.workspace_id=i.workspace_id AND creator.id=i.creator_id
            LEFT JOIN actors c ON c.workspace_id=$1 AND c.id=r.claimed_by
-           WHERE r.archived_at IS NULL AND (r.issue_id IS NULL OR (i.archived_at IS NULL AND
-                (i.scope='workspace' OR coalesce(creator.owner_id,creator.id)=$4))) AND (
+           WHERE r.archived_at IS NULL AND {} AND (
              (m.event='request.opened' AND (
                 (r.kind='ask' AND r.state='fallback' AND r.target_id=$4)
                 OR ((r.deadline IS NULL OR r.deadline>now()) AND (
@@ -118,7 +115,8 @@ pub(super) async fn render(
             (array_agg(DISTINCT author ORDER BY author) FILTER(WHERE event='request.answered'))[1:3] AS answered,
             to_char((min(deadline) FILTER(WHERE event='request.opened' AND deadline>now())) AT TIME ZONE a.slack_zone,
                     'YYYY-MM-DD HH24:MI')||' '||a.slack_zone AS due
-         FROM actors a LEFT JOIN live ON true WHERE a.workspace_id=$1 AND a.id=$4 GROUP BY a.slack_zone")
+         FROM actors a LEFT JOIN live ON true WHERE a.workspace_id=$1 AND a.id=$4 GROUP BY a.slack_zone",
+         zack_core::slack_request_visible_sql(Some("$4"))))
          .bind(j.ws).bind(refresh.unwrap_or(j.id)).bind(j.lease).bind(j.person).bind(refresh.is_some()).fetch_one(&mut **tx).await?;
     let decisions = row.get::<i64, _>("decisions");
     let updates = row.get::<i64, _>("updates");

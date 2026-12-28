@@ -455,24 +455,21 @@ async fn open_decision(tx: &mut Tx<'_>, j: &Job) -> Result<bool, Failure> {
     else {
         return Ok(false);
     };
-    let issue: Option<Option<Id>> = sqlx::query_scalar(
-        "SELECT r.issue_id FROM requests r LEFT JOIN actors c ON c.workspace_id=r.workspace_id AND c.id=r.claimed_by
+    let visible: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT {} FROM requests r LEFT JOIN actors c ON c.workspace_id=r.workspace_id AND c.id=r.claimed_by
       WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL
         AND ((r.kind='ask' AND r.state='fallback' AND r.target_id=$3)
         OR ((r.deadline IS NULL OR r.deadline>now()) AND (
           (r.kind IN ('ask','takeover','key') AND r.state='pending' AND r.target_id=$3)
           OR (r.kind='handoff' AND r.state='pending_release' AND coalesce(c.owner_id,c.id)=$3))))",
-    )
+        zack_core::slack_request_visible_sql(Some("$3")),
+    ))
     .bind(j.ws)
     .bind(id)
     .bind(j.person)
     .fetch_optional(&mut **tx)
     .await?;
-    match issue {
-        None => Ok(false),
-        Some(None) => Ok(true),
-        Some(Some(id)) => Ok(zack_core::access::actor_sees_issue(tx, j.ws, j.person, id).await?),
-    }
+    Ok(visible.unwrap_or(false))
 }
 
 const PERSON:&str="SELECT a.*,local_time::time AS t,
@@ -904,15 +901,15 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         );
         (text.clone(), format!("issues/{id}"), text)
     } else {
-        let r = sqlx::query(
+        let r = sqlx::query(&format!(
             "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
             i.number,i.title,author.name AS requester,k.minutes AS key_minutes,
             to_char(r.deadline AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_deadline,
             to_char(answer.created_at AT TIME ZONE recipient.slack_zone,'YYYY-MM-DD HH24:MI')||' '||recipient.slack_zone AS local_answer,
             floor(extract(epoch from clock_timestamp()-r.created_at)/60)::bigint AS minutes,
             answer.name AS answered_by,answer.choice,
-            coalesce(claimant.owner_id,claimant.id) AS releaser,(r.issue_id IS NULL OR
-            (i.scope='workspace' AND i.archived_at IS NULL AND i.id IS NOT NULL)) AS public
+            coalesce(claimant.owner_id,claimant.id) AS releaser,
+            {public} AS public, {visible} AS visible
             FROM requests r JOIN actors author ON author.workspace_id=r.workspace_id AND author.id=r.requester_id
             JOIN actors recipient ON recipient.workspace_id=r.workspace_id AND recipient.id=$3
             LEFT JOIN key_batches k ON k.workspace_id=r.workspace_id AND k.request_id=r.id AND r.kind='key'
@@ -923,19 +920,18 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                 ORDER BY m.sync_seq DESC LIMIT 1
             ) answer ON r.state='answered'
             LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
-            LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
+            LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.archived_at IS NULL
             WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL",
-        )
+            public = zack_core::slack_request_visible_sql(None),
+            visible = zack_core::slack_request_visible_sql(Some("$3")),
+        ))
         .bind(j.ws)
         .bind(id)
         .bind(j.person)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Skip("removed"))?;
-        if let Some(issue) = r.get::<Option<Id>, _>("issue_id")
-            && !r.get::<bool, _>("public")
-            && !zack_core::access::actor_sees_issue(tx, j.ws, j.person, issue).await?
-        {
+        if !r.get::<bool, _>("visible") {
             if !existing {
                 return Err(Skip("private"));
             }
@@ -1070,7 +1066,9 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             format!("approve/{id}")
         } else {
             r.get::<Option<Id>, _>("issue_id")
-                .filter(|_| r.get::<bool, _>("public"))
+                .filter(|_| {
+                    r.get::<bool, _>("public") && r.get::<Option<i64>, _>("number").is_some()
+                })
                 .map(|issue| format!("issues/{issue}"))
                 .unwrap_or_default()
         };

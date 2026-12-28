@@ -20,6 +20,14 @@ pub async fn forget(tx: &mut Tx<'_>, workspace: Id, kind: &str, id: Id) -> Resul
     Ok(())
 }
 
+/// A live request (alias r) can outlast its issue. Pass the recipient's SQL
+/// bind for a private link, or None for text and buttons visible in Slack.
+pub fn slack_request_visible_sql(reader: Option<&str>) -> String {
+    let reader = reader.unwrap_or("NULL::uuid");
+    let standing = zack_memory::scope::standing("'issue'", "r.issue_id", reader, reader);
+    format!("(r.issue_id IS NULL OR {standing}<2)")
+}
+
 /// Only identifiers go into the queue. Resolve content and DM membership again
 /// at delivery. An edit never starts a conversation on its own.
 async fn enqueue(
