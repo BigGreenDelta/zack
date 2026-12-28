@@ -1,16 +1,20 @@
 //! What a person signed in on a phone moves through: the bar with the five places, the lists
 //! of issues and pages, and the search. Every list goes on to its last row.
 use super::{home::*, long::*, *};
-use axum::extract::Query;
+use axum::extract::{MatchedPath, Query};
 use sqlx::postgres::PgRow;
-use zack_core::access::open_sql;
+use zack_core::access::{open_sql, standing_sql};
 use zack_proto::{EntityKind, Hit, List, SearchInput};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/issues", routing::get(issues).post(issues_post))
-        .route("/wiki", routing::get(pages).post(pages_post))
-        .route("/search", routing::get(search).post(search_post))
+        .route("/issues", routing::get(issues).post(door))
+        .route("/wiki", routing::get(pages).post(door))
+        .route("/search", routing::get(search).post(door))
+}
+/// Signing in on a page that takes no other form. Only the addresses above lead here.
+async fn door(State(app): AppRef, path: MatchedPath, request: Request) -> Response {
+    enter(&app, path.as_str(), request).await
 }
 
 // The frame
@@ -33,24 +37,26 @@ const TABS: [(Tab, &str, &str); 5] = [
 ];
 /// A page of somebody who is signed in.
 pub(super) fn shell(status: u16, title: &str, tab: Tab, main: &str) -> Response {
+    let waiting = here(|h| h.waiting);
     let mut nav = String::from("<nav aria-label=\"Main\">");
     for (place, path, label) in TABS {
-        let here = if place == tab {
+        let current = if place == tab {
             " aria-current=\"page\""
         } else {
             ""
         };
-        let _ = write!(nav, "<a href=\"{path}\"{here}>{label}</a>");
+        // What waits is seen from everywhere.
+        let waiting = match waiting {
+            n if n > 0 && place == Tab::Inbox => format!(
+                "<span>{label} <b>{}<i> waiting</i></b></span>",
+                if n > 99 { "99+".into() } else { n.to_string() }
+            ),
+            _ => label.into(),
+        };
+        let _ = write!(nav, "<a href=\"{path}\"{current}>{waiting}</a>");
     }
     nav.push_str("</nav>");
-    frame(status, title, " class=\"wide app\"", &script(), &nav, main)
-}
-/// For pages with a text somebody may have typed at length.
-pub(super) fn script() -> String {
-    format!(
-        "<script src=\"/assets/{}\" defer></script>",
-        assets::script()
-    )
+    frame(status, title, " class=\"wide app\"", "", &nav, main)
 }
 
 /// What the address asks for. Anything unusable counts as absent.
@@ -62,6 +68,10 @@ pub(super) struct Look {
     pub project: String,
     pub after: String,
     pub part: String,
+    /// The comment that was sent just now.
+    pub said: String,
+    /// The place in a page that was changed just now.
+    pub at: String,
 }
 impl Look {
     pub fn of(parts: &Parts) -> Self {
@@ -90,6 +100,16 @@ pub(super) struct Item {
     pub title: String,
     pub detail: String,
     pub chip: String,
+    /// The class that colours the chip.
+    pub tone: &'static str,
+}
+/// The colour of a status, as on the desktop.
+pub(super) fn tone(status: &str) -> &'static str {
+    match status {
+        "in_progress" | "in_review" => "works",
+        "done" => "done",
+        _ => "",
+    }
 }
 /// As many rows as fit into `limit` bytes, at least one, and how many that are.
 pub(super) fn rows<T>(all: &[T], limit: usize, item: impl Fn(&T) -> Item) -> (String, usize) {
@@ -101,11 +121,12 @@ pub(super) fn rows<T>(all: &[T], limit: usize, item: impl Fn(&T) -> Item) -> (St
             title,
             detail,
             chip,
+            tone,
         } = item(one);
         let chip = if chip.is_empty() {
             chip
         } else {
-            format!("<span class=\"chip\">{}</span>", esc(&chip))
+            format!("<span class=\"chip {tone}\">{}</span>", esc(&chip))
         };
         let piece = format!(
             "<li><a href=\"{}\"><span><b>{title}</b><small>{detail}</small></span>{chip}</a></li>",
@@ -219,6 +240,7 @@ pub(super) fn issue_item(row: &PgRow) -> Item {
             300,
         ),
         chip: words(row.get("status")),
+        tone: tone(row.get("status")),
     }
 }
 async fn issues(State(app): AppRef, request: Request) -> Response {
@@ -302,9 +324,6 @@ pub(super) fn count(total: i64) -> String {
         n => format!(" <span class=\"n\">{n}</span>"),
     }
 }
-async fn issues_post(State(app): AppRef, request: Request) -> Response {
-    enter(&app, "/issues", request).await
-}
 
 // Pages
 
@@ -347,6 +366,7 @@ pub(super) fn page_item(row: &PgRow) -> Item {
             "private" => "Private".into(),
             _ => String::new(),
         },
+        tone: "",
     }
 }
 async fn pages(State(app): AppRef, request: Request) -> Response {
@@ -377,9 +397,6 @@ async fn pages(State(app): AppRef, request: Request) -> Response {
         Ok(shell(200, "Wiki", Tab::Wiki, &main))
     })
     .await
-}
-async fn pages_post(State(app): AppRef, request: Request) -> Response {
-    enter(&app, "/wiki", request).await
 }
 
 // Search
@@ -412,6 +429,132 @@ fn passage(text: &str) -> String {
     }
     out
 }
+/// Number and status of the issues among the hits, and of those the comments belong to.
+async fn numbers(
+    app: &App,
+    caller: &Caller,
+    hits: &[Hit],
+) -> Result<HashMap<Id, (i64, String)>, ErrorCode> {
+    let ids: Vec<Id> = hits.iter().map(|hit| object(&hit.source.r#ref).1).collect();
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let rows = sqlx::query(&format!(
+        "SELECT x.id,i.number,i.status FROM unnest($5::uuid[]) x(id)
+         LEFT JOIN comments c ON c.workspace_id=$1 AND c.id=x.id
+         JOIN issues i ON i.workspace_id=$1 AND i.id=coalesce(c.issue_id,x.id) WHERE {open}",
+        open = open_sql("'issue'", "i.id")
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let one = |row: &PgRow| (row.get("id"), (row.get("number"), row.get("status")));
+    Ok(rows.iter().map(one).collect())
+}
+/// Decisions of this person whose question or answer has all of these words, by the rules of
+/// the card they lead to.
+async fn find_decisions(
+    app: &App,
+    caller: &Caller,
+    words: &str,
+    after: Option<(i64, Id)>,
+    limit: i64,
+) -> Result<Found, ErrorCode> {
+    let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let rows = sqlx::query(&format!(
+        "SELECT * FROM (
+           SELECT r.id,said.question,said.answer,who.name AS requester,i.number,count(*) OVER () AS total,
+             -(extract(epoch FROM r.created_at)*1000000)::bigint AS micros
+           FROM requests r
+           JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
+           LEFT JOIN actors worker ON worker.workspace_id=r.workspace_id AND worker.id=coalesce(r.claimed_by,r.target_id)
+           LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id
+           CROSS JOIN LATERAL (SELECT
+             CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' ELSE r.body->>'need' END AS question,
+             CASE r.kind WHEN 'ask' THEN r.outcome->>'text' END AS answer) said
+           WHERE r.workspace_id=$1 AND r.archived_at IS NULL AND r.kind IN ('ask','takeover','handoff')
+             AND (r.target_id=$2 OR r.kind='handoff' AND $2 IN (worker.id,worker.owner_id))
+             AND (r.issue_id IS NULL OR {known}<2)
+             AND NOT EXISTS(SELECT FROM unnest($5::text[]) w WHERE position(w IN lower(concat_ws(' ',said.question,said.answer)))=0)
+         ) found WHERE $7::bigint IS NULL OR (micros,id)>($7,$8) ORDER BY micros,id LIMIT $6",
+        known = standing_sql("'issue'", "r.issue_id")
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(words)
+    .bind(limit + 1)
+    .bind(after.map(|a| a.0))
+    .bind(after.map(|a| a.1))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let total = rows.first().map_or(0, |r| r.get("total"));
+    Ok(Found { rows, total })
+}
+fn decision_item(row: &PgRow) -> Item {
+    let answer: Option<String> = row.get("answer");
+    let number: Option<i64> = row.get("number");
+    let question: Option<String> = row.get("question");
+    Item {
+        href: format!("/approve/{}", row.get::<Id, _>("id")),
+        title: fit(&question.unwrap_or_default(), 300),
+        detail: fit(
+            &joined(&[
+                answer.map(|text| format!("Answer: {text}")),
+                Some(format!("From {}", row.get::<&str, _>("requester"))),
+                number.map(|n| format!("Z-{n}")),
+            ]),
+            300,
+        ),
+        chip: "Decision".into(),
+        tone: "",
+    }
+}
+/// The few decisions above the other hits, or the list of all of them.
+async fn decisions(
+    app: &App,
+    caller: &Caller,
+    words: &str,
+    look: &Look,
+) -> Result<String, ErrorCode> {
+    let all = look.show == "decisions";
+    if !all && !look.after.is_empty() {
+        return Ok(String::new());
+    }
+    let limit = if all { ROWS } else { 3 };
+    let after = look.moment().filter(|_| all);
+    let found = find_decisions(app, caller, words, after, limit).await?;
+    if found.rows.is_empty() {
+        return Ok(String::new());
+    }
+    let few = &found.rows[..found.rows.len().min(limit as usize)];
+    let (list, shown) = rows(few, if all { ROOM } else { 3_000 }, decision_item);
+    let here = format!("/search?q={}&show=decisions", encode(words));
+    let more = if all {
+        onward(found.rows.len(), shown, || {
+            format!("{here}&after={}", moment_of(&few[shown - 1]))
+        })
+    } else if found.rows.len() > shown {
+        let n = found.total;
+        format!(
+            "<p class=\"next\"><a href=\"{}\">All {n} decisions</a></p>",
+            esc(&here)
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!("<h2>Decisions</h2>{list}{more}"))
+}
 async fn search(State(app): AppRef, request: Request) -> Response {
     signed(&app, request, "/search", async |caller, look| {
         let words = look.q.trim();
@@ -427,11 +570,15 @@ async fn search(State(app): AppRef, request: Request) -> Response {
         if words.is_empty() {
             return Ok(page(
                 200,
-                "<p>Finds issues, comments, wiki pages, facts and projects.</p>",
+                "<p>Finds issues, comments, wiki pages, facts, projects and your decisions.</p>",
             ));
         }
         if let Some(id) = numbered(&app, &caller, words).await? {
             return Ok(redirect(&format!("/issues/{id}")));
+        }
+        let decided = decisions(&app, &caller, words, &look).await?;
+        if look.show == "decisions" && !decided.is_empty() {
+            return Ok(page(200, &decided));
         }
         let input = SearchInput {
             query: words.chars().take(200).collect(),
@@ -450,9 +597,10 @@ async fn search(State(app): AppRef, request: Request) -> Response {
         };
         let found = match fetch(&app, &caller, Input::Search(Box::new(input))).await {
             Ok(found) => found,
-            Err(ErrorCode::InvalidInput) => {
+            Err(ErrorCode::InvalidInput) if decided.is_empty() => {
                 return Ok(page(400, "<p>Zack cannot search for this. Try other words.</p>"));
             }
+            Err(ErrorCode::InvalidInput) => return Ok(page(200, &decided)),
             Err(ErrorCode::CursorExpired) => {
                 return Ok(page(410, "<p>These results are out of date. Search again.</p>"));
             }
@@ -462,9 +610,14 @@ async fn search(State(app): AppRef, request: Request) -> Response {
         if found.items.is_empty() {
             return Ok(page(
                 200,
-                "<p role=\"status\">Nothing found. Try fewer or other words.</p>",
+                if decided.is_empty() {
+                    "<p role=\"status\">Nothing found. Try fewer or other words.</p>"
+                } else {
+                    &decided
+                },
             ));
         }
+        let numbers = numbers(&app, &caller, &found.items).await?;
         let (list, _) = rows(&found.items, usize::MAX, |hit| {
             let (kind, id) = object(&hit.source.r#ref);
             let (href, chip) = match kind {
@@ -474,13 +627,27 @@ async fn search(State(app): AppRef, request: Request) -> Response {
                 "comment" => (format!("/comments/{id}"), "Comment"),
                 _ => (format!("/facts/{id}"), "Fact"),
             };
+            let known = numbers.get(&id);
+            let mut detail = passage(&hit.excerpt);
+            if let Some((number, _)) = known {
+                detail = format!("Z-{number} · {detail}");
+            }
+            // Two issues with the same title differ in their number and their status.
+            let status = known.map(|(_, status)| status.as_str());
+            let status = status.filter(|_| kind == "issue");
             Item {
                 href,
                 title: fit(&hit.title, 300),
-                detail: passage(&hit.excerpt),
-                chip: chip.into(),
+                detail,
+                chip: status.map_or(chip.into(), super::home::words),
+                tone: status.map_or("", tone),
             }
         });
+        let list = if decided.is_empty() {
+            list
+        } else {
+            format!("{decided}<h2>Everything else</h2>{list}")
+        };
         let more = found.cursor.map_or(String::new(), |cursor| {
             onward(1, 0, || {
                 format!("/search?q={}&after={}", encode(words), encode(&cursor))
@@ -520,9 +687,6 @@ async fn numbered(app: &App, caller: &Caller, words: &str) -> Result<Option<Id>,
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)
-}
-async fn search_post(State(app): AppRef, request: Request) -> Response {
-    enter(&app, "/search", request).await
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! The front page: sign-in, then what waits for this person, and one issue or page at a time.
 //! Hidden and missing records give the same answer.
-use super::{lists::*, long::*, *};
+use super::{form::Why, lists::*, long::*, *};
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_proto::{Fact, FactListInput, List, Page};
+use zack_proto::{EventListInput, EventListOutput, Fact, FactListInput, List, Page};
 
 /// Decisions on one page, and issues and pages below them.
 const NEEDS: i64 = 15;
@@ -236,6 +236,7 @@ pub(super) fn front(path: &str) -> SignIn<'_> {
         path,
         intro: INTRO,
         front: true,
+        form: None,
     }
 }
 /// The two sign-in steps on a page that takes no other form.
@@ -260,35 +261,15 @@ pub(super) async fn signed(
     let (parts, _) = request.into_parts();
     let run = async {
         match person(app, &parts).await? {
-            Some(caller) => show(caller, Look::of(&parts)).await,
+            Some(caller) => {
+                settle(app, &caller).await;
+                show(caller, Look::of(&parts)).await
+            }
             None => Ok(front(path).show(app, &parts, 200, None)),
         }
     };
     run.await.unwrap_or_else(unread)
 }
-/// The sign-in ended while somebody was writing. Their text comes back with the form.
-pub(super) fn asleep(app: &App, parts: &Parts, path: &str, text: &str) -> Response {
-    let mut intro = String::from(INTRO);
-    if !text.trim().is_empty() {
-        let _ = write!(
-            intro,
-            "<label class=\"f\">Your text was not saved. Copy it before you sign in.<textarea class=\"t\" rows=\"4\" readonly>\n{}</textarea></label>",
-            exact(&text.chars().take(8_000).collect::<String>())
-        );
-    }
-    let door = SignIn {
-        path,
-        intro: &intro,
-        front: false,
-    };
-    door.show(
-        app,
-        parts,
-        401,
-        Some("You were signed out. Nothing was changed."),
-    )
-}
-
 pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
     signed(&app, request, "/", async |caller, look| {
         overview(&app, &caller, &look).await
@@ -373,6 +354,13 @@ async fn overview(app: &App, caller: &Caller, look: &Look) -> Result<Response, E
         csrf(app, &holder(caller), "/logout")
     );
     Ok(shell(200, "Inbox", Tab::Inbox, &main))
+}
+/// How many decisions wait for this person.
+pub(super) async fn waiting(app: &App, caller: &Caller) -> Result<i64, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    Ok(find_needs(&mut tx, &viewer, None, 1).await?.total)
 }
 /// What waits next, after a decision was made.
 pub(super) async fn next(
@@ -488,6 +476,7 @@ fn need_item(row: &PgRow) -> Item {
             240,
         ),
         chip: chip.into(),
+        tone: "",
     }
 }
 
@@ -614,25 +603,42 @@ pub(super) fn unread(code: ErrorCode) -> Response {
     }
 }
 
-/// A comment that did not arrive, to show again.
+/// What a form on the page of an issue came back with.
 #[derive(Default)]
-pub(super) struct Written {
-    pub status: Option<u16>,
-    pub message: Option<&'static str>,
-    pub text: String,
+pub(super) struct Written<'a> {
+    pub why: Option<Why>,
+    /// A comment that did not arrive, and the id of that write.
+    pub text: Option<(&'a str, Option<&'a str>)>,
+}
+/// The status before an issue was closed, as its history tells it.
+async fn closed_from(app: &App, caller: &Caller, id: Id) -> Option<String> {
+    let input = EventListInput {
+        subject: Some(Ref::Object {
+            kind: "issue".into(),
+            id,
+        }),
+        limit: Some(20),
+        cursor: None,
+    };
+    let events = fetch(app, caller, Input::EventList(Box::new(input))).await;
+    let events: EventListOutput = serde_json::from_value(events.ok()?).ok()?;
+    let mut changes = events.items.into_iter().flat_map(|e| e.changes);
+    let last = changes.find(|c| c.field == "status")?;
+    let before = last.before?.as_str()?.to_owned();
+    (!matches!(before.as_str(), "done" | "canceled")).then_some(before)
 }
 pub(super) async fn issue_page(
     app: &App,
     caller: &Caller,
     id: Id,
     look: &Look,
-    written: Written,
+    written: Written<'_>,
 ) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(&format!(
-        "SELECT i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.due_on,p.name AS project,a.name AS assignee
+        "SELECT i.number,i.rev,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.due_on,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -674,17 +680,18 @@ pub(super) async fn issue_page(
     let body = issue.get::<Option<String>, _>("body").unwrap_or_default();
     let leaves = leaves(&body);
     let (part, range) = pick(&leaves, &look.part);
-    let mut main = note(written.message);
+    let mut main = written.why.as_ref().map_or(String::new(), Why::note);
     // The first page shows everything. Later ones go on with the text or the comments.
     let first = part == 1 && after.is_none();
     let _ = write!(
         main,
-        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"{path}/edit\">Edit</a></div><article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{}</div><h1>{}</h1>",
+        "<div class=\"bar\"><p><a href=\"{}</a></p><a href=\"{path}/edit\">Edit</a></div><article class=\"card\"><div class=\"top\"><b>Z-{number}</b><span class=\"chip {}\">{}</span>{}</div><h1>{}</h1>",
         if first {
             "/issues\">← Issues".into()
         } else {
             format!("{path}\">← Z-{number}")
         },
+        tone(status),
         words(status),
         if issue.get::<&str, _>("scope") == "private" {
             "<span class=\"chip\">Private</span>"
@@ -701,23 +708,35 @@ pub(super) async fn issue_page(
         main.push_str(&turn(&path, part, leaves.len()));
     }
     if first {
-        main.push_str(&write::steps(app, caller, id, status, open));
+        let before = if open {
+            None
+        } else {
+            closed_from(app, caller, id).await
+        };
+        main.push_str(&write::steps(
+            app,
+            caller,
+            id,
+            (status, issue.get("rev")),
+            before.as_deref(),
+        ));
     }
     main.push_str("</article>");
     if part == 1 {
         let form = if after.is_none() {
-            write::comment_form(app, caller, id, &written.text)
+            write::comment_form(app, caller, id, written.text)
         } else {
             String::new()
         };
         // What was typed comes back whole, whatever it weighs.
-        let taken = main.len() + form.len() - exact(&written.text).len();
+        let came = written.text.map_or(0, |(text, _)| typed(text).len());
+        let taken = main.len() + form.len() - came;
         let room = ISSUE.saturating_sub(taken).clamp(600, TALK);
-        main.push_str(&talk(&path, &form, &comments, room));
+        main.push_str(&talk(&path, &form, &comments, room, look.said.parse().ok()));
     }
     let title = format!("Z-{number}");
     Ok(shell(
-        written.status.unwrap_or(200),
+        written.why.map_or(200, |why| why.status),
         &title,
         Tab::Issues,
         &main,
@@ -759,7 +778,8 @@ fn facts(issue: &PgRow) -> String {
     out
 }
 /// The comments, newest first, below the field for a new one. They get `room` bytes of markup.
-fn talk(path: &str, form: &str, comments: &[PgRow], mut room: usize) -> String {
+/// `said` was sent just now, and the browser stops at it.
+fn talk(path: &str, form: &str, comments: &[PgRow], mut room: usize, said: Option<Id>) -> String {
     let mut out = format!(
         "<section class=\"card\" id=\"comments\"><h2>Comments{}</h2>{form}",
         count(comments.first().map_or(0, |c| c.get("total")))
@@ -783,11 +803,21 @@ fn talk(path: &str, form: &str, comments: &[PgRow], mut room: usize) -> String {
             );
         }
         let said = format!(
-            "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{text}</div>",
+            "<div class=\"say\"{}><p class=\"fine\"><b>{}</b> · {}{}</p>{text}</div>",
+            if said == Some(id) {
+                " id=\"saved\""
+            } else {
+                ""
+            },
             fit(comment.get("name"), 160),
             comment
                 .get::<Time, _>("created_at")
-                .format("%b %-d, %Y, %H:%M UTC")
+                .format("%b %-d, %Y, %H:%M UTC"),
+            if said == Some(id) {
+                " · <span class=\"ok\" role=\"status\">Sent</span>"
+            } else {
+                ""
+            }
         );
         room = room.saturating_sub(said.len());
         out.push_str(&said);
@@ -820,7 +850,13 @@ pub(super) async fn fact(State(app): AppRef, Path(id): Path<String>, request: Re
         drop(tx);
         let home = home.ok_or(ErrorCode::NotFound)?;
         let mut cursor = None;
+        let mut left = 50;
         let fact = loop {
+            // More than anybody keeps on one page. Do not read on forever.
+            left -= 1;
+            if left < 0 {
+                return Err(ErrorCode::NotFound);
+            }
             let input = FactListInput {
                 page: home,
                 as_of: None,
@@ -900,7 +936,15 @@ async fn wiki_page(
         fit(&page.title, 400)
     );
     if !more {
-        main.push_str(&markdown_part(&page.markdown, range));
+        // After an edit, the place that was changed.
+        let at = look.at.parse::<usize>().ok();
+        let at = at.filter(|at| range.contains(at) && page.markdown.is_char_boundary(*at));
+        if let Some(at) = at {
+            main.push_str(&markdown_part(&page.markdown, range.start..at));
+            main.push_str("<p class=\"ok\" id=\"saved\" role=\"status\">Saved</p>");
+        }
+        let rest = at.unwrap_or(range.start)..range.end;
+        main.push_str(&markdown_part(&page.markdown, rest));
         main.push_str(&turn(path, part, leaves.len()));
     }
     main.push_str("</article>");

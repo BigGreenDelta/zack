@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod assets;
 mod decide;
+mod form;
 mod home;
 mod keys;
 mod lists;
@@ -28,11 +29,13 @@ use axum::{
     routing,
 };
 use chrono::{TimeDelta, Utc};
-use long::{fit, fits};
+use long::{fit, fits, tidy};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::Row;
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fmt::Write,
     sync::{Arc, LazyLock},
 };
@@ -55,6 +58,28 @@ static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
         "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     )
 });
+
+/// What every page of one answer needs to know without being told by its caller.
+#[derive(Default)]
+struct Here {
+    /// Who is signed in. The browser keeps unsent text for them only.
+    me: Option<Id>,
+    /// How many decisions wait, for the bar.
+    waiting: i64,
+    /// Bytes that came with a form and may come back. They count towards no limit.
+    typed: usize,
+}
+tokio::task_local! { static HERE: RefCell<Here>; }
+/// Pages outside of `routes` have nothing to tell.
+fn here<T: Default>(with: impl FnOnce(&mut Here) -> T) -> T {
+    HERE.try_with(|h| with(&mut h.borrow_mut()))
+        .unwrap_or_default()
+}
+/// The count is a hint, so it is never the reason for an error.
+async fn settle(app: &App, caller: &Caller) {
+    let waiting = home::waiting(app, caller).await.unwrap_or_default();
+    here(|h| h.waiting = waiting);
+}
 
 /// Whether a person looks at the answer. Addresses for programs never count.
 fn by_person(request: &Request) -> bool {
@@ -145,6 +170,11 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
         .route("/install.sh", routing::get(install))
+        .layer(axum::middleware::from_fn(
+            async |request: Request, next: Next| {
+                HERE.scope(RefCell::default(), next.run(request)).await
+            },
+        ))
         .layer(tower_http::compression::CompressionLayer::new())
 }
 /// Icons and the manifest. Browsers may keep them for a day.
@@ -239,12 +269,15 @@ fn frame(
     nav: &str,
     main: &str,
 ) -> Response {
+    let (me, typed) = here(|h| (h.me, h.typed));
+    let me = me.map_or(String::new(), |me| format!(" data-me=\"{me}\""));
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><link rel=\"stylesheet\" href=\"/assets/{}\"></head><body{attributes}><header><a href=\"/\" aria-label=\"Zack\" title=\"Home\"></a></header>{nav}<main>{main}</main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><link rel=\"stylesheet\" href=\"/assets/{}\"><script src=\"/assets/{}\" defer></script></head><body{attributes}{me}><header><a href=\"/\" aria-label=\"Zack\" title=\"Home\"></a></header>{nav}<main>{main}</main></body></html>",
         esc(title),
-        assets::style()
+        assets::style(),
+        assets::script()
     );
-    if html.len() >= PAGE_LIMIT {
+    if html.len() >= PAGE_LIMIT + typed {
         tracing::error!(bytes = html.len(), "page over its limit");
         html =
             "<!doctype html><title>Zack</title><p>This page is too large. Open it in the Zack app."
@@ -340,6 +373,8 @@ struct Form {
     rev: Option<Rev>,
     minutes: Option<u16>,
     answer: String,
+    /// Who opened the form.
+    by: String,
     /// Proof that a change too long for its card was opened to its end.
     whole: String,
     collection: String,
@@ -350,7 +385,10 @@ struct Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
+        Ok(caller) if caller.human && caller.via == Via::Cookie => {
+            here(|h| h.me = Some(caller.principal.actor));
+            Ok(Some(caller))
+        }
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }
@@ -368,6 +406,13 @@ struct SignIn<'a> {
     intro: &'a str,
     /// The front door also offers another code and the way to get the app.
     front: bool,
+    /// The address of a form that waits for the sign-in, and its fields.
+    form: Option<(&'a str, &'a str)>,
+}
+enum Step {
+    /// Signed in, with the cookie to keep.
+    In(HeaderValue),
+    Page(Response),
 }
 impl SignIn<'_> {
     fn show(&self, app: &App, parts: &Parts, status: u16, message: Option<&str>) -> Response {
@@ -402,9 +447,17 @@ impl SignIn<'_> {
     ) -> Response {
         let token = csrf(app, pre, self.path);
         let form = format!(
-            "<p>If <b>{0}</b> has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button><input type=\"hidden\" name=\"email\" value=\"{0}\"><button class=\"q\" name=\"action\" value=\"email\" formnovalidate>Send a new code</button><p class=\"more\"><a href=\"{1}\">Use a different email</a></p>",
+            "<p>If <b>{0}</b> has access, a code is on its way. It works for 10 minutes.</p><input type=\"hidden\" name=\"challenge\" value=\"{challenge}\"><label class=\"f\">Six-digit code<input class=\"t code\" name=\"otp\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required autofocus></label><button class=\"p\" name=\"action\" value=\"verify\">Sign in</button><input type=\"hidden\" name=\"email\" value=\"{0}\"><button class=\"q\" name=\"action\" value=\"email\" formnovalidate>Send a new code</button>{1}",
             cut(email.trim(), 254),
-            esc(self.path)
+            // A link would leave behind what waits here.
+            if self.form.is_some() {
+                "<button class=\"q\" name=\"action\" value=\"restart\" formnovalidate>Use a different email</button>".into()
+            } else {
+                format!(
+                    "<p class=\"more\"><a href=\"{}\">Use a different email</a></p>",
+                    esc(self.path)
+                )
+            }
         );
         self.wrap(app, status, message, pre, &token, &form)
     }
@@ -417,11 +470,12 @@ impl SignIn<'_> {
         token: &str,
         form: &str,
     ) -> Response {
+        let (to, waiting) = self.form.unwrap_or((self.path, ""));
         let mut body = format!(
-            "{LOGO}{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{form}</form>",
+            "{LOGO}{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">{waiting}{form}</form>",
             note(message),
             self.intro,
-            esc(self.path)
+            esc(to)
         );
         if self.front {
             body.push_str(home::GET_ZACK);
@@ -437,16 +491,26 @@ impl SignIn<'_> {
     }
     /// Handles the two sign-in steps. Success returns to the same page.
     async fn post(&self, app: &Arc<App>, parts: &Parts, form: &Form) -> Response {
+        match self.step(app, parts, form).await {
+            Step::In(cookie) => {
+                let mut reply = redirect(self.path);
+                reply.headers_mut().insert(header::SET_COOKIE, cookie);
+                reply
+            }
+            Step::Page(page) => page,
+        }
+    }
+    async fn step(&self, app: &Arc<App>, parts: &Parts, form: &Form) -> Step {
         let Some(pre) = pre_cookie(parts).filter(|pre| csrf_valid(app, pre, self.path, &form.csrf))
         else {
-            return self.show(
+            return Step::Page(self.show(
                 app,
                 parts,
                 403,
                 Some("This page was open too long. Start again."),
-            );
+            ));
         };
-        match form.action.as_str() {
+        Step::Page(match form.action.as_str() {
             "email" => {
                 // Two taps on one form ask for one code.
                 let tap = app.keys.mac(
@@ -478,11 +542,7 @@ impl SignIn<'_> {
                     }
                 };
                 match done {
-                    Ok(cookie) => {
-                        let mut reply = redirect(self.path);
-                        reply.headers_mut().insert(header::SET_COOKIE, cookie);
-                        reply
-                    }
+                    Ok(cookie) => return Step::In(cookie),
                     Err(ErrorCode::Unauthenticated) => match form.challenge {
                         Some(challenge) => {
                             let hint = "This code is wrong, used or expired. After five attempts you need a new one.";
@@ -499,7 +559,7 @@ impl SignIn<'_> {
                 }
             }
             _ => self.show(app, parts, 401, Some("Sign in first. Nothing was changed.")),
-        }
+        })
     }
 }
 fn pre_cookie(parts: &Parts) -> Option<&str> {
@@ -522,6 +582,10 @@ fn signed_out(app: &App, path: &str) -> Response {
         header::SET_COOKIE,
         auth::set_cookie(app, auth::session_cookie(app), "", 0),
     );
+    // Unsent text goes with the person. Our own script does the same where this is unknown.
+    reply
+        .headers_mut()
+        .insert("clear-site-data", HeaderValue::from_static("\"storage\""));
     reply
 }
 fn signed_in_as(caller: &Caller) -> String {
@@ -747,6 +811,7 @@ async fn connect(State(app): AppRef, Path(code): Path<String>, request: Request)
                     path: &path,
                     intro: &device_intro(&device),
                     front: false,
+                    form: None,
                 }
                 .show(&app, &parts, 200, None)
             }
@@ -771,6 +836,7 @@ async fn connect_post(State(app): AppRef, Path(code): Path<String>, request: Req
                 path: &path,
                 intro: &intro,
                 front: false,
+                form: None,
             }
             .post(&app, &parts, &form)
             .await);
@@ -892,7 +958,7 @@ const VALUE: usize = 600;
 const FIELDS: usize = 20;
 const VALUES: usize = 4_500;
 const TOO_LARGE: &str =
-    "This change is too long for one card. Read all of it, and approve it at the end.";
+    "This is too long for one card. Read all of it, the buttons are at the end.";
 const STALE: &str = "This changed after the suggestion was made, so it cannot be approved any more. Reject it and ask for a new one.";
 const UNSEEN: &str =
     "The current version is not available to you, so this cannot be approved here.";
@@ -920,14 +986,40 @@ impl Decision {
         }
         (rows, whole)
     }
-    /// Why this card may not offer an approval.
-    fn blocked(&self) -> Option<&'static str> {
+    /// The keys that fit on the card, as markup, and how many those are.
+    fn listed(&self) -> (String, usize) {
+        let mut out = String::new();
+        for (n, key) in self.keys.iter().enumerate() {
+            let (collection, name) = key.split_once('/').unwrap_or(("", key));
+            let piece = format!(
+                "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
+                fit(name, 200),
+                fit(collection, 100)
+            );
+            if !fits(name, 200) || !fits(collection, 100) || out.len() + piece.len() > 2_400 {
+                return (out, n);
+            }
+            out.push_str(&piece);
+        }
+        (out, self.keys.len())
+    }
+    /// Whether the card has all of it: question, reasons, keys, answers and changes. This is
+    /// the one place that says so, for the page and for what it sends.
+    fn whole(&self) -> bool {
+        fits(&self.question, QUESTION)
+            && self.context.iter().all(|text| fits(text, REASON))
+            && self.listed().1 == self.keys.len()
+            && answers(self, false).whole
+            && (self.unseen || self.shown().1)
+    }
+    /// Why nothing may happen from here. `read` says that all of this version was opened.
+    fn blocked(&self, read: bool) -> Option<&'static str> {
         if self.unseen {
             Some(UNSEEN)
         } else if self.stale {
             Some(STALE)
         } else {
-            (!self.shown().1).then_some(TOO_LARGE)
+            (!read && !self.whole()).then_some(TOO_LARGE)
         }
     }
     fn open(&self) -> bool {
@@ -1417,8 +1509,26 @@ const REASON: usize = 800;
 const ANSWER: usize = 700;
 const ANSWERS: usize = 3_000;
 
+/// What somebody typed for a card that cannot take it, to copy.
+fn unsent(typed: &str) -> String {
+    if typed.trim().is_empty() {
+        return String::new();
+    }
+    format!(
+        "<label class=\"f\">Your answer was not sent. You can copy it.<textarea class=\"t\" rows=\"4\" readonly>\n{}</textarea></label>",
+        long::typed(typed)
+    )
+}
 /// The question first, then what helps to decide, then the buttons where a thumb rests.
-fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&str>) -> Response {
+/// `typed` is an answer that did not arrive.
+fn card(
+    app: &App,
+    caller: &Caller,
+    d: &Decision,
+    status: u16,
+    message: Option<&str>,
+    typed: &str,
+) -> Response {
     if d.withheld {
         return withheld(status);
     }
@@ -1451,9 +1561,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         let more = fit(more, QUESTION.saturating_sub(asked.len()));
         let _ = write!(out, "<p class=\"wrap\">{more}</p>");
     }
-    let mut whole = fits(&d.question, QUESTION);
     for text in &d.context {
-        whole &= fits(text, REASON);
         let _ = write!(out, "<p>{}</p>", fit(text, REASON));
     }
     if let Some(receiver) = d.receiver.as_ref().filter(|r| **r != d.requester) {
@@ -1473,24 +1581,9 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
     }
     let mut rows = String::new();
     if !d.keys.is_empty() {
-        rows.push_str("<dt>Keys</dt><dd>");
-        let start = rows.len();
-        let mut shown = 0;
-        for key in &d.keys {
-            let (collection, name) = key.split_once('/').unwrap_or(("", key));
-            let piece = format!(
-                "<code>{}</code><span class=\"fine\">{}, the value stays in the vault</span>",
-                fit(name, 200),
-                fit(collection, 100)
-            );
-            if rows.len() + piece.len() > start + 2_400 {
-                break;
-            }
-            rows.push_str(&piece);
-            shown += 1;
-        }
+        let (keys, shown) = d.listed();
+        let _ = write!(rows, "<dt>Keys</dt><dd>{keys}");
         if d.keys.len() > shown {
-            whole = false;
             let _ = write!(rows, "<p>and {} more</p>", d.keys.len() - shown);
         }
         rows.push_str("</dd>");
@@ -1505,9 +1598,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         }
     }
     let (shown, all) = d.shown();
-    whole &= all || d.unseen;
     // Both versions of a long text help nobody. The lines that change do.
-    let large = d.blocked() == Some(TOO_LARGE);
+    let large = !all && d.blocked(true).is_none();
     for [name, before, after] in shown.iter().filter(|_| !large) {
         let _ = write!(rows, "<dt>{name}</dt><dd>");
         if !before.is_empty() {
@@ -1536,11 +1628,8 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         out.push_str(&decide::excerpt(d));
     }
     let path = format!("/approve/{}", d.id);
-    let answers = answers(d);
-    whole &= answers.whole;
-    let blocked = d.open() && !matches!(d.kind, Kind::Ask | Kind::Handoff);
-    let long = blocked && large;
-    if !whole && !long {
+    let gate = d.open() && d.blocked(false) == Some(TOO_LARGE);
+    if !gate && !d.whole() {
         let _ = write!(
             out,
             "<p class=\"next\"><a href=\"{path}/all\">Read all of it</a></p>"
@@ -1556,6 +1645,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
             "<p class=\"{class}\" role=\"status\">{}</p>",
             d.outcome()
         );
+        out.push_str(&unsent(typed));
         if let Some((href, question, total)) = &d.next {
             let _ = write!(
                 out,
@@ -1572,19 +1662,37 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         let main = format!("<article class=\"card\">{out}</article>");
         return lists::shell(status, "Decision", lists::Tab::Inbox, &main);
     }
-    let form = format!(
-        "<form method=\"post\" action=\"{path}\"{}><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\">",
-        if d.kind == Kind::Ask {
-            " data-keep=\"answer\""
-        } else {
-            ""
-        },
-        csrf(app, &holder(caller), &path),
-        d.rev
-    );
-    out.push_str("<div class=\"act\">");
-    out.push_str(&form);
-    if !d.keys.is_empty() {
+    if gate {
+        out.push_str(&unsent(typed));
+    }
+    out.push_str(&actions(app, caller, d, false, typed));
+    let main = format!("{BACK}<article class=\"card\">{out}</article>");
+    document(status, "Decision", " class=\"decide\"", "", &main)
+}
+/// The buttons of an open decision. `read` is for the last part of all of it: only there, or
+/// on a card that shows everything, can anything be let through.
+fn actions(app: &App, caller: &Caller, d: &Decision, read: bool, typed: &str) -> String {
+    let path = format!("/approve/{}", d.id);
+    let form = |keep: &str| {
+        format!(
+            "<form method=\"post\" action=\"{path}\" autocomplete=\"off\"{keep}>{}{}{}",
+            form::hidden("csrf", &csrf(app, &holder(caller), &path)),
+            form::hidden("by", &caller.principal.actor.to_string())
+                + &form::hidden("rev", &d.rev.to_string()),
+            if read {
+                form::hidden(
+                    "whole",
+                    &csrf(app, &holder(caller), &decide::read_to_the_end(d)),
+                )
+            } else {
+                String::new()
+            }
+        )
+    };
+    let mut out = format!("<div class=\"act\">{}", form(""));
+    let blocked = d.blocked(read);
+    // Only what can be let through has a time.
+    if !d.keys.is_empty() && blocked.is_none() {
         // The vault accepts only the requested time for a key card. A release
         // of work may choose another one.
         let fixed = d.kind == Kind::Key;
@@ -1604,52 +1712,55 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         }
         out.push_str("</fieldset>");
     }
+    if let Some(reason) = blocked {
+        let _ = write!(out, "<p role=\"status\">{reason}</p>");
+        if reason == TOO_LARGE {
+            let _ = write!(out, "<a class=\"p\" href=\"{path}/all\">Read all of it</a>");
+        }
+    }
     match d.kind {
-        Kind::Handoff if !d.keys.is_empty() => {
-            out.push_str(&button(
-                "p",
-                "with_key",
-                if d.keys.len() == 1 {
-                    "Release with key"
-                } else {
-                    "Release with keys"
-                },
-            ));
-            out.push_str(&button("", "without_key", "Release without key"));
-            out.push_str(&button("", "reject", "Reject"));
-        }
-        Kind::Handoff => {
-            out.push_str(&button("p", "without_key", "Release"));
-            out.push_str(&button("", "reject", "Reject"));
-        }
-        Kind::Ask => {
+        Kind::Ask if blocked.is_none() => {
+            let answers = answers(d, read);
             out.push_str(&answers.html);
             // Its own form: Enter in the field must not press the first option.
-            let _ = write!(out, "</form>{form}");
             let _ = write!(
                 out,
-                "<label class=\"f\">{}<textarea class=\"t\" name=\"answer\" rows=\"2\" maxlength=\"4000\"></textarea></label>",
+                "</form>{}<label class=\"f\">{}<small>Up to 4,000 characters</small><textarea class=\"t\" name=\"answer\" rows=\"2\">\n{}</textarea></label>",
+                form(if typed.is_empty() {
+                    " data-keep=\"answer\""
+                } else {
+                    " data-keep=\"answer\" data-sent"
+                }),
                 if d.options.is_empty() {
                     "Your answer"
                 } else {
                     "Or answer in your own words"
-                }
+                },
+                long::typed(typed)
             );
             let class = if d.options.is_empty() { "p" } else { "" };
             out.push_str(&button(class, "answer", "Send answer"));
         }
-        _ => {
-            match d.blocked() {
-                Some(reason) => {
-                    let _ = write!(out, "<p role=\"status\">{reason}</p>");
-                    if long {
-                        let _ = write!(
-                            out,
-                            "<a class=\"p\" href=\"{path}/all\">Read the whole change</a>"
-                        );
-                    }
+        Kind::Ask => {}
+        Kind::Handoff => {
+            match (blocked, d.keys.len()) {
+                (Some(_), _) => {}
+                (None, 0) => out.push_str(&button("p", "without_key", "Release")),
+                (None, keys) => {
+                    let label = if keys == 1 {
+                        "Release with key"
+                    } else {
+                        "Release with keys"
+                    };
+                    out.push_str(&button("p", "with_key", label));
+                    out.push_str(&button("", "without_key", "Release without key"));
                 }
-                None => out.push_str(&button("p", "approve", "Approve")),
+            }
+            out.push_str(&button("", "reject", "Reject"));
+        }
+        _ => {
+            if blocked.is_none() {
+                out.push_str(&button("p", "approve", "Approve"));
             }
             out.push_str(&button("", "reject", "Reject"));
         }
@@ -1659,9 +1770,7 @@ fn card(app: &App, caller: &Caller, d: &Decision, status: u16, message: Option<&
         "<div class=\"who\"><span>Signed in as {}</span><button class=\"q\" name=\"action\" value=\"signout\" formnovalidate>Use another account</button></div></form></div>",
         fit(&caller.name, 160)
     );
-    let main = format!("{BACK}<article class=\"card\">{out}</article>");
-    let script = lists::script();
-    document(status, "Decision", " class=\"decide\"", &script, &main)
+    out
 }
 fn button(class: &str, action: &str, label: &str) -> String {
     format!("<button class=\"{class}\" name=\"action\" value=\"{action}\">{label}</button>")
@@ -1671,8 +1780,14 @@ struct Answers {
     /// Every answer is there in full.
     whole: bool,
 }
-/// One button per offered answer. The recommended one comes first and says so.
-fn answers(d: &Decision) -> Answers {
+/// One button per offered answer. The recommended one comes first and says so. Below all of
+/// the texts a few words name each answer, so that every one of them has its button.
+fn answers(d: &Decision, read: bool) -> Answers {
+    let (one, all) = if read {
+        (160, usize::MAX)
+    } else {
+        (ANSWER, ANSWERS)
+    };
     let mut found = Answers {
         html: String::new(),
         whole: true,
@@ -1683,7 +1798,7 @@ fn answers(d: &Decision) -> Answers {
     for (n, option) in order {
         let label = format!(
             "{}{}",
-            fit(option, ANSWER),
+            fit(option, one),
             if best(option) {
                 "<small>Recommended</small>"
             } else {
@@ -1695,8 +1810,8 @@ fn answers(d: &Decision) -> Answers {
             &format!("option:{n}"),
             &label,
         );
-        found.whole &= fits(option, ANSWER);
-        if !found.html.is_empty() && found.html.len() + piece.len() > ANSWERS {
+        found.whole &= fits(option, one);
+        if !found.html.is_empty() && found.html.len() + piece.len() > all {
             found.whole = false;
             break;
         }
@@ -1717,6 +1832,7 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
                 path: &path,
                 intro: APPROVE_INTRO,
                 front: false,
+                form: None,
             }
             .show(&app, &parts, 200, None));
         };
@@ -1728,8 +1844,9 @@ async fn approve(State(app): AppRef, Path(id): Path<String>, request: Request) -
             .ok_or(ErrorCode::NotFound)?;
         if !found.open() {
             found.next = home::next(&app, &caller).await?;
+            here(|h| h.waiting = found.next.as_ref().map_or(0, |next| next.2));
         }
-        Ok(card(&app, &caller, &found, 200, None))
+        Ok(card(&app, &caller, &found, 200, None, ""))
     };
     run.await.unwrap_or_else(failed)
 }
@@ -1810,126 +1927,194 @@ async fn first_tap(app: &App, caller: &Caller, id: Id, rev: Option<Rev>) -> Resu
     Ok(())
 }
 async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Request) -> Response {
-    let run = async {
-        let id: Id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        let path = format!("/approve/{id}");
-        let (parts, form) = submitted(&app, request).await?;
-        let Some(caller) = person(&app, &parts).await? else {
-            return Ok(SignIn {
-                path: &path,
-                intro: APPROVE_INTRO,
-                front: false,
-            }
-            .post(&app, &parts, &form)
-            .await);
-        };
-        let valid = csrf_valid(&app, &holder(&caller), &path, &form.csrf);
-        if valid && form.action == "signout" {
-            return Ok(sign_out(&app, &caller, &path).await);
-        }
-        // One form decides once. A second tap shows what the first one did.
-        let workspace = caller.principal.workspace;
-        let spent = app
-            .keys
-            .macs("nonce", &[workspace.as_bytes(), form.csrf.as_bytes()]);
-        if valid && auth::burned(&app, workspace, &spent).await? {
-            first_tap(&app, &caller, id, form.rev).await?;
-            return Ok(redirect(&path));
-        }
-        if let Some(handoff) = deciding_handoff(&app, &caller, id).await? {
-            return Ok(redirect(&format!("/approve/{handoff}")));
-        }
-        let current = decision(&app, &caller, id)
-            .await?
-            .ok_or(ErrorCode::NotFound)?;
-        // Nobody decides about something that is hidden from them.
-        if current.withheld {
-            return Ok(withheld(403));
-        }
-        let again = |status, message| Ok(card(&app, &caller, &current, status, Some(message)));
-        if !valid {
-            return again(
-                403,
-                "This page was open too long. Check the card and decide again.",
-            );
-        }
-        if form.rev.map(Rev::get) != Some(current.rev) {
-            return again(
-                409,
-                "This changed while the page was open. Here is the current version, nothing was decided.",
-            );
-        }
-        if !current.open() {
-            return again(410, "This is already closed. Your tap changed nothing.");
-        }
-        let read = |reason: &&str| {
-            let end = decide::read_to_the_end(&current);
-            *reason == TOO_LARGE && csrf_valid(&app, &holder(&caller), &end, &form.whole)
-        };
-        let blocked = current.blocked().filter(|reason| !read(reason));
-        if let Some(reason) = blocked.filter(|_| form.action == "approve") {
-            return again(413, reason);
-        }
-        let input = match command(&current, &form) {
-            Ok(Some(input)) => input,
-            Ok(None) => return Err(ErrorCode::InvalidInput),
-            Err(_) => return again(400, "Pick an option or write an answer first."),
-        };
-        if !auth::burn(&app, workspace, "csrf", &spent, TimeDelta::minutes(61)).await? {
-            first_tap(&app, &caller, id, form.rev).await?;
-            return Ok(redirect(&path));
-        }
-        let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
-        let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
-        let deadline = Deadline::now() + DEADLINE;
-        match api::run(
-            &app,
-            &caller,
-            op,
-            input,
-            Some(key),
-            deadline,
-            api::Source::Rest(None),
-        )
-        .await
-        {
-            Ok(_) => Ok(redirect(&path)),
-            Err(code) => {
-                let latest = decision(&app, &caller, id)
-                    .await?
-                    .ok_or(ErrorCode::NotFound)?;
-                let message = match code {
-                    ErrorCode::StaleRevision => {
-                        "This changed while you decided. Here is the current version, nothing was decided."
-                    }
-                    ErrorCode::KeyChanged => {
-                        "A key was replaced since this request. Reject it and ask for a new one."
-                    }
-                    ErrorCode::TargetMismatch => {
-                        "The device that asked is no longer connected. Nothing was released."
-                    }
-                    ErrorCode::Forbidden | ErrorCode::NotFound => {
-                        "You may not decide this. Nothing was changed."
-                    }
-                    ErrorCode::Expired | ErrorCode::InvalidTransition | ErrorCode::Consumed => {
-                        "This is already closed. Your tap changed nothing."
-                    }
-                    ErrorCode::InvalidInput => {
-                        "Zack did not accept this choice. Nothing was changed."
-                    }
-                    _ => "Zack could not save the decision. Try again.",
-                };
-                Ok(card(
-                    &app,
-                    &caller,
-                    &latest,
-                    code.http_status(),
-                    Some(message),
-                ))
-            }
-        }
+    let path = match id.parse::<Id>() {
+        Ok(id) => format!("/approve/{id}"),
+        Err(_) => return failed(ErrorCode::NotFound),
     };
-    run.await.unwrap_or_else(failed)
+    let (parts, form) = match submitted(&app, request).await {
+        Ok(sent) => sent,
+        Err(code) => return failed(code),
+    };
+    // What was typed comes back with every answer that did not take it.
+    let entry = form::Entry {
+        answer: form.answer.clone(),
+        by: form.by.clone(),
+        rev: form.rev.map_or(String::new(), |rev| rev.get().to_string()),
+        ..form::Entry::default()
+    };
+    here(|h| h.typed = entry.weight());
+    let (mut known, mut cookie) = (None, None);
+    let done = async {
+        let caller = match person(&app, &parts).await? {
+            Some(caller) => caller,
+            None => {
+                let carried = entry.carried();
+                let door = SignIn {
+                    path: &path,
+                    intro: APPROVE_INTRO,
+                    front: false,
+                    form: Some((&path, &carried)),
+                };
+                if entry.silent() {
+                    let door = SignIn { form: None, ..door };
+                    return Ok(door.post(&app, &parts, &form).await);
+                }
+                match form::sign_in(&app, &parts, &form, door).await? {
+                    form::Entered::Page(page) => return Ok(page),
+                    form::Entered::Now(caller, new) => {
+                        cookie = Some(new);
+                        if entry.by != caller.principal.actor.to_string() {
+                            return Ok(redirect(&path));
+                        }
+                        caller
+                    }
+                }
+            }
+        };
+        let caller = known.insert(caller);
+        decide_now(&app, caller, &path, &form).await
+    }
+    .await;
+    let mut reply = done.unwrap_or_else(|code| match code {
+        code if entry.silent() => failed(code),
+        code => form::spare(&app, known.as_ref(), &path, &entry, code),
+    });
+    if let Some(cookie) = cookie {
+        reply.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    reply
+}
+async fn decide_now(
+    app: &App,
+    caller: &Caller,
+    path: &str,
+    form: &Form,
+) -> Result<Response, ErrorCode> {
+    let id: Id = path
+        .rsplit('/')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or(ErrorCode::NotFound)?;
+    let valid = csrf_valid(app, &holder(caller), path, &form.csrf);
+    if valid && form.action == "signout" {
+        return Ok(sign_out(app, caller, path).await);
+    }
+    // One form decides once. A second tap shows what the first one did.
+    let workspace = caller.principal.workspace;
+    let spent = app
+        .keys
+        .macs("nonce", &[workspace.as_bytes(), form.csrf.as_bytes()]);
+    let used = valid && auth::burned(app, workspace, &spent).await?;
+    if used {
+        first_tap(app, caller, id, form.rev).await?;
+    } else if let Some(handoff) = deciding_handoff(app, caller, id).await? {
+        return Ok(redirect(&format!("/approve/{handoff}")));
+    }
+    let current = decision(app, caller, id)
+        .await?
+        .ok_or(ErrorCode::NotFound)?;
+    // Nobody decides about something that is hidden from them.
+    if current.withheld {
+        return if form.answer.trim().is_empty() {
+            Ok(withheld(403))
+        } else {
+            Err(ErrorCode::NotFound)
+        };
+    }
+    let typed = tidy(&form.answer);
+    let again = |status, message| {
+        let card = card(app, caller, &current, status, Some(message), &typed);
+        Ok(card)
+    };
+    if used {
+        // The first tap took these words, or it had none.
+        let taken = typed.trim().is_empty()
+            || !current.open() && current.said.as_deref() == Some(typed.trim());
+        return if taken {
+            Ok(redirect(path))
+        } else if current.open() {
+            again(
+                409,
+                "Your first tap did not arrive. Check the card and send it again.",
+            )
+        } else {
+            again(
+                409,
+                "You already sent an answer. What you typed now was not sent.",
+            )
+        };
+    }
+    if !current.open() {
+        // A reply that got lost on the way. The answer is there.
+        if !typed.trim().is_empty() && current.said.as_deref() == Some(typed.trim()) {
+            return Ok(redirect(path));
+        }
+        return again(410, "This is already closed. Your tap changed nothing.");
+    }
+    if form.action == "verify" {
+        return again(
+            200,
+            "You are signed in again. Nothing was sent yet, your answer is still here.",
+        );
+    }
+    if form.rev.map(Rev::get) != Some(current.rev) {
+        return again(
+            409,
+            "This changed while the page was open. Here is the current version, nothing was decided.",
+        );
+    }
+    if !valid {
+        return again(
+            403,
+            "This page was open too long. Check the card and decide again.",
+        );
+    }
+    let end = decide::read_to_the_end(&current);
+    let read = csrf_valid(app, &holder(caller), &end, &form.whole);
+    if let Some(reason) = current.blocked(read).filter(|_| form.action != "reject") {
+        return again(413, reason);
+    }
+    if form.action == "answer" && typed.trim().chars().count() > 4_000 {
+        return again(
+            400,
+            "Your answer is too long. It can have 4,000 characters.",
+        );
+    }
+    let Ok(Some(input)) = command(&current, form) else {
+        return again(400, "Pick an option or write an answer first.");
+    };
+    if !auth::burn(app, workspace, "csrf", &spent, TimeDelta::minutes(61)).await? {
+        first_tap(app, caller, id, form.rev).await?;
+        return Ok(redirect(path));
+    }
+    let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
+    let Err(code) = form::send(app, caller, input, key).await else {
+        return Ok(redirect(path));
+    };
+    let latest = decision(app, caller, id)
+        .await?
+        .ok_or(ErrorCode::NotFound)?;
+    let message = match code {
+        ErrorCode::StaleRevision => {
+            "This changed while you decided. Here is the current version, nothing was decided."
+        }
+        ErrorCode::KeyChanged => {
+            "A key was replaced since this request. Reject it and ask for a new one."
+        }
+        ErrorCode::TargetMismatch => {
+            "The device that asked is no longer connected. Nothing was released."
+        }
+        ErrorCode::Forbidden | ErrorCode::NotFound => {
+            "You may not decide this. Nothing was changed."
+        }
+        ErrorCode::Expired | ErrorCode::InvalidTransition | ErrorCode::Consumed => {
+            "This is already closed. Your tap changed nothing."
+        }
+        ErrorCode::InvalidInput => "Zack did not accept this choice. Nothing was changed.",
+        _ => "Zack could not save the decision. Try again.",
+    };
+    let status = code.http_status();
+    Ok(card(app, caller, &latest, status, Some(message), &typed))
 }
 
 // Download and setup
@@ -2203,11 +2388,11 @@ mod tests {
             (FIELDS, "<".repeat(VALUE), false),
         ] {
             d.changes = change(n, &after);
-            assert_eq!(d.blocked().is_none(), open, "{n} of {}", after.len());
+            assert_eq!(d.blocked(false).is_none(), open, "{n} of {}", after.len());
         }
         d.changes = change(1, "x");
         d.unseen = true;
-        assert_eq!(d.blocked(), Some(UNSEEN));
+        assert_eq!(d.blocked(false), Some(UNSEEN));
     }
     #[test]
     fn the_browser_tells_the_computer() {

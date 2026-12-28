@@ -31,18 +31,9 @@ fn plain(text: &str) -> String {
 }
 fn push(out: &mut Vec<Row>, kin: Kin, text: &str) {
     for line in plain(text).split('\n') {
-        let mut rest = line;
-        loop {
-            // Between two words, as long as there are any.
-            let end = rest.char_indices().nth(ROW).map_or(rest.len(), |(at, _)| {
-                rest[..at].rfind(' ').map_or(at, |space| space + 1)
-            });
-            out.push((kin, rest[..end].into()));
-            rest = &rest[end..];
-            if rest.is_empty() {
-                break;
-            }
-        }
+        // An empty line is a row too.
+        let empty = line.is_empty().then_some("");
+        out.extend(runs(line, ROW).chain(empty).map(|run| (kin, run.into())));
     }
 }
 /// The lines that go and come, with a little of what stays around them.
@@ -233,14 +224,8 @@ pub(super) async fn all(State(app): AppRef, Path(id): Path<String>, request: Req
             "<div class=\"bar\"><p><a href=\"{path}\">← Back to the decision</a></p></div><article class=\"card whole\">{text}{}",
             turn(&format!("{path}/all"), number, leaves.len())
         );
-        if last && d.open() && d.blocked() == Some(TOO_LARGE) {
-            let _ = write!(
-                main,
-                "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><input type=\"hidden\" name=\"whole\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"approve\">Approve</button><button name=\"action\" value=\"reject\">Reject</button></form>",
-                csrf(&app, &holder(&caller), &path),
-                d.rev,
-                csrf(&app, &holder(&caller), &read_to_the_end(&d))
-            );
+        if last && d.open() {
+            main.push_str(&actions(&app, &caller, &d, true, ""));
         }
         main.push_str("</article>");
         Ok(shell(200, "Decision", Tab::Inbox, &main))
