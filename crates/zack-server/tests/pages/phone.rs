@@ -732,3 +732,44 @@ async fn files_are_fetched_once() {
     // Signing in needs no script.
     assert!(!lab.get("/", "").await.body.contains("<script"));
 }
+
+#[tokio::test]
+async fn a_person_never_gets_an_answer_for_programs() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let open = async |method: &str, path: &str, cookie: &str, accept: &str| {
+        let request = Request::builder().method(method).uri(path);
+        let request = request
+            .header(header::ACCEPT, accept)
+            .header(header::COOKIE, cookie);
+        lab.send(request.body(Body::empty()).unwrap()).await
+    };
+    for (method, path, cookie, status) in [
+        ("GET", "/requests/x", cookie.as_str(), 404),
+        ("GET", "/approve", &cookie, 404),
+        ("GET", "/approve/x", &cookie, 404),
+        ("GET", "/approve/x/all", &cookie, 404),
+        ("GET", "/issues/x", &cookie, 404),
+        ("GET", "/issues/x/edit", &cookie, 404),
+        ("GET", "/issues/x/status", &cookie, 404),
+        ("GET", "/pages/x/edit", &cookie, 404),
+        ("GET", "/wiki/Not%20one", &cookie, 404),
+        ("GET", "/wiki/%FF", &cookie, 404),
+        ("GET", "/logout", &cookie, 405),
+        ("DELETE", "/issues", &cookie, 405),
+        ("GET", "/slack", "", 401),
+    ] {
+        let page = open(method, path, cookie, "text/html,*/*;q=0.8").await;
+        let got = page.status.as_u16();
+        assert!(
+            got == status || got == 400 && status == 404,
+            "{path}: {got}"
+        );
+        check_page(path, &page);
+        assert!(page.body.contains("href=\"/\""), "{path}");
+    }
+    for path in ["/slack", "/nope"] {
+        let plain = open("GET", path, "", "application/json").await;
+        assert!(plain.json()["error"]["code"].is_string(), "{path}");
+    }
+}

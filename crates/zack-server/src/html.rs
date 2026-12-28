@@ -22,6 +22,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Request, State},
     http::{HeaderValue, StatusCode, header, request::Parts},
+    middleware::Next,
     response::{IntoResponse, Response},
     routing,
 };
@@ -52,10 +53,16 @@ static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
     )
 });
 
+/// Whether a person looks at the answer. Addresses for programs never count.
+fn by_person(request: &Request) -> bool {
+    let path = request.uri().path();
+    let program = ["/api/", "/mcp", "/oauth", "/.well-known/"];
+    text(request.headers(), "accept").is_some_and(|a| a.contains("text/html"))
+        && !program.iter().any(|start| path.starts_with(start))
+}
 /// A program that calls a wrong address gets the plain error, a person gets a page.
 pub(crate) async fn unknown(request: Request) -> Response {
-    let person = text(request.headers(), "accept").is_some_and(|a| a.contains("text/html"));
-    if !person || request.uri().path().starts_with("/api/") {
+    if !by_person(&request) {
         return Problem::new(ErrorCode::NotFound, "No such route.").into_response();
     }
     notice(
@@ -63,6 +70,35 @@ pub(crate) async fn unknown(request: Request) -> Response {
         "There is no page here",
         "The address is wrong or the page has moved.",
     )
+}
+/// Errors that were written for programs, or have no text at all, become a page with a way
+/// home when a person gets them.
+pub(crate) async fn readable(request: Request, next: Next) -> Response {
+    let person = by_person(&request);
+    let reply = next.run(request).await;
+    let status = reply.status();
+    let page = text(reply.headers(), "content-type").is_some_and(|t| t.starts_with("text/html"));
+    if !person || page || !(status.is_client_error() || status.is_server_error()) {
+        return reply;
+    }
+    let (title, body) = match status.as_u16() {
+        401 => (
+            "Sign in first",
+            "Open your inbox and sign in, then come back to this address.",
+        ),
+        403 => ("You may not open this", "Nothing was changed."),
+        400 | 404 => (
+            "There is no page here",
+            "The address is wrong or the page has moved.",
+        ),
+        405 => (
+            "Nothing to see at this address",
+            "It only takes what a form sends.",
+        ),
+        429 => ("Too many attempts", "Wait a few minutes, then try again."),
+        _ => ("This did not work", "Go back and try again in a moment."),
+    };
+    notice(status.as_u16(), title, body)
 }
 
 pub fn routes() -> Router<Arc<App>> {
