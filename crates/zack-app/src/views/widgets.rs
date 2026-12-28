@@ -507,7 +507,7 @@ pub fn tag(t: &Tokens, s: &str) -> El {
         .items_center()
         .radius(4.0)
         .border(1.0, t.line)
-        .child(txt(s, META, t.ink3))
+        .child(cut(s, META, t.ink3))
 }
 pub fn pr_chip(t: &Tokens, n: u32, st: PrState, words: bool) -> El {
     let i = if st == PrState::Merged {
@@ -607,39 +607,66 @@ pub fn solid(e: El) -> El {
 }
 /// 44 high header: title, divider and tabs, tools on the right.
 pub fn header(t: &Tokens, title: &str, tabs: Vec<(String, bool, Act)>, tools: Vec<El>) -> El {
+    header_in(t, title, tabs, tools, f32::MAX)
+}
+/// The same where people name the tabs. `room` is what is left for them, about.
+pub fn header_in(
+    t: &Tokens,
+    title: &str,
+    tabs: Vec<(String, bool, Act)>,
+    tools: Vec<El>,
+    room: f32,
+) -> El {
     let mut e = head(t).child(txt(title, BOLD, t.ink).role("heading"));
     if !tabs.is_empty() {
-        e = e.children(tab_strip(t, tabs));
+        e = e.children(tab_strip(t, tabs, room));
     }
     e.child(gap()).children(tools)
 }
-/// The divider and the tabs of a header.
-pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>) -> [El; 2] {
+/// The divider and the tabs of a header. Long names end with an ellipsis. With so many of them in
+/// `room` that nothing of a name would be left, they keep their width and are reached sideways.
+pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 2] {
+    // A name wider than `LONG` may shrink, and to be worth reading it needs `LEAST`.
+    const LONG: f32 = 80.0;
+    const LEAST: f32 = 72.0;
+    let wide = |l: &str| rune::text::measure(l, &[], MEDIUM, None).0.ceil() + 18.0;
+    let long = |l: &str| wide(l) > LONG;
+    let least = tabs.iter().map(|x| match &x.0 {
+        l if long(l) => LEAST + 2.0,
+        l => wide(l) + 2.0,
+    });
+    let many = least.sum::<f32>() > room;
+    let mut strip = row().gap(2.0).py(4.0);
+    if tabs.iter().any(|x| long(&x.0)) {
+        strip = strip.min_w(0.0).shrink();
+    }
+    let strip = if many {
+        strip.key("tabs").scroll_x()
+    } else {
+        strip.key("tabs").clip_x()
+    };
     [
         el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2),
-        row()
-            .gap(2.0)
-            .min_w(0.0)
-            .shrink()
-            .clip_x()
-            .py(4.0)
-            .children(tabs.into_iter().map(|(l, active, act)| {
-                let x = row().h(26.0).px(9.0).items_center().radius(6.0);
-                let x = if active {
-                    x.fill(t.selected)
-                } else {
-                    x.hover_fill(t.hover)
-                };
-                let c = if active { t.ink } else { t.ink3 };
-                focusable(
-                    x.child(txt(&l, MEDIUM, c))
-                        .role("tab")
-                        .checked(active)
-                        .label(l)
-                        .on_press(on(act)),
-                    t,
-                )
-            })),
+        strip.children(tabs.into_iter().map(|(l, active, act)| {
+            let mut x = row().h(26.0).px(9.0).items_center().radius(6.0);
+            if !many && long(&l) {
+                x = x.min_w(0.0).shrink();
+            }
+            let x = if active {
+                x.fill(t.selected)
+            } else {
+                x.hover_fill(t.hover)
+            };
+            let c = if active { t.ink } else { t.ink3 };
+            focusable(
+                x.child(cut(&l, MEDIUM, c))
+                    .role("tab")
+                    .checked(active)
+                    .label(l)
+                    .on_press(on(act)),
+                t,
+            )
+        })),
     ]
 }
 pub fn head(t: &Tokens) -> El {
@@ -671,7 +698,7 @@ pub fn tables(key: &str) -> (El, El) {
 /// Title line above a table, on the same left edge as its cells.
 pub fn table_title(t: &Tokens, title: &str) -> El {
     row()
-        .h(40.0)
+        .min_h(40.0)
         .px(8.0)
         .gap(8.0)
         .items_center()
