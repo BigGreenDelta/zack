@@ -1012,9 +1012,9 @@ async fn a_key_card_tells_a_stranger_nothing_about_its_handoff() {
 async fn a_handoff_that_is_too_large_cuts_the_text_and_no_key() {
     let lab = Lab::new().await;
     let mara = Person::new(&lab, "mara", "owner").await;
-    let long = "&".repeat(118);
-    let agent = lab.on(&mara, &format!("{long}a"), &long).await;
-    let worker = lab.on(&mara, &format!("{long}b"), &long).await;
+    let long = "&".repeat(112);
+    let agent = lab.on(&mara, &format!("Sender{long}"), &long).await;
+    let worker = lab.on(&mara, &format!("Worker{long}"), &long).await;
     let sees = [&agent, &worker].map(|d| d.id("actor_id"));
     let names = |n: usize, len: usize| -> Vec<String> {
         (0..n)
