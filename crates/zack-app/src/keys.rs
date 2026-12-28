@@ -3,6 +3,7 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
+use crate::state::map::MapAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
@@ -254,6 +255,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 Act::Unselect
             } else if s.proj.is_some() {
                 Act::Go(Screen::Projects)
+            } else if s.from_map() {
+                Act::Map(MapAct::Back)
+            } else if s.on_map() && s.map.pin.is_some() {
+                Act::Map(MapAct::Pin(None))
             } else {
                 return false;
             };
@@ -283,6 +288,16 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         };
         s.show_span(to);
         tx.instant();
+        return true;
+    }
+    if s.on_map() && s.open.is_none() {
+        let by = match k {
+            K::Left => [-1, 0],
+            K::Right => [1, 0],
+            _ if step(&k) != 0 => [0, step(&k)],
+            _ => return false,
+        };
+        s.map_arrow(by, tx);
         return true;
     }
     if s.is_list() {

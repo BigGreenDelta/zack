@@ -547,7 +547,7 @@ pub struct Quiet {
     pub made: Option<std::time::Instant>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lease {
     pub id: String,
     pub key: String,
@@ -556,14 +556,41 @@ pub struct Lease {
     pub min: i64,
     /// Every agent on the machine may use it.
     pub all: bool,
+    /// The collection its keys are from.
+    pub from: String,
+    /// When it ends. Without one `min` is all there is to go by.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last time a key of it was read or used.
+    pub used: Option<chrono::DateTime<chrono::Utc>>,
+    /// The minutes it was given for, where the answer that gave it is known here.
+    pub given: Option<i64>,
     pub remote: Option<Remote>,
 }
+impl Lease {
+    /// Whole minutes left.
+    pub fn left(&self, now: chrono::DateTime<chrono::Utc>) -> i64 {
+        self.until
+            .map_or(self.min, |t| (t - now).num_minutes().max(0))
+    }
+}
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Collection {
     pub name: String,
     pub keys: Vec<(String, String)>,
     pub last: String,
+    /// People and agents its rules name.
+    pub open_to: Vec<String>,
+}
+/// Work that went from one agent to another and is being done there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handed {
+    pub id: String,
+    pub issue: String,
+    pub from: String,
+    pub to: String,
+    /// When the receiver took it up.
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -778,6 +805,7 @@ pub struct Db {
     pub quiet: Table<Quiet>,
     pub vault: Table<Collection>,
     pub leases: Table<Lease>,
+    pub handed: Vec<Handed>,
     pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
@@ -862,6 +890,7 @@ impl Db {
             quiet: vec![].into(),
             vault: vec![].into(),
             leases: vec![].into(),
+            handed: vec![],
             views: vec![].into(),
             label_ids: HashMap::new(),
             pages: vec![].into(),
@@ -979,6 +1008,13 @@ impl Db {
             &c.owner
         };
         self.is_mine(who)
+    }
+    /// The server's time. Until it has said one, this computer's.
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        let said = self.clock.0.and_then(|(then, since)| {
+            Some(then + chrono::TimeDelta::from_std(since.elapsed()).ok()?)
+        });
+        said.unwrap_or_else(chrono::Utc::now)
     }
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)

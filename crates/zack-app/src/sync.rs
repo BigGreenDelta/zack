@@ -2672,6 +2672,9 @@ fn no_sign(seen: &str) -> String {
         seen => format!("No sign for {seen}"),
     }
 }
+fn moment(v: &Value) -> Option<DateTime<Utc>> {
+    Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc())
+}
 /// An open request that somebody addressed: who waits, for whom, and its id.
 fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
     let open = matches!(r.data["state"].as_str(), Some("pending" | "open"));
@@ -3223,9 +3226,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .flatten()
             .map(&s)
             .collect();
-        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
         let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
-        let words = words.filter_map(|c| when(&c.data["at"]));
+        let words = words.filter_map(|c| moment(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
@@ -3242,7 +3244,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
-            heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
+            heard: moment(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3534,7 +3536,45 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     })
     .into();
 
+    db.handed = all("request")
+        .filter(|r| {
+            r.data["kind"] == "handoff"
+                && matches!(
+                    r.data["state"].as_str(),
+                    Some("released" | "approved" | "delivered")
+                )
+        })
+        .filter_map(|r| {
+            let to = [&r.data["to"], &r.data["body"]["target"]];
+            let to = to.into_iter().find(|v| v.is_string())?;
+            let issue = r.data["issue"].as_str()?;
+            // Done or given on, it is no longer on its way.
+            let session = present(all("agent_session")).into_iter().find(|s| {
+                s.data["actor"] == *to
+                    && s.data["issue"] == issue
+                    && s.data["state"]
+                        .as_str()
+                        .is_some_and(|s| s != "idle" && s != "ended")
+            })?;
+            let mut receipts = session.data["receipts"].as_array().into_iter().flatten();
+            let taken = receipts.find(|x| x["request"] == r.id.as_str());
+            Some(Handed {
+                id: r.id.clone(),
+                issue: number(&r.data["issue"]),
+                from: person(&r.data["from"]),
+                to: person(to),
+                at: taken.and_then(|x| moment(&x["working_at"]).or_else(|| moment(&x["at"]))),
+            })
+        })
+        .filter(|h| h.from != h.to && ![&h.issue, &h.from, &h.to].iter().any(|x| x.is_empty()))
+        .collect();
     for r in all("key_collection") {
+        let name = s(&r.data["slug"]);
+        let mut letters = name.chars();
+        let name = letters
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>() + letters.as_str())
+            .unwrap_or_default();
         let keys: Vec<String> = r.data["keys"]
             .as_array()
             .into_iter()
@@ -3581,22 +3621,39 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 machine,
                 min,
                 all: l["root_id"] != l["id"],
+                from: name.clone(),
+                until: end.map(|t| t.to_utc()),
+                used: moment(&l["used_at"]).max(moment(&l["calls"]["last_at"])),
+                given: all("request")
+                    .filter(|r| {
+                        let batch = &l["batch_id"];
+                        batch == r.id.as_str()
+                            || !batch.is_null() && *batch == r.data["key_batch_id"]
+                    })
+                    .find_map(|r| r.data["outcome"]["batch"]["minutes"].as_i64()),
                 remote: Some(Remote {
                     id: s(&l["id"]),
                     rev: s(&l["rev"]),
                 }),
             });
         }
-        let name = s(&r.data["slug"]);
-        let mut letters = name.chars();
-        let name = letters
-            .next()
-            .map(|c| c.to_uppercase().collect::<String>() + letters.as_str())
-            .unwrap_or_default();
         db.vault.push(Collection {
             name,
             keys: keys.into_iter().map(|k| (k, String::new())).collect(),
             last: String::new(),
+            open_to: {
+                let lists = ["visible_to", "writers", "approvers"];
+                let named = lists.iter().flat_map(|l| r.data[*l].as_array());
+                let mut all: Vec<String> = named
+                    .flatten()
+                    .chain([&r.data["owner"]])
+                    .map(&person)
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                all.sort();
+                all.dedup();
+                all
+            },
         });
     }
 

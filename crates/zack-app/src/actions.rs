@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::platform::context::{self, Entry};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
+use crate::state::map::MapAct;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
@@ -195,6 +196,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
+        c(&icons::MAP, "Open map", "G E", Act::Map(MapAct::Back)),
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];

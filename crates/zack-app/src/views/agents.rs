@@ -1,24 +1,37 @@
 //! Agents & Vault. Every security action asks once, in place, and has no undo.
+use super::Room;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
-use crate::state::{Act, State, left};
+use crate::state::{Act, AgentTab, State, left};
 use crate::theme::Tokens;
-use rune::{El, col, el, row};
+use rune::{Cx, El, col, el, row};
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     let t = &s.t;
-    let tab = |l: &str, v| (l.to_string(), s.vault_tab == v, Act::VaultTab(v));
+    let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
+    let tools = match s.agent_tab {
+        AgentTab::Map if !s.db.agents.is_empty() => super::map::tools(s, room),
+        _ => vec![],
+    };
     col()
         .grow(1.0)
         .min_h(0.0)
         .child(header(
             t,
             "Agents & Vault",
-            vec![tab("Agents", false), tab("Vault", true)],
-            vec![],
+            vec![
+                tab("Agents", AgentTab::Agents),
+                tab("Map", AgentTab::Map),
+                tab("Vault", AgentTab::Vault),
+            ],
+            tools,
         ))
-        .child(if s.vault_tab { vault(s) } else { agents(s) })
+        .child(match s.agent_tab {
+            AgentTab::Agents => agents(s),
+            AgentTab::Map => super::map::view(s, cx, room),
+            AgentTab::Vault => vault(s),
+        })
 }
 
 fn state_dot(s: &State, a: AgentState) -> El {

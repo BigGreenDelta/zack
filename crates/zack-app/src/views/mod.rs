@@ -4,6 +4,7 @@ pub mod contacts;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
+pub mod map;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
@@ -183,7 +184,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => projects::saved_views(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
-        Screen::Agents => agents::view(s),
+        Screen::Agents => agents::view(s, cx, room),
     };
     let mut panel = col()
         .key("panel")

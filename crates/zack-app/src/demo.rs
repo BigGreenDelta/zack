@@ -169,6 +169,7 @@ pub fn db() -> Db {
         vault: vec![
             Collection {
                 name: s("Payments"),
+                open_to: vec![s("leo"), s("claude-macbook"), s("codex-hetzner")],
                 last: s("claude-macbook"),
                 keys: vec![
                     (
@@ -181,6 +182,7 @@ pub fn db() -> Db {
             },
             Collection {
                 name: s("Deploy"),
+                open_to: vec![s("leo"), s("opencode-studio"), s("hermes-fra")],
                 last: s("opencode-studio"),
                 keys: vec![
                     (s("CLOUDFLARE_API_TOKEN"), s("Pages, edit")),
@@ -191,6 +193,7 @@ pub fn db() -> Db {
             },
             Collection {
                 name: s("Mail"),
+                open_to: vec![s("mara")],
                 last: s(""),
                 keys: vec![(s("POSTMARK_SERVER_TOKEN"), s("Send only"))],
             },
@@ -203,8 +206,9 @@ pub fn db() -> Db {
                 who: s("opencode-studio"),
                 machine: s("Mac Studio"),
                 min: 134,
-                all: false,
-                remote: None,
+                from: s("Deploy"),
+                given: Some(480),
+                ..Lease::default()
             },
             Lease {
                 id: s("l2"),
@@ -212,11 +216,13 @@ pub fn db() -> Db {
                 who: s("claude-macbook"),
                 machine: s("MacBook Pro"),
                 min: 47,
-                all: false,
-                remote: None,
+                from: s("Payments"),
+                given: Some(60),
+                ..Lease::default()
             },
         ]
         .into(),
+        handed: vec![],
         label_ids: Default::default(),
         views: vec![
             SavedView {

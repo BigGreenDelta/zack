@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, Wi
 use zack_app::model::*;
 use zack_app::signin::Step;
 use zack_app::state::lists::Group;
-use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
+use zack_app::state::{Act, AgentTab, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
@@ -552,7 +552,7 @@ fn a_new_issue_is_typed_and_created() {
 fn revoking_asks_once_and_a_key_is_added_elsewhere() {
     let mut ui = Ui::new();
     ui.keys("gk");
-    ui.0.update(|s, tx| s.run(Act::VaultTab(true), tx));
+    ui.0.update(|s, tx| s.run(Act::AgentTab(AgentTab::Vault), tx));
     ui.0.frame(0.0);
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
     ui.click(&format!("revoke-l:{id}"));

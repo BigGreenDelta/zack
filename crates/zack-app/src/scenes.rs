@@ -8,6 +8,8 @@ use rune::TextEdit;
 use serde_json::json;
 use zack_proto::card::{Base, suggestion};
 
+pub mod map;
+
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
         s.apply(a);
@@ -220,6 +222,42 @@ pub static SCENES: &[Scene] = &[
         projects(s, PTab::Archive);
     }),
     ("vault-dark", |s| at(s, [Act::OpenVault])),
+    ("map-0-dark", |s| map::show(s, map::company(0), Theme::Dark)),
+    ("map-0-light", |s| {
+        map::show(s, map::company(0), Theme::Light)
+    }),
+    ("map-3-dark", |s| map::show(s, map::company(3), Theme::Dark)),
+    ("map-3-light", |s| {
+        map::show(s, map::company(3), Theme::Light)
+    }),
+    ("map-12-dark", |s| {
+        map::show(s, map::company(12), Theme::Dark)
+    }),
+    ("map-12-light", |s| {
+        map::show(s, map::company(12), Theme::Light)
+    }),
+    ("map-60-dark", |s| {
+        map::show(s, map::company(60), Theme::Dark)
+    }),
+    ("map-60-light", |s| {
+        map::show(s, map::company(60), Theme::Light)
+    }),
+    ("map-200-dark", |s| {
+        map::show(s, map::company(200), Theme::Dark)
+    }),
+    ("map-200-light", |s| {
+        map::show(s, map::company(200), Theme::Light)
+    }),
+    ("map-long-12", |s| map::show(s, map::long(12), Theme::Dark)),
+    ("map-long-60", |s| map::show(s, map::long(60), Theme::Dark)),
+    ("map-glass", |s| {
+        map::show(s, map::company(12), Theme::Glass)
+    }),
+    ("map-lit", |s| {
+        map::show(s, map::company(60), Theme::Dark);
+        let who = s.db.agents[0].id.clone();
+        s.map.pin = Some(crate::map::Kind::Agents.of(&who));
+    }),
     ("welcome-dark", |s| welcome(s, Step::Ready)),
     ("welcome-light", |s| {
         theme(s, Theme::Light);

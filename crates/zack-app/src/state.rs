@@ -17,12 +17,14 @@ pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
 pub mod lists;
+pub mod map;
 mod shown;
 mod target;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group};
+use map::{Map, MapAct};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
 
@@ -35,6 +37,13 @@ pub enum Screen {
     Views,
     Wiki,
     Agents,
+}
+/// The three pages of Agents & Vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentTab {
+    Agents,
+    Map,
+    Vault,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PTab {
@@ -323,7 +332,8 @@ pub enum Act {
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
-    VaultTab(bool),
+    AgentTab(AgentTab),
+    Map(MapAct),
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
@@ -451,6 +461,10 @@ enum Timer {
     Lease,
     /// A minute more that an agent on screen is quiet.
     Quiet,
+    /// A minute more on the map.
+    Map,
+    /// A light on the map has arrived.
+    Light(u64),
     SavePage,
     /// What was typed since the last action goes to the disk.
     Drafts,
@@ -554,7 +568,8 @@ pub struct State {
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
-    pub vault_tab: bool,
+    pub agent_tab: AgentTab,
+    pub map: Map,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
@@ -763,7 +778,8 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
-            vault_tab: false,
+            agent_tab: AgentTab::Agents,
+            map: Map::default(),
             vault_unavailable: false,
             ov: None,
             team: false,
@@ -2292,7 +2308,9 @@ impl State {
             Act::Jump(k) => Some(*k),
             _ => None,
         };
+        let asked = self.asked_from_map();
         self.apply(act);
+        self.back_to_map(asked);
         self.landed();
         let field = self.field();
         if let Some(key) = self.contacts.focus.take() {
@@ -2348,6 +2366,9 @@ impl State {
         {
             tx.scroll_into_view(row);
         }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+        }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
     }
@@ -2382,15 +2403,23 @@ impl State {
         if !ticks && self.shows_quiet() {
             self.after(60.0, Timer::Quiet);
         }
+        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Map));
+        if !ticks && self.map_ages() {
+            self.after(60.0, Timer::Map);
+        }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
         if let Some(due) = self.timers.iter().map(|t| t.0).min_by(f64::total_cmp) {
             tx.wake_at(due);
         }
     }
+    /// Whether the time a key has left is on screen.
+    fn shows_keys(&self) -> bool {
+        self.screen == Screen::Agents && self.agent_tab != AgentTab::Agents
+    }
     /// Whether an agent is on screen that is quiet or may become it.
     fn shows_quiet(&self) -> bool {
-        let table = self.screen == Screen::Agents && !self.vault_tab;
+        let table = self.screen == Screen::Agents && self.agent_tab == AgentTab::Agents;
         let works = |a: &Agent| a.state == AgentState::Working && a.heard.is_some();
         (table || self.team) && self.db.agents.iter().any(works)
     }
@@ -2434,6 +2463,10 @@ impl State {
         changed |= self.keep_hint();
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
+        }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+            changed = true;
         }
         self.arm(tx);
         changed
@@ -2773,13 +2806,15 @@ impl State {
                 true
             }
             Timer::Quiet => self.shows_quiet(),
+            Timer::Map => self.map_ages(),
+            Timer::Light(id) => self.light_out(id),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 });
                 self.after(60.0, Timer::Lease);
-                self.screen == Screen::Agents && self.vault_tab
+                self.shows_keys()
             }
         }
     }
@@ -3046,7 +3081,7 @@ impl State {
         self.tidy(place);
     }
     fn act(&mut self, act: Act) {
-        let was_vault = self.screen == Screen::Agents && self.vault_tab;
+        let was_vault = self.shows_keys();
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
@@ -3720,7 +3755,8 @@ impl State {
                 }
             }
             Act::Wiki(a) => self.wiki_do(a),
-            Act::VaultTab(v) => self.vault_tab = v,
+            Act::AgentTab(v) => self.agent_tab = v,
+            Act::Map(a) => self.map_do(a),
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
                     self.cols.insert(c);
@@ -3774,7 +3810,7 @@ impl State {
             ),
             Act::OpenVault => {
                 self.apply(Act::Go(Screen::Agents));
-                self.vault_tab = true;
+                self.agent_tab = AgentTab::Vault;
             }
             Act::Palette => {
                 self.query.clear();
@@ -4060,7 +4096,7 @@ impl State {
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
         }
-        let vault = self.screen == Screen::Agents && self.vault_tab;
+        let vault = self.shows_keys();
         if was_vault != vault
             && let Some(live) = &mut self.live
         {
@@ -4674,14 +4710,26 @@ fn answer(
     let from = db.name(&a.from).to_string();
     let issue = db.called(&a.issue);
     let label = |n: usize| a.opts.get(n).map(|o| o.label.clone()).unwrap_or_default();
+    let vault = db.vault.clone();
+    // Keys of two collections can have one name, so a card names both.
+    let place = |key: &str| {
+        let named = key.split_once('/').map(|k| k.0);
+        let holds = |c: &&Collection| match named {
+            Some(slug) => c.name.eq_ignore_ascii_case(slug),
+            None => c.keys.iter().any(|k| k.0 == key),
+        };
+        let found = vault.iter().find(holds);
+        found.map(|c| c.name.clone()).unwrap_or_default()
+    };
     let lease = |n: usize, key: &str, who: &str, machine: String| Lease {
         id: format!("{tag}-{n}"),
         key: key.into(),
         who: who.into(),
         machine,
         min: i64::from(min),
-        all: false,
-        remote: None,
+        from: place(key),
+        given: Some(i64::from(min)),
+        ..Lease::default()
     };
     let machine = |db: &Db, who: &str| db.agent(who).map(|x| x.machine.clone()).unwrap_or_default();
     let mut stored = Some(Stored::InProgress);

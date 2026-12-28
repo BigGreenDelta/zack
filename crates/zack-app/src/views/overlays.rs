@@ -1474,7 +1474,7 @@ pub fn team(s: &State) -> El {
             .child(txt("Connect an agent", MEDIUM, t.ink))
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 // The other half of that screen shows keys.
-                on(Act::VaultTab(false))(s, tx);
+                on(Act::AgentTab(AgentTab::Agents))(s, tx);
                 on(Act::Go(Screen::Agents))(s, tx);
             });
         held = held
