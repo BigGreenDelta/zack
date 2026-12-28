@@ -27,7 +27,9 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         .as_i64()
         .map(|age| format!("{age} s"))
         .unwrap_or_else(|| "none".into());
-    let status = if !enabled_for(&app, p.actor) {
+    let status = if health["audience_mismatch"] == true {
+        "This server’s Slack recipient list differs from the saved list. Delivery may be incomplete."
+    } else if !enabled_for(&app, p.actor) {
         "Delivery is off for you."
     } else if row.get("slack_muted") {
         "Slack notifications are muted."

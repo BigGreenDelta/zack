@@ -549,3 +549,29 @@ async fn linked_questions_keep_individual_receipts_for_privacy_changes() {
             .all(|edit| !edit.to_string().contains("Sensitive"))
     );
 }
+
+#[tokio::test]
+async fn health_and_settings_report_different_lists_without_overwriting_them() {
+    let l = setup().await;
+    for (change, mismatch) in [
+        ("slack_people=slack_people[1:1]", true),
+        ("slack_people=ARRAY[]::uuid[],slack_active=false", true),
+        (
+            "slack_people=(SELECT array_agg(id ORDER BY id) FROM actors WHERE workspace_id=$1 AND kind='human'),slack_active=true",
+            false,
+        ),
+    ] {
+        l.sql(&format!("UPDATE workspaces SET {change} WHERE id=$1"))
+            .await;
+        let health: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+        assert_eq!(health["meta"]["slack"]["audience_mismatch"], mismatch);
+        assert_eq!(
+            l.page("/slack")
+                .await
+                .contains("differs from the saved list"),
+            mismatch
+        );
+        let after: Value = serde_json::from_str(&l.page("/api/health").await).unwrap();
+        assert_eq!(after["meta"]["slack"]["audience_mismatch"], mismatch);
+    }
+}
