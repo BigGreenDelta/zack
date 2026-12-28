@@ -198,4 +198,4 @@ jobs:
           git checkout Cargo.toml Cargo.lock
       - name: Update
         run: python scripts/desktop/prove-update-windows.py proof/keys proof/old proof/new
-      - run: cargo test --locked -p zack-app --lib -- platform::desk platform::bench
+      - run: cargo test --locked -p zack-app --lib -- platform::desk platform::bench a_running_command

@@ -3,7 +3,7 @@ name: Windows app
 # The quick loop of one branch, debug builds on a real Windows. Goes into desktop.yml before the merge.
 on:
   push:
-    branches: [dc/windows-app]
+    branches: [dc/windows-app-probe]
 
 concurrency:
   group: windows-app
@@ -63,7 +63,7 @@ jobs:
           retention-days: 1
           compression-level: 1
       - name: The receipt of the registry, the updater's folders
-        run: cargo test --locked -p zack-app --lib -- platform::desk platform::bench
+        run: cargo test --locked -p zack-app --lib -- platform::desk platform::bench a_running_command
 
   look:
     needs: build

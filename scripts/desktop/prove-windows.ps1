@@ -200,6 +200,17 @@ foreach ($theme in 'dark', 'light') {
   End
 }
 
+# What starts at login: the command behind Zack, and nobody sees a window.
+function Windows { @(Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object { "$($_.Name) $($_.Id)" }) }
+$before = Windows
+$p = Start-Process $exe -ArgumentList '--listener', 'wait', '30' -PassThru
+$null = $p.Handle
+$seen = @(foreach ($i in 1..20) { Windows | Where-Object { $_ -notin $before }; Start-Sleep -Milliseconds 100 })
+$behind = @(Get-Process zack -ErrorAction SilentlyContinue)
+Check 'the start at login ends at once and leaves the command running' ($p.HasExited -and $p.ExitCode -eq 0 -and $behind.Count -eq 1 -and $behind[0].Path -eq "$root\zack.exe")
+Check "and shows no window $seen" ($seen.Count -eq 0)
+$behind | Stop-Process -Force
+
 # Links and notifications. Zack without a workspace is one app, the sample another one.
 $plain = Start-Process $exe -PassThru
 $h = Window $plain
