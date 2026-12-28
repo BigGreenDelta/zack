@@ -81,7 +81,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/install.sh", routing::get(install))
 }
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -111,7 +111,7 @@ fn cut(text: &str, max: usize) -> String {
     esc(&text.chars().take(max).chain(['…']).collect::<String>())
 }
 
-fn page(status: u16, title: &str, body: &str) -> Response {
+pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
     let card = format!("<article class=\"card\">{body}</article>");
     layout(status, title, "", &card)
 }
@@ -183,7 +183,7 @@ fn note(message: Option<&str>) -> String {
 // Form protection
 
 /// Bound to the browser: its session once signed in, a random cookie before.
-fn csrf(app: &App, holder: &str, resource: &str) -> String {
+pub(crate) fn csrf(app: &App, holder: &str, resource: &str) -> String {
     let until = (Utc::now() + TimeDelta::hours(1)).timestamp().to_be_bytes();
     let head = [until.as_slice(), &random::<16>()].concat();
     let tag = app
@@ -191,7 +191,7 @@ fn csrf(app: &App, holder: &str, resource: &str) -> String {
         .mac("csrf", &[holder.as_bytes(), resource.as_bytes(), &head]);
     b64(&[head.as_slice(), &tag].concat())
 }
-fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
+pub(crate) fn csrf_valid(app: &App, holder: &str, resource: &str, token: &str) -> bool {
     let Some(bytes) = crate::keys::unb64(token).filter(|b| b.len() == 56) else {
         return false;
     };
