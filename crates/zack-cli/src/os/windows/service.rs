@@ -42,17 +42,17 @@ pub async fn start(
     if homes.isolated {
         return Ok(());
     }
-    let line = line(store, id).at("the listener")?;
+    let known = known(store, id).at("the listener")?;
     let name = name(id);
-    if registry::at_login(&name).as_deref() != Some(&line) {
-        registry::set_at_login(&name, &line).at("the Run key")?;
+    if registry::at_login(&name).as_deref() != Some(&known.line) {
+        registry::set_at_login(&name, &known.line).at("the Run key")?;
     }
     if changed || restart {
         // One that runs already would keep the new one from starting.
         let _ = stop(store, id).await;
     }
     if store.try_lock_daemon(id)?.is_some() {
-        launch(store, id, &line).await?;
+        launch(store, id, &known).await?;
     }
     for _ in 0..100 {
         if store.try_lock_daemon(id)?.is_none() {
@@ -65,16 +65,15 @@ pub async fn start(
 /// Starts the listener again, also if the person does not want it at sign-in. It lives on when
 /// whoever asked for it ends. `None`: it is not set up here.
 pub async fn wake(store: &Store, id: &str) -> Option<Result<()>> {
-    let line = line(store, id).ok()?;
-    Some(launch(store, id, &line).await)
+    let known = known(store, id).ok()?;
+    Some(launch(store, id, &known).await)
 }
 /// Agents end what they started: some with everything below it, some with a job that nobody can
 /// leave. So this starts a process outside the job, which starts the listener and ends at once.
 /// Then nothing leads from the agent to the listener any more. If the job allows nobody to leave,
 /// the system itself is asked.
-async fn launch(store: &Store, id: &str, line: &str) -> Result<()> {
-    let exe = std::env::current_exe().at("zack binary")?;
-    let mut command = std::process::Command::new(&exe);
+async fn launch(store: &Store, id: &str, known: &Known) -> Result<()> {
+    let mut command = std::process::Command::new(&known.exe);
     command
         .args([
             "--profile",
@@ -93,7 +92,7 @@ async fn launch(store: &Store, id: &str, line: &str) -> Result<()> {
     const ASK: &str = "$r = Invoke-CimMethod Win32_Process Create -Arguments @{ CommandLine = $env:ZACK_LINE }; exit $r.ReturnValue";
     let mut command = std::process::Command::new(system(r"WindowsPowerShell\v1.0\powershell.exe"));
     command.args(["-NoProfile", "-NonInteractive", "-Command", ASK]);
-    terms::clean(&mut command).env("ZACK_LINE", line);
+    terms::clean(&mut command).env("ZACK_LINE", &known.line);
     let asked = quiet(own_group(&mut command)).status();
     match tokio::time::timeout(Duration::from_secs(20), asked).await {
         Ok(Ok(status)) if status.success() => Ok(()),
@@ -132,10 +131,21 @@ pub fn apart(root: &Path, id: &str) -> Result<()> {
 fn file_name(id: &str) -> String {
     format!("listener-{id}.txt")
 }
-/// The line that `service_file` wrote.
-fn line(store: &Store, id: &str) -> std::io::Result<String> {
+/// What `service_file` wrote.
+struct Known {
+    /// What starts at sign-in.
+    line: String,
+    /// The command itself.
+    exe: PathBuf,
+}
+fn known(store: &Store, id: &str) -> std::io::Result<Known> {
     let text = std::fs::read_to_string(store.root().join(file_name(id)))?;
-    Ok(text.trim_end().to_owned())
+    let mut lines = text.lines().map(str::to_owned);
+    let (Some(line), Some(exe)) = (lines.next(), lines.next()) else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    let exe = exe.into();
+    Ok(Known { line, exe })
 }
 /// The file that says what starts at sign-in. The registry has a copy, and the receipt knows only
 /// files. Only the `door` writes and removes it.
@@ -146,7 +156,8 @@ pub fn service_file(
     homes: &Homes,
 ) -> Result<(PathBuf, String)> {
     let [file] = service_files(store, id, homes);
-    Ok((file, login_line(store.root(), id, exe)? + "\r\n"))
+    let line = login_line(store.root(), id, exe)?;
+    Ok((file, format!("{line}\r\n{}\r\n", exe.display())))
 }
 pub fn service_files(store: &Store, id: &str, _homes: &Homes) -> [PathBuf; 1] {
     [store.root().join(file_name(id))]
@@ -209,7 +220,7 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
             return Ok(());
         }
         for _ in 0..wait {
-            if line(&store, id).is_err() {
+            if known(&store, id).is_err() {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;

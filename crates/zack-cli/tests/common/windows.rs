@@ -2,13 +2,19 @@
 //! and read with `icacls`, so nothing here believes the code that it tests.
 use std::{
     fs, io,
-    os::windows::io::OwnedHandle,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    ptr::null,
     sync::OnceLock,
 };
 use windows_sys::Win32::System::{
     Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent},
+    JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    },
     Threading::CREATE_NEW_PROCESS_GROUP,
 };
 
@@ -150,6 +156,38 @@ pub fn running() -> tokio::process::Child {
 }
 pub fn ending() -> std::process::Child {
     Command::new(stand_in()).arg("end").spawn().unwrap()
+}
+/// Runs a command the way Codex runs its servers: in a job that nobody can leave, and that ends
+/// everything in it at the end.
+pub fn in_a_job(command: &mut Command) -> std::process::Output {
+    // SAFETY: the job is new and only known here, the size is that of the form, and both handles are
+    // open as long as they are used.
+    unsafe {
+        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(null(), null()));
+        let mut limit = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let done = SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limit).cast(),
+            size_of_val(&limit) as u32,
+        );
+        assert!(done != 0, "{}", io::Error::last_os_error());
+        let child = command.spawn().unwrap();
+        let taken = AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle());
+        assert!(taken != 0, "{}", io::Error::last_os_error());
+        child.wait_with_output().unwrap()
+    }
+}
+/// What starts when this user signs in and has this in its name.
+pub fn at_login(name: &str) -> Option<String> {
+    let mut reg = Command::new(system("reg.exe"));
+    let said = run(reg.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+    ]));
+    let line = said.lines().find(|line| line.contains(name))?;
+    Some(line.split_once("REG_SZ")?.1.trim().to_owned())
 }
 /// Nobody holds the other end of this one any more.
 pub fn full(command: &mut tokio::process::Command) {

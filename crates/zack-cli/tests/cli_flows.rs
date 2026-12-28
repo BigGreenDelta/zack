@@ -3996,13 +3996,81 @@ async fn a_mac_brings_the_listener_back_until_disconnect() {
     }
     assert!(again.is_some(), "launchd did not start it again");
 
-    daemon::end_service(&id, &homes).unwrap();
+    os::service::end_service(&bench.store, &id, &homes).unwrap();
     fs::remove_file(&plist).unwrap();
     daemon::stop(&bench.store, &id).await.unwrap();
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(pid().await, None);
 }
 
+/// Uses the Run key of whoever runs this, with a name of its own, and cleans up.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_has_the_listener_until_disconnect() {
+    let bench = Bench::new();
+    let mock = bench.mock(|_| refused(404, "not_found")).await;
+    bench.sign_in(&mock.origin, 900);
+    let id = format!("proof-{:08x}", std::process::id());
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.profile_id = id.clone();
+    bench.store.save(&profile).unwrap();
+    let mut homes = Homes::at(&bench.home.0);
+    homes.isolated = false;
+    let socket = bench.store.socket(&id);
+    let pid = async || {
+        let status = daemon::ask(&socket, &json!({"type":"status"})).await.ok()?;
+        u32::try_from(status["pid"].as_u64()?).ok()
+    };
+    // Another one than this, within half a minute.
+    let next = async |old: u32| {
+        for _ in 0..300 {
+            if let Some(now) = pid().await.filter(|now| *now != old) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("nobody started it");
+    };
+    // One that somebody started before makes way.
+    daemon::start_detached(&bench.store, &id, Path::new(BIN), None)
+        .await
+        .unwrap();
+    let detached = pid().await.unwrap();
+    connect::install_listener(&bench.store, &id, Path::new(BIN), &homes)
+        .await
+        .unwrap();
+    let first = next(detached).await;
+    let line = system::at_login(&id).unwrap();
+    assert!(line.contains(BIN) && line.contains("--headless"), "{line}");
+
+    // Killed, it comes back by itself.
+    os::end(first, true).await;
+    let second = next(first).await;
+    // A second start changes nothing, also when many begin at once.
+    let more = async || daemon::start_detached(&bench.store, &id, Path::new(BIN), None).await;
+    let (a, b, c) = tokio::join!(more(), more(), more());
+    for status in [a, b, c] {
+        assert_eq!(status.unwrap()["pid"], second);
+    }
+
+    // All of it is gone, and only an agent runs that ends everything it started.
+    let keeper = os::parent(second).unwrap();
+    os::end(keeper, true).await;
+    until("the end", || os::born(second).is_none()).await;
+    let mut agent = bench.command(&["--profile", &id, "daemon"]);
+    let output = system::in_a_job(agent.as_std_mut());
+    assert!(output.status.success(), "{}", err(&output));
+    let third = next(second).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(pid().await, Some(third), "it ended with the agent");
+
+    os::service::end_service(&bench.store, &id, &homes).unwrap();
+    assert_eq!(system::at_login(&id), None);
+    fs::remove_file(bench.store.root().join(format!("listener-{id}.txt"))).unwrap();
+    daemon::stop(&bench.store, &id).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(pid().await, None);
+}
 #[tokio::test]
 async fn connect_reports_as_json_and_takes_everything_back() {
     let bench = Bench::new();
