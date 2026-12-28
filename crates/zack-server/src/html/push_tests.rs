@@ -272,7 +272,8 @@ async fn a_phone_rings_only_while_it_is_switched_on() {
     assert!(lab.told().await.is_empty());
 
     // Another try within ten seconds sends nothing.
-    assert_eq!(lab.switch_on(&lab.cookie, &phone).await.0, 400);
+    let again = lab.switch_on(&lab.cookie, &Browser::new(PHONE)).await;
+    assert_eq!(again.0, 400);
     assert!(lab.told().await.is_empty());
     assert_eq!(lab.press(&lab.cookie, &[("action", "off")]).await.0, 303);
     lab.ask("After?").await;
