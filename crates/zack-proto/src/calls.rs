@@ -178,19 +178,25 @@ impl KeyUse {
             add(text.to_string());
             for keep in ["-._~", "-._~!*'()", "-._*", "", "-._~!*'();/?:@&=+$,#"] {
                 let form = escaped(text, |c| {
-                    let bytes = c.encode_utf8(&mut [0; 4]).bytes();
+                    let mut room = [0; 4];
+                    let bytes = c.encode_utf8(&mut room).bytes();
                     (!keep.contains(c)).then(|| bytes.map(|b| format!("%{b:02x}")).collect())
                 });
                 // A form post writes a space as a plus sign.
                 add(form.replace("%20", "+"));
                 add(form.to_string());
             }
-            let json = Zeroizing::new(serde_json::Value::from(text.as_str()).to_string());
-            let json = &json[1..json.len() - 1];
-            add(json.replace('/', "\\/"));
-            add(json.to_owned());
             let unicode = |c: char| format!("\\u{:04x}", u32::from(c));
-            add(escaped(json, |c| "<>&'".contains(c).then(|| unicode(c))).to_string());
+            // JSON: the plain way, and the signs that common writers put as a number.
+            for signs in ["", "<>&", "<>&'", "<>&'=", "<>&'+`\""] {
+                let form = escaped(text, |c| match c {
+                    _ if signs.contains(c) => Some(unicode(c)),
+                    '"' | '\\' => Some(format!("\\{c}")),
+                    _ => None,
+                });
+                add(form.replace('/', "\\/"));
+                add(form.to_string());
+            }
             // Some write every sign as a number, or all but the harmless ones.
             for keep in ["", "-._~"] {
                 let mut numbers = |how: &dyn Fn(char) -> String| {
@@ -292,29 +298,19 @@ pub struct KeyCallOutput {
     pub body_base64: Option<String>,
 }
 impl KeyCallOutput {
-    /// Reads the pieces of a body into one value. `None` when it is larger than 1 MiB.
-    pub async fn collect<B: AsRef<[u8]>, E>(
-        status: u16,
-        headers: Vec<(String, String)>,
-        mut next: impl AsyncFnMut() -> Result<Option<B>, E>,
-    ) -> Result<Option<Self>, E> {
-        let mut bytes = vec![];
-        while let Some(piece) = next().await? {
-            bytes.extend_from_slice(piece.as_ref());
-            if bytes.len() > 1024 * 1024 {
-                return Ok(None);
-            }
-        }
-        let (body, body_base64) = match String::from_utf8(bytes) {
+    /// A larger body does not fit into one value.
+    pub const LARGEST: usize = 1024 * 1024;
+    pub fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        let (body, body_base64) = match String::from_utf8(body) {
             Ok(text) => (Some(text), None),
             Err(error) => (None, Some(STANDARD.encode(error.as_bytes()))),
         };
-        Ok(Some(Self {
+        Self {
             status,
             headers,
             body,
             body_base64,
-        }))
+        }
     }
 }
 pub(crate) fn key_call_spec() -> OpSpec {
@@ -564,6 +560,8 @@ mod tests {
             "k&y<'9\\\"/+=x_Z~ 7`end",
             "k&y<'9\\\"\\/+=x_Z~ 7`end",
             "k\\u0026y\\u003C'9\\\"/+=x_Z~ 7`end",
+            "k\\u0026y\\u003c\\u00279\\\"/+\\u003dx_Z~ 7`end",
+            "k\\u0026y\\u003C\\u00279\\u0022/\\u002B=x_Z~ 7\\u0060end",
             "k&amp;y&lt;'9\"/+=x_Z~ 7`end",
             "k&amp;y&lt;&#39;9&quot;/+=x_Z~ 7`end",
             "k&amp;y&lt;&#039;9&quot;/+=x_Z~ 7`end",
@@ -589,7 +587,8 @@ mod tests {
             "azo%2FPz8%2Bfn5%2BYWJjZDo%3D",
             "azo%2fPz8%2bfn5%2bYWJjZDo%3d",
             "azo&#x2F;Pz8+fn5+YWJjZDo=",
-            "azo/Pz8\\u002bfn5\\u002bYWJjZDo\\u003d",
+            "azo/Pz8\\u002bfn5\\u002bYWJjZDo=",
+            "azo/Pz8+fn5+YWJjZDo\\u003d",
         ] {
             let left = clean("basic_user", secret, text);
             assert!(left.starts_with("[REDACTED]") && left.len() <= 13, "{left}");

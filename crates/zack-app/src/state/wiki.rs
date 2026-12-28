@@ -1,5 +1,6 @@
 //! The open wiki page: what keys and clicks do to it, when it is saved, and what happens when
 //! somebody else saved it first. The rules for blocks are in [`crate::document`].
+use super::caret::Place;
 use super::*;
 use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
@@ -10,6 +11,7 @@ const GONE: &str = "This page is no longer there";
 /// Seconds after the last letter until a page is saved.
 const PAUSE: f64 = 0.8;
 pub const TITLE: &str = "wiki-title";
+const PROVE: &str = "An agent has to say what supports it";
 
 /// Everything a person can do to a page besides typing.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,6 +266,14 @@ impl Wiki {
         }
         Some(k.key)
     }
+    /// The page has an edit that is not sent.
+    pub(super) fn has_kept(&self, page: &str) -> bool {
+        self.kept.contains_key(page)
+    }
+    /// Evidence that waits with the text of the page.
+    pub(super) fn proof_for(&self, page: &str) -> Option<&[String; 2]> {
+        self.kept.get(page)?.proof.as_ref()
+    }
     /// What this window has of a page, on screen or put aside.
     fn editor_of(&mut self, page: &str) -> Option<&mut Self> {
         if self.page == page {
@@ -295,7 +305,7 @@ impl Wiki {
             self.ed.merge(&now.md, &all.md);
         }
         if all.title != now.title {
-            self.title = TextEdit::new(all.title);
+            caret::put(&mut self.title, &all.title);
         }
         // What was disputed is asked again as soon as the page of the others comes.
         (self.seen, self.their_title) = (None, None);
@@ -411,6 +421,7 @@ impl State {
             base: self.wiki.base.clone(),
             mine,
             why: Some(GONE.into()),
+            proof: old.and_then(|k| k.proof.clone()),
             saving: false,
         };
         self.keep(k.clone());
@@ -428,6 +439,15 @@ impl State {
     fn keep(&mut self, k: Kept) {
         if let Some(live) = &mut self.live {
             live.page(PageCmd::Keep(k));
+        }
+    }
+    /// Somebody threw the evidence away. The text of the page stays.
+    pub(super) fn drop_proof(&mut self, page: &str) {
+        if let Some(k) = self.wiki.kept.get_mut(page)
+            && k.proof.take().is_some()
+        {
+            let k = k.clone();
+            self.keep(k);
         }
     }
     /// Changes of an agent go out with evidence.
@@ -468,7 +488,7 @@ impl State {
         w.their_title = None;
         match document::field(&w.base.title, &title, &now.title) {
             Some(t) if t == title => {}
-            Some(t) => w.title = TextEdit::new(t),
+            Some(t) => caret::put(&mut w.title, &t),
             None => w.their_title = Some(now.title.clone()),
         }
         w.popup = None;
@@ -526,18 +546,25 @@ impl State {
             return self.keep_lost();
         };
         let new = || uuid::Uuid::new_v4().to_string();
+        let proof = kept.as_ref().and_then(|k| k.proof.clone());
         let kept_now = |key, why| Kept {
             key,
             page: p.key().to_string(),
             base: self.wiki.base.clone(),
             mine: text.clone(),
             why,
+            proof: proof.clone(),
             saving: false,
         };
-        if kept.is_none() && self.needs_proof() {
+        // Once nothing is disputed any more, an agent still has to say what supports it.
+        let settled = |k: &Kept| k.why.is_none() && !self.disputed();
+        let asks = kept
+            .as_ref()
+            .is_none_or(|k| settled(k) && text != self.wiki.base);
+        if asks && self.needs_proof() {
             // Nobody is asked for evidence in the middle of a word. The edit waits on this disk.
-            let why = "An agent has to say what supports it";
-            kept = Some(kept_now(new(), Some(why.into())));
+            let key = kept.map_or_else(new, |k| k.key);
+            kept = Some(kept_now(key, Some(PROVE.into())));
         }
         if self.disputed() || kept.as_ref().is_some_and(|k| k.why.is_some()) {
             // It waits for a decision. Remember the letters and send nothing.
@@ -549,7 +576,12 @@ impl State {
         if let Some(k) = kept {
             self.wiki.kept.remove(&k.page);
             if text == self.wiki.base {
-                return self.settle_kept(&k);
+                self.settle_kept(&k);
+                if k.proof.is_some() {
+                    let text = format!("Your evidence for {} is discarded", k.mine.title);
+                    self.page_step(Did::Dropped(k), text);
+                }
+                return;
             }
             // The disk lets go of it in the moment it has the new save.
             self.wiki.replaces = Some(k.key);
@@ -694,7 +726,10 @@ impl State {
     pub(super) fn wiki_kept(&mut self, mut k: Kept) {
         // The key is another one as soon as the disk knows more than we do.
         let own = self.wiki.kept.get(&k.page).filter(|own| own.key == k.key);
-        let own = own.map(|own| (k.base, k.mine) = (own.base.clone(), own.mine.clone()));
+        let own = own.map(|own| {
+            (k.base, k.mine) = (own.base.clone(), own.mine.clone());
+            k.proof.clone_from(&own.proof);
+        });
         let slug = self.db.page_by(&k.page).map(|p| p.id.clone());
         if let Some(p) = slug.as_ref().and_then(|p| self.db.page_mut(p)) {
             // The server never had our text, and what it has comes with the next pull.
@@ -760,7 +795,7 @@ impl State {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.guard = false;
+        self.guard = None;
         self.say(text, ToastAct::Undo);
     }
     /// Take back what was done to whole pages. Says what came of it.
@@ -836,9 +871,13 @@ impl State {
                 }
             }
             Did::Dropped(k) => {
-                self.wiki.lost = Some(k.page.clone());
-                self.wiki.kept.insert(k.page.clone(), k.clone());
-                self.keep(k);
+                self.keep(k.clone());
+                if self.db.page_by(&k.page).is_some() {
+                    self.wiki_kept(k);
+                } else {
+                    self.wiki.lost = Some(k.page.clone());
+                    self.wiki.kept.insert(k.page.clone(), k);
+                }
             }
         }
         Ok(())
@@ -987,7 +1026,8 @@ impl State {
                 let slug = self.new_page(parent.as_deref(), "", String::new());
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
                 self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
-                self.apply(Act::OpenPage(slug));
+                // Not a whole action of its own: the page may just have asked for evidence.
+                self.act(Act::OpenPage(slug));
                 self.wiki_sync();
                 self.wiki.title = TextEdit::new(String::new());
                 self.wiki.want = Some(TITLE.into());
@@ -1128,7 +1168,7 @@ impl State {
                 if !k.saving {
                     self.wiki.kept.remove(&key);
                 }
-                self.apply(Act::OpenPage(slug));
+                self.act(Act::OpenPage(slug));
                 self.say(
                     format!("{} is a new page now", k.mine.title),
                     ToastAct::None,
@@ -1180,7 +1220,7 @@ impl State {
                 if let Some(t) = self.wiki.their_title.take()
                     && pick == Pick::Theirs
                 {
-                    self.wiki.title = TextEdit::new(t);
+                    caret::put(&mut self.wiki.title, &t);
                 }
                 self.wiki_settled();
             }
@@ -1423,9 +1463,32 @@ impl State {
         }
         self.arm(tx);
     }
+    /// The block the caret is in, or that the next letter takes the place of what is picked.
+    pub(super) fn place_in_page(&self) -> Option<Place> {
+        let ed = &self.wiki.ed;
+        let block = ed.focus.map(Place::Block);
+        let block = block.filter(|p| self.stands_in_page(p));
+        block.or(ed.picked.map(|_| Place::Picked))
+    }
+    pub(super) fn stands_in_page(&self, place: &Place) -> bool {
+        let ed = &self.wiki.ed;
+        match place {
+            Place::Block(s) => {
+                let shown = ed.block(s.block).is_some_and(|b| !self.still(b));
+                shown && ed.text(*s).is_some()
+            }
+            _ => ed.picked.is_some(),
+        }
+    }
+    /// The block shows something else than its text.
+    fn still(&self, b: &document::Block) -> bool {
+        b.kind == Kind::Rule
+            || b.is_mermaid() && !self.wiki.source.contains(&b.id)
+            || inline::image(&b.text).is_some()
+    }
     /// Take the caret out of the text.
-    fn leave(&mut self, tx: &mut Tx) {
-        (self.wiki.want, self.wiki.asked) = (None, None);
+    pub(super) fn leave(&mut self, tx: &mut Tx) {
+        (self.wiki.want, self.wiki.asked, self.wiki.back) = (None, None, None);
         tx.blur();
     }
     pub fn wiki_typed(&mut self, spot: Spot, tx: &mut Tx) {
@@ -1763,7 +1826,8 @@ impl State {
                 .db
                 .issues
                 .iter()
-                .filter(|i| !i.draft)
+                // A link is a number, and a new issue gets its own from the server.
+                .filter(|i| !i.draft && i.number() == i.id)
                 .filter_map(|i| {
                     let short = i.id.trim_start_matches("Z-") == query;
                     let s = if short {
@@ -1885,10 +1949,7 @@ impl State {
         let Some(b) = self.wiki.ed.doc.blocks.get(n).cloned() else {
             return;
         };
-        let still = b.kind == Kind::Rule
-            || b.is_mermaid() && !self.wiki.source.contains(&b.id)
-            || inline::image(&b.text).is_some();
-        if still {
+        if self.still(&b) {
             self.wiki.ed.pick(b.id, b.id);
             return;
         }
@@ -2307,6 +2368,7 @@ mod tests {
                 md: md.into(),
             },
             why: Some("Z-999 was not found".into()),
+            proof: None,
             saving: false,
         }
     }

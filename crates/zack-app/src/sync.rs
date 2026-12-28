@@ -17,10 +17,16 @@ use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
-use zack_proto::{Id, Seq};
+use zack_proto::{ErrorCode, Id, Seq};
+
+mod suggestion;
+const CHANGED_DECISION: &str =
+    "This changed before your decision arrived. Check it and decide again if needed.";
+const CHANGED_PROPOSAL: &str = "This proposal changed. Read it again before you decide.";
 
 /// Worker to UI.
 pub enum News {
+    Unreadable(Legacy),
     Db(Box<Db>),
     VaultUnavailable(bool),
     Link {
@@ -29,6 +35,11 @@ pub enum News {
         unconfirmed: bool,
     },
     Retired(String),
+    UnknownDelivery {
+        write: Pending,
+        undo: bool,
+        original: Option<String>,
+    },
     Rejected {
         write: Pending,
         before: Option<Value>,
@@ -51,6 +62,8 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
+    /// What stands behind the issue with this id. None if it could not be asked for.
+    Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -64,6 +77,8 @@ enum Cmd {
     Retry(String, String, Option<Value>),
     Keep(String, bool),
     Undo(Vec<String>),
+    /// The proof of an issue is not part of the replica.
+    Look(String),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -96,9 +111,22 @@ struct Frame {
 pub(crate) struct Seen {
     row: Option<Arc<Row>>,
     restores: Option<String>,
+    /// The change waited in a closed dialog, so our own writes since then are not part of it.
+    waited: bool,
 }
 
 impl Seen {
+    /// For a change that waits on the disk.
+    pub(crate) fn written(&self) -> Value {
+        json!({"row": self.row.as_deref(), "restores": self.restores})
+    }
+    pub(crate) fn waited(v: &Value) -> Self {
+        Self {
+            row: serde_json::from_value(v["row"].clone()).ok().map(Arc::new),
+            restores: v["restores"].as_str().map(String::from),
+            waited: true,
+        }
+    }
     /// Keep the revision from the start of typing, but follow every other
     /// field the editor has just displayed. A later edit may touch both.
     pub(crate) fn follow<const N: usize>(
@@ -162,7 +190,20 @@ impl Handle {
     }
     pub(crate) fn current(&self, p: &Pending) -> Option<&Value> {
         let row = self.frame.rows.get(p.subject())?;
-        (store::replacement(&p.op) == Some(row.kind.as_str())).then_some(&row.data)
+        (p.decision_kind().or_else(|| store::replacement(&p.op)) == Some(row.kind.as_str()))
+            .then_some(&row.data)
+    }
+
+    /// Approval applies the proposal as submitted. Retrying cannot change
+    /// its frozen base if the issue or page has moved on.
+    pub(crate) fn changed_target(&self, proposal: &Value) -> bool {
+        let input = &proposal["input"];
+        self.frame.confirmed
+            && input["expected"].is_string()
+            && input["id"]
+                .as_str()
+                .and_then(|id| self.frame.rows.get(id))
+                .is_some_and(|target| input["expected"] != target.rev)
     }
 
     pub(crate) fn confirmed(&self) -> bool {
@@ -197,7 +238,9 @@ impl Handle {
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
-        let _ = self.tx.send(Cmd::Drafts(drafts));
+        if self.tx.send(Cmd::Drafts(drafts)).is_ok() {
+            self.hurry.notify_one();
+        }
     }
     /// The worker ended, so waiting any longer saves nothing.
     pub fn gone(&self) -> bool {
@@ -219,6 +262,7 @@ impl Handle {
         Seen {
             row: self.frame.rows.get(id).cloned(),
             restores: self.frame.restores.clone(),
+            waited: false,
         }
     }
     pub(crate) fn send_seen(
@@ -272,6 +316,10 @@ impl Handle {
     }
     pub fn vault(&mut self, open: bool) {
         self.submit(Cmd::Vault(open));
+    }
+    /// Answered by [`News::Proof`].
+    pub fn look(&mut self, issue: String) {
+        self.submit(Cmd::Look(issue));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -603,7 +651,9 @@ pub fn start(
     let broken = |e| format!("local replica: {e}");
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
     let file = path.unwrap_or_default();
-    if !store.bind(&login.identity()).map_err(broken)? {
+    if !store.bind(&login.identity()).map_err(broken)?
+        && !store.same_person(&login.identity()).map_err(broken)?
+    {
         return Err(format!("{} belongs to another login", file.display()));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
@@ -649,6 +699,8 @@ struct Worker {
     seen: u64,
     cmds: chan::UnboundedReceiver<Cmd>,
     hurry: Arc<Notify>,
+    /// Issues whose proof the window waits for. A round asks for them at its end.
+    looks: Vec<String>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -660,11 +712,13 @@ struct Worker {
     asks: Vec<(String, Option<String>)>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
+    /// Pages with a question from before a restore. It is asked once the restored rows are here.
+    held: std::collections::BTreeSet<String>,
+    /// Which edit of a page the window was last told to ask about, and whether it is being saved.
+    told: std::collections::BTreeMap<String, (String, bool)>,
     /// Server receipts keyed by the exact local write that produced them.
-    done: HashMap<String, String>,
+    done: HashMap<String, store::UndoReceipt>,
     uncertain: HashSet<String>,
-    /// Events that were answers. The server takes none of them back.
-    answers: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -675,6 +729,7 @@ struct Worker {
     unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
     proven: bool,
+    resumed: bool,
     actor: Option<Id>,
     /// The rows may be on screen.
     shown: bool,
@@ -685,6 +740,7 @@ struct Worker {
     unanswered: bool,
     /// The same for typed text.
     undrafted: Option<Option<Value>>,
+    seen_drafts: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
     /// The last flush changed something the window has not been told yet.
@@ -745,16 +801,19 @@ impl Worker {
             unstored: vec![],
             unkept: vec![],
             undrafted: None,
+            seen_drafts: None,
             unsaved: None,
             seen: 0,
             cmds,
+            looks: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
             away: HashMap::new(),
+            held: Default::default(),
+            told: Default::default(),
             done: HashMap::new(),
             uncertain: HashSet::new(),
-            answers: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -762,6 +821,7 @@ impl Worker {
             offline: false,
             unconfirmed: false,
             proven: false,
+            resumed: false,
             actor,
             shown: false,
             locked: false,
@@ -780,6 +840,9 @@ impl Worker {
         }
     }
     fn link(&self) {
+        if !self.owned() {
+            return;
+        }
         let Ok(pending) = self.store.pending() else {
             return self.tell(News::Say(
                 "Cannot read the queue. Check disk space and restart Zack.".into(),
@@ -809,7 +872,11 @@ impl Worker {
             self.receiving(crate::signin::renew(&http, file, None))
                 .await;
         }
-        let Some(new) = self.login.renewed(self.locked)?.filter(|_| self.owned()) else {
+        let Some(new) = self
+            .login
+            .renewed(self.locked)?
+            .filter(|_| !self.resumed || self.owned())
+        else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
@@ -834,6 +901,12 @@ impl Worker {
             let Some(actor) = confirmed? else {
                 return Ok(false);
             };
+            if !self.resumed {
+                if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
+                    return Ok(false);
+                }
+                self.resumed_work();
+            }
             self.stale |= self.actor != Some(actor);
             self.actor = Some(actor);
             self.login = new;
@@ -873,7 +946,7 @@ impl Worker {
         }
     }
 
-    fn restore_conflicts(&self) {
+    fn restore_conflicts(&mut self) {
         if !self.shown || !self.owned() {
             return;
         }
@@ -892,28 +965,54 @@ impl Worker {
                 input: input.clone(),
                 base_rev: input["expected"].as_str().unwrap_or("0").into(),
             };
+            if error["code"] == "delivery_unknown" {
+                self.tell(News::UnknownDelivery {
+                    write,
+                    undo: local["undo"] == true,
+                    original: local["undo_text"].as_str().map(String::from),
+                });
+                continue;
+            }
             // Edits of a page are shown in the page.
             if pages::kept(&write, &error).is_some() {
                 continue;
             }
             let restored = error["code"] == "cursor_expired";
-            if restored || write.reviewable() {
-                self.tell(News::Rejected {
+            let decision = stale && write.is_decision();
+            // The form with the evidence says nothing about what was wrong with it.
+            let why = error["message"].as_str();
+            let why = why.filter(|_| input["evidence"].is_object());
+            let why = why.map(|why| format!("Not saved: {why}"));
+            if restored || write.reviewable(stale) {
+                let rejection = News::Rejected {
                     write,
                     before: local.get("before").filter(|b| b.is_object()).cloned(),
                     stale,
                     restored,
-                    text: if restored {
+                    text: if decision {
+                        CHANGED_DECISION
+                    } else if restored {
                         "Workspace changed. Review your unsaved edit before retrying."
                     } else {
-                        "Not saved. Review your edit."
+                        why.as_deref().unwrap_or("Not saved. Review your edit.")
                     }
                     .into(),
-                });
+                };
+                // On restart the refusal can already be on disk while the
+                // replica still belongs to the previous restore generation.
+                if restored {
+                    self.stale = true;
+                    self.rejected.push(rejection);
+                } else {
+                    self.tell(rejection);
+                }
             }
         }
         match self.store.drafts() {
-            Ok(d) => self.tell(News::Drafts(d)),
+            Ok(d) => {
+                self.seen_drafts = d.clone();
+                self.tell(News::Drafts(d));
+            }
             Err(e) => tracing::warn!("drafts not read: {e}"),
         }
     }
@@ -975,9 +1074,15 @@ impl Worker {
         }
         let rows = overlay(rows, &pending);
         let db = project_rows(&rows, Local::now().date_naive(), self.actor);
+        // Never report a queued, optimistic answer as the server's decision.
+        let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         let mut editable: HashMap<_, _> = rows
             .into_iter()
-            .filter(|r| store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind))
+            .filter(|r| {
+                store::REPLACEMENTS.iter().any(|&(_, kind)| r.kind == kind)
+                    || matches!(r.kind.as_str(), "request" | "proposal")
+                        && !waiting.contains(r.id.as_str())
+            })
             .map(|r| (r.id.clone(), Arc::new(r)))
             .collect();
         // An optimistic value never grants consent to a newer revision underneath it.
@@ -998,6 +1103,7 @@ impl Worker {
                 restores,
             },
         );
+        self.tell_elsewhere();
     }
 
     // Keep the request alive. Cancelling a POST loses its receipt, and
@@ -1026,12 +1132,37 @@ impl Worker {
         }
     }
 
+    fn resumed_work(&mut self) {
+        self.resumed = true;
+        for file in std::mem::take(&mut self.store.unreadable) {
+            self.tell(News::Unreadable(file));
+        }
+    }
+
     async fn run(&mut self) {
-        // Without a connection, only an installation the server confirmed before sees its rows.
-        let known = self.login.reload().map(|l| l.installation());
-        self.shown = known.is_some_and(|i| self.store.is_proven(&i).unwrap_or(false));
-        if self.shown && self.owned() {
-            self.tell_kept();
+        // Import before the first Drafts message. The editor must never be replaced
+        // after the person starts typing. Recheck the proof under the import lock.
+        if let Some(known) = self.login.reload()
+            && self.owned()
+        {
+            let proof = known.installation();
+            match self.store.is_proven(&proof).and_then(|confirmed| {
+                if confirmed {
+                    self.store.resume_for(&known.identity(), Some(&proof))
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => {
+                    self.resumed_work();
+                    self.shown = true;
+                    self.tell_kept();
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.failed(sql(e));
+                }
+            }
         }
         self.publish();
         self.restore_conflicts();
@@ -1047,11 +1178,23 @@ impl Worker {
             // Deliver the comparison after the refreshed projection. A locked
             // window will recover it from SQLite only after readmission.
             for rejection in std::mem::take(&mut self.rejected) {
-                if self.shown {
+                if !self.shown {
+                    continue;
+                }
+                // Retry copies the restore counter from the replica. Let
+                // the person review the replacement only once it arrived.
+                if !ok && matches!(rejection, News::Rejected { restored: true, .. }) {
+                    self.rejected.push(rejection);
+                } else {
                     self.tell(rejection);
                 }
             }
             self.link();
+            // After the link: that lets the window ask again for what could not be loaded.
+            for issue in std::mem::take(&mut self.looks) {
+                let found = if ok { self.proof(&issue).await } else { None };
+                self.tell(News::Proof(issue, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1113,27 +1256,26 @@ impl Worker {
             }
         }
         self.store_rest();
+        let who = self.login.identity();
+        match self.store.needs_recovery(&who.connection_id) {
+            Ok(true) => {
+                if let Err(e) = self.pull_all().await {
+                    return self.failed(e);
+                }
+                if let Err(e) = self.store.reconcile(&who) {
+                    return self.failed(sql(e));
+                }
+                self.stale = true;
+            }
+            Ok(false) => {}
+            Err(e) => return self.failed(sql(e)),
+        }
         let flushed = match self.flush().await {
             Err(e @ (Fail::No(_) | Fail::Lost(_))) => return self.failed(e),
             done => done,
         };
         self.answer(true).await;
-        let mut pulled = self.pull().await;
-        if matches!(pulled, Err(Fail::Reset)) {
-            // Start at zero. The old rows stay on screen until the new ones are complete. Rows this
-            // login was never confirmed for are not on screen, and stay as they are until then.
-            match self.confirmed() {
-                Ok(true) => {
-                    self.own_revs.clear();
-                    if let Err(e) = self.store.refresh_snapshot() {
-                        return self.failed(sql(e));
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => return self.failed(e),
-            }
-            pulled = self.pull().await;
-        }
+        let pulled = self.pull_all().await;
         // Nothing is shown before the pull worked, not even what the flush just changed: the pull
         // may be what tells us that this workspace is closed to us.
         if let Ok(changed) = pulled {
@@ -1148,13 +1290,14 @@ impl Worker {
                 self.leases = leases;
             }
             // Locked by a command since `admit`: this round may not open the window again.
-            if !self.proven {
+            if !self.proven || !self.owned() {
                 return false;
             }
             self.show();
             if changed || self.stale {
                 self.publish();
             }
+            self.tell_held();
         }
         // The pull first: that a write has to wait must not hide that we are signed out.
         for step in [pulled.map(drop), flushed] {
@@ -1227,7 +1370,9 @@ impl Worker {
             }
             return queued.is_ok();
         }
-        if let Some(id) = p.input["id"].as_str()
+        // Moved to our newest revision, a change that waited would undo what we sent since then.
+        if !seen.waited
+            && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(id)
             && from.iter().any(|rev| p.input["expected"] == *rev)
         {
@@ -1239,6 +1384,9 @@ impl Worker {
         if let Err(e) = &push {
             tracing::warn!("local queue: {e}");
             return false;
+        }
+        if let Some(d) = &mut self.seen_drafts {
+            store::left_field(d, p);
         }
         self.unsent.insert(p.key.clone())
     }
@@ -1280,9 +1428,12 @@ impl Worker {
             self.unkept.remove(0);
         }
         if let Some(d) = &self.undrafted
-            && self.store.set_drafts(d.as_ref()).is_ok()
+            && self
+                .store
+                .save_drafts(d.as_ref(), self.seen_drafts.as_ref())
+                .is_ok()
         {
-            self.undrafted = None;
+            self.seen_drafts = self.undrafted.take().flatten();
         }
         self.undrafted.is_none()
     }
@@ -1298,6 +1449,8 @@ impl Worker {
                 self.store_rest();
                 return false;
             }
+            // That asks the server, and the end of the round does.
+            Cmd::Look(issue) => self.looks.push(issue),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1313,7 +1466,15 @@ impl Worker {
             Cmd::Undo(keys) => self.undo(keys),
             Cmd::Retry(key, new_key, reviewed) => {
                 let done = self.store.retry_reviewed(&key, &new_key, reviewed.as_ref());
-                self.noted(done);
+                if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
+                    self.publish();
+                    self.restore_conflicts();
+                    self.tell(News::Say(
+                        "This changed again. Check the latest version.".into(),
+                    ));
+                } else {
+                    self.noted(done);
+                }
             }
             // Text the disk refused was never there. Then there is nothing to take away either.
             Cmd::Keep(key, kept) => {
@@ -1396,20 +1557,39 @@ impl Worker {
             if page && self.fold(id)? {
                 continue;
             }
-            let new = self.unsent.remove(&p.key);
-            let fresh = self.uncertain.insert(p.key.clone());
-            let response = if page {
-                let sent = pages::Attempt {
-                    key: attempt,
-                    restores,
-                    first: fresh,
-                };
-                self.save_page(&mut p, sent, &mut saved).await
-            } else {
-                self.call(&p, &attempt, restores.as_deref()).await
+            let connection = self.login.identity().connection_id;
+            let Some(first) = self.mark(&p, &attempt)? else {
+                continue;
             };
-            if fresh && !matches!(response, Err(Fail::Uncertain)) {
+            let new = self.unsent.remove(&p.key);
+            self.uncertain.insert(p.key.clone());
+            let mut sent = pages::Attempt {
+                key: attempt,
+                restores: restores.clone(),
+                first,
+                marked: true,
+            };
+            let response = if page {
+                self.save_page(&mut p, &mut sent, &mut saved).await
+            } else {
+                self.call(&p, &sent.key, restores.as_deref()).await
+            };
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
+            if matches!(response, Err(Fail::Later(_) | Fail::No(_))) {
                 self.uncertain.remove(&p.key);
+                // Only the mark this request set itself.
+                if sent.marked
+                    && self
+                        .store
+                        .not_sent(&p.key, &sent.key, &connection)
+                        .map_err(sql)?
+                    && matches!(response, Err(Fail::Later(_)))
+                {
+                    self.publish();
+                    self.tell(News::Say("Unsent changes cancelled".into()));
+                }
             }
             match response {
                 Ok(v) => {
@@ -1427,10 +1607,14 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
-                        if p.op == "request.answer" {
-                            self.answers.insert(e.into());
-                        }
-                        self.done.insert(p.key.clone(), e.into());
+                        self.done.insert(
+                            p.key.clone(),
+                            store::UndoReceipt {
+                                event: e.into(),
+                                text: p.draft_text(),
+                                restores,
+                            },
+                        );
                     }
                     self.uncertain.remove(&p.key);
                     let event = v["event_id"].as_str();
@@ -1454,9 +1638,7 @@ impl Worker {
                             "No undo available. Check the original change.".into(),
                         ));
                     }
-                    if matches!(p.op.as_str(), "issue.create" | "issue.update" | "page.save")
-                        && (v["data"]["type"] == "proposal" || v["data"].get("recipient").is_some())
-                    {
+                    if staged(&p.op, &v["data"]) {
                         self.tell(News::Say("Sent for review".into()));
                     } else if p.input.get("evidence").is_some() {
                         self.tell(News::Say("Saved".into()));
@@ -1467,7 +1649,7 @@ impl Worker {
                 }
                 // Not about this write. It stays queued until somebody signs in again.
                 Err(Fail::No(e)) if e["code"] == "unauthenticated" => return Err(Fail::No(e)),
-                Err(Fail::No(e)) => {
+                Err(Fail::No(mut e)) => {
                     if e["code"] == "forbidden"
                         && let Err(lost) = self.recheck().await
                     {
@@ -1481,6 +1663,10 @@ impl Worker {
                     if e["code"] == "cursor_expired" {
                         self.store.refresh_snapshot().map_err(sql)?;
                         self.own_revs.clear();
+                        self.away.clear();
+                        if page {
+                            e["restores"] = json!(restores);
+                        }
                     }
                     let rev = e["current_rev"].as_str().filter(|r| {
                         e["code"] == "stale_revision"
@@ -1488,7 +1674,7 @@ impl Worker {
                             && store::replacement(&p.op).is_some()
                     });
                     if rev.is_some() {
-                        self.pull().await?;
+                        self.pull_all().await?;
                     }
                     match self.store.resolve(&p, rev).map_err(sql)? {
                         store::Resolution::Done(successor) => {
@@ -1497,8 +1683,10 @@ impl Worker {
                             self.tell(News::Retired(p.key));
                             continue;
                         }
-                        store::Resolution::Rebase => {
-                            self.store.rebase(&p, rev.unwrap()).map_err(sql)?;
+                        store::Resolution::Rebase { input, before } => {
+                            self.store
+                                .rebase(&p, rev.unwrap(), &input, &before)
+                                .map_err(sql)?;
                             continue;
                         }
                         store::Resolution::Compare if page && self.keep(&p, &e)? => {
@@ -1508,19 +1696,30 @@ impl Worker {
                         store::Resolution::Compare => {}
                     }
                     let why = match e["code"].as_str() {
-                        _ if p.op == "event.undo"
-                            && p.input["event_id"]
-                                .as_str()
-                                .is_some_and(|e| self.answers.contains(e)) =>
-                        {
-                            "An answer is final, because the agent may already work with it. Write a comment if something has changed.".to_string()
-                        }
+                        // The server knows what still works instead.
+                        Some("invalid_transition") if p.op == "event.undo" => e["message"]
+                            .as_str()
+                            .unwrap_or("Could not undo.")
+                            .to_string(),
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
+                        }
+                        // Only the suggestion itself moved on. The server says that for a program.
+                        Some("stale_revision")
+                            if p.op == "proposal.resolve"
+                                && e["next_step"] == ErrorCode::StaleRevision.next_step() =>
+                        {
+                            CHANGED_PROPOSAL.into()
+                        }
+                        // It names the next step for this suggestion.
+                        _ if p.op == "proposal.resolve" => {
+                            let part = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+                            format!("{} {}", part("message"), part("next_step"))
                         }
                         Some("cursor_expired") => {
                             "Workspace changed. Review your unsaved edit before retrying.".into()
                         }
+                        Some("stale_revision") if p.is_decision() => CHANGED_DECISION.into(),
                         Some("stale_revision") => {
                             "Someone changed this first, your edit was taken back.".to_string()
                         }
@@ -1564,6 +1763,20 @@ impl Worker {
         }
     }
 
+    async fn proof(&mut self, issue: &str) -> Option<Option<Proof>> {
+        let body = json!({"ref": format!("issue:{issue}"), "limit": 1});
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.post(&http, "issue.get", None, None, body));
+        let reply = reply.await;
+        // A command that came in meanwhile can have locked the window.
+        if !self.shown {
+            return None;
+        }
+        let rows = self.store.rows().ok()?;
+        Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
         if !self.store.has_collections().map_err(sql)? {
@@ -1596,6 +1809,22 @@ impl Worker {
         }
     }
 
+    /// Notes on the disk that this request goes out now, in which case it may have arrived whatever
+    /// happens next. `None` when the queue has it no longer, or not like this.
+    fn mark(&mut self, p: &Pending, attempt: &str) -> Res<Option<bool>> {
+        let connection = self.login.identity().connection_id;
+        let first = self.store.sending(p, attempt, &connection).map_err(sql)?;
+        if first.is_none() {
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
+            // Another window may have imported a queue between recovery and flush.
+            if self.store.needs_recovery(&connection).map_err(sql)? {
+                return Err(Fail::Uncertain);
+            }
+        }
+        Ok(first)
+    }
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
@@ -1626,6 +1855,22 @@ impl Worker {
     fn confirmed(&self) -> Res<bool> {
         let proven = self.store.is_proven(&self.login.installation());
         proven.map_err(sql)
+    }
+
+    /// Recovery needs the same fallback as an ordinary sync. Keep the old
+    /// rows until the entire replacement snapshot has arrived.
+    async fn pull_all(&mut self) -> Res<bool> {
+        match self.pull().await {
+            Err(Fail::Reset) => {
+                if self.confirmed()? {
+                    self.own_revs.clear();
+                    self.away.clear();
+                    self.store.refresh_snapshot().map_err(sql)?;
+                }
+                self.pull().await
+            }
+            done => done,
+        }
     }
 
     /// True when rows changed. For a store this login is not confirmed for, `Ok` always means that a
@@ -1674,6 +1919,9 @@ impl Worker {
                 }
                 x => x?,
             };
+            if !self.owned() {
+                return Err(Fail::Lost(MISMATCH));
+            }
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
                 return Err(invalid());
@@ -1695,6 +1943,7 @@ impl Worker {
                         let (through, epoch) = (page.through.to_string(), page.epoch.to_string());
                         if saved_restores != page.restores {
                             self.own_revs.clear();
+                            self.away.clear();
                         }
                         self.store
                             .replace_from(WS, all, &through, &epoch, page.restores.as_deref())
@@ -2024,6 +2273,11 @@ fn escape(s: &str) -> String {
         })
         .collect()
 }
+/// The write became a suggestion that somebody has to accept. Nothing is saved yet.
+fn staged(op: &str, data: &Value) -> bool {
+    serde_json::from_value::<zack_proto::ProposalOp>(json!(op)).is_ok()
+        && (data["type"] == "proposal" || data.get("recipient").is_some())
+}
 /// Only an exact successor can lend its revision to edits still based on
 /// our old screen. A merge, even a successful one, needs a fresh comparison.
 fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
@@ -2032,7 +2286,7 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let to = row["rev"].as_str()?;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
-        || data["type"] == "proposal"
+        || staged(&p.op, data)
         || [reply, data, row].iter().any(|v| v["merged"] == true)
         || p.patch()
             .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
@@ -2166,18 +2420,13 @@ pub fn overlay(mut rows: Vec<Row>, pending: &[Pending]) -> Vec<Row> {
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
             "page.save" if p.input["archived"] == true => rows.retain(|r| r.id != id),
-            "contact.save" | "note.save" if at.is_none() => {
+            "contact.save" | "note.save" | "project.save" if at.is_none() => {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 rows.push(Row {
-                    kind: if p.op == "note.save" {
-                        "contact_note"
-                    } else {
-                        "contact"
-                    }
-                    .into(),
+                    kind: store::replacement(&p.op).unwrap_or_default().into(),
                     id: id.into(),
                     rev: "0".into(),
                     data,
@@ -2345,6 +2594,11 @@ fn handled<'a>(
 fn waits_for_a_person(receipt: &Value) -> bool {
     receipt["state"] == "open_session" && !receipt["working_at"].is_string()
 }
+/// A time that is still to come, for a person.
+pub(crate) fn ahead(at: &Value) -> Option<String> {
+    let time = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    clock(at).filter(|_| time > Utc::now())
+}
 fn clock(at: &Value) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
     let at = at.with_timezone(&Local);
@@ -2404,6 +2658,10 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
         (Some("working"), None) => format!("{who} read the answer at {at}."),
         (Some("delivered"), None) => format!("{who} was told at {at}."),
         (Some("resumed"), None) => format!("{who} was started again at {at}."),
+        _ if receipt["why"] == "unclear" => format!(
+            "Open the {}. Zack could not confirm that this session read the answer. Look at the session before you go on.",
+            window(receipt, machine)
+        ),
         _ => {
             let to = match issue {
                 "" => String::new(),
@@ -2518,7 +2776,8 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         .enumerate()
     {
         let d = &r.data;
-        let id = s(&d["slug"]);
+        // A new one has no short name before the server gave it one.
+        let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
         let mut ms: Vec<(NaiveDate, String)> = all("milestone")
@@ -2623,7 +2882,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let d = &r.data;
         let id = d["number"]
             .as_u64()
-            .map_or_else(|| "New".to_string(), |n| format!("Z-{n}"));
+            .map_or_else(|| r.id.clone(), |n| format!("Z-{n}"));
         ids.insert(r.id.clone(), id.clone());
         let mut i = Issue::new(
             &id,
@@ -2662,6 +2921,11 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         );
         fill(fields, &mut i);
         i.draft = true;
+        i.becomes = [&input["input"]["id"], &input["id"]]
+            .into_iter()
+            .find_map(Value::as_str)
+            .unwrap_or_default()
+            .into();
         i.who = person(&r.data["author"]);
         i.remote = remote(r);
         db.issues.push(i);
@@ -2799,6 +3063,33 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
         });
     }
+    // `zack connect` is enough to stand here and to be given an issue. The first session may start
+    // much later.
+    for a in all("actor").filter(|a| a.data["kind"] == "agent" && a.data["enabled"] == true) {
+        let id = person(&json!(a.id));
+        let newest = a.data["targets"].as_array().and_then(|t| t.last());
+        let Some(target) = newest.filter(|_| db.agent(&id).is_none()) else {
+            continue;
+        };
+        let asks = all("request").find(|r| {
+            let open = matches!(
+                r.data["state"].as_str(),
+                Some("pending" | "pending_release")
+            );
+            // Without a card nobody here can answer it.
+            open && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
+        });
+        let caps = a.data["capabilities"].as_array().into_iter().flatten();
+        db.agents.push(Agent {
+            id,
+            state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
+            on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
+            machine: target["device_label"].as_str().unwrap_or("Unknown").into(),
+            wake: no_sign(""),
+            access: caps.map(&s).collect::<Vec<_>>().join(", "),
+            target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+        });
+    }
 
     // A card can be addressed to somebody other than the authenticated actor.
     let open: Vec<&Row> = all("request")
@@ -2848,6 +3139,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
             label,
             note: note.into(),
             on: false,
+            does: Does::Answer,
         };
         let access = card["changes"]
             .as_array()
@@ -2866,7 +3158,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
         let asked = || -> Vec<KeyAsk> {
             let all = refs().enumerate().map(|(n, name)| KeyAsk {
                 name: name.into(),
-                says: match access["says"][n].as_str() {
+                right: match access["says"][n].as_str() {
                     Some(says) => says.into(),
                     None => zack_proto::release_says(None),
                 },
@@ -2938,10 +3230,7 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 (s(&b["question"]), note, o, vec![])
             }
         };
-        let snoozed = d["snoozed_until"]
-            .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| t > Utc::now());
+        let snoozed = ahead(&d["snoozed_until"]).is_some();
         let ask = Ask {
             id: r.id.clone(),
             issue: number(&d["issue"]),
@@ -2958,11 +3247,17 @@ fn project_rows(rows: &[Row], today: NaiveDate, actor: Option<Id>) -> Db {
                 .and_then(|n| u16::try_from(n).ok()),
             collection: s(&b["domain"]),
             opts,
+            suggested: None,
             keys,
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
         asks.push((s(&d["deadline"]), ask, snoozed));
+    }
+    for r in all("proposal") {
+        if let Some(ask) = suggestion::card(r, &by, actor, person) {
+            asks.push((s(&r.data["expires_at"]), ask, false));
+        }
     }
     // Nearest deadline first, open-ended questions last.
     asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));

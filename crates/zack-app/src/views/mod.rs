@@ -75,16 +75,27 @@ pub struct Room {
     pub height: f32,
     /// Height of the whole window.
     pub window: f32,
+    /// How much of the right side lies under the panel of an open issue or contact.
+    pub covered: f32,
 }
 impl Room {
+    /// The width a list has left. It ends where the panel over it begins.
+    pub fn list(&self) -> f32 {
+        self.width - self.covered
+    }
     fn new(s: &State, (width, height): (f32, f32), f: Frame) -> Self {
         let side = if rail(s, width) { f.rail } else { SIDEBAR };
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
+        let contact = s.contacts.open.as_ref().filter(|_| s.on_contacts());
+        let contact = contact.is_some_and(|id| s.db.contact(id).is_some());
+        // With less left than this no list can be read beside the panel, so it stays whole below it.
+        let beside = (s.open.is_some() || contact) && inner - inspector::DRAWER >= 200.0;
         Self {
             width: inner,
             height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
             window: height,
+            covered: if beside { inspector::DRAWER } else { 0.0 },
         }
     }
 }
@@ -136,7 +147,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .role("status"),
         // Every workspace has at least you in it. Until then nothing can be said about it.
-        _ if s.live.is_some() && s.db.who.is_empty() => {
+        _ if s.connecting() => {
             let title = if s.offline {
                 "No connection yet"
             } else {
@@ -251,6 +262,12 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .child(action)
 }
 fn how_to_read(l: &Legacy) -> String {
+    if l.unsent.is_none() {
+        return format!(
+            "Check the file and its read permissions, then restart Zack.\n{}",
+            l.path.display()
+        );
+    }
     format!("Read them with zack-app --unsent \"{}\"", l.path.display())
 }
 /// Edits an older version left behind. Nothing sends them, so this says where they are.
@@ -676,6 +693,19 @@ mod tests {
     use super::*;
     use crate::platform::{frame, window};
     use rune::{Env, Runtime};
+
+    #[test]
+    fn only_a_readable_cache_offers_export() {
+        let mut file = Legacy {
+            path: "old.sqlite3".into(),
+            unsent: None,
+        };
+        let notice = how_to_read(&file);
+        assert!(notice.contains("old.sqlite3") && notice.contains("restart Zack"));
+        assert!(!notice.contains("--unsent"));
+        file.unsent = Some(2);
+        assert!(how_to_read(&file).contains("--unsent"));
+    }
 
     /// The board, the inbox and the wiki all cut their text for this width.
     #[test]

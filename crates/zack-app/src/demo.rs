@@ -51,6 +51,7 @@ fn opt(label: &str, note: &str, on: bool) -> Opt {
         label: s(label),
         note: s(note),
         on,
+        does: Does::Answer,
     }
 }
 fn quiet(id: &str, issue: &str, from: &str, at: &str, q: &str, text: &str) -> Quiet {
@@ -928,6 +929,7 @@ fn inbox() -> Vec<Ask> {
             ),
             key: s("STRIPE_RESTRICTED_KEY"),
             collection: s("Payments"),
+            suggested: None,
             opts: vec![
                 opt("Release with key", "codex-hetzner starts now", false),
                 opt(
@@ -943,7 +945,7 @@ fn inbox() -> Vec<Ask> {
             ],
             keys: vec![KeyAsk {
                 name: s("payments/STRIPE_RESTRICTED_KEY"),
-                says: s("It may call api.stripe.com. It never sees this key."),
+                right: s("It may call api.stripe.com. It never sees this key."),
                 on: true,
             }],
             remote: None,
@@ -961,6 +963,7 @@ fn inbox() -> Vec<Ask> {
             cx: s("1,284 of 9,610 rows in the sample file match a contact by email."),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![
                 opt(
                     "Merge and keep the newest value",
@@ -994,21 +997,22 @@ fn inbox() -> Vec<Ask> {
             cx: s("It uses them for the first preview deploy. hermes-fra may use these keys."),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![opt("Approve", "", false), opt("Decline", "", false)],
             keys: vec![
                 KeyAsk {
                     name: s("deploy/CLOUDFLARE_API_TOKEN"),
-                    says: s("It may call api.cloudflare.com. It never sees this key."),
+                    right: s("It may call api.cloudflare.com. It never sees this key."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/NEON_BRANCH_KEY"),
-                    says: s("It receives this value."),
+                    right: s("It receives this value."),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/SENTRY_AUTH_TOKEN"),
-                    says: s("It receives this value."),
+                    right: s("It receives this value."),
                     on: true,
                 },
             ],
@@ -1029,6 +1033,7 @@ fn inbox() -> Vec<Ask> {
             ),
             key: s(""),
             collection: s(""),
+            suggested: None,
             opts: vec![
                 opt("Germany", "Ready", true),
                 opt("Austria", "Ready", true),

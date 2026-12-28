@@ -1038,7 +1038,6 @@ type SignedIn = (
 );
 /// `first` is what a shell does before it becomes the command. Without it there is no command.
 async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> SignedIn {
-    use zack_app::signin;
     // Says in the output of a failed test why the command did not start.
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
@@ -1058,11 +1057,15 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
         first.unwrap_or_default()
     );
     script::program(&cli, &script);
+    app_sign_in_with(stack, root, first.map(|_| cli)).await
+}
+async fn app_sign_in_with(stack: &Stack, root: PathBuf, cli: Option<PathBuf>) -> SignedIn {
+    use zack_app::signin;
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
-        cli: first.map(|_| cli),
-        browser: first.is_some(),
+        browser: cli.is_some(),
+        cli,
         second: Duration::from_secs(1),
     };
     let handle = signin::start(options, || {}).unwrap();
@@ -1191,10 +1194,22 @@ async fn another_person_in_the_app_takes_the_agents_along() {
     assert!(ended);
     assert_eq!(stack.count(alive).await, 1);
 
-    // The first person comes back and gets the agents back.
+    // The first person comes back and gets the agents back. The earlier listener cannot go, because
+    // somebody changed its file, and the app says so.
     stack.cookie = theirs;
+    let id = text(&now["profile_id"]);
+    let file = format!(".config/systemd/user/zack-{id}.service");
+    let file = home.0.join(file);
+    let changed = fs::read_to_string(&file).unwrap() + "# mine\n";
+    fs::write(&file, &changed).unwrap();
     let (_, _, note) = app_sign_in(&stack, &home).await;
-    assert!(note.unwrap().ends_with("no longer for noor."));
+    let note = note.unwrap();
+    assert!(
+        note.contains("no longer for noor. The listener is still set up in"),
+        "{note}"
+    );
+    assert!(note.contains(&*file.to_string_lossy()), "{note}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), changed);
     assert_eq!(profile()["profile_id"], before["profile_id"]);
     assert_eq!(stack.count(alive).await, 1);
 }
@@ -1227,6 +1242,12 @@ async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
         (note.as_deref(), still_open(&own).as_deref()),
         (Some(text), Some(text))
     );
+    // One that does not even start says why, now and at the next start.
+    let cli = home.0.join("no-such-command");
+    let (_, _, note) = app_sign_in_with(&stack, home.0.join("zack"), Some(cli.clone())).await;
+    let why = format!("{text} {} does not start: No such file", cli.display());
+    assert!(note.as_deref().unwrap().starts_with(&why), "{note:?}");
+    assert_eq!(still_open(&own), note);
     let (_, _, note) = app_sign_in(&stack, &home).await;
     assert_eq!((note, still_open(&own)), (None, None));
 

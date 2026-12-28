@@ -3,6 +3,7 @@
 //!
 //! Views and state know as little of this as possible. [`Shell`] is the one field they carry.
 mod alone;
+mod bench;
 pub mod context;
 pub mod frame;
 mod install;
@@ -130,6 +131,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         let _ = leave::save(s);
         window::save(s);
         s.shell.update.quitting();
+        alone::done();
     })
 }
 

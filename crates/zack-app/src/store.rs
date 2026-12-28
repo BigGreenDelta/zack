@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use zack_proto::{REPLICA_KINDS, ReplicaRow, Rev};
 
+mod recovery;
+pub(crate) use recovery::export;
+
 pub const SCHEMA: &str = r#"
  CREATE TABLE IF NOT EXISTS replica(
   kind TEXT NOT NULL,id TEXT NOT NULL,rev TEXT NOT NULL,json TEXT NOT NULL CHECK(json_valid(json)),
@@ -28,6 +31,8 @@ pub const SCHEMA: &str = r#"
 pub const MAIN: &str = "main";
 /// The row of `conflicts` with text that was still being typed.
 const DRAFTS: &str = "drafts";
+/// The details of a contact, in the order of their fields.
+pub(crate) const CONTACT_FIELDS: [&str; 4] = ["name", "company", "email", "phone"];
 
 /// Whose replica this is. Cached rows and queued writes belong to exactly one of these.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +103,12 @@ pub fn init(db: &mut Connection) -> Result<()> {
             tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN restores TEXT"))?;
         }
     }
+    recovery::migrate(&tx)?;
+    fix_old_queue(&tx)?;
+    tx.commit()
+}
+
+fn fix_old_queue(tx: &Connection) -> Result<()> {
     // The first generation of every workspace is zero. Never bless legacy
     // pending edits with the generation of a later snapshot.
     tx.execute("UPDATE pending SET restores='0' WHERE restores IS NULL", [])?;
@@ -109,7 +120,7 @@ pub fn init(db: &mut Connection) -> Result<()> {
          UPDATE conflicts SET local=json_set(json_patch('{}',local),'$.input.mode','commit')
          WHERE json_extract(local,'$.op')='issue.create' AND json_extract(local,'$.input.mode')='create';"
     )?;
-    tx.commit()
+    Ok(())
 }
 
 /// Strict decoding against the shared protocol types.
@@ -118,7 +129,7 @@ pub fn decode(json: &str) -> serde_json::Result<ReplicaRow> {
 }
 
 /// One replicated object. `data` stays JSON, so a newer server can add fields.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub kind: String,
     pub id: String,
@@ -187,6 +198,13 @@ pub(crate) struct View {
     pub restores: Option<String>,
 }
 
+/// Keep the words and restore generation of the original change with its receipt.
+pub(crate) struct UndoReceipt {
+    pub event: String,
+    pub text: Option<String>,
+    pub restores: Option<String>,
+}
+
 pub(crate) struct Delivery {
     pub write: Pending,
     pub attempt: String,
@@ -218,6 +236,8 @@ pub(crate) struct Queued {
     pub write: Pending,
     /// The key of the request that carries it.
     pub attempt: String,
+    /// A request may have carried it already.
+    pub sent: bool,
     /// Only of a new one: what its editor showed.
     pub restores: Option<String>,
     pub seen: Option<Row>,
@@ -225,7 +245,7 @@ pub(crate) struct Queued {
 
 pub(crate) enum Resolution {
     Done(Option<String>),
-    Rebase,
+    Rebase { input: Value, before: Value },
     Compare,
 }
 
@@ -268,8 +288,38 @@ impl Pending {
         self.op == "page.save" && self.input["base"].is_object()
     }
 
-    pub(crate) fn reviewable(&self) -> bool {
-        self.is_save() || self.has_command() || self.draft_text().is_some()
+    /// The request as the server gets it. What the window notes in a page for itself stays here.
+    pub(crate) fn request(&self) -> Value {
+        let mut input = self.input.clone();
+        if self.op == "page.save"
+            && let Some(o) = input.as_object_mut()
+        {
+            o.retain(|k, _| !matches!(k.as_str(), "base" | "own" | "from"));
+        }
+        input
+    }
+    pub(crate) fn is_decision(&self) -> bool {
+        self.decision_kind().is_some()
+            || matches!(
+                self.op.as_str(),
+                "key.grant" | "key.extend" | "key.revoke" | "issue.relate"
+            )
+    }
+
+    pub(crate) fn decision_kind(&self) -> Option<&'static str> {
+        match self.op.as_str() {
+            "request.answer" | "request.stop" => Some("request"),
+            "proposal.resolve" => Some("proposal"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reviewable(&self, stale: bool) -> bool {
+        self.decision_kind().is_some()
+            || self.is_save()
+            || self.has_command()
+            || self.draft_text().is_some()
+            || (stale && self.is_decision())
     }
 
     /// The same comparison drives the dialog and its answer. Compare normalized
@@ -283,6 +333,36 @@ impl Pending {
         let mut fields = self.patch()?;
         fields.retain(|k, v| before.get(k).is_some_and(|old| old != v) && current[k] != *v);
         Some(fields)
+    }
+
+    /// Keep the original bytes for the fields we mean to change. A project
+    /// or page replaces a whole row, while a contact or note is a patch.
+    fn apply_changes(
+        &self,
+        input: &mut Value,
+        changes: &serde_json::Map<String, Value>,
+        current: &Value,
+    ) {
+        let data = input.as_object_mut().expect("patch has an object input");
+        data.retain(|k, _| matches!(k.as_str(), "id" | "expected") || changes.contains_key(k));
+        for &key in full_fields(&self.op) {
+            if !changes.contains_key(key) && !current[key].is_null() {
+                data.insert(key.into(), current[key].clone());
+            }
+        }
+    }
+
+    pub(crate) fn restored_creation(&self) -> bool {
+        self.input["expected"] == "0"
+            && self.input["id"].is_string()
+            && match self.op.as_str() {
+                "contact.save" => {
+                    self.input["project"].is_string() && self.input["name"].is_string()
+                }
+                "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
+                "project.save" => self.input["name"].is_string(),
+                _ => false,
+            }
     }
 
     /// Only user-authored text can be copied out of a refused edit.
@@ -338,7 +418,7 @@ impl Pending {
                 }
             }
             "contact.save" => {
-                for key in ["name", "company", "email", "phone"] {
+                for key in CONTACT_FIELDS {
                     if let Some(value) = fields.get_mut(key)
                         && let Some(text) = value.as_str().map(str::trim)
                     {
@@ -431,16 +511,11 @@ impl Legacy {
 /// Legacy caches in `dir` with unsent edits. `open` is the replica in use. Bound replicas are named
 /// after a hash, everything else is from before.
 pub fn legacy(dir: &Path, open: &Path) -> Vec<Legacy> {
-    let bound = |p: &Path| {
-        p.file_stem().is_some_and(|s| {
-            s.len() == 64 && s.to_string_lossy().bytes().all(|b| b.is_ascii_hexdigit())
-        })
-    };
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut found: Vec<Legacy> = files
         .map(|f| f.path())
         .filter(|p| p.extension().is_some_and(|x| x == "sqlite3") && p.is_file())
-        .filter(|p| p.file_name() != open.file_name() && !bound(p))
+        .filter(|p| p.file_name() != open.file_name() && !recovery::bound(p))
         .map(|path| {
             let unsent = unsent(&path).map(|q| q.len());
             if let Err(e) = &unsent {
@@ -462,8 +537,11 @@ pub fn unsent(path: &Path) -> Result<Vec<Pending>> {
     // Not `immutable`: after a crash the newest edits are still in the write-ahead log.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags)?;
-    if has_table(&db, "pending")? {
-        queue(&db)
+    read_queue(&db)
+}
+fn read_queue(db: &Connection) -> Result<Vec<Pending>> {
+    if has_table(db, "pending")? {
+        queue(db)
     } else {
         Ok(vec![])
     }
@@ -520,6 +598,7 @@ fn private_dir(dir: &Path) {
 static HANDOFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Store {
     db: Connection,
+    pub(crate) unreadable: Vec<Legacy>,
 }
 impl Store {
     pub(crate) fn close(self) {
@@ -546,7 +625,10 @@ impl Store {
             db.pragma_update(None, "journal_mode", "WAL")?;
         }
         init(&mut db)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            unreadable: Vec::new(),
+        })
     }
 
     /// Claim an empty store for `who`. False when it already holds anything of somebody else, or
@@ -766,7 +848,24 @@ impl Store {
         if let Some(key) = replaces {
             tx.execute("DELETE FROM conflicts WHERE key=?1", [key])?;
         }
+        Self::leave_field(&tx, p)?;
         tx.commit()
+    }
+    /// The words of a field go from the drafts into the queue in one step. The end of the app between
+    /// two steps would leave an older half of them behind, and the next start would send it last.
+    fn leave_field(tx: &Connection, p: &Pending) -> Result<()> {
+        if !matches!(p.op.as_str(), "issue.update" | "contact.save") {
+            return Ok(());
+        }
+        let mut q = tx.prepare_cached("SELECT local FROM conflicts WHERE key=?1")?;
+        let kept = q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()?;
+        if let Some(mut local) = kept
+            && left_field(&mut local["input"], p)
+        {
+            let any = holds_text(&local["input"]).then_some(&local["input"]);
+            Self::write_drafts(tx, any, local["joins"].clone())?;
+        }
+        Ok(())
     }
     fn insert(
         db: &Connection,
@@ -790,6 +889,10 @@ impl Store {
                     )
                     .optional()?,
             };
+            // Sparse contact writes still need a subject if the row disappears.
+            if p.op == "contact.save" {
+                fields.entry("name").or_insert(Value::Null);
+            }
             if retry_from.is_some() {
                 for &k in full_fields(&p.op) {
                     fields.entry(k).or_insert(Value::Null);
@@ -825,23 +928,14 @@ impl Store {
                     if changes.is_empty() {
                         return Ok(());
                     }
-                    let data = input.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
-                    for (field, value) in current.as_object().unwrap() {
-                        if !changes.contains_key(field) {
-                            if value.is_null() || full_fields(&p.op).is_empty() {
-                                data.remove(field);
-                            } else {
-                                data.insert(field.clone(), value.clone());
-                            }
-                        }
-                    }
+                    p.apply_changes(&mut input, &changes, &current);
                 }
                 before = Some(current.to_string());
             }
         }
         db.execute(
-            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores)
-             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6)",
+            "INSERT INTO pending(key,op,input,base_rev,before_json,order_no,restores,sent_on)
+             VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(order_no),0)+1 FROM pending),?6,'')",
             params![p.key, p.op, input.to_string(), base, before, restores],
         )?;
         Ok(())
@@ -895,6 +989,7 @@ impl Store {
         let Some(fields) = fields.filter(|_| !p.is_merged()) else {
             return Ok(Resolution::Compare);
         };
+        let mut resolution = Resolution::Compare;
         if let Some(rev) = rev {
             let values = self
                 .db
@@ -918,16 +1013,40 @@ impl Store {
                 return Ok(Resolution::Done(None));
             }
             // Old queues have no saved base. Never guess what the user saw.
-            if (replacement(&p.op) == Some("issue")
-                || (matches!(p.op.as_str(), "contact.save" | "note.save")
-                    && p.draft_text().is_some()))
-                && before.is_some_and(|old| {
-                    fields
+            if let Some(old) = before {
+                if replacement(&p.op) == Some("issue")
+                    && fields
                         .iter()
                         .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
-                })
-            {
-                return Ok(Resolution::Rebase);
+                {
+                    return Ok(Resolution::Rebase {
+                        input: p.input.clone(),
+                        before: old,
+                    });
+                }
+                if matches!(p.op.as_str(), "contact.save" | "note.save" | "project.save")
+                    && current["archived"] != true
+                    && let Some(changes) = p.changes(&old, &current)
+                    && changes.keys().all(|k| current[k] == old[k])
+                {
+                    let mut input = p.input.clone();
+                    p.apply_changes(&mut input, &changes, &current);
+                    // Carry the new baseline through another refusal. A copied
+                    // field must never become our own edit on the next attempt.
+                    let mut base = old;
+                    for &key in full_fields(&p.op) {
+                        base[key] = current[key].clone();
+                    }
+                    if p.op == "contact.save" {
+                        base["name"] = current["name"].clone();
+                    }
+                    // A later queued save can already contain the whole edit.
+                    // Give it the original baseline before deciding to resend.
+                    resolution = Resolution::Rebase {
+                        input,
+                        before: base,
+                    };
+                }
             }
         }
         if p.has_command() {
@@ -948,7 +1067,7 @@ impl Store {
                 ));
             }
         }
-        Ok(Resolution::Compare)
+        Ok(resolution)
     }
 
     pub(crate) fn retire(&mut self, p: &Pending, successor: Option<String>) -> Result<()> {
@@ -989,11 +1108,17 @@ impl Store {
 
     /// The original attempt was definitively refused. Keep the local undo key
     /// and queue position, but commit a new idempotency key with the new bytes.
-    pub fn rebase(&self, p: &Pending, rev: &str) -> Result<()> {
+    pub(crate) fn rebase(
+        &self,
+        p: &Pending,
+        rev: &str,
+        input: &Value,
+        before: &Value,
+    ) -> Result<()> {
         self.db.execute(
-            "UPDATE pending SET base_rev=?2,input=json_set(input,'$.expected',?2),attempt=?3
+            "UPDATE pending SET base_rev=?2,input=json_set(?5,'$.expected',?2),attempt=?3,sent_on='',before_json=?6
              WHERE key=?1 AND base_rev=?4 AND undo_after=0",
-            params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev],
+            params![p.key, rev, uuid::Uuid::new_v4().to_string(), p.base_rev,input.to_string(),before.to_string()],
         )?;
         Ok(())
     }
@@ -1012,20 +1137,26 @@ impl Store {
         Ok(out)
     }
 
-    fn inverse(tx: &Connection, event: &str, position: Option<i64>) -> Result<()> {
+    fn inverse(tx: &Connection, receipt: &UndoReceipt, position: Option<i64>) -> Result<()> {
         let key = uuid::Uuid::new_v4().to_string();
         Self::insert(
             tx,
             &Pending {
                 key: key.clone(),
                 op: "event.undo".into(),
-                input: serde_json::json!({"event_id":event}),
+                input: serde_json::json!({"event_id":receipt.event}),
                 base_rev: "0".into(),
             },
-            restores(tx)?.as_deref(),
+            receipt.restores.as_deref(),
             None,
             None,
         )?;
+        if let Some(text) = &receipt.text {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, key],
+            )?;
+        }
         if let Some(position) = position {
             // The newer part of a step was still in flight at Undo. Its
             // inverse belongs ahead of those already queued for older parts.
@@ -1039,10 +1170,10 @@ impl Store {
 
     /// Cancel a whole local action. A missing reply is not proof of non-delivery:
     /// in that case keep the original key and invert its receipt when it arrives.
-    pub fn undo(
+    pub(crate) fn undo(
         &mut self,
         keys: &[String],
-        done: &std::collections::HashMap<String, String>,
+        done: &std::collections::HashMap<String, UndoReceipt>,
         uncertain: &std::collections::HashSet<String>,
     ) -> Result<bool> {
         let tx = self
@@ -1053,7 +1184,11 @@ impl Store {
             if let Some(event) = done.get(key) {
                 Self::inverse(&tx, event, None)?;
                 queued = true;
-            } else if uncertain.contains(key) {
+            } else if uncertain.contains(key)
+                || tx
+                    .prepare_cached("SELECT 1 FROM pending WHERE key=?1 AND sent_on<>''")?
+                    .exists([key])?
+            {
                 tx.execute("UPDATE pending SET undo_after=1 WHERE key=?1", [key])?;
                 queued = true;
             } else if tx.execute("DELETE FROM pending WHERE key=?1", [key])? == 0 {
@@ -1139,7 +1274,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
         }
@@ -1171,9 +1306,9 @@ impl Store {
                 params![kind, id, from, row.to_string(), to],
             )?;
         }
-        let inverse = taken(&tx, key, event)?;
+        let requested = taken(&tx, key, event)?;
         tx.commit()?;
-        Ok(inverse)
+        Ok(requested)
     }
 
     /// A rejected write leaves the queue and is kept for Retry.
@@ -1207,17 +1342,18 @@ impl Store {
         q.query_row([DRAFTS], |r| r.get(0).map(json)).optional()
     }
     pub fn set_drafts(&self, drafts: Option<&Value>) -> Result<()> {
+        Self::write_drafts(&self.db, drafts, Value::Null)
+    }
+    fn write_drafts(db: &Connection, drafts: Option<&Value>, joins: Value) -> Result<()> {
         match drafts {
-            Some(d) => self.db.execute(
+            Some(d) => db.execute(
                 "INSERT OR REPLACE INTO conflicts(key,local,remote) VALUES(?1,?2,'{}')",
                 params![
                     DRAFTS,
-                    serde_json::json!({"op": DRAFTS, "input": d}).to_string()
+                    serde_json::json!({"op": DRAFTS, "input": d, "joins":joins}).to_string()
                 ],
             ),
-            None => self
-                .db
-                .execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
+            None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
         }
         .map(drop)
     }
@@ -1259,6 +1395,9 @@ impl Store {
         let Some((local, remote)) = found else {
             return Ok(false);
         };
+        if remote["code"] == "delivery_unknown" && local["undo"] == true {
+            return Ok(false);
+        }
         let mut write = Pending {
             key: new_key.into(),
             op: local["op"]
@@ -1273,17 +1412,25 @@ impl Store {
         let before = reviewed
             .or_else(|| local.get("before"))
             .filter(|v| replaces && v.is_object());
-        if replaces && before.is_none() {
+        let create =
+            remote["code"] == "cursor_expired" && write.restored_creation() && before.is_none();
+        if replaces && before.is_none() && !create {
             return Err(rusqlite::Error::InvalidQuery);
         }
         // The refusal may be older than this replica. Without the row there
         // is no safe replacement. Roll back, leaving the conflict intact.
-        write.base_rev = if before.is_some() {
-            tx.query_row(
-                "SELECT rev FROM replica WHERE kind=?1 AND id=?2",
+        write.base_rev = if replaces {
+            // The row may have appeared or been archived after the click.
+            let row = tx.query_row(
+                "SELECT rev, json_extract(json,'$.archived') FROM replica WHERE kind=?1 AND id=?2",
                 params![replacement(&write.op), write.subject()],
-                |r| r.get(0),
-            )?
+                |r| Ok((r.get(0)?, r.get::<_,Option<bool>>(1)?)),
+            ).optional()?;
+            match (create, row) {
+                (true, None) => "0".into(),
+                (false, Some((rev, None | Some(false)))) => rev,
+                _ => return Err(rusqlite::Error::QueryReturnedNoRows),
+            }
         } else {
             remote["current_rev"]
                 .as_str()
@@ -1294,10 +1441,56 @@ impl Store {
         if write.input.get("expected").is_some() && !write.is_merged() {
             write.input["expected"] = serde_json::json!(write.base_rev);
         }
-        Self::insert(&tx, &write, restores(&tx)?.as_deref(), None, before)?;
+        let epoch = restores(&tx)?;
+        let original = local["restores"].as_str().or(epoch.as_deref());
+        Self::insert(&tx, &write, original, None, before)?;
+        if let Some(text) = local["undo_text"].as_str() {
+            tx.execute(
+                "UPDATE pending SET before_json=json_quote(?1) WHERE key=?2",
+                params![text, new_key],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }
+}
+
+/// Takes out of the drafts what was typed in a field until this write saved the field. What is on the
+/// disk by then is older than the write. True if something was there.
+pub(crate) fn left_field(drafts: &mut Value, p: &Pending) -> bool {
+    let id = p.input["id"].as_str().unwrap_or_default();
+    let saved = |fields: &Value, name: &str| !fields[name].is_null();
+    let of = |f: &Value| match p.op.as_str() {
+        "issue.update" => {
+            (f["issue"] == id || f["on"][0] == id)
+                && ["title", "body"]
+                    .iter()
+                    .any(|k| saved(&f["patch"], k) && saved(&p.input["patch"], k))
+        }
+        "contact.save" => {
+            f["contact"] == id
+                && CONTACT_FIELDS
+                    .iter()
+                    .enumerate()
+                    .any(|(n, k)| !f["fields"][n].is_null() && p.input.get(k).is_some())
+        }
+        _ => false,
+    };
+    let Some(fields) = drafts.get_mut("fields").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let all = fields.len();
+    fields.retain(|f| !of(f));
+    fields.len() < all
+}
+/// Whether there is anything in the drafts.
+pub(crate) fn holds_text(drafts: &Value) -> bool {
+    let empty = |v: &Value| match v {
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => true,
+    };
+    drafts.as_object().is_some_and(|o| !o.values().all(empty))
 }
 
 fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
@@ -1305,7 +1498,8 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
         .prepare_cached(
             "SELECT key,json_extract(local,'$.input'),remote FROM conflicts
              WHERE json_extract(local,'$.op')='page.save' AND json_extract(local,'$.input.id')=?1
-             AND json_type(local,'$.input.base')='object' ORDER BY rowid",
+             AND json_type(local,'$.input.base')='object'
+             AND json_extract(remote,'$.code') IS NOT 'delivery_unknown' ORDER BY rowid",
         )?
         .query_map([page], |r| {
             Ok(Held {
@@ -1317,7 +1511,7 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
         .collect::<Result<Vec<_>>>()?;
     let queue = tx
         .prepare_cached(
-            "SELECT key,op,input,base_rev,coalesce(attempt,key) FROM pending
+            "SELECT key,op,input,base_rev,coalesce(attempt,key),sent_on<>'' FROM pending
              WHERE op='page.save' AND json_extract(input,'$.id')=?1 AND undo_after=0
              ORDER BY order_no",
         )?
@@ -1325,6 +1519,7 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
             Ok(Queued {
                 write: pending_row(r)?,
                 attempt: r.get(4)?,
+                sent: r.get(5)?,
                 restores: None,
                 seen: None,
             })
@@ -1354,7 +1549,8 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
             Some(new) => {
                 let q = &new.write;
                 tx.execute(
-                    "UPDATE pending SET input=?2,base_rev=?3,attempt=?4 WHERE key=?1",
+                    "UPDATE pending SET input=?2,base_rev=?3,attempt=?4,
+                     sent_on=CASE WHEN coalesce(attempt,key)=?4 THEN sent_on ELSE '' END WHERE key=?1",
                     params![q.key, q.input.to_string(), q.base_rev, new.attempt],
                 )?;
             }
@@ -1370,18 +1566,31 @@ fn work<T>(tx: &Connection, page: &str, f: impl FnOnce(&mut Work) -> T) -> Resul
 /// The queue lets go of a write the server took. True when somebody took it back meanwhile.
 fn taken(tx: &Connection, key: &str, event: Option<&str>) -> Result<bool> {
     // Another window may have settled this same idempotent receipt.
-    let (inverse, position): (bool, i64) = tx
+    let inverse = tx
         .query_row(
-            "DELETE FROM pending WHERE key=?1 RETURNING undo_after,order_no",
+            "DELETE FROM pending WHERE key=?1
+             RETURNING key,op,input,base_rev,undo_after,order_no,restores",
             [key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                if !r.get::<_, bool>(4)? {
+                    return Ok(None);
+                }
+                let text = pending_row(r)?.draft_text();
+                Ok(Some((r.get::<_, i64>(5)?, r.get(6)?, text)))
+            },
         )
         .optional()?
-        .unwrap_or_default();
-    if inverse && let Some(event) = event {
-        Store::inverse(tx, event, Some(position))?;
+        .flatten();
+    let requested = inverse.is_some();
+    if let (Some((position, restores, text)), Some(event)) = (inverse, event) {
+        let receipt = UndoReceipt {
+            event: event.into(),
+            text,
+            restores,
+        };
+        Store::inverse(tx, &receipt, Some(position))?;
     }
-    Ok(inverse)
+    Ok(requested)
 }
 fn json(s: String) -> Value {
     serde_json::from_str(&s).unwrap_or(Value::Null)
@@ -1637,7 +1846,15 @@ mod tests {
             base_rev: "3".into(),
         })
         .unwrap();
-        let done = [("create".into(), "older".into())].into();
+        let done = [(
+            "create".into(),
+            UndoReceipt {
+                event: "older".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["link".into()].into();
         assert!(
             s.undo(&["create".into(), "link".into()], &done, &uncertain)
@@ -1664,7 +1881,15 @@ mod tests {
         s.push(&write("first")).unwrap();
         s.push(&write("second")).unwrap();
         let keys = ["first".into(), "second".into()];
-        let done = [("first".into(), "old".into())].into();
+        let done = [(
+            "first".into(),
+            UndoReceipt {
+                event: "old".into(),
+                text: None,
+                restores: None,
+            },
+        )]
+        .into();
         let uncertain = ["second".into()].into();
         s.db.execute_batch(
             "CREATE TRIGGER full BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'full'); END;",
@@ -1700,7 +1925,7 @@ mod tests {
         // Another window has already refreshed the file before this edit arrives.
         s.push_replacing(&p, None, shown.restores.as_deref())
             .unwrap();
-        s.rebase(&p, "2").unwrap();
+        s.rebase(&p, "2", &p.input, &json!({"title":A})).unwrap();
         let next = s.next_write(&Default::default()).unwrap().unwrap();
         assert_eq!(next.restores.as_deref(), Some("8"));
         s.conflict(&next.write, &json!({"code":"cursor_expired"}))
@@ -1734,7 +1959,7 @@ mod tests {
         s.replace(MAIN, &[remote.clone()], "2", "1").unwrap();
         assert!(matches!(
             s.resolve(&first, Some("2")).unwrap(),
-            Resolution::Rebase
+            Resolution::Rebase { .. }
         ));
         remote.data["title"] = json!("Two");
         s.replace(MAIN, &[remote], "2", "1").unwrap();

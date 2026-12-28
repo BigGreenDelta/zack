@@ -451,36 +451,29 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     d.wrote("issue.update", &["Z-201"]);
 }
 
-/// A contact is open, or an issue on the board, and a dialog about the contact closes by itself. With
-/// `note`, somebody was writing a note there.
-fn dialog_closed(board: bool, note: bool) -> Desk {
-    let frame = |s: &str| {
-        let row = Row {
-            kind: "contact".into(),
-            id: "c3".into(),
-            rev: "2".into(),
-            data: json!({"stage": s}),
-        };
-        Frame {
-            confirmed: true,
-            rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
-            restores: None,
-        }
+/// The contact c3 as the server has it now, and something else that changed.
+fn stage_news(d: &mut Desk, stage: &str, more: impl FnOnce(&mut Db)) {
+    let row = Row {
+        kind: "contact".into(),
+        id: "c3".into(),
+        rev: "2".into(),
+        data: json!({"stage": stage}),
     };
-    let mut d = Desk::issues(board);
-    if board {
-        d.act(Act::Open("Z-203".into()));
-    } else {
-        d.act(Act::OpenProject("checkout".into()));
-        d.act(Act::Contact(ContactAct::Tab(true)));
-        d.at("c3");
-        d.act(Act::Contact(ContactAct::Open("c3".into())));
-    }
+    let frame = Frame {
+        confirmed: true,
+        rows: HashMap::from([("c3".to_string(), Arc::new(row))]),
+        restores: None,
+    };
+    let mut db = d.ui.state.db.clone();
+    more(&mut db);
+    d.tell_at(News::Db(Box::new(db)), frame);
+    d.ui.update(|s, tx| {
+        s.poll(tx.clock(), tx);
+    });
     d.rest();
-    if note {
-        d.click("contact-note");
-        d.keys("be");
-    }
+}
+/// A dialog comes in, about a change of c3 that the server refused.
+fn dialog_comes(d: &mut Desk) {
     let write = Pending {
         key: "one".into(),
         op: "contact.save".into(),
@@ -494,20 +487,37 @@ fn dialog_closed(board: bool, note: bool) -> Desk {
         restored: false,
         text: "Somebody was faster".into(),
     };
-    let news = |d: &mut Desk, stage: &str| {
-        let db = News::Db(Box::new(d.ui.state.db.clone()));
-        d.tell_at(db, frame(stage));
-        d.ui.update(|s, tx| {
-            s.poll(tx.clock(), tx);
-        });
-        d.rest();
-    };
     d.tell_at(refused, Frame::default());
-    news(&mut d, "won");
+    stage_news(d, "won", |_| {});
     assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
-    // Somebody sets the same stage while the dialog is open.
-    news(&mut d, "offer");
+}
+/// Somebody sets the same stage while the dialog is open.
+fn dialog_goes(d: &mut Desk) {
+    stage_news(d, "offer", |_| {});
     assert!(d.ui.state.ov.is_none());
+}
+/// A contact is open, or an issue on the board, and a dialog about the contact closes by itself. With
+/// `note`, somebody was writing a note there, or had selected the title of the issue.
+fn dialog_closed(board: bool, note: bool) -> Desk {
+    let mut d = Desk::issues(board);
+    if board {
+        d.act(Act::Open("Z-203".into()));
+    } else {
+        d.act(Act::OpenProject("checkout".into()));
+        d.act(Act::Contact(ContactAct::Tab(true)));
+        d.at("c3");
+        d.act(Act::Contact(ContactAct::Open("c3".into())));
+    }
+    d.rest();
+    if note && board {
+        d.click("issue-title");
+        d.key(Key::Command('a'));
+    } else if note {
+        d.click("contact-note");
+        d.keys("be");
+    }
+    dialog_comes(&mut d);
+    dialog_goes(&mut d);
     assert!(d.toast().contains("Dialog closed"), "“{}”", d.toast());
     d.sent();
     d
@@ -583,12 +593,422 @@ fn a_key_still_held_is_not_the_one_that_was_meant() {
     d.answered("i3");
 }
 
-/// The pointer passes over the left part of a row, which nothing covers.
-fn passes_over(d: &mut Desk, key: &str) {
+#[test]
+fn a_text_selected_before_a_dialog_is_still_replaced_after_it() {
+    let mut d = dialog_closed(true, true);
+    d.keys("p3");
+    assert_eq!(d.ui.state.title_edit.text, "p3");
+    assert_eq!(d.writes(), []);
+}
+
+type Field = (&'static str, fn(&mut Desk), fn(&mut Db), fn(&State) -> &str);
+/// Every field that shows a saved text: its key, how to get there, somebody else changing that very
+/// text, and what the field says.
+fn saved_texts() -> [Field; 8] {
+    fn contact(d: &mut Desk) {
+        d.act(Act::OpenProject("checkout".into()));
+        d.act(Act::Contact(ContactAct::Tab(true)));
+        d.act(Act::Contact(ContactAct::Open("c3".into())));
+    }
+    fn wiki(d: &mut Desk) {
+        d.act(Act::OpenPage("payments".into()));
+    }
+    let on_wiki = |d: &mut Desk| {
+        wiki(d);
+        d.act(Act::Open("Z-203".into()));
+    };
+    [
+        (
+            "issue-title",
+            |d| d.act(Act::Open("Z-203".into())),
+            |db| issue(db, "Z-203").title = "Renamed".into(),
+            |s| &s.title_edit.text,
+        ),
+        (
+            "issue-desc",
+            |d| d.act(Act::Open("Z-203".into())),
+            |db| issue(db, "Z-203").desc = "Said anew".into(),
+            |s| &s.desc_edit.text,
+        ),
+        (
+            "issue-title",
+            on_wiki,
+            |db| issue(db, "Z-203").title = "Renamed".into(),
+            |s| &s.title_edit.text,
+        ),
+        (
+            "issue-desc",
+            on_wiki,
+            |db| issue(db, "Z-203").desc = "Said anew".into(),
+            |s| &s.desc_edit.text,
+        ),
+        (
+            "contact-name",
+            contact,
+            |db| db.contact_mut("c3").unwrap().name = "Renamed".into(),
+            |s| &s.contacts.name.text,
+        ),
+        (
+            "contact-email",
+            contact,
+            |db| db.contact_mut("c3").unwrap().email = "new@example.com".into(),
+            |s| &s.contacts.email.text,
+        ),
+        (
+            "wiki-title",
+            wiki,
+            |db| db.page_mut("payments").unwrap().name = "Renamed".into(),
+            |s| &s.wiki.title.text,
+        ),
+        (
+            "first block",
+            wiki,
+            |db| {
+                let page = db.page_mut("payments").unwrap();
+                page.md = page
+                    .md
+                    .replacen("Shops take cards", "Everybody takes cards", 1);
+            },
+            |s| &s.wiki.ed.doc.blocks[0].text,
+        ),
+    ]
+}
+/// A colleague renames some other issue.
+fn elsewhere(db: &mut Db) {
+    issue(db, "Z-204").title = "Something else".into();
+}
+#[test]
+fn news_leave_the_caret_in_its_field() {
+    for (n, (key, open, this, text)) in saved_texts().into_iter().enumerate() {
+        for (news, what) in [
+            (elsewhere as fn(&mut Db), "another issue"),
+            (this, "this very text"),
+        ] {
+            let what = format!("{n}, {key}, news about {what}");
+            let mut d = Desk::issues(false);
+            d.sync(|db| issue(db, "Z-203").desc = "What it is about".into());
+            open(&mut d);
+            d.rest();
+            into(&mut d, key);
+            d.key(Key::Command('a'));
+            d.sent();
+            d.sync(news);
+            // One key before the next frame, one after it.
+            d.keys("p");
+            d.rest();
+            d.keys("3");
+            assert_eq!(text(&d.ui.state), "p3", "{what}");
+            assert_eq!(d.writes(), [], "{what}");
+            assert!(d.ui.state.ov.is_none(), "{what}");
+            // News while something is typed leave it alone as well.
+            d.sync(elsewhere);
+            d.rest();
+            d.keys("!");
+            assert_eq!(text(&d.ui.state), "p3!", "{what}");
+            // A page is saved by its own timer.
+            if n < 6 {
+                d.key(Key::Escape);
+                assert_eq!(d.writes().len(), 1, "{what}");
+            }
+        }
+    }
+}
+/// Blocks have numbers for names.
+fn into(d: &mut Desk, key: &str) {
+    let block = format!("text-{}", d.ui.state.wiki.ed.doc.blocks[0].id);
+    d.click(if key == "first block" { &block } else { key });
+}
+#[test]
+fn a_caret_in_a_block_moves_with_the_block() {
+    let mut d = Desk::issues(false);
+    d.act(Act::OpenPage("payments".into()));
+    d.rest();
+    into(&mut d, "first block");
+    d.key(Key::End);
+    d.sync(|db| {
+        let page = db.page_mut("payments").unwrap();
+        page.md.insert_str(0, "Read this first.\n\n");
+    });
+    d.keys("p");
+    d.rest();
+    d.keys("3");
+    let blocks = &d.ui.state.wiki.ed.doc.blocks;
+    assert_eq!(blocks[0].text, "Read this first.");
+    let text = &blocks[1].text;
+    assert!(text.starts_with("Shops take"), "{text}");
+    // End goes to the end of the line on screen, and both letters stand there together.
+    assert!(text.contains("p3"), "{text}");
+    assert_eq!(d.writes(), []);
+}
+#[test]
+fn what_is_typed_into_a_field_that_went_away_is_no_command() {
+    type News = fn(&mut Db);
+    let gone: [(usize, News); 4] = [
+        (0, |db| db.issues.retain(|i| i.id != "Z-203")),
+        (4, |db| db.contacts.retain(|c| c.id != "c3")),
+        (6, |db| db.pages.retain(|p| p.id != "payments")),
+        (7, |db| {
+            let page = db.page_mut("payments").unwrap();
+            page.md = page.md.split_once("\n\n").unwrap().1.into();
+        }),
+    ];
+    for (n, news) in gone {
+        let (key, open, ..) = saved_texts()[n];
+        let mut d = Desk::issues(false);
+        open(&mut d);
+        d.rest();
+        into(&mut d, key);
+        d.sent();
+        d.sync(news);
+        d.rest();
+        d.keys("p3cx 1");
+        d.enter();
+        assert_eq!(d.writes(), [], "{key}");
+        assert!(d.ui.state.ov.is_none(), "{key}");
+        assert!(d.ui.state.open.is_none(), "{key}");
+        assert!(d.toast().contains("Press Esc"), "{key}: {}", d.toast());
+        d.key(Key::Escape);
+        d.keys("c");
+        assert!(matches!(d.ui.state.ov, Some(Overlay::NewIssue)), "{key}");
+    }
+    // The line for the next step goes when somebody else writes one.
+    let (_, open, ..) = saved_texts()[4];
+    let mut d = Desk::issues(false);
+    d.sync(|db| db.contact_mut("c3").unwrap().next.clear());
+    open(&mut d);
+    d.rest();
+    d.click("contact-step");
+    d.sent();
+    d.sync(|db| db.contact_mut("c3").unwrap().next = "Z-203".into());
+    d.rest();
+    d.keys("s3");
+    assert_eq!(d.writes(), []);
+    assert!(d.ui.state.ov.is_none());
+}
+
+/// What happens while the title of Z-203 is selected.
+#[derive(Clone, Debug)]
+enum Step {
+    /// Somebody else takes the issue back.
+    Gone,
+    Comes,
+    Key(Key),
+    /// Two seconds without a key.
+    Pause,
+    /// Somebody else settles what the dialog asks.
+    Settled,
+    Esc,
+    Button,
+}
+use Step::{Button, Comes, Esc, Gone, Pause, Settled};
+fn go_through(steps: &[Step]) -> Desk {
+    let mut d = Desk::issues(false);
+    d.act(Act::Open("Z-203".into()));
+    d.rest();
+    d.click("issue-title");
+    d.key(Key::Command('a'));
+    for step in steps {
+        match step {
+            Gone => {
+                // The dialog about c3 stays as it is.
+                let stage = if d.ui.state.ov.is_some() {
+                    "won"
+                } else {
+                    "lead"
+                };
+                stage_news(&mut d, stage, |db| db.issues.retain(|i| i.id != "Z-203"));
+                assert!(d.ui.state.open.is_none(), "{steps:?}");
+            }
+            Comes => dialog_comes(&mut d),
+            Step::Key(k) => {
+                d.key(k.clone());
+                assert!(d.ui.state.ov.is_some(), "{k:?} closed it, {steps:?}");
+            }
+            Pause => d.wait(2.0),
+            Settled => dialog_goes(&mut d),
+            Esc => d.key(Key::Escape),
+            Button => d.click("keep-one"),
+        }
+    }
+    assert!(d.ui.state.ov.is_none(), "{steps:?}");
+    d.rest();
+    d.sent();
+    d
+}
+/// The issue goes before the dialog comes, under it, after the key in it, or after it went.
+fn orders(dialog: &[Step]) -> Vec<Vec<Step>> {
+    let all = (0..=dialog.len()).map(|n| {
+        let mut all = dialog.to_vec();
+        all.insert(n, Gone);
+        all
+    });
+    all.collect()
+}
+/// No way through a dialog that closes by itself turns the letters after it into commands.
+fn stays_held(dialog: &[Step]) {
+    for steps in orders(dialog) {
+        for pause in [false, true] {
+            let mut d = go_through(&steps);
+            if pause {
+                d.wait(2.0);
+            }
+            let what = format!("{steps:?}, pause {pause}");
+            d.keys("p3xc");
+            d.enter();
+            assert_eq!(d.writes(), [], "{what}");
+            assert_eq!(d.selected(), [""; 0], "{what}");
+            let s = &d.ui.state;
+            assert!(s.ov.is_none() && s.open.is_none(), "{what}");
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            d.key(Key::Escape);
+            d.keys("p");
+            assert!(d.title().starts_with("Priority"), "{what}");
+        }
+    }
+}
+fn letter(c: &str) -> Step {
+    Step::Key(Key::Text(c.into()))
+}
+#[test]
+fn no_key_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Settled]);
+    stays_held(&[Comes, Step::Key(Key::Enter), Settled]);
+}
+#[test]
+fn no_letter_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Pause, letter("e"), Settled]);
+    stays_held(&[Comes, letter("3"), Settled]);
+}
+#[test]
+fn no_step_in_a_dialog_speaks_for_the_list_below() {
+    stays_held(&[Comes, Pause, Step::Key(Key::Down), Settled]);
+    stays_held(&[Comes, Pause, Step::Key(Key::Tab), Settled]);
+}
+#[test]
+fn a_new_number_under_a_dialog_is_no_lost_field() {
+    let mut d = go_through(&[]);
+    dialog_comes(&mut d);
+    stage_news(&mut d, "won", |db| issue(db, "Z-203").id = "Z-900".into());
+    dialog_goes(&mut d);
+    d.rest();
+    d.sent();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-900"));
+    assert!(!d.toast().contains("Press Esc"), "{}", d.toast());
+    d.keys("p3");
+    assert_eq!(d.ui.state.title_edit.text, "p3");
+    assert_eq!(d.writes(), []);
+}
+#[test]
+fn whoever_closes_the_dialog_has_the_keys_again() {
+    for close in [Esc, Button] {
+        // Under the dialog, or before it came. Later there is no dialog left to close.
+        for steps in [
+            vec![Gone, Comes, close.clone()],
+            vec![Comes, Gone, close.clone()],
+            vec![Comes, letter("e"), Gone, close],
+        ] {
+            let mut d = go_through(&steps);
+            let here = d.ui.state.cur.clone();
+            d.keys("p3");
+            d.wrote("issue.update", &[&here]);
+        }
+    }
+}
+#[test]
+fn an_arrow_in_the_list_ends_the_hold_once_the_typing_has_paused() {
+    for key in [Key::Down, Key::Up] {
+        let mut d = go_through(&[Gone]);
+        d.keys("w");
+        let before = d.ui.state.cur.clone();
+        // Still typing.
+        d.key(key.clone());
+        d.keys("p");
+        assert_eq!(d.ui.state.cur, before, "{key:?}");
+        assert!(d.ui.state.ov.is_none(), "{key:?}");
+        d.wait(2.0);
+        d.key(key.clone());
+        assert_ne!(d.ui.state.cur, before, "{key:?}");
+        d.keys("p");
+        assert!(d.title().starts_with("Priority"), "{key:?}");
+    }
+    // J and K are letters. A word may begin with them, also after a pause.
+    for word in ["jp3xc", "kp3xc"] {
+        for steps in [vec![Gone], vec![Comes, Gone, Settled]] {
+            let mut d = go_through(&steps);
+            let before = d.ui.state.cur.clone();
+            for _ in 0..2 {
+                d.wait(2.0);
+                d.keys(word);
+            }
+            assert_eq!(d.writes(), [], "{word}, {steps:?}");
+            assert_eq!(d.ui.state.cur, before, "{word}, {steps:?}");
+            assert_eq!(d.selected(), [""; 0], "{word}, {steps:?}");
+            assert!(d.ui.state.ov.is_none(), "{word}, {steps:?}");
+            assert!(d.toast().contains("Press Esc"), "{word}: {}", d.toast());
+        }
+    }
+    // The first arrow after a dialog closed by itself was meant for the dialog.
+    let mut d = go_through(&[Comes, Gone, Settled]);
+    d.wait(2.0);
+    let before = d.ui.state.cur.clone();
+    d.key(Key::Down);
+    d.keys("p");
+    assert_eq!(d.ui.state.cur, before);
+    assert!(d.ui.state.ov.is_none());
+}
+
+#[test]
+fn the_reason_stays_on_screen_for_as_long_as_no_key_counts() {
+    fn idle(d: &mut Desk) {
+        for _ in 0..3 {
+            d.wait(10.0);
+            d.ui.update(|s, tx| {
+                s.poll(tx.clock(), tx);
+            });
+            d.rest();
+        }
+    }
+    for steps in [vec![Gone], vec![Comes, Gone, Settled]] {
+        for typed in ["", "p3"] {
+            let what = format!("{steps:?}, “{typed}”");
+            let mut d = go_through(&steps);
+            d.keys(typed);
+            idle(&mut d);
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            let shown = words(&mut d.ui).iter().any(|w| w.contains("Press Esc"));
+            assert!(shown, "{what}");
+            d.keys("c");
+            idle(&mut d);
+            assert!(d.toast().contains("Press Esc"), "{what}: {}", d.toast());
+            assert!(d.ui.state.ov.is_none(), "{what}");
+            d.key(Key::Escape);
+            assert_eq!(d.toast(), "", "{what}");
+            idle(&mut d);
+            assert_eq!(d.toast(), "", "{what}");
+        }
+    }
+    // Where the field is still there, the caret comes back and nothing is said.
+    let mut d = go_through(&[Comes, Settled]);
+    idle(&mut d);
+    assert_eq!(d.toast(), "");
+    d.keys("p3");
+    assert_eq!(d.ui.state.title_edit.text, "p3");
+}
+
+/// A point on the left part of a row, which nothing covers. The panel of an open issue leaves only
+/// the edge of some cards on a board.
+fn free_part(d: &Desk, key: &str) -> (f32, f32) {
     let all = d.ui.elements();
-    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
-    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
-    for (x, y) in [(1.0, 1.0), (x + 70.0, y + h / 2.0)] {
+    let place = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, _, h] = place(key).unwrap_or_else(|| panic!("no {key}")).rect;
+    let edge = place("inspector").map_or(f32::MAX, |e| e.rect[0]);
+    assert!(edge > x, "the panel covers {key}");
+    (x + ((edge - x) / 2.0).min(70.0), y + h / 2.0)
+}
+/// The pointer passes over a row.
+fn passes_over(d: &mut Desk, key: &str) {
+    let there = free_part(d, key);
+    for (x, y) in [(1.0, 1.0), there] {
         d.ui.pointer_move(x, y);
         d.next(1.0 / 60.0);
     }
@@ -659,9 +1079,7 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
 
 /// Shift is held while the pointer presses a row.
 fn shift_click(d: &mut Desk, key: &str) {
-    let all = d.ui.elements();
-    let row = all.iter().find(|e| e.key.as_deref() == Some(key));
-    let [x, y, _, h] = row.unwrap_or_else(|| panic!("no {key}")).rect;
+    let (x, y) = free_part(d, key);
     let shift = |shift| {
         PhysicalInput::Modifiers(Mods {
             shift,
@@ -669,7 +1087,7 @@ fn shift_click(d: &mut Desk, key: &str) {
         })
     };
     d.ui.physical_input(shift(true));
-    d.click_at(x + 70.0, y + h / 2.0);
+    d.click_at(x, y);
     d.ui.physical_input(shift(false));
 }
 /// What is marked is what a change is written to.

@@ -127,15 +127,15 @@ impl State {
                     match p {
                         Prop::Status => (i.st as u8, i.stored).hash(&mut h),
                         Prop::Priority => i.prio.hash(&mut h),
-                        Prop::Who => i.who.hash(&mut h),
-                        _ => i.project.hash(&mut h),
+                        Prop::Who => self.db.lasting_person(&i.who).hash(&mut h),
+                        _ => self.db.lasting_project(&i.project).hash(&mut h),
                     }
                 }
             }
             About::Blocker(id) => {
                 (here(id)?.st as u8).hash(&mut h);
                 let by = self.db.issues.iter().filter(|i| i.blocks.contains(id));
-                by.for_each(|i| i.id.hash(&mut h));
+                by.for_each(|i| i.lasting().hash(&mut h));
             }
             About::Stage(id) => (contact(id)?.stage as u8).hash(&mut h),
             About::Owner(id) => {

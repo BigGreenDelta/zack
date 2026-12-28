@@ -11,6 +11,9 @@ const KEEPERS: [fn(&mut State); 3] = [
     State::keep_drafts,
 ];
 
+/// Seconds until what somebody types is on the disk.
+const TYPING: f64 = 1.0;
+
 /// Text only this window has. See [`State::unsent`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Unsent {
@@ -60,25 +63,95 @@ fn typed_in(of: &HashMap<String, TextEdit>) -> Value {
     let open = of.iter().filter(|(_, e)| typed(e));
     open.map(|(id, e)| (id.clone(), json!(e.text))).collect()
 }
-fn dialog(kind: &str, d: &Draft) -> Value {
-    json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text, "project": d.project,
-        "prio": d.prio, "who": d.who, "lead": d.lead, "target": d.target})
+/// It waits until somebody opens it, also after a restart. One that was open comes back by itself.
+pub(super) fn laid(mut d: Value) -> Value {
+    d["shut"] = json!(true);
+    d
 }
-fn draft_of(d: &Value) -> Draft {
-    let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
-    Draft {
-        title: text(d, "title"),
-        desc: text(d, "body"),
-        project: s("project"),
-        prio: d["prio"].as_u64().unwrap_or(2) as u8,
-        who: s("who"),
-        lead: s("lead"),
-        target: s("target"),
-        replaces: d["key"].as_str().map(String::from),
+/// What the search calls it.
+pub(super) fn name(d: &Value) -> String {
+    let of = |k: &str| {
+        let words = d[k].as_str().unwrap_or_default();
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (kind, words) = match d["kind"].as_str() {
+        Some("project") => ("new project", [of("title"), of("body")]),
+        Some("question") => ("question", [of("text"), String::new()]),
+        // Two of them can wait for one issue, so it says what is new.
+        Some("evidence") => {
+            let input = &d["changes"][0]["input"];
+            let new = [
+                &input["patch"]["title"],
+                &input["patch"]["body"],
+                &input["title"],
+            ];
+            let new = new.into_iter().find_map(Value::as_str);
+            let words: Vec<_> = new.into_iter().flat_map(str::split_whitespace).collect();
+            let words = [words.join(" "), of("note")];
+            let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
+            ("evidence", [words.join(", "), String::new()])
+        }
+        _ => ("new issue", [of("title"), of("body")]),
+    };
+    let [first, second] = words;
+    let words = if first.is_empty() { second } else { first };
+    match words.is_empty() {
+        true => format!("Continue {kind}"),
+        false => format!("Continue {kind}: {words}"),
     }
 }
 
+/// What a save of a page does besides its text: another address, its end, where its words are from.
+fn besides(input: &Value) -> [&Value; 3] {
+    let moved = input["slug"] != input["base"]["slug"];
+    let slug = if moved { &input["slug"] } else { &Value::Null };
+    [slug, &input["archived"], &input["from"]]
+}
+
 impl State {
+    /// Whom and what it names by their lasting IDs, so it finds them again whatever they are called by
+    /// then.
+    pub(super) fn dialog_of(&self, kind: &str, d: &Draft) -> Value {
+        json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
+            "project": self.db.lasting_project(&d.project), "prio": d.prio,
+            "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
+            "target": d.target, "proof": d.proof})
+    }
+    fn draft_of(&self, d: &Value) -> Draft {
+        let s = |k: &str| d[k].as_str().unwrap_or_default();
+        let person = |k: &str| self.db.person(s(k)).map_or(s(k), |w| &w.id).to_string();
+        let project = self.db.project(s("project"));
+        Draft {
+            title: text(d, "title"),
+            desc: text(d, "body"),
+            project: project.map_or(s("project"), |p| &p.id).into(),
+            prio: d["prio"].as_u64().unwrap_or(2) as u8,
+            who: person("who"),
+            lead: person("lead"),
+            target: s("target").into(),
+            replaces: d["key"].as_str().map(String::from),
+            proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
+        }
+    }
+    /// The number and the title of what a closed dialog is about.
+    pub(super) fn about(&self, d: &Value) -> (String, String) {
+        let id = match d["kind"].as_str() {
+            Some("question") => &d["issue"],
+            Some("evidence") => &d["changes"][0]["input"]["id"],
+            _ => &Value::Null,
+        };
+        let id = id.as_str().unwrap_or_default();
+        if let Some(i) = self.db.issue(id) {
+            return (i.number().into(), i.title.clone());
+        }
+        let here = |p: &&Page| p.remote.as_ref().is_some_and(|r| r.id == id);
+        let page = self.db.pages.iter().find(here);
+        (
+            String::new(),
+            page.map(|p| p.name.clone()).unwrap_or_default(),
+        )
+    }
+
     /// All of it.
     fn drafts(&self) -> Value {
         let mut comments = typed_in(&self.comments);
@@ -96,38 +169,34 @@ impl State {
             refused.retain(|p| p["key"] != json!(key));
         }
         let mut dialogs = vec![];
-        if self.holding() {
-            match self.dialog() {
-                Some(Overlay::NewIssue) => dialogs.push(dialog("issue", &self.draft)),
-                Some(Overlay::NewProject) => dialogs.push(dialog("project", &self.draft)),
-                Some(Overlay::Question { issue }) => dialogs
-                    .push(json!({"kind": "question", "issue": issue, "text": self.question.text})),
-                _ => {}
-            }
+        if self.holding()
+            && let Some(open) = self.dialog()
+            && !matches!(open, Overlay::Evidence)
+        {
+            dialogs.extend(self.written(open));
         }
         dialogs.extend(self.returning.iter().cloned());
-        dialogs.extend(self.refused_drafts.iter().map(|d| dialog("issue", d)));
+        dialogs.extend(self.laid.iter().cloned());
         // The evidence somebody is writing belongs to every change it is for.
-        let proof = json!({"note": self.evidence.text, "source_ref": self.source_ref.text});
-        let mut proofs: Vec<_> = self
-            .awaiting_proof
-            .iter()
-            .enumerate()
-            .map(|(n, (op, base, input, _))| {
-                let mut input = input.clone();
-                input["evidence"] = proof.clone();
-                // What it takes the place of, as in `Act::SubmitEvidence`.
-                let key = self.refused_proof.as_deref().filter(|_| n == 0);
-                json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base})
-            })
-            .collect();
+        let mut proofs = self.changes();
+        // The store offers a refused change again whenever it opens, so its words go with it.
+        dialogs.retain(|d| match d["changes"].as_array() {
+            Some(changes) if d["changes"][0]["key"] != "" => {
+                proofs.extend(changes.iter().cloned());
+                false
+            }
+            _ => true,
+        });
         proofs.extend(self.refused_proofs.iter().map(waiting));
         let mut contacts = self.contacts.half.clone();
         contacts.extend(self.contacts.typed_half());
         let line = Some(&self.contacts.add).filter(|e| typed(e));
         let lines: Vec<_> = line.iter().map(|e| &e.text).collect();
+        let fields = [self.edited_issue(), self.edited_contact()];
+        let mut fields: Vec<_> = fields.into_iter().flatten().collect();
+        fields.extend(self.unfinished.iter().cloned());
         json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
-            "dialogs": dialogs, "proofs": proofs})
+            "dialogs": dialogs, "proofs": proofs, "fields": fields})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -141,6 +210,7 @@ impl State {
                 let kind = match d["kind"].as_str() {
                     Some("project") => "new project",
                     Some("question") => "question",
+                    Some("evidence") => "change",
                     _ => "new issue",
                 };
                 all.add(kind, &[&d.to_string()]);
@@ -172,26 +242,45 @@ impl State {
         self.drafts_known && self.live.as_ref().is_some_and(|l| !l.gone())
     }
     fn keep_drafts(&mut self) {
-        if !self.stored() {
-            return;
-        }
-        let drafts = self.drafts();
-        let empty = |v: &Value| match v {
-            Value::Array(a) => a.is_empty(),
-            Value::Object(o) => o.is_empty(),
-            _ => true,
-        };
-        let none = drafts.as_object().is_some_and(|o| o.values().all(empty));
-        self.drafts_kept = !none;
-        if let Some(live) = &mut self.live {
-            live.drafts((!none).then_some(drafts));
+        if self.stored() {
+            let now = self.drafts_now();
+            self.hand_over(now);
         }
     }
-    /// After something was sent, the disk must not offer it again.
-    pub(super) fn refresh_drafts(&mut self) {
-        if self.drafts_kept {
-            self.keep_drafts();
+    /// After every action: what was typed until then is on the disk, and what was sent or thrown away
+    /// is not offered again.
+    pub(crate) fn refresh_drafts(&mut self) {
+        if self.stored() {
+            let now = self.drafts_now();
+            if now != self.drafts_last {
+                self.hand_over(now);
+            }
         }
+    }
+    /// While somebody types, no action comes. What they typed is on the disk after a moment all the
+    /// same, or a crash would take it.
+    pub(super) fn keep_typing(&mut self) {
+        if self.stored()
+            && self.writing()
+            && !self.waits_for_drafts()
+            && self.drafts_now() != self.drafts_last
+        {
+            self.after(TYPING, Timer::Drafts);
+        }
+    }
+    pub(crate) fn waits_for_drafts(&self) -> bool {
+        let mut all = self.pending.iter().chain(&self.timers);
+        all.any(|x| x.1 == Timer::Drafts)
+    }
+    fn hand_over(&mut self, drafts: Option<Value>) {
+        self.drafts_last.clone_from(&drafts);
+        if let Some(live) = &mut self.live {
+            live.drafts(drafts);
+        }
+    }
+    /// `None` if nobody typed anything.
+    fn drafts_now(&self) -> Option<Value> {
+        Some(self.drafts()).filter(crate::store::holds_text)
     }
     /// Puts every typed word on this disk and waits until it is there. Never waits for the network.
     /// Whoever clears the screen asks this first, and clears nothing if it fails.
@@ -199,6 +288,10 @@ impl State {
         for keep in KEEPERS {
             keep(self);
         }
+        self.on_disk()
+    }
+    /// Until what the store has been given is on the disk.
+    fn on_disk(&mut self) -> Result<(), String> {
         self.live.as_mut().map_or(Ok(()), |l| l.settle())
     }
 
@@ -211,7 +304,7 @@ impl State {
         let Some(d) = self.typed_last.take().or(drafts) else {
             return;
         };
-        self.drafts_kept = true;
+        self.drafts_last = Some(d.clone());
         let list = |k: &str| d[k].as_array().cloned().unwrap_or_default();
         for (of, to) in [
             ("comments", &mut self.comments),
@@ -225,7 +318,7 @@ impl State {
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)
         {
-            self.comment = words;
+            caret::put(&mut self.comment, &words.text);
         }
         for p in list("refused").iter().map(write_of) {
             // The store may have brought it already, without what was typed since.
@@ -238,8 +331,9 @@ impl State {
         for p in list("proofs").iter().map(write_of) {
             let same = |key: &str| !key.is_empty() && key == p.key;
             if self.refused_proof.as_deref().is_some_and(same) {
-                self.evidence = text(&p.input["evidence"], "note");
-                self.source_ref = text(&p.input["evidence"], "source_ref");
+                let of = |k: &str| p.input["evidence"][k].as_str().unwrap_or_default();
+                caret::put(&mut self.evidence, of("note"));
+                caret::put(&mut self.source_ref, of("source_ref"));
             } else if let Some(x) = self.refused_proofs.iter_mut().find(|x| same(&x.key)) {
                 x.input = p.input;
             } else {
@@ -247,21 +341,73 @@ impl State {
             }
         }
         for d in list("dialogs") {
-            let open = std::iter::once(&mut self.draft).chain(&mut self.refused_drafts);
-            let mut open = open.filter(|x| x.replaces.is_some());
-            match open.find(|x| d["key"].as_str() == x.replaces.as_deref()) {
-                Some(x) => *x = draft_of(&d),
-                None => self.returning.push_back(d),
+            // The store may have brought a refused one already, without what was typed since.
+            let key = d["key"].as_str();
+            if key.is_some() && key == self.draft.replaces.as_deref() {
+                self.draft = self.draft_of(&d);
+            } else if let Some(x) = self
+                .laid
+                .iter_mut()
+                .find(|x| key.is_some() && x["key"].as_str() == key)
+            {
+                *x = laid(d);
+            } else if d["shut"] == true {
+                self.laid.push(d);
+            } else {
+                self.returning.push_back(d);
             }
         }
+        self.unfinished = list("fields");
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
-        if let Some(line) = d["contact_lines"][0].as_str()
-            && !typed(&self.contacts.add)
-        {
-            self.contacts.add = TextEdit::new(line);
+        if !typed(&self.contacts.add) {
+            let lines = list("contact_lines");
+            let lines = lines.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            if !lines.is_empty() {
+                caret::put(&mut self.contacts.add, &lines.join("\n"));
+            }
         }
         self.offer_comment();
+    }
+    /// The last window ended while somebody typed in a field that saves itself once it is left. It is
+    /// left now. True if something was saved.
+    pub(super) fn finish_fields(&mut self) -> bool {
+        if self.unfinished.is_empty() {
+            return false;
+        }
+        let here = |v: &Value| {
+            let is = |k: &str| v[k].as_str().unwrap_or_default();
+            self.db.issue(is("issue")).is_some() || self.db.contact(is("contact")).is_some()
+        };
+        let all = std::mem::take(&mut self.unfinished).into_iter();
+        let (ready, later) = all.partition::<Vec<_>, _>(here);
+        self.unfinished = later;
+        if ready.is_empty() {
+            return false;
+        }
+        for mut v in ready {
+            // Another window saved it meanwhile.
+            if let (Some(i), Some(patch)) = (
+                v["issue"].as_str().and_then(|id| self.db.issue(id)),
+                v["patch"].as_object_mut(),
+            ) {
+                patch.retain(|k, new| *new != **if k == "title" { &i.title } else { &i.desc });
+                if patch.is_empty() {
+                    continue;
+                }
+            }
+            let seen = v["seen"]
+                .is_object()
+                .then(|| sync::Seen::waited(&v["seen"]));
+            if v["contact"].is_string() {
+                self.finish_details(&v, seen);
+            } else {
+                self.save_issue(&v, seen);
+            }
+        }
+        // Also where nothing was left to save, nothing of it waits for another start.
+        self.refresh_drafts();
+        true
     }
     /// One dialog at a time comes back, once nothing else is open.
     pub(super) fn offer_dialog(&mut self) {
@@ -271,18 +417,301 @@ impl State {
         let Some(d) = self.returning.pop_front() else {
             return;
         };
-        let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
-        if d["kind"] == "question" {
-            self.question = text(&d, "text");
-            self.ov = Some(Overlay::Question { issue: s("issue") });
-            return;
+        self.resume(d);
+    }
+
+    // ── Dialogs ────────────────────────────────────────────────────────────
+
+    /// The changes that wait for evidence, with what is typed of it.
+    fn changes(&self) -> Vec<Value> {
+        let proof = json!({"note": self.evidence.text, "source_ref": self.source_ref.text});
+        let each = self.awaiting_proof.iter().enumerate();
+        each.map(|(n, (op, base, input, seen))| {
+            let mut input = input.clone();
+            input["evidence"] = proof.clone();
+            // What it takes the place of, as in `Act::SubmitEvidence`.
+            let key = self.refused_proof.as_deref().filter(|_| n == 0);
+            json!({"key": key.unwrap_or_default(), "op": op, "input": input, "base": base,
+                "seen": seen.as_ref().map(sync::Seen::written)})
+        })
+        .collect()
+    }
+    /// The form that was filled in for what waits for evidence.
+    fn form(&self) -> Option<Overlay> {
+        self.awaiting_proof
+            .iter()
+            .find_map(|(op, base, ..)| match (op.as_str(), base.as_str()) {
+                ("issue.create", _) => Some(Overlay::NewIssue),
+                ("project.save", "0") => Some(Overlay::NewProject),
+                _ => None,
+            })
+    }
+    /// The form of a new project that was not taken.
+    pub(super) fn project_draft(&self, input: &Value) -> Draft {
+        let mut d = draft();
+        (d.title, d.desc) = (text(input, "name"), text(input, "goal"));
+        // Somebody who is gone keeps their place, so the dialog can say so.
+        let lead = input["lead_id"].as_str().unwrap_or_default();
+        d.lead = self.db.person(lead).map_or(lead, |w| &w.id).into();
+        let day = input["target_date"].as_str().unwrap_or_default();
+        if let Ok(day) = day.parse::<chrono::NaiveDate>() {
+            d.target = day.format("%b %d %Y").to_string();
         }
-        self.draft = draft_of(&d);
-        self.ov = Some(if d["kind"] == "project" {
-            Overlay::NewProject
-        } else {
-            Overlay::NewIssue
+        d
+    }
+    /// A dialog the way the disk has it. `None` if nobody typed in it.
+    fn written(&self, open: &Overlay) -> Option<Value> {
+        let issue = |kind, d: &Draft| {
+            (typed(&d.title) || typed(&d.desc) || d.replaces.is_some())
+                .then(|| self.dialog_of(kind, d))
+        };
+        match open {
+            Overlay::NewIssue => issue("issue", &self.draft),
+            Overlay::NewProject => issue("project", &self.draft),
+            Overlay::Question { issue } => typed(&self.question)
+                .then(|| json!({"kind": "question", "issue": issue, "text": self.question.text})),
+            Overlay::Evidence => {
+                // A new title or text was typed as well. Only a new page has no place for its text yet.
+                let text = |(_, base, i, _): &(String, String, Value, Option<sync::Seen>)| {
+                    let page = i["markdown"].as_str().is_some_and(|m| !m.is_empty());
+                    let words = [&i["patch"]["title"], &i["patch"]["body"]];
+                    words.iter().any(|v| v.is_string()) || base == "0" && page
+                };
+                (typed(&self.evidence)
+                    || typed(&self.source_ref)
+                    || self.awaiting_proof.iter().any(text))
+                .then(|| {
+                    json!({"kind": "evidence", "note": self.evidence.text,
+                        "source_ref": self.source_ref.text, "changes": self.changes()})
+                })
+            }
+            _ => None,
+        }
+    }
+    /// Closes a dialog. That is not discarding: what was typed waits, here and on the disk, until the
+    /// same dialog opens again. What was behind it is on screen then. False if the disk does not take
+    /// the text: the dialog stays, and that is said.
+    pub(super) fn lay_by(&mut self, open: Overlay) -> bool {
+        self.ov = None;
+        if matches!(open, Overlay::Evidence)
+            && let Some(form) = self.form()
+        {
+            self.awaiting_proof.clear();
+            self.draft.proof = [&self.evidence, &self.source_ref].map(|e| e.text.clone());
+            self.draft.replaces = self.refused_proof.take();
+            self.brought = true;
+            self.ov = Some(form);
+            return true;
+        }
+        if let Some(d) = self.written(&open) {
+            self.laid.push(laid(d));
+            // It waits closed now. The disk would have it a second time as one that is still open.
+            let open_proof = std::mem::take(&mut self.awaiting_proof);
+            if self.stored() {
+                self.keep_drafts();
+                if let Err(why) = self.on_disk() {
+                    self.laid.pop();
+                    self.awaiting_proof = open_proof;
+                    self.say(format!("{why} The dialog stays open."), ToastAct::None);
+                    self.ov = Some(open);
+                    return false;
+                }
+            }
+            let said = match &open {
+                Overlay::NewIssue => "Draft kept. Open New issue to continue.",
+                Overlay::NewProject => "Draft kept. Open New project to continue.",
+                Overlay::Evidence => "Not sent. Search for the change to continue.",
+                _ => "Draft kept",
+            };
+            self.say(said, ToastAct::Continue);
+        }
+        self.wipe(&open);
+        true
+    }
+    fn wipe(&mut self, open: &Overlay) {
+        self.brought = false;
+        match open {
+            Overlay::NewIssue | Overlay::NewProject => self.draft = draft(),
+            Overlay::Question { .. } => self.question.clear(),
+            Overlay::Evidence => {
+                self.awaiting_proof.clear();
+                self.refused_proof = None;
+                self.evidence.clear();
+                self.source_ref.clear();
+                if let Some(live) = &mut self.live {
+                    // Pages already look as if it had been sent. Show the replica again.
+                    live.refresh();
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Something else opens, so every dialog with text in it closes. A choice between two versions
+    /// stays. False if the disk does not take the text, so nothing else opens.
+    pub(crate) fn lay_all(&mut self) -> bool {
+        while self.holding() && !self.deciding() {
+            match self.ov.take() {
+                Some(Overlay::Menu(m)) => self.ov = m.back.map(|b| *b),
+                Some(o) => {
+                    if !self.lay_by(o) {
+                        return false;
+                    }
+                }
+                None => {}
+            }
+        }
+        true
+    }
+    /// The latest one that fits.
+    pub(super) fn take_laid(&mut self, fits: impl Fn(&Value) -> bool) -> Option<Value> {
+        let at = self.laid.iter().rposition(fits)?;
+        Some(self.laid.remove(at))
+    }
+    /// Evidence typed before for the same object. The change it is for comes along with this one. If
+    /// they cannot be one, both wait, each with its own evidence.
+    pub(super) fn take_proof(&mut self, op: &str, input: &mut Value) -> [String; 2] {
+        let carried = self.laid.iter().enumerate().rev().find_map(|(n, d)| {
+            let old = &d["changes"][0];
+            let one = d["changes"].as_array().is_some_and(|c| c.len() == 1);
+            if !one || old["op"] != op || old["input"]["id"] != input["id"] {
+                return None;
+            }
+            if op == "page.save" {
+                // The page itself keeps what is written in it. Another place or its end is another change.
+                return (besides(&old["input"]) == besides(input)).then(|| (n, input.clone()));
+            }
+            // Done is not canceled.
+            let rest = |v: &Value| {
+                let fields = v.as_object().into_iter().flatten();
+                let fields =
+                    fields.filter(|(k, _)| !["expected", "evidence", "patch"].contains(&&***k));
+                fields
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Value>()
+            };
+            if rest(&old["input"]) != rest(input) {
+                return None;
+            }
+            // Fields are sent one by one, so another field is a change of its own.
+            let mut fields = old["input"]["patch"].as_object().into_iter().flatten();
+            fields
+                .all(|(k, v)| input["patch"].get(k) == Some(v))
+                .then(|| (n, input.clone()))
         });
+        let Some((n, both)) = carried else {
+            return self.refused_note(op, input).unwrap_or_default();
+        };
+        *input = both;
+        let d = self.laid.remove(n);
+        let key = d["changes"][0]["key"].as_str().unwrap_or_default();
+        self.refused_proof = (!key.is_empty()).then(|| key.into());
+        ["note", "source_ref"].map(|k| d[k].as_str().unwrap_or_default().into())
+    }
+    /// What was typed as evidence for the text of this page and is not sent. It waits with the text.
+    fn refused_note(&self, op: &str, input: &Value) -> Option<[String; 2]> {
+        let text = op == "page.save" && besides(input) == [&Value::Null; 3];
+        let page = input["id"].as_str().filter(|_| text)?;
+        self.wiki.proof_for(page).cloned()
+    }
+    /// The page whose unsaved text this evidence is for. The page knows its newest words.
+    fn text_of_page(&self, d: &Value) -> Option<String> {
+        let [one] = &d["changes"].as_array()?[..] else {
+            return None;
+        };
+        let input = &one["input"];
+        if one["op"] != "page.save" || besides(input) != [&Value::Null; 3] {
+            return None;
+        }
+        let id = input["id"].as_str().filter(|id| self.wiki.has_kept(id))?;
+        self.db.page_by(id).map(|p| p.id.clone())
+    }
+    /// Opens the one with this place in the list.
+    pub(super) fn take_up(&mut self, n: usize) {
+        let d = self.laid.remove(n);
+        let Some(page) = self.text_of_page(&d) else {
+            return self.reopen(d);
+        };
+        // If somebody else changed the same words, the page asks about them first.
+        self.laid.push(d);
+        self.toast = None;
+        self.act(Act::OpenPage(page));
+        self.wiki_sync();
+        self.act(Act::Wiki(wiki::Do::Again));
+    }
+    /// Somebody opens it. A notice that said how is answered.
+    pub(super) fn reopen(&mut self, d: Value) {
+        let answered = [ToastAct::None, ToastAct::Continue];
+        if (self.toast.as_ref()).is_some_and(|t| answered.contains(&t.act)) {
+            self.toast = None;
+        }
+        self.resume(d);
+    }
+    /// Opens it again with every word, the caret behind the last one.
+    pub(super) fn resume(&mut self, d: Value) {
+        self.brought = true;
+        self.ov = Some(match d["kind"].as_str() {
+            Some("question") => {
+                self.question = text(&d, "text");
+                let issue = d["issue"].as_str().unwrap_or_default().into();
+                Overlay::Question { issue }
+            }
+            Some("evidence") => {
+                (self.evidence, self.source_ref) = (text(&d, "note"), text(&d, "source_ref"));
+                let changes = d["changes"].as_array().into_iter().flatten();
+                let changes = changes.map(|c| (write_of(c), sync::Seen::waited(&c["seen"])));
+                let changes: Vec<_> = changes.collect();
+                let key = changes.first().map(|(p, _)| p.key.clone());
+                self.refused_proof = key.filter(|k| !k.is_empty());
+                let changes = changes.into_iter();
+                self.awaiting_proof = changes
+                    .map(|(p, seen)| (p.op, p.base_rev, p.input, Some(seen)))
+                    .collect();
+                Overlay::Evidence
+            }
+            Some("project") => {
+                self.draft = self.draft_of(&d);
+                Overlay::NewProject
+            }
+            _ => {
+                self.draft = self.draft_of(&d);
+                Overlay::NewIssue
+            }
+        });
+    }
+    /// The one way to throw typed text away. Undo brings it back.
+    pub(super) fn discard(&mut self) {
+        self.ov = match self.ov.take() {
+            // Evidence for a new issue or project goes with it.
+            Some(Overlay::Evidence) if self.form().is_some() => {
+                self.lay_by(Overlay::Evidence);
+                self.ov.take()
+            }
+            o => o,
+        };
+        let Some(open) = self.ov.take() else { return };
+        let Some(d) = self.written(&open) else {
+            return self.wipe(&open);
+        };
+        self.wipe(&open);
+        for one in d["changes"].as_array().into_iter().flatten() {
+            if one["op"] == "page.save" && besides(&one["input"]) == [&Value::Null; 3] {
+                self.drop_proof(one["input"]["id"].as_str().unwrap_or_default());
+            }
+        }
+        self.keep_refused(&d, true);
+        self.say("Draft discarded", ToastAct::Undo);
+        self.kept = Some(Kept::Draft(d));
+    }
+    /// The store offers what was refused until somebody decided about it.
+    pub(super) fn keep_refused(&mut self, d: &Value, kept: bool) {
+        let changes = d["changes"].as_array().into_iter().flatten();
+        for one in std::iter::once(d).chain(changes) {
+            if let Some(key) = one["key"].as_str().filter(|k| !k.is_empty())
+                && let Some(live) = &mut self.live
+            {
+                live.keep(key.into(), kept);
+            }
+        }
     }
 
     /// The login ended. The screen is cleared once every word on it is on the disk, and not before.

@@ -34,6 +34,9 @@ pub struct Kept {
     pub mine: Text,
     /// Why the server said no. `None` when somebody else changed the same place.
     pub why: Option<String>,
+    /// The note and the source somebody typed as evidence for it. They stay with the edit whatever
+    /// becomes of its text, and only a form that shows both sends them.
+    pub proof: Option<[String; 2]>,
     /// It is on its way to the server as a page of its own.
     pub saving: bool,
 }
@@ -180,10 +183,35 @@ fn both(old: &Value, new: &Value) -> Value {
         // The later one was written without the words of the first.
         out["markdown"] = json!(joined(&was.md, &b.md, &a.md));
     }
-    if Text::of(&out) != a {
-        out.as_object_mut().and_then(|o| o.remove("evidence"));
+    // Whoever sends it sees the evidence next to the new text, and decides whether it still fits.
+    let typed = [old, new].map(|v| Some(&v["evidence"]).filter(|e| e.is_object()));
+    if let Some(e) = match typed {
+        [Some(a), Some(b)] => Some(both_proofs(a, b)),
+        [a, b] => a.or(b).cloned(),
+    } {
+        out["evidence"] = e;
     }
     out
+}
+/// An edit has one source. With another one, the older evidence goes behind the note of the newer.
+fn both_proofs(old: &Value, new: &Value) -> Value {
+    let [a, b] = [old, new].map(|e| {
+        let [note, source] = proof_of(e);
+        (note, source)
+    });
+    let mut out = new.clone();
+    let more = if a.1 == b.1 {
+        a.0
+    } else {
+        format!("{}: {}", a.1, a.0)
+    };
+    if !b.0.contains(&more) {
+        out["note"] = json!(format!("{}\n\n{more}", b.0));
+    }
+    out
+}
+fn proof_of(evidence: &Value) -> [String; 2] {
+    ["note", "source_ref"].map(|k| evidence[k].as_str().unwrap_or_default().to_string())
 }
 
 impl Held {
@@ -216,10 +244,10 @@ impl Work {
         };
         k.key = uuid::Uuid::new_v4().to_string();
     }
-    /// What was written behind a kept edit belongs to it, whenever that was. Not what was `sent` and
-    /// may have arrived. False when there is nothing like that.
-    pub(super) fn fold(&mut self, sent: impl Fn(&str) -> bool) -> bool {
-        let more = |q: &Queued| writes(&q.write.input) && !sent(&q.write.key);
+    /// What was written behind a kept edit belongs to it, whenever that was. Not what may have
+    /// arrived. False when there is nothing like that.
+    pub(crate) fn fold(&mut self) -> bool {
+        let more = |q: &Queued| writes(&q.write.input) && !q.sent;
         if self.kept.is_empty() || !self.queue.iter().any(more) {
             return false;
         }
@@ -230,8 +258,9 @@ impl Work {
             self.join(&original(&q.write.input));
         }
         // Nothing is left to keep when it was typed back to what it was.
-        self.kept
-            .retain(|k| Text::of(&k.input) != Text::of(&k.input["base"]));
+        self.kept.retain(|k| {
+            Text::of(&k.input) != Text::of(&k.input["base"]) || k.input["evidence"].is_object()
+        });
         true
     }
     /// The server refused a save. Its words wait for a person now, with everything written after it.
@@ -253,7 +282,7 @@ impl Work {
                 self.kept[0].remote = why.clone();
             }
         }
-        self.fold(|_| false);
+        self.fold();
         true
     }
     fn shown(&self) -> Option<Kept> {
@@ -338,6 +367,9 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
         base,
         mine,
         why,
+        proof: Some(&input["evidence"])
+            .filter(|e| e.is_object())
+            .map(proof_of),
         saving: false,
     })
 }
@@ -379,6 +411,9 @@ pub(super) struct Attempt {
     pub restores: Option<String>,
     /// No earlier request can have arrived.
     pub first: bool,
+    /// This request set the mark on the disk that it may have arrived. Another window can have set one
+    /// for the same request, and that one is not ours to take away.
+    pub marked: bool,
 }
 
 impl Worker {
@@ -392,7 +427,8 @@ impl Worker {
         seen: &Seen,
     ) -> rusqlite::Result<()> {
         let unsent = &self.unsent;
-        let free = |q: &Queued| unsent.contains(&q.write.key);
+        // Another window may have sent it meanwhile.
+        let free = |q: &Queued| unsent.contains(&q.write.key) && !q.sent;
         let new = self.store.work(p.subject(), |w| {
             let mut p = p.clone();
             w.other.retain(|k| replaces != Some(&*k.key));
@@ -421,6 +457,7 @@ impl Worker {
             w.queue.push(Queued {
                 attempt: p.key.clone(),
                 write: p,
+                sent: false,
                 restores: seen.restores.clone(),
                 seen: seen.row.as_deref().cloned(),
             });
@@ -437,7 +474,7 @@ impl Worker {
     /// `p` did not leave after all. What was typed while it was tried is part of it again.
     pub(super) fn join_next(&mut self, p: &Pending) {
         let unsent = &self.unsent;
-        let free = |q: &Queued| unsent.contains(&q.write.key) && plain(&q.write.input);
+        let free = |q: &Queued| unsent.contains(&q.write.key) && !q.sent && plain(&q.write.input);
         let done = self.store.work(p.subject(), |w| {
             let at = w.queue.iter().position(|q| q.write.key == p.key);
             if let Some([first, next, ..]) = at.and_then(|n| w.queue.get_mut(n..))
@@ -458,12 +495,16 @@ impl Worker {
     pub(super) async fn save_page(
         &mut self,
         p: &mut Pending,
-        mut attempt: Attempt,
+        attempt: &mut Attempt,
         known: &mut HashMap<String, Value>,
     ) -> Res<Value> {
         let id = p.input["id"].as_str().unwrap_or_default().to_string();
         let stale = || Fail::No(json!({"code": "stale_revision"}));
-        let mut now = known.get(&id).cloned();
+        // A save from an old queue does not say what it started from. It goes out as it is.
+        let mut now = known
+            .get(&id)
+            .filter(|_| p.input["base"].is_object())
+            .cloned();
         // The same words again when we do not know whether they arrived.
         if now.is_none() && attempt.first && p.input["base"].is_object() {
             now = match self.away.get(&id) {
@@ -482,16 +523,14 @@ impl Worker {
                 if !rebase(&mut new, &now) {
                     return Err(stale());
                 }
-                self.changed(p, new, &mut attempt)?;
+                self.changed(p, new, attempt)?;
             }
             // A command taken during the last request can have locked the window.
             if !self.proven {
                 return Err(Fail::Later("locked".into()));
             }
             let mut sent = p.clone();
-            for k in ["base", "own", "from"] {
-                sent.input.as_object_mut().and_then(|o| o.remove(k));
-            }
+            sent.input = p.request();
             match self
                 .call(&sent, &attempt.key, attempt.restores.as_deref())
                 .await
@@ -515,7 +554,7 @@ impl Worker {
                             let mut new = p.clone();
                             new.base_rev = e["current_rev"].as_str().unwrap_or("0").into();
                             new.input["expected"] = json!(new.base_rev);
-                            self.changed(p, new, &mut attempt)?;
+                            self.changed(p, new, attempt)?;
                         }
                         found => now = Some(found?["data"].take()),
                     }
@@ -558,7 +597,7 @@ impl Worker {
                     let slug = p.input["slug"].as_str().unwrap_or_default();
                     let mut new = p.clone();
                     new.input["slug"] = json!(format!("{slug}-{tag}"));
-                    self.changed(p, new, &mut attempt)?;
+                    self.changed(p, new, attempt)?;
                 }
                 reply => {
                     if let Some(page) = reply.as_ref().ok().and_then(page_of) {
@@ -586,6 +625,11 @@ impl Worker {
         let key = key.map_err(sql)?;
         attempt.key = key.ok_or_else(|| Fail::No(json!({"code": "stale_revision"})))?;
         *p = new;
+        // Other bytes under another key, so nothing of it can have arrived.
+        attempt.marked = false;
+        let first = self.mark(p, &attempt.key)?;
+        attempt.first = first.ok_or_else(|| Fail::Later("the queue changed".into()))?;
+        attempt.marked = true;
         Ok(())
     }
     async fn read(&mut self, op: &str, body: String) -> Res<Value> {
@@ -607,10 +651,20 @@ impl Worker {
         // Only this window hears the revision of the archive. Who takes it back needs it, also after a
         // restart. Nothing behind this save has left yet.
         let put_away = page.filter(|_| p.input["archived"] == true);
+        let rev = super::own_revision(p, reply);
         let follow = |w: &mut Work| {
             for q in &mut w.queue {
                 if let Some(page) = put_away.filter(|_| q.write.input["archived"] == false) {
                     rebase(&mut q.write, page);
+                }
+                // From an old queue, and written on top of this one. It follows its revision like
+                // every other write. A save that says what it started from is merged instead.
+                let old = !p.is_merged() && !q.write.is_merged() && !q.sent;
+                if let Some(rev) = rev.as_ref().filter(|_| old && q.write.key != p.key)
+                    && q.write.base_rev == p.base_rev
+                {
+                    q.write.base_rev.clone_from(rev);
+                    q.write.input["expected"] = json!(rev);
                 }
             }
         };
@@ -664,8 +718,10 @@ impl Worker {
                 let (Some(old), Some(new)) = (old, &new) else {
                     return false;
                 };
-                for f in ["title", "markdown"] {
-                    old.input[f] = new.input[f].clone();
+                for f in ["title", "markdown", "evidence"] {
+                    if let Some(v) = new.input.get(f) {
+                        old.input[f] = v.clone();
+                    }
                 }
                 old.key = uuid::Uuid::new_v4().to_string();
                 old.remote = e.clone();
@@ -689,8 +745,7 @@ impl Worker {
     }
     /// Whether a page has a kept edit that took in what was written after it, whenever that was.
     pub(super) fn fold(&mut self, page: &str) -> Res<bool> {
-        let sent = &self.uncertain;
-        let more = self.store.work(page, |w| w.fold(|key| sent.contains(key)));
+        let more = self.store.work(page, Work::fold);
         let more = more.map_err(sql)?;
         if more {
             self.tell_work(page).map_err(sql)?;
@@ -703,10 +758,56 @@ impl Worker {
         if !self.shown {
             return Ok(());
         }
+        // An answer goes out with the restore counter of the replica. Before the restored rows are here
+        // that is still the one the server refused, and it would refuse the answer as well.
+        let refused = |w: &mut Work| w.kept.first()?.remote.get("restores").cloned();
+        if self.store.work(page, refused)? == Some(json!(self.store.restore_counter()?)) {
+            self.held.insert(page.into());
+            return Ok(());
+        }
+        self.held.remove(page);
+        self.tell_now(page)
+    }
+    /// The restored rows are on screen, so whatever waited for them can be answered now.
+    pub(super) fn tell_held(&mut self) {
+        for page in std::mem::take(&mut self.held) {
+            if let Err(e) = self.tell_now(&page) {
+                tracing::warn!("kept edit: {e}");
+            }
+        }
+    }
+    /// Another window can have heard of a refusal that this one waits for, or settled what this one
+    /// still asks about. Both are only on the disk.
+    pub(super) fn tell_elsewhere(&mut self) {
+        let (Ok(all), Ok(queue)) = (self.store.conflicts(), self.store.pending()) else {
+            return;
+        };
+        let ids = all.iter().filter_map(|c| c.1["input"]["id"].as_str());
+        let ids = ids.map(String::from).chain(self.told.keys().cloned());
+        for page in ids.collect::<std::collections::BTreeSet<_>>() {
+            let now = self.store.work(&page, |w| w.shown());
+            let now = now.map(|k| {
+                k.map(|k| {
+                    let saving = queue.iter().any(|p| p.input["from"]["key"] == k.key);
+                    (k.key, saving)
+                })
+            });
+            if now.is_ok_and(|now| now.as_ref() != self.told.get(&page))
+                && let Err(e) = self.tell_work(&page)
+            {
+                tracing::warn!("kept edit: {e}");
+            }
+        }
+    }
+    fn tell_now(&mut self, page: &str) -> rusqlite::Result<()> {
         let mut now = self.store.work(page, |w| w.shown())?;
         if let Some(k) = &mut now {
             let queue = self.store.pending()?;
             k.saving = queue.iter().any(|p| p.input["from"]["key"] == k.key);
+        }
+        match &now {
+            Some(k) => _ = self.told.insert(page.into(), (k.key.clone(), k.saving)),
+            None => _ = self.told.remove(page),
         }
         self.tell(now.map_or_else(|| News::Settled(page.into()), News::Kept));
         Ok(())
@@ -728,12 +829,17 @@ impl Worker {
         let news = self.store.work(&k.page, |w| {
             let mut input = text(&k.mine);
             (input["id"], input["base"]) = (json!(k.page), text(&k.base));
+            let proof = k.proof.as_ref();
+            let proof = proof.map(|[note, source]| json!({"note": note, "source_ref": source}));
+            if let Some(e) = &proof {
+                input["evidence"] = e.clone();
+            }
             match w.kept.first_mut() {
                 Some(old) if old.key == k.key => {
-                    if Text::of(&old.input) != k.mine
-                        && let Some(o) = old.input.as_object_mut()
-                    {
-                        o.remove("evidence");
+                    // Somebody threw it away, or took that back.
+                    match proof {
+                        Some(e) => old.input["evidence"] = e,
+                        None => _ = old.input.as_object_mut().and_then(|o| o.remove("evidence")),
                     }
                     for (to, t) in [(None, &k.mine), (Some("base"), &k.base)] {
                         let to = match to {

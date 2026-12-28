@@ -660,15 +660,21 @@ pub(crate) async fn whole(
     let input = parse(input.as_bytes())?;
     let mut answer = send(app, caller, input, idempotency_key, LONGEST_WHOLE).await?;
     let (status, headers) = (answer.status, std::mem::take(&mut answer.headers));
-    let whole = KeyCallOutput::collect(status, headers, async || answer.next().await).await;
-    let whole = whole.and_then(|whole| whole.ok_or(Cut("the answer is too large")));
-    whole.map_err(|Cut(why)| {
+    let cut = |Cut(why)| {
         refuse(
             ErrorCode::Unavailable,
             format!("The service answered {status}, but {why}. The request was sent."),
             "Use zack keys call for answers over 1 MiB or 60 seconds.",
         )
-    })
+    };
+    let mut body = vec![];
+    while let Some(piece) = answer.next().await.map_err(cut)? {
+        body.extend_from_slice(&piece);
+        if body.len() > KeyCallOutput::LARGEST {
+            return Err(cut(Cut("the answer is too large")));
+        }
+    }
+    Ok(KeyCallOutput::new(status, headers, body))
 }
 
 #[cfg(test)]
