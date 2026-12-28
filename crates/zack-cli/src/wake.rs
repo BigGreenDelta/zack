@@ -11,7 +11,9 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    os, runner,
+    os,
+    profile::Store,
+    runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
 };
@@ -146,7 +148,7 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
-    /// Each one that was started. What an earlier one left behind is still in its group.
+    /// Each one that was started for the runner. What an earlier one left is still in its group.
     #[serde(default)]
     groups: Vec<String>,
 }
@@ -1301,17 +1303,13 @@ impl Waker {
         let nudge = self.nudge.clone();
         let ended = move || nudge.notify_one();
         let ours = runner::started(&self.client, &seat)?;
-        let mark = ours.as_ref().map_or("", |run| run.mark());
-        for group in std::mem::take(&mut desk.groups) {
-            if sweep(&group, mark, "0").await {
-                desk.groups.push(group);
-            }
-        }
+        let mark = ours.as_ref().map(|run| run.mark());
+        desk.groups.retain(|c| os::is_left(c, mark.unwrap_or_default()));
         let posted = launch(mark, &allowed, &args, Stdio::null(), ended, |runner| {
-            desk.groups.push(runner.clone());
+            // Only the runner ends what an earlier turn left.
+            desk.groups.extend(mark.map(|_| runner.clone()));
             desk.runner = Some(runner);
             self.save(desk)?;
-            // `halt` ends the questions first and looks for the number after that.
             let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
             Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
         });
@@ -1333,22 +1331,6 @@ impl Waker {
             false => Presence::Idle,
         })
     }
-    /// Signals what was started here for this session. No answer starts it again. Whether it runs.
-    pub async fn halt(&self, seat: &Seat, mark: &str, signal: &str) -> Result<bool> {
-        for ask in self.asks.list()?.iter().filter(|a| a.seat.same(seat)) {
-            match ask.role {
-                // The issue can come back.
-                Role::Stand => self.asks.forget(ask.request),
-                _ => self.asks.done(ask.request),
-            }
-        }
-        let mut runs = false;
-        for group in self.desk(seat)?.iter().flat_map(|desk| &desk.groups) {
-            runs |= sweep(group, mark, signal).await;
-        }
-        Ok(runs)
-    }
-
     // ---- What people see ----
 
     /// Returns whether something is still owed.
@@ -1628,11 +1610,25 @@ async fn stop(runner: &str, hard: bool) {
         os::end(pid, hard).await;
     }
 }
+/// Ends the open questions of a session, so no answer starts it again. Then names every client that
+/// an answer started. In this order: `resume` notes its client first and looks for the question after.
+pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<String>> {
+    let asks = Asks::open(store, profile)?;
+    for ask in asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+        asks.done(ask.request);
+    }
+    let desks = store.profile_dir(profile)?.private_child("wakes")?;
+    match desks.read_private(Waker::key(seat)) {
+        Ok(bytes) => Ok(parse(&bytes).map(|desk| desk.groups).unwrap_or_default()),
+        Err(e) if e.is_not_found() => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
 /// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
 /// this process dies before that, it ends. From then on it outlives this process. Everything it
 /// starts inherits the mark, if it gets one.
 pub(crate) async fn launch(
-    mark: &str,
+    mark: Option<&str>,
     allowed: &Allowed,
     args: &[&str],
     out: Stdio,
@@ -1642,8 +1638,8 @@ pub(crate) async fn launch(
     use crate::error::Context;
     let mut command = allowed.command(os::GATE)?;
     command.args(args).stdout(out).stderr(Stdio::null());
-    if !mark.is_empty() {
-        command.env("ZACK_RUN", mark);
+    if let Some(mark) = mark {
+        command.env(os::MARK, mark);
     }
     let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
     let runner = child.id().and_then(seat::born);
@@ -1661,23 +1657,6 @@ pub(crate) async fn launch(
         Ok(()) => Posted::Done,
         Err(_) => Posted::Unknown,
     })
-}
-/// Signals a client that was started here and everything it started, also after it ended itself.
-/// `0` only asks. Returns whether any of it was there. Only Linux shows what left the group.
-pub(crate) async fn sweep(runner: &str, mark: &str, signal: &str) -> bool {
-    const KILL: &str = r#"left=$(grep -lszxF "ZACK_RUN=$1" /proc/[0-9]*/environ | cut -d/ -f3)
-kill -s "$2" -- $3 $left || [ -n "$left" ]"#;
-    let pid = runner.split(' ').next().unwrap_or_default();
-    // The number goes to somebody else only after the whole group has ended.
-    let now = pid.parse().ok().and_then(seat::born);
-    let group = match now.is_none_or(|now| now == runner) {
-        true => format!("-{pid}"),
-        false => String::new(),
-    };
-    let mut kill = tokio::process::Command::new("/bin/sh");
-    let kill = kill.args(["-c", KILL, "stop", mark, signal, &group]);
-    let sent = kill.stderr(Stdio::null()).status().await;
-    sent.is_ok_and(|status| status.success())
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;
@@ -1867,39 +1846,6 @@ mod tests {
         let many = text(&ids);
         assert!(many.contains("45 requests") && many.contains("{\"answered\":true}"));
         assert!(many.len() < 300);
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_a_client_left_behind_ends_with_it() {
-        // Its child does not listen and stays when the client itself is gone.
-        let script = "(trap '' TERM; echo up; while :; do sleep 0.1; done) & read -r _";
-        let mut client = tokio::process::Command::new("/bin/sh");
-        let client = client.args(["-c", script]).process_group(0);
-        let client = client.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = client.spawn().unwrap();
-        let mut up = [0; 3];
-        let mut out = child.stdout.take().unwrap();
-        tokio::io::AsyncReadExt::read_exact(&mut out, &mut up)
-            .await
-            .unwrap();
-        let name = child.id().and_then(seat::born).unwrap();
-        assert!(sweep(&name, "", "TERM").await);
-        child.wait().await.unwrap();
-        assert!(!seat::runs(&name));
-        assert!(sweep(&name, "", "0").await, "the child still runs");
-        assert!(sweep(&name, "", "KILL").await);
-        let mut left = true;
-        for _ in 0..50 {
-            left = sweep(&name, "", "0").await;
-            if !left {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(!left);
-        // The same number can be somebody else by now.
-        let me = std::process::id();
-        assert!(!sweep(&format!("{me} earlier"), "", "0").await);
     }
     #[test]
     fn another_version_is_not_read() {
