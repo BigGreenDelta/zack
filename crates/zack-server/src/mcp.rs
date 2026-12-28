@@ -907,7 +907,17 @@ async fn grouped(
     }
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());
-    match api::run(app, caller, op, input, args.idempotency_key, deadline, true).await {
+    match api::run(
+        app,
+        caller,
+        op,
+        input,
+        args.idempotency_key,
+        deadline,
+        api::Source::Mcp,
+    )
+    .await
+    {
         Ok(reply) => Ok(Answer {
             value: entry(reply)?,
             ops: vec![op.name],
@@ -962,7 +972,7 @@ async fn execute(app: &Arc<App>, caller: &Caller, arguments: &str) -> Result<Ans
     for (n, (op, input)) in parsed.into_iter().enumerate() {
         let (app, caller) = (app.clone(), caller.clone());
         running.spawn(async move {
-            let reply = api::run(&app, &caller, op, input, None, deadline, true).await;
+            let reply = api::run(&app, &caller, op, input, None, deadline, api::Source::Mcp).await;
             (n, reply.and_then(entry))
         });
     }

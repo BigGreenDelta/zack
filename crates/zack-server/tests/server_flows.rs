@@ -1933,6 +1933,62 @@ async fn a_pinned_server_connects_its_own_workspace_only() {
 // REST, sync and live hints
 
 #[tokio::test]
+async fn queued_writes_check_the_original_epoch_but_committed_retries_still_replay() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let original = lab
+        .count("SELECT access_epoch FROM workspaces WHERE id=$1")
+        .await
+        .to_string();
+    let issue = Id::new_v4();
+    let create = json!({"id":issue,"mode":"commit","fields":{"title":"Restored"}});
+    device
+        .op(&lab, "issue.create", create, "create-before-restore")
+        .await
+        .is(200);
+    let send = async |key: &str, epochs: &[&str], expected: &str| {
+        let mut headers = vec![("idempotency-key", key)];
+        headers.extend(epochs.iter().map(|epoch| ("if-zack-epoch", *epoch)));
+        lab.proven(
+            &device.key,
+            "POST",
+            "/api/v1/op/issue.update",
+            "application/json",
+            json!({"id":issue,"expected":expected,"patch":{"title":key}}).to_string(),
+            device.text("access_token"),
+            &headers,
+        )
+        .await
+    };
+    let first = send("original-write-0001", &[&original], "1")
+        .await
+        .is(200)
+        .json();
+    lab.exec("UPDATE workspaces SET access_epoch=access_epoch+1 WHERE id=$1")
+        .await;
+    assert_eq!(
+        send("original-write-0001", &[&original], "1")
+            .await
+            .is(200)
+            .json(),
+        first
+    );
+    let pending = "queued-write-000002";
+    send(pending, &["bad"], "2").await.is(400);
+    send(pending, &[&original, &original], "2").await.is(400);
+    let stale = send(pending, &[&original], "2").await.is(410).json();
+    assert_eq!(stale["error"]["code"], "cursor_expired");
+    assert_eq!(
+        lab.count("SELECT rev FROM issues WHERE workspace_id=$1")
+            .await,
+        2
+    );
+    // Installed clients that supply no precondition retain the old behavior.
+    send(pending, &[], "2").await.is(200);
+}
+
+#[tokio::test]
 async fn rest_operations_answer_with_exact_codes() {
     let lab = Lab::new().await;
     let (_, cookie) = lab.owner().await;

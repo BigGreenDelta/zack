@@ -120,6 +120,19 @@ impl Core {
         envelope: Envelope,
         deadline: Deadline,
     ) -> Result<Output, ErrorCode> {
+        self.dispatch_at_epoch(principal, envelope, deadline, None)
+            .await
+    }
+
+    /// An offline edit can name the replica epoch in which it was queued.
+    /// After a restore, even the same revision can describe a different edit.
+    pub async fn dispatch_at_epoch(
+        &self,
+        principal: Principal,
+        envelope: Envelope,
+        deadline: Deadline,
+        epoch: Option<zack_proto::Seq>,
+    ) -> Result<Output, ErrorCode> {
         let work = async {
             // Waiting holds no transaction, so it cannot run inside the usual one.
             if let Input::RequestWait(input) = envelope.input {
@@ -127,13 +140,18 @@ impl Core {
                 let page = requests::wait(self, principal, *input, deadline).await?;
                 return Ok(Output::Public(access::json(&page)?));
             }
-            self.with_tx(principal, envelope).await
+            self.with_tx(principal, envelope, epoch).await
         };
         tokio::time::timeout_at(deadline, work)
             .await
             .map_err(|_| ErrorCode::Unavailable)?
     }
-    async fn with_tx(&self, p: Principal, envelope: Envelope) -> Result<Output, ErrorCode> {
+    async fn with_tx(
+        &self,
+        p: Principal,
+        envelope: Envelope,
+        epoch: Option<zack_proto::Seq>,
+    ) -> Result<Output, ErrorCode> {
         let kind = permitted(p, &envelope.input)?;
         if kind == Kind::Read {
             let mut tx = self.read(p).await?;
@@ -150,8 +168,11 @@ impl Core {
         }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
-        let mut tx = self.write(p).await?;
-        let done = self.execute(&mut tx, p, envelope.input, key).await?;
+        let (mut tx, current) = self.write(p).await?;
+        let epoch_changed = epoch.is_some_and(|epoch| epoch.get() != current);
+        let done = self
+            .execute(&mut tx, p, envelope.input, key, epoch_changed)
+            .await?;
         let hint = finish(&mut tx, p, std::slice::from_ref(&done)).await?;
         tx.commit().await.map_err(access::db)?;
         if let Some(hint) = hint {
@@ -211,7 +232,7 @@ impl Core {
             }
         }
         reach(0);
-        let mut tx = self.write(p).await?;
+        let (mut tx, _) = self.write(p).await?;
         if several || items[0].1 != outer_key {
             let call = Call {
                 core: self,
@@ -223,7 +244,7 @@ impl Core {
         let mut done = Vec::with_capacity(items.len());
         for (n, (input, key)) in items.into_iter().enumerate() {
             reach(n);
-            let one = self.execute(&mut tx, p, input, key).await?;
+            let one = self.execute(&mut tx, p, input, key, false).await?;
             if several && one.receipt.is_some() && opened_review(&one) {
                 return Err(ErrorCode::InvalidInput);
             }
@@ -243,16 +264,17 @@ impl Core {
     }
 
     /// A transaction that holds the workspace lock to its end.
-    async fn write(&self, p: Principal) -> Result<Tx<'static>, ErrorCode> {
+    async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-            .bind(p.workspace)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(access::db)?
-            .ok_or(ErrorCode::Forbidden)?;
-        Ok(tx)
+        let epoch =
+            sqlx::query_scalar("SELECT access_epoch FROM workspaces WHERE id=$1 FOR UPDATE")
+                .bind(p.workspace)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(access::db)?
+                .ok_or(ErrorCode::Forbidden)?;
+        Ok((tx, epoch))
     }
 
     /// Run one write, or answer it from its receipt.
@@ -262,6 +284,7 @@ impl Core {
         p: Principal,
         input: Input,
         key: String,
+        epoch_changed: bool,
     ) -> Result<Done, ErrorCode> {
         let op = input.name();
         let call = Call {
@@ -278,6 +301,9 @@ impl Core {
                     receipt: None,
                 });
             }
+            // Only new work can overwrite a restored record. A committed
+            // retry must still return its receipt after an epoch change.
+            auth::Write::Fresh(_) if epoch_changed => return Err(ErrorCode::CursorExpired),
             auth::Write::Fresh(digest) => digest,
         };
         let start = sync::progress(tx, p.workspace).await?;
