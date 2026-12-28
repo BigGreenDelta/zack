@@ -23,8 +23,8 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use zack_proto::{
-    ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
-    described, instructions, ops_for_agents,
+    ErrorCode, HELP_LOOK, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation,
+    OpsInput, described, instructions, ops_for_agents,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -321,6 +321,9 @@ impl Server {
         if op.name == KEY_CALL {
             return Ok(json!({ "data": self.key_call(input, key).await? }));
         }
+        if op.name == HELP_LOOK {
+            return Ok(json!({ "data": self.client()?.help_look(&input).await? }));
+        }
         Ok(self.dispatch(op, &input, key, turn).await?.body)
     }
     async fn dispatch(
@@ -400,8 +403,10 @@ impl Server {
     /// context. Like the server, this measures the whole result object before framing. Returns
     /// whether it is the whole result.
     fn fit(&self, value: Value, most: usize) -> Result<(Value, bool)> {
-        let result = tool_result(&value, false);
-        if result.to_string().len() <= most {
+        let (content, pictured) = zack_proto::tool_content(&value);
+        let result = json!({"content":content,"isError":false});
+        // A picture goes to the agent and never into a file.
+        if pictured || result.to_string().len() <= most {
             return Ok((result, true));
         }
         let text = value.to_string();
@@ -523,7 +528,7 @@ fn refuse_private(op: &Operation, input: &Value) -> Result<()> {
     Err(Error::Api(Box::new(error)))
 }
 fn tool_result(value: &Value, failed: bool) -> Value {
-    json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed})
+    json!({"content":zack_proto::tool_content(value).0,"isError":failed})
 }
 fn preview(file: &Path, value: &Value) -> Value {
     let data = value.get("data").unwrap_or(value);

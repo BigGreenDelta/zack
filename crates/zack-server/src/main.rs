@@ -126,6 +126,9 @@ async fn serve() -> Result<(), String> {
     core.pgvector_enabled = vector.is_some();
     core.public_origin = origin;
     core.dev_mode = dev;
+    zack_server::help::sweep(&pool, workspace)
+        .await
+        .map_err(|error| error.to_string())?;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
         workspace: Some(workspace),
@@ -164,6 +167,7 @@ async fn serve() -> Result<(), String> {
         setting("ZACK_SEARCH_MODEL_DIR"),
         stopped.clone(),
     ));
+    let visits = config.visits.clone();
     let app = build_router_with(core, config);
     tracing::info!(%address, "listening");
     let sweeper = tokio::spawn(sweeper);
@@ -187,6 +191,8 @@ async fn serve() -> Result<(), String> {
     // It ends with the same signal, before its connection would hold up the pool.
     let _ = sweeper.await;
     let _ = reader.await;
+    // Who showed their screen until now gets the end of it written down.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), visits.write()).await;
     pool.close().await;
     Ok(())
 }

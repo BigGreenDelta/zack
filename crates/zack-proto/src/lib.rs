@@ -4,6 +4,7 @@ pub mod dto;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;
+pub mod help;
 pub mod loopback;
 pub mod mark;
 pub mod origin;
@@ -16,6 +17,7 @@ pub mod types;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;
+pub use help::*;
 pub use registry::{Input, OPERATIONS, Operation, described, operation, ops_for_agents};
 pub use types::*;
 

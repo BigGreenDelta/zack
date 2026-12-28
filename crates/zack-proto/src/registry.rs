@@ -176,10 +176,21 @@ registry! {
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
-/// Everything `ops` tells about: the operations, and `key.call` beside them.
+/// Everything `ops` tells about: the operations, and `help.look` and `key.call` beside them.
 pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
-    OPERATIONS.iter().chain([&CALLED])
+    OPERATIONS.iter().chain([&LOOKED, &CALLED])
 }
+/// Its answer is a picture that no record holds.
+static LOOKED: Operation = Operation {
+    name: HELP_LOOK,
+    kind: Kind::Read,
+    channel: OpChannel::Public,
+    listed: true,
+    input: schema::<HelpLookInput>,
+    output: schema::<HelpLookOutput>,
+    decode: |_| Err(ErrorCode::InvalidInput),
+    accepts_reply: |_| false,
+};
 /// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
 static CALLED: Operation = Operation {
     name: KEY_CALL,

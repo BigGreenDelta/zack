@@ -826,6 +826,21 @@ impl Client {
             }
         }
     }
+    /// The screen that somebody outside shows, as a picture.
+    pub async fn help_look(&self, input: &Value) -> Result<Value> {
+        let body = input.to_string();
+        let request = Request {
+            method: Method::POST,
+            target: "/api/v1/help/look",
+            body: body.as_bytes(),
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice::<Value>(&bytes)
+            .map(|mut answer| answer["data"].take())
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+    }
     pub async fn stream(&self, last: Seq) -> Result<Response> {
         let response = self
             .send(&Request {
