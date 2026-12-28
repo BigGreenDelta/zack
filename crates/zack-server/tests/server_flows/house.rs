@@ -58,7 +58,7 @@ async fn only_a_signed_in_person_changes_the_house_rules() {
     let args = json!({"op":"page.save","input":change,"idempotency_key":"suggest-the-rules-01"});
     let (reply, error) = agent.tool(&lab, "/mcp", "zack_write", args).await;
     assert!(!error, "{reply}");
-    assert_eq!(reply["data"]["type"], "proposal", "{reply}");
+    assert_eq!(reply["data"]["kind"], "proposal", "{reply}");
     let text = "SELECT count(*) FROM pages WHERE workspace_id=$1 AND markdown='Ask nobody.'";
     assert_eq!(lab.count(text).await, 1);
 }

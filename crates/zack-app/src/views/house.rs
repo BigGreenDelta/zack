@@ -113,6 +113,7 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     }
     let kind = if filled { Kind::Primary } else { Kind::Secondary };
     let save = button(t, kind, None, "Save", "cmd ret", act(Do::Save(own)));
+    let save = save.key(if own { "house-own-save" } else { "house-team-save" });
     let back = button(t, Kind::Quiet, None, "Discard", "", act(Do::Revert(own)));
     let why = s.house_refused(own);
     let state = match why {
@@ -144,7 +145,9 @@ fn examples(s: &State) -> El {
     }
     let chips = EXAMPLES.iter().enumerate().map(|(n, words)| {
         let a = act(Do::Example(n));
-        button(t, Kind::Secondary, Some(&icons::PLUS), words, "", a).preserve_focus_on_press(true)
+        button(t, Kind::Secondary, Some(&icons::PLUS), words, "", a)
+            .key(format!("example-{n}"))
+            .preserve_focus_on_press(true)
     });
     row().mt(12.0).flex_wrap().gap(6.0).children(chips)
 }

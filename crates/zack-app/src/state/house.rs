@@ -13,7 +13,8 @@ pub const EXAMPLES: [&str; 3] = [
     "Look for access before you ask me.",
     "Only plan, let subagents build.",
 ];
-pub const TITLE: &str = "How we work";
+/// What the row and the screen are called.
+pub const TITLE: &str = House::Team.title();
 
 /// One text and what the server had of it when the box was filled.
 #[derive(Default)]
@@ -27,6 +28,11 @@ impl Rules {
     /// Whether what stands here is not saved.
     pub fn changed(&self) -> bool {
         self.text.text != self.filled || self.refused.is_some()
+    }
+    /// Other words in the same box. It keeps the focus, and the caret goes behind them.
+    fn put(&mut self, text: String) {
+        self.text.replace_text_recorded(text);
+        self.text.set_caret(self.text.text.len());
     }
 }
 
@@ -98,18 +104,15 @@ impl State {
             let rules = self.house_box_mut(own);
             match kept {
                 Some((key, mine, base)) if rules.refused.as_ref() != Some(&key) => {
-                    *rules = Rules {
-                        text: TextEdit::new(mine),
-                        filled: base,
-                        refused: Some(key),
-                    };
+                    rules.put(mine);
+                    (rules.filled, rules.refused) = (base, Some(key));
                 }
                 Some(_) => {}
                 None => {
                     rules.refused = None;
                     let untouched = rules.text.text == rules.filled;
                     if untouched && rules.text.text != md {
-                        rules.text = TextEdit::new(md.clone());
+                        rules.put(md.clone());
                     }
                     if rules.text.text == md {
                         rules.filled = md;
@@ -149,7 +152,7 @@ impl State {
                     text.push('\n');
                 }
                 text.push_str(words);
-                rules.text = TextEdit::new(text);
+                rules.put(text);
             }
         }
     }
@@ -176,7 +179,7 @@ impl State {
         let started = rules.filled.clone();
         let refused = rules.refused.take();
         if md != rules.text.text {
-            rules.text = TextEdit::new(md.clone());
+            rules.put(md.clone());
         }
         rules.filled = md.clone();
         let base = match self.db.page(&slug) {
@@ -201,7 +204,7 @@ impl State {
         }
         let title = self.db.page(&slug).map(|p| p.name.clone());
         let text = Text {
-            title: title.unwrap_or_else(|| TITLE.into()),
+            title: title.unwrap_or_default(),
             md,
         };
         self.write_page(&slug, Some(&base), &text, None);
@@ -213,7 +216,7 @@ impl State {
         });
         self.db.pages.push(Arc::new(Page {
             id: slug.into(),
-            name: TITLE.into(),
+            name: House::of(slug).map_or(TITLE, House::title).into(),
             editor: "you, now".into(),
             remote,
             ..Page::default()

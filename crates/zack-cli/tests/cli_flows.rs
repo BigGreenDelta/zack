@@ -2685,7 +2685,7 @@ async fn connect_runs_the_whole_device_flow_and_reuses_the_profile() {
         since,
         [
             json!({"since":"0","rules":true}),
-            json!({"rules":true}),
+            json!({}),
             json!({"since":"41","rules":true})
         ]
     );

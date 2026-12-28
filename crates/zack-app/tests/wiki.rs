@@ -1000,3 +1000,40 @@ fn the_insert_menu_shows_that_it_goes_on_and_follows_the_keys() {
     let row = edges(&ui, &format!("choice-{last}")).unwrap();
     assert!(row.0 >= top && row.1 <= end, "{row:?} in {top} to {end}");
 }
+
+#[test]
+fn how_we_work_is_written_on_top_of_the_wiki() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    assert_eq!(ui.0.state.page, "zack_house");
+    // Nothing to save until something stands there. An example is one press.
+    assert!(ui.0.find("house-team-save").is_none());
+    ui.click("example-0");
+    assert!(ui.0.state.db.page("zack_house").is_none());
+    ui.click("house-team-save");
+    let team = ui.0.state.db.page("zack_house").unwrap();
+    assert_eq!((&*team.name, &*team.md), ("How we work", "Roll out without asking."));
+    assert!(ui.0.find("house-team-save").is_none());
+
+    // Yours is a page of its own. An example goes to the box somebody last wrote in.
+    ui.click("house-own");
+    ui.write("Small steps.");
+    ui.click("example-2");
+    let send = Mods {
+        ctrl: !cfg!(target_os = "macos"),
+        cmd: true,
+        ..Mods::default()
+    };
+    ui.press(Key::Enter, send);
+    let own = ui.0.state.house_slug(true).unwrap();
+    let md = &ui.0.state.db.page(&own).unwrap().md;
+    assert_eq!(&**md, "Small steps.\nOnly plan, let subagents build.");
+    assert_eq!(&*ui.0.state.db.page("zack_house").unwrap().md, "Roll out without asking.");
+
+    // Past its budget it says so and keeps every word.
+    ui.click("house-own");
+    ui.write(&"x".repeat(600));
+    ui.click("house-own-save");
+    assert_eq!(ui.0.state.db.page(&own).unwrap().md.len(), 44);
+    assert!(ui.0.state.house.own.text.text.len() > 600);
+}
