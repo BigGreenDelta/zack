@@ -300,7 +300,8 @@ impl Pending {
     pub(crate) fn request(&self) -> Value {
         let mut input = self.input.clone();
         // The local patch keeps an explicit clear. Project saves replace the entire record.
-        if self.op == "project.save" && input["prefix"].is_null()
+        if self.op == "project.save"
+            && input["prefix"].is_null()
             && let Some(o) = input.as_object_mut()
         {
             o.remove("prefix");

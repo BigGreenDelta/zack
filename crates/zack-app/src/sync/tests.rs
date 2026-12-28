@@ -4941,5 +4941,9 @@ fn project_edits_keep_or_explicitly_clear_the_issue_prefix() {
         let sent = pending.request();
         assert_eq!(sent.get("prefix"), want.map(|s| json!(s)).as_ref());
         assert_eq!(sent["name"], "App");
+        zack_proto::operation("project.save")
+            .unwrap()
+            .parse(sent.to_string().as_bytes(), false)
+            .unwrap();
     }
 }

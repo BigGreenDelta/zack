@@ -1824,7 +1824,12 @@ impl Worker {
     }
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
-        let body = input.to_string().into_bytes();
+        let body = if p.op == "project.save" {
+            p.request().to_string()
+        } else {
+            input.to_string()
+        }
+        .into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];

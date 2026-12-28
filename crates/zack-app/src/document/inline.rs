@@ -248,6 +248,10 @@ mod tests {
         case("a\\\nb  \nc", "\\=:Escape");
         case("a &amp; b", "&amp;=:Entity(\"&\")");
         case("2 * 3 * 4 and snake_case_name", "");
+        case(
+            "[[ALPHA-1]] {B2-2}",
+            r#"[[ALPHA-1]]=:Issue("ALPHA-1") ¦ {B2-2}=:Issue("B2-2")"#,
+        );
         assert_eq!(
             image("![Bild](a.png)"),
             Some(("a.png".into(), "Bild".into()))

@@ -1846,7 +1846,10 @@ impl State {
                 issues
                     .into_iter()
                     .take(5)
-                    .map(|(_, i)| (i.title.clone(), i.number().into(), Choice::Issue(i.number().into()))),
+                    .map(|(_, i)| {
+                        let key = i.number().to_owned();
+                        (i.title.clone(), key.clone(), Choice::Issue(key))
+                    }),
             );
             let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
             if !out.iter().any(exact) {
