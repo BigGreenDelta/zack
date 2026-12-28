@@ -77,7 +77,13 @@ pub fn view(s: &State, width: f32) -> El {
         .items_center()
         .child(body);
     // Always the same place in the tree, so nothing on the card starts anew when the line goes.
-    let mut side = col().grow(1.0).min_w(0.0).min_h(0.0).child(s.frame(pane));
+    // Named, or the drawer of the next page would pass for it and slide in from here.
+    let mut side = col()
+        .key("beside-list")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(s.frame(pane));
     if ask.is_some() && s.unread() {
         side = side.child(read_on(t));
     }
@@ -255,9 +261,17 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(badge(s, &a.from))
-                .child(sheet.text("from", s.db.name(&a.from), MEDIUM, t.ink))
-                .child(txt(ago, num(BODY), t.ink3))
-                .child(gap())
+                // The age goes below a name that needs the line for itself.
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .items_center()
+                        .flex_wrap()
+                        .child(sheet.text("from", s.db.name(&a.from), MEDIUM, t.ink))
+                        .child(para(ago, num(BODY), t.ink3).shrink()),
+                )
                 .child(issue_chip(s, &a.issue, false)),
         )
         .child(
@@ -278,7 +292,7 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
         });
     body = match a.kind {
         AskKind::Handoff => body
-            .child(route(sheet, a))
+            .child(route(sheet, a, room))
             .child(facts(sheet, a, room))
             .child(options(sheet, a, room)),
         AskKind::Keys => body
@@ -350,7 +364,8 @@ fn decision(s: &State, a: &Ask, room: f32) -> El {
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         let what = format!("Unblocks {}", i.blocks.join(", "));
         let what = para(what, META, t.ink3).wrap_anywhere().shrink();
-        foot = foot.child(what.pr(10.0));
+        // On a line of its own where the buttons leave no room.
+        foot = foot.flex_wrap().child(what.px(10.0));
     }
     sheen(t, card(body).child(foot))
 }
@@ -439,7 +454,7 @@ pub fn interrupted_alone(s: &State) -> Option<El> {
 }
 
 /// From → to, with the machines.
-fn route(sheet: &Sheet, a: &Ask) -> El {
+fn route(sheet: &Sheet, a: &Ask, room: f32) -> El {
     let s = sheet.s;
     let t = &s.t;
     let side = |slot: &str, who: &str, more: &str| {
@@ -466,10 +481,13 @@ fn route(sheet: &Sheet, a: &Ask) -> El {
                     )),
             )
     };
-    row()
-        .mt(16.0)
-        .gap(14.0)
-        .items_center()
+    // Two badges, the arrow and the gaps take 120.
+    let line = if beside([(&a.from, MEDIUM), (&a.to, MEDIUM)], 120.0, room) {
+        row().gap(14.0).items_center()
+    } else {
+        col().gap(8.0).items_start()
+    };
+    line.mt(16.0)
         .child(side("giver", &a.from, ""))
         .child(ic(&icons::RIGHT, 16.0, t.ink3))
         .child(side("taker", &a.to, ", waiting"))
@@ -504,7 +522,7 @@ fn access(sheet: &Sheet, a: &Ask, standalone: bool, tight: bool) -> El {
         row().gap(8.0).items_center()
     };
     let e = e
-        .child(segment(t, "Access time", parts))
+        .child(segments(t, "Access time", parts))
         .child(sheet.text("access", &note, META, t.ink3));
     if standalone { e.mt(12.0) } else { e }
 }

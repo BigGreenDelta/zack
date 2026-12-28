@@ -443,13 +443,6 @@ fn a_narrow_window_keeps_the_answer_whole() {
     }
 }
 
-/// A small and a large window, and both on a screen at 160 %.
-const WINDOWS: [(f32, f32, f32); 4] = [
-    (960.0, 600.0, 1.0),
-    (1440.0, 900.0, 1.0),
-    (960.0, 600.0, 1.6),
-    (900.0, 562.5, 1.6),
-];
 impl Ui {
     /// The card and what is seen of it: every text has its last character in sight, once scrolled
     /// to, and nothing sticks out. Returns the texts.
@@ -484,12 +477,13 @@ impl Ui {
             let start = text.char_indices().last().unwrap().0;
             let [_, y, _, h] = e.rect;
             // Down the last line, from edge to edge: both halves of the last character are there.
+            let (from, to) = (e.rect[0].max(left), (e.rect[0] + e.rect[2]).min(left + w));
             let hit = |x: usize| {
-                let x = left + x as f32 * 0.5;
+                let x = from + x as f32;
                 let hit = self.0.text_at_in("decision", x, y + h - 6.0, false)?;
                 (hit.path == e.path).then_some(hit.offset)
             };
-            let seen: Vec<usize> = (0..(w * 2.0) as usize).filter_map(hit).collect();
+            let seen: Vec<usize> = (0..=(to - from) as usize).filter_map(hit).collect();
             assert!(
                 seen.contains(&start) && seen.contains(&text.len()),
                 "{what}: the end of “{text}” is not in sight, {:?} of {left} to {}",
@@ -501,8 +495,8 @@ impl Ui {
     }
 }
 
-#[test]
-fn every_card_shows_the_last_character_of_every_text() {
+/// Every card in a window of this size, on a screen of this scale.
+fn every_text_is_whole(w: f32, h: f32, scale: f32) {
     use serde_json::{Value, json};
     use zack_proto::card::{Base, suggestion};
     let word = "deliveriesinternationalcommunications".repeat(3);
@@ -538,61 +532,75 @@ fn every_card_shows_the_last_character_of_every_text() {
     };
     let a63 = "A".repeat(63);
     let (one, two) = (format!("{a63}1"), format!("{a63}2"));
-    for (w, h, scale) in WINDOWS {
-        let show = |what: &str, s: State, expected: &[&str]| {
-            let what = format!("{what} at {w}x{h}, {scale}");
-            let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, scale));
-            rt.frame(0.0);
-            let mut ui = Ui(rt);
-            ui.rest();
-            let texts = ui.read_card(&what);
-            for x in expected {
-                assert!(
-                    texts.iter().any(|t| t.contains(x)),
-                    "{what}: no “{x}”: {texts:?}"
-                );
-            }
-            // What wraps always fits. The way out through the browser is for windows without room.
-            let a = &ui.s().db.inbox[0];
-            assert!(!ui.s().cut(a), "{what}");
-        };
-        let (from, to) = ("Approve payment EUR 1000", "Approve payment EUR 1999");
-        show("price", of("card-price"), &[from, to]);
-        let now = json!({"id": "x", "number": 42, "title": "Old", "body": one});
-        let input = json!({"id": "x", "expected": "1", "patch": {"body": two}});
-        show(
-            "long word",
-            suggest("issue.update", now, input),
-            &[&one, &two],
-        );
-        for end in [1, 2] {
-            let (s, slug) = project(end);
-            show("project", s, &[&slug]);
+    let show = |what: &str, s: State, expected: &[&str]| {
+        let what = format!("{what} at {w}x{h}, {scale}");
+        let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, scale));
+        rt.frame(0.0);
+        let mut ui = Ui(rt);
+        ui.rest();
+        let texts = ui.read_card(&what);
+        for x in expected {
+            assert!(
+                texts.iter().any(|t| t.contains(x)),
+                "{what}: no “{x}”: {texts:?}"
+            );
         }
-        let names = ["DELIVERIES_1", "international deliveries"];
-        show("handoff", of("card-handoff"), &names);
-        show(
-            "answers",
-            of("card-answers"),
-            &["example.com/0", "example.com/2"],
-        );
-        let keys = only(2, &|a| {
-            for k in &mut a.keys {
-                k.right = format!("vault/{word}/{}", k.name);
-            }
-        });
-        show("keys", keys, &["/NEON_BRANCH_KEY", "/SENTRY_AUTH_TOKEN"]);
-        let single = only(1, &|a| {
-            a.q = format!("Is it {word}1?");
-            a.opts[0].label = format!("{word}1");
-            a.opts[1].label = format!("{word}2");
-        });
-        let ends = [format!("{word}1"), format!("{word}2")];
-        show("answer", single, &[&ends[0], &ends[1]]);
-        for n in 0..4 {
-            show("demo", only(n, &|_| {}), &[]);
-        }
+        // What wraps always fits. The way out through the browser is for windows without room.
+        let a = &ui.s().db.inbox[0];
+        assert!(!ui.s().cut(a), "{what}");
+    };
+    let (from, to) = ("Approve payment EUR 1000", "Approve payment EUR 1999");
+    show("price", of("card-price"), &[from, to]);
+    let now = json!({"id": "x", "number": 42, "title": "Old", "body": one});
+    let input = json!({"id": "x", "expected": "1", "patch": {"body": two}});
+    show(
+        "long word",
+        suggest("issue.update", now, input),
+        &[&one, &two],
+    );
+    for end in [1, 2] {
+        let (s, slug) = project(end);
+        show("project", s, &[&slug]);
     }
+    let names = ["DELIVERIES_1", "international deliveries"];
+    show("handoff", of("card-handoff"), &names);
+    show(
+        "answers",
+        of("card-answers"),
+        &["example.com/0", "example.com/2"],
+    );
+    let keys = only(2, &|a| {
+        for k in &mut a.keys {
+            k.right = format!("vault/{word}/{}", k.name);
+        }
+    });
+    show("keys", keys, &["/NEON_BRANCH_KEY", "/SENTRY_AUTH_TOKEN"]);
+    let single = only(1, &|a| {
+        a.q = format!("Is it {word}1?");
+        a.opts[0].label = format!("{word}1");
+        a.opts[1].label = format!("{word}2");
+    });
+    let ends = [format!("{word}1"), format!("{word}2")];
+    show("answer", single, &[&ends[0], &ends[1]]);
+    for n in 0..4 {
+        show("demo", only(n, &|_| {}), &[]);
+    }
+}
+#[test]
+fn a_small_window_shows_the_last_character_of_every_text() {
+    every_text_is_whole(960.0, 600.0, 1.0);
+}
+#[test]
+fn a_large_window_shows_the_last_character_of_every_text() {
+    every_text_is_whole(1440.0, 900.0, 1.0);
+}
+#[test]
+fn a_small_window_at_160_percent_shows_the_last_character_of_every_text() {
+    every_text_is_whole(960.0, 600.0, 1.6);
+}
+#[test]
+fn a_screen_of_1440_by_900_at_160_percent_shows_the_last_character_of_every_text() {
+    every_text_is_whole(900.0, 562.5, 1.6);
 }
 
 #[test]

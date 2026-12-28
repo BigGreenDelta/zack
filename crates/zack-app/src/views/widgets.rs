@@ -439,8 +439,14 @@ pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
 }
 /// 28 high segmented control. The active part is a raised thumb on a recessed track, never accent.
 pub fn segment(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts).h(28.0)
+}
+/// The same where it may have less room than its parts need. They go on in a second line.
+pub fn segments(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
+    parts_of(t, name, parts).py(2.0).max_w_full().flex_wrap()
+}
+fn parts_of(t: &Tokens, name: &str, parts: Vec<(Option<El>, String, bool, Act)>) -> El {
     row()
-        .h(28.0)
         .px(2.0)
         .gap(2.0)
         .items_center()

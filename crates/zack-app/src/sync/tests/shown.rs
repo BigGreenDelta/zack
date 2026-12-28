@@ -1010,8 +1010,8 @@ impl Desk {
         let pane = all.iter().find(|e| e.key.as_ref().is_some_and(pane));
         let [_, top, _, room] = pane.unwrap().rect;
         let text = all.iter().filter(|e| e.path.contains("decision"));
-        let text = text.filter(|e| e.text.as_ref().is_some_and(|t| t.contains(words)));
-        let [_, y, _, h] = text.last().unwrap().rect;
+        let mut text = text.filter(|e| e.text.as_ref().is_some_and(|t| t.contains(words)));
+        let [_, y, _, h] = text.next_back().unwrap().rect;
         y + h - top - room
     }
     /// Presses Enter until something goes to the server, with a moment after each. Returns how often
@@ -1077,16 +1077,33 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     d.keys("1");
     d.ignored(REST);
 
-    // Turning it down needs no reading, and neither does putting it away.
-    for (key, op) in [("2", "proposal.resolve"), ("e", "request.dismiss")] {
-        let mut d = Desk::new("i2");
-        d.sync(|d| rewrites(d, 0, &lines("1000"), &lines("1999")));
+    // Turning it down needs no reading.
+    let mut d = Desk::new("i2");
+    d.sync(|d| rewrites(d, 0, &lines("1000"), &lines("1999")));
+    d.wait(1.0);
+    assert!(d.ui.state.unread());
+    d.keys("2");
+    assert_eq!(d.answered("i2")["decision"], "reject");
+
+    // Neither does putting a question away, or saying no to a handoff or to keys.
+    let long = "The contacts came from three exports. ".repeat(200);
+    for (first, key, op) in [
+        ("i1", "3", "request.answer"),
+        ("i2", "e", "request.stop"),
+        ("i3", "2", "key.grant"),
+    ] {
+        let mut d = Desk::new(first);
+        d.sync(|d| d.inbox[0].cx = long.clone());
         d.wait(1.0);
+        assert!(d.ui.state.unread(), "{first}");
+        for yes in ["1", "2"].into_iter().filter(|k| *k != key) {
+            d.keys(yes);
+            d.ignored(REST);
+        }
         d.keys(key);
         let sent = d.sent();
-        assert!(d.ui.state.ask("i2").is_none(), "{key}");
-        assert!(sent.iter().all(|s| s.0 == op), "{sent:?}");
-        assert!(sent.iter().all(|s| s.1["decision"] != "approve"));
+        assert_eq!(sent.len(), 1, "{first}, said “{}”", d.toast());
+        assert_eq!((sent[0].0.as_str(), &sent[0].1["id"]), (op, &json!(first)));
     }
 }
 
@@ -1358,12 +1375,16 @@ fn what_cannot_be_read_cannot_be_answered() {
         d.wait(0.5);
         d.enter();
         d.answered("i2");
-        // Putting a question away needs no reading.
+        // A question that comes up in such a window can still be put away, and nothing else.
         d.ui.set_viewport(small, 1.0);
         d.wait(0.5);
+        d.wait(0.5);
         let next = d.ui.state.item.clone().unwrap();
+        d.enter();
+        assert_eq!(d.sent(), []);
         d.keys("e");
-        assert!(d.ui.state.ask(&next).is_none());
+        let said = d.toast().to_owned();
+        assert!(d.ui.state.ask(&next).is_none(), "said “{said}”");
     }
 }
 

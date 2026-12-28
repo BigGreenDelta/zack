@@ -327,6 +327,8 @@ impl State {
             Some(s) if s.card == *card && now >= s.from => match read {
                 Some(r) if now >= r.1 => Ok(()),
                 Some(_) => Err(NEW),
+                // No scrolling brings the words into sight here. What is left answers nothing.
+                None if self.sight.cut => Ok(()),
                 None => Err(UNREAD),
             },
             Some(s) if s.card == *card && !s.changed => Err(NEW),
