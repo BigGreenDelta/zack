@@ -1,7 +1,7 @@
 //! The roadmap from quarters down to days, driven with real pinches, wheels, keys and drags.
 use rune::{Env, Key, KeyEvent, MagnifyEvent, Mods, Runtime, WheelEvent};
 use zack_app::model::*;
-use zack_app::state::{Act, PTab, Screen, State};
+use zack_app::state::{Act, Overlay, PTab, Screen, State};
 use zack_app::{keys, views};
 
 const SIZES: [(f32, f32); 3] = [(960.0, 600.0), (1280.0, 800.0), (1440.0, 900.0)];
@@ -194,31 +194,83 @@ fn escape_leaves_the_date_alone() {
     assert_eq!((ui.target(), &ui.0.state.drag), (before, &None));
 }
 
-#[test]
-fn due_issues_of_one_day_stand_apart_and_open() {
-    let mut ui = Ui::with(SIZES[1], |s| {
-        let due = s.db.issue("Z-58").unwrap().due.clone();
-        let project = s.db.issue("Z-58").unwrap().project.clone();
-        let more = s.db.issues.iter_mut().filter(|i| i.st == St::Todo).take(2);
-        more.for_each(|i| (i.due, i.project) = (due.clone(), project.clone()));
-        s.show_span(Span {
-            from: 55.0,
-            days: 7.0,
+/// Two issues on Dec 30 and one on Dec 31.
+fn crowded(s: &mut State) {
+    let mut todo =
+        s.db.issues
+            .iter()
+            .filter(|i| i.st == St::Todo && !i.draft && i.id != "Z-58");
+    let more = [59, 60].map(|day| (todo.next().unwrap().id.clone(), day));
+    for (id, day) in more {
+        let i = s.db.issue_mut(&id).unwrap();
+        i.project = "checkout".into();
+        i.due = Some(Due {
+            label: "".into(),
+            day,
         });
-    });
-    let all = ui.0.elements();
-    let dots = all
-        .iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("due-")));
-    let mut dots: Vec<_> = dots.map(|e| e.rect).collect();
-    dots.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    assert!(dots.len() > 1, "{dots:?}");
-    assert!(dots.windows(2).all(|d| d[0][0] + d[0][2] <= d[1][0] + 0.5));
-    let [x, y, w, h] = ui.rect("due-Z-58");
-    ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
-    ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
-    ui.frames();
-    assert_eq!(ui.0.state.open.as_deref(), Some("Z-58"));
+    }
+}
+
+#[test]
+fn crowded_due_issues_share_a_dot_that_lets_you_choose() {
+    for size in SIZES {
+        let mut ui = Ui::with(size, crowded);
+        let dots = |ui: &Ui| {
+            let of = |l: &String| l.contains(", Dec 3") && !l.starts_with("Webhooks");
+            ui.labels().into_iter().filter(of).collect::<Vec<_>>()
+        };
+        assert_eq!(dots(&ui), ["3 issues, Dec 30 to Dec 31"], "{size:?}");
+        let key = ui.0.elements().iter().find_map(|e| {
+            let key = e.key.clone()?;
+            key.starts_with("due-").then_some(key)
+        });
+        let [x, y, w, h] = ui.rect(&key.unwrap());
+        ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
+        ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
+        ui.frames();
+        let Some(Overlay::Menu(m)) = &ui.0.state.ov else {
+            panic!("no choice")
+        };
+        let Act::Open(second) = m.items[1].act.clone() else {
+            panic!("{:?}", m.items[1])
+        };
+        assert_eq!(m.items.len(), 3);
+        (0..30).for_each(|_| ui.frames());
+        ui.keys("2");
+        assert_eq!(ui.0.state.open, Some(second), "{size:?}");
+        // Day by day only those of one day still share a dot.
+        ui.0.update(|s, tx| {
+            tx.instant();
+            s.apply(Act::Close);
+            s.show_span(Span {
+                from: 57.0,
+                days: 7.0,
+            });
+        });
+        ui.frames();
+        let seen = dots(&ui);
+        assert!(seen.len() == 2 && seen[0] == "2 issues, Dec 30", "{seen:?}");
+    }
+}
+
+#[test]
+fn a_target_that_is_due_or_over_can_still_be_moved() {
+    // Without a start sync counts from today.
+    for (from, to) in [(56, 56), (56, 55), (56, 40), (20, 20)] {
+        let mut ui = Ui::with(SIZES[1], |s| {
+            let all = s.db.projects.iter_mut();
+            all.filter(|p| p.id == "checkout").for_each(|p| {
+                (p.from, p.to) = (from, Some(to));
+                p.ms.clear();
+            });
+        });
+        let [x, _, w, _] = ui.rect("bar-checkout");
+        assert!(w >= 20.0 && (x + w - ui.at(to)).abs() < 1.0, "{from} {to}");
+        let (x, y) = ui.pull(80);
+        ui.0.pointer_up(x, y);
+        ui.frames();
+        assert_eq!(ui.target().0, Some(80), "{from} {to}");
+    }
 }
 
 #[test]

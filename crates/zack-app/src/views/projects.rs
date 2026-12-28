@@ -142,6 +142,8 @@ const CHART_W: f32 = 380.0;
 const DATE_W: f32 = 44.0;
 /// Days ahead without a milestone, a due issue or the end before they count as a gap.
 const GAP: i32 = 21;
+/// What the dot of a due issue takes to be hit.
+const DOT_W: f32 = 14.0;
 
 /// What the scale says at this day, if anything: days, Mondays, months or quarters, as many as fit.
 /// The first of a year carries its number once the months are gone.
@@ -157,10 +159,10 @@ fn mark(d: NaiveDate, day_w: f32) -> Option<String> {
 }
 
 /// Stretches of a project from today on in which nothing is due.
-fn gaps(p: &Project, end: i32, dues: &[&Issue], today: i32) -> Vec<(i32, i32)> {
+fn gaps(p: &Project, end: i32, dues: &[(i32, &Issue)], today: i32) -> Vec<(i32, i32)> {
     let start = p.from.max(today);
     let marks = p.ms.iter().map(|m| m.day);
-    let dues = dues.iter().filter_map(|i| Some(i.due.as_ref()?.day));
+    let dues = dues.iter().map(|d| d.0);
     let mut days: Vec<i32> = marks.chain(dues).chain([start, end]).collect();
     days.retain(|d| (start..=end).contains(d));
     days.sort();
@@ -310,12 +312,18 @@ fn roadmap(s: &State, width: f32) -> El {
                 .fill(t.line),
         );
         let (d, total) = s.db.progress(&p.id);
-        let open = |i: &&Issue| i.project == p.id && !i.draft && i.st != St::Done;
-        let dues = s.db.issues.iter().filter(open);
-        let dues: Vec<&Issue> = dues.filter(|i| i.due.is_some()).collect();
+        let open = |i: &Issue| i.project == p.id && !i.draft && i.st != St::Done;
+        let dues = s.db.issues.iter().filter(|i| open(i)).filter_map(|i| {
+            let i: &Issue = i;
+            Some((i.due.as_ref()?.day, i))
+        });
+        let mut dues: Vec<(i32, &Issue)> = dues.collect();
+        dues.sort_by_key(|d| d.0);
         let drag = s.drag.as_ref().filter(|d| d.0 == p.id).map(|d| d.1);
-        let to = drag.or(p.to).unwrap_or(p.from);
-        if to > p.from && (drag.is_some() || x(to) >= 0.0 && x(p.from) <= 1.0) {
+        let end = drag.or(p.to).filter(|to| drag.is_some() || x(*to) >= 0.0);
+        if let Some(to) = end.filter(|to| x(p.from.min(*to)) <= 1.0) {
+            // Without a start, or on its last day, a project is still long enough to take hold of.
+            let long = ((to - p.from) as f32 * day_w).max(BAR_H);
             let inside = move |d: i32| (d - p.from) as f32 / (to - p.from) as f32;
             let share = if total == 0 {
                 0.0
@@ -325,8 +333,9 @@ fn roadmap(s: &State, width: f32) -> El {
             let bar = el()
                 .key(format!("bar-{}", p.id))
                 .pin(None, Some(top + 14.0), None, None)
-                .left_frac(x(p.from))
-                .w_frac((to - p.from) as f32 / span.days)
+                .left_frac(x(to))
+                .ml(-long)
+                .w(long)
                 .h(BAR_H)
                 .radius(6.0)
                 .fill(t.plate)
@@ -358,7 +367,8 @@ fn roadmap(s: &State, width: f32) -> El {
                 bar.on_press(on(Act::OpenProject(p.id.clone()))),
                 t,
             ));
-            let (id, from, end) = (p.id.clone(), p.from, p.to.unwrap_or(to));
+            let (id, end) = (p.id.clone(), p.to.unwrap_or(to));
+            let from = p.from.min(end);
             let grip = el()
                 .key(format!("end-{id}"))
                 .pin(None, Some(top + 14.0), None, None)
@@ -367,7 +377,7 @@ fn roadmap(s: &State, width: f32) -> El {
                 .size(12.0, BAR_H)
                 .cursor(rune::Cursor::ResizeEw);
             chart = chart.child(grip.on_drag(move |s: &mut State, d, tx| {
-                let day = (end + (d.dx / day_w).round() as i32).max(from + 1);
+                let day = (end + (d.dx / day_w).round() as i32).max(from);
                 tx.instant();
                 s.drag = (d.phase != Phase::Up).then(|| (id.clone(), day));
                 if d.phase == Phase::Up && !d.cancelled && !d.escaped && day != end {
@@ -376,7 +386,10 @@ fn roadmap(s: &State, width: f32) -> El {
             }));
         }
         // Overdue is one calm line from the missed date to today. The words stand in the column.
-        if p.health == Health::Off && p.to.is_some() && to < tl.today {
+        if let Some(to) = drag.or(p.to)
+            && p.health == Health::Off
+            && to < tl.today
+        {
             chart = chart.child(
                 row()
                     .pin(None, Some(top + ROW_H / 2.0 - 1.0), None, None)
@@ -398,32 +411,45 @@ fn roadmap(s: &State, width: f32) -> El {
             let name = format!("{}, {}", m.name, m.date);
             chart = chart.child(e.role("image").label(&*name).help(name));
         }
-        // Issues of one day stand side by side and stay within it.
-        for (n, i) in dues.iter().enumerate() {
-            let day = |i: &Issue| i.due.as_ref().map_or(0, |d| d.day);
-            let d = day(i);
-            if !seen(d) {
-                continue;
+        // Issues whose dots would touch share one, which asks for one of them.
+        let (first, last) = (
+            |d: &(i32, &Issue)| x(d.0) < 0.0,
+            |d: &(i32, &Issue)| x(d.0) <= 1.0,
+        );
+        let mut left = &dues[dues.partition_point(first)..dues.partition_point(last)];
+        while let [(d, one), ..] = *left {
+            let near = |o: &(i32, &Issue)| (o.0 - d) as f32 * day_w < DOT_W;
+            let (group, rest) = left.split_at(left.partition_point(near));
+            left = rest;
+            let key = format!("due-{}", one.id);
+            let end = group.last().map_or(d, |o| o.0);
+            let mut name = short(d);
+            if end > d {
+                name = format!("{name} to {}", short(end));
             }
-            let of_day = dues.iter().filter(|o| day(o) == d).count();
-            let before = dues[..n].iter().filter(|o| day(o) == d).count();
-            let step = (day_w / of_day as f32).min(10.0);
-            let name = format!("{}, {}, {}", i.number(), i.title, short(d));
+            let (w, act) = if group.len() == 1 {
+                name = format!("{}, {}, {name}", one.number(), one.title);
+                (6.0, Act::Open(one.id.clone()))
+            } else {
+                let ids = group.iter().map(|o| o.1.lasting().into()).collect();
+                name = format!("{} issues, {name}", group.len());
+                (12.0, Act::DueMenu(name.clone(), key.clone(), ids))
+            };
             let late = d < tl.today;
-            let dot = el().size(6.0, 6.0).radius(3.0);
+            let dot = el().size(w, 6.0).radius(3.0);
             let e = row()
-                .key(format!("due-{}", i.id))
+                .key(key)
                 .pin(None, Some(top + 39.0), None, None)
                 .left_frac(x(d))
-                .ml(before as f32 * step - 5.0)
-                .size(10.0, 10.0)
+                .ml(-DOT_W / 2.0)
+                .size(DOT_W, 10.0)
                 .items_center()
                 .justify_center()
                 .child(dot.fill(if late { t.needs.glyph } else { t.ink2 }))
                 .role("button")
                 .label(&*name)
                 .help(name)
-                .on_press(on(Act::Open(i.id.clone())));
+                .on_press(on(act));
             chart = chart.child(focusable(e, t));
         }
         if let Some(d) = drag {

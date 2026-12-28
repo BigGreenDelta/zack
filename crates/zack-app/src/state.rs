@@ -297,6 +297,8 @@ pub enum Act {
     Health(Health),
     /// The last day of a project, counted as in [`Timeline`].
     Target(String, i32),
+    /// Which one of these issues to open: title, anchor, issues.
+    DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
@@ -3138,6 +3140,17 @@ impl State {
                 });
                 let input = json!({"target_date": date.to_string()});
                 self.send("project.save", p.remote, input);
+            }
+            Act::DueMenu(title, anchor, ids) => {
+                let issues = ids.iter().filter_map(|id| self.db.issue(id));
+                let items = issues.map(|i| MenuItem {
+                    glyph: Glyph::Ring(i.st),
+                    text: format!("{} {}", i.number(), i.title),
+                    on: false,
+                    act: Act::Open(i.lasting().into()),
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, &title, &anchor, items);
             }
             Act::Facts => self.facts = !self.facts,
             Act::Jump(k) => {
