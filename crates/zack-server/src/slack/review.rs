@@ -895,6 +895,8 @@ async fn own_completion_only_wakes_waiting_agent() {
 
 #[path = "tests/recovery.rs"]
 mod recovery;
+#[path = "tests/write.rs"]
+mod write;
 
 /// An agent finished the work, and Slack told the person who had assigned it.
 #[tokio::test]
@@ -1024,6 +1026,7 @@ async fn hidden_characters() {
         let mut msg = l.last().await;
         let text = msg.to_string();
         assert_eq!(text.contains("zack.answer"), answers, "{question}");
+        assert_eq!(text.contains("zack.write"), answers, "{question}");
         let seen = zack_proto::card::spelled(question);
         assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
         if answers {

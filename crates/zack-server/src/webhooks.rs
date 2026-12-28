@@ -957,13 +957,27 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
     let team = payload["team"]["id"]
         .as_str()
         .ok_or(ErrorCode::InvalidInput)?;
+    if payload["type"] == "view_submission" {
+        let view = &payload["view"];
+        if view["callback_id"] != "zack.write" {
+            return Err(ErrorCode::Forbidden.into());
+        }
+        let nonce = delivery_id(view["id"].as_str())?;
+        let answer = view["state"]["values"]["answer"]["text"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        if answer.trim().is_empty() || answer.chars().count() > 3000 || answer.contains('\0') {
+            return Ok(json(200,object!({"response_action":"errors","errors":{"answer":"Enter an answer of up to 3,000 characters."}}).to_string()));
+        }
+        return answer_button(&app, team, nonce, &body, &payload).await;
+    }
     let nonce = action["action_ts"]
         .as_str()
         .or(payload["trigger_id"].as_str());
     let nonce = delivery_id(nonce)?;
     if action["action_id"]
         .as_str()
-        .is_some_and(|s| s.starts_with("zack.answer."))
+        .is_some_and(|s| s.starts_with("zack.answer.") || s == "zack.write")
     {
         return answer_button(&app, team, nonce, &body, &payload).await;
     }
@@ -1114,14 +1128,16 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
     reply
 }
 
-/// Only persist the verified option and delivery identifiers. A slow directory
-/// lookup must not keep Slack waiting, or lose an acknowledged tap on restart.
+/// A typed answer is sealed until the same membership and revision checks
+/// as an option click succeed. Older, option-only deliveries remain readable.
 #[derive(Serialize, Deserialize)]
 struct Tap {
     outbox: Id,
     expected: i64,
     digest: [u8; 32],
     index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<String>,
     team: String,
     uid: String,
     channel: String,
@@ -1138,12 +1154,22 @@ async fn answer_button(
     // A timeout before confirmation must never be reported as a stored
     // press. After commit, recovery owns it even if verification is slow.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
-    let (ws, intake) =
+    let Some((ws, intake)) =
         tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload))
             .await
-            .map_err(|_| ErrorCode::Unavailable)??;
+            .map_err(|_| ErrorCode::Unavailable)??
+    else {
+        return Ok(status("opened"));
+    };
+    let acknowledge = |state| {
+        if payload["type"] == "view_submission" {
+            json(200, r#"{"response_action":"clear"}"#)
+        } else {
+            status(state)
+        }
+    };
     let Intake::New(delivery) = intake else {
-        return Ok(status("duplicate"));
+        return Ok(acknowledge("duplicate"));
     };
     let app = app.clone();
     let task = tokio::spawn(async move { process_answer(&app, ws, delivery).await });
@@ -1151,7 +1177,7 @@ async fn answer_button(
     match tokio::time::timeout_at(until, task).await {
         Ok(Ok(Ok(reply))) => Ok(reply),
         Ok(Ok(Err(err))) if err.0.code != ErrorCode::Unavailable => Err(err),
-        _ => Ok(status("accepted")),
+        _ => Ok(acknowledge("accepted")),
     }
 }
 
@@ -1161,56 +1187,98 @@ async fn store_button(
     nonce: &str,
     body: &[u8],
     payload: &Value,
-) -> Result<(Id, Intake), Problem> {
+) -> Result<Option<(Id, Intake)>, Problem> {
     use zack_proto::ErrorCode::*;
     let action = &payload["actions"][0];
-    let (outbox, expected, digest, index) =
-        crate::slack::verify_answer(app, action["value"].as_str().ok_or(Forbidden)?)?;
+    let submitting = payload["type"] == "view_submission";
+    let opening = payload["type"] == "block_actions" && action["action_id"] == "zack.write";
     let uid = payload["user"]["id"].as_str().ok_or(Forbidden)?;
-    let channel = payload["channel"]["id"].as_str().ok_or(Forbidden)?;
-    let ts = payload["container"]["message_ts"]
-        .as_str()
-        .ok_or(Forbidden)?;
-    if payload["type"] != "block_actions" || action["action_id"] != format!("zack.answer.{index}") {
+    let (token, channel, ts): (&str, &str, &str) = if submitting {
+        serde_json::from_str(
+            payload["view"]["private_metadata"]
+                .as_str()
+                .ok_or(Forbidden)?,
+        )
+        .map_err(|_| Forbidden)?
+    } else {
+        (
+            action["value"].as_str().ok_or(Forbidden)?,
+            payload["channel"]["id"].as_str().ok_or(Forbidden)?,
+            payload["container"]["message_ts"]
+                .as_str()
+                .ok_or(Forbidden)?,
+        )
+    };
+    let (outbox, expected, digest, index) = crate::slack::verify_answer(app, token)?;
+    if index == crate::slack::WRITE {
+        if !opening && !submitting {
+            return Err(Forbidden.into());
+        }
+    } else if payload["type"] != "block_actions"
+        || action["action_id"] != format!("zack.answer.{index}")
+    {
         return Err(Forbidden.into());
     }
     let ws = app.home().await?.ok_or(Forbidden)?;
     let mut tx = app.scoped(ws, Id::nil()).await?;
-    let (connector,recipient):(Id,Id)=sqlx::query_as(
-        "SELECT c.id,o.recipient FROM notification_outbox o
+    let row=sqlx::query(&format!(
+        "SELECT c.*,o.recipient FROM notification_outbox o
          JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
            AND o.recipient=ANY(w.slack_people)
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
          JOIN actors a ON a.workspace_id=o.workspace_id AND a.id=o.recipient AND a.enabled AND a.archived_at IS NULL
          WHERE o.workspace_id=$1 AND o.id=$2 AND c.external_account_id=$3 AND a.slack_user_id=$4
-           AND o.dm=$5 AND o.provider_receipt=$6 AND o.status='sent'")
-        .bind(ws).bind(outbox).bind(team).bind(uid).bind(channel).bind(ts)
+           AND o.dm=$5 AND o.provider_receipt=$6 AND o.status='sent'
+           AND (NOT $7 OR EXISTS(SELECT FROM requests r WHERE r.workspace_id=o.workspace_id
+             AND o.item='request:'||r.id::text AND r.target_id=a.id AND r.kind='ask'
+             AND r.rev=$8 AND r.archived_at IS NULL AND {}
+             AND (r.state='fallback' OR (r.state='pending' AND r.deadline>now()))))",
+         zack_core::slack_request_visible_sql(None)))
+        .bind(ws).bind(outbox).bind(team).bind(uid).bind(channel).bind(ts).bind(opening).bind(expected)
         .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(Forbidden)?;
-    if !crate::slack::enabled_for(app, recipient) {
+    let connector = row.get("id");
+    if !crate::slack::enabled_for(app, row.get("recipient")) {
         return Err(Forbidden.into());
     }
+    let nonce = format!("action:{nonce}");
+    if opening {
+        let trigger = payload["trigger_id"].as_str().ok_or(InvalidInput)?;
+        let safe = object!({"type":"write"});
+        if let Intake::New(id) = intake(&mut tx, ws, connector, &nonce, body, &safe).await? {
+            settle(&mut tx, ws, id, "processed").await?;
+            tx.commit().await.map_err(db)?;
+            let metadata = object!([token, channel, ts]).to_string();
+            crate::slack::open_answer(app, &row, trigger, metadata).await?;
+        }
+        return Ok(None);
+    }
+    let sealed = if submitting {
+        let text = payload["view"]["state"]["values"]["answer"]["text"]["value"]
+            .as_str()
+            .ok_or(InvalidInput)?;
+        Some(b64(&app.keys.seal(
+            "slack.answer",
+            &[ws.as_bytes(), outbox.as_bytes(), nonce.as_bytes()],
+            text.as_bytes(),
+        )))
+    } else {
+        None
+    };
     let tap = Tap {
         outbox,
         expected,
         digest,
         index,
+        sealed,
         team: team.into(),
         uid: uid.into(),
         channel: channel.into(),
         ts: ts.into(),
     };
     let safe = object!({"type":"answer","tap":tap});
-    let delivery = intake(
-        &mut tx,
-        ws,
-        connector,
-        &format!("action:{nonce}"),
-        body,
-        &safe,
-    )
-    .await?;
+    let delivery = intake(&mut tx, ws, connector, &nonce, body, &safe).await?;
     tx.commit().await.map_err(db)?;
-    Ok((ws, delivery))
+    Ok(Some((ws, delivery)))
 }
 
 pub(crate) async fn recover_answer(app: &App, ws: Id) -> Result<(), ErrorCode> {
@@ -1290,6 +1358,7 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         expected,
         digest,
         index,
+        sealed,
         team,
         uid,
         channel,
@@ -1339,9 +1408,28 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         )
         .await?;
         tx.commit().await.map_err(db)?;
+        if index == crate::slack::WRITE {
+            return Ok(json(200,object!({"response_action":"errors","errors":{"answer":"This question changed. Open the latest card."}}).to_string()));
+        }
         return Ok(status("stale"));
     }
-    let text = card["options"][index].as_str().ok_or(Forbidden)?.to_owned();
+    let text = if index == crate::slack::WRITE {
+        let bytes = sealed
+            .as_deref()
+            .and_then(crate::keys::unb64)
+            .ok_or(Forbidden)?;
+        let plain = app
+            .keys
+            .open(
+                "slack.answer",
+                &[ws.as_bytes(), outbox.as_bytes(), nonce.as_bytes()],
+                &bytes,
+            )
+            .ok_or(Forbidden)?;
+        String::from_utf8(plain).map_err(|_| InvalidInput)?
+    } else {
+        card["options"][index].as_str().ok_or(Forbidden)?.to_owned()
+    };
     crate::set_scope(&mut tx, ws, actor).await?;
     // Give this signed action its own non-login audit identity. It is never
     // exposed as an active installation and borrows no device credentials.
@@ -1384,10 +1472,15 @@ async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Probl
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    settle(&mut tx, ws, delivery, "processed").await?;
+    sqlx::query("UPDATE connector_deliveries SET state='processed',safe_payload=safe_payload #- '{tap,sealed}'
+        WHERE workspace_id=$1 AND id=$2")
+        .bind(ws).bind(delivery).execute(&mut *tx).await.map_err(db)?;
     let seq = frames::next_seq(&mut tx, ws).await?;
     let hint = frames::hint(&mut tx, ws, seq).await?;
     tx.commit().await.map_err(db)?;
     app.core.publish_hint(hint);
+    if index == crate::slack::WRITE {
+        return Ok(json(200, r#"{"response_action":"clear"}"#));
+    }
     Ok(status("answered"))
 }

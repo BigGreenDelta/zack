@@ -389,6 +389,34 @@ pub(crate) async fn disable(
     advance(tx, ws, &[("connector", id, rev)], None).await
 }
 
+// A distinct signed action, outside the range of option indexes.
+pub(crate) const WRITE: usize = u32::MAX as usize;
+
+pub(crate) async fn open_answer(
+    app: &App,
+    connector: &PgRow,
+    trigger: &str,
+    metadata: String,
+) -> Result<(), ErrorCode> {
+    let bot = token(app.core.root.as_ref().ok_or(Unavailable)?, connector)?;
+    let view = json!({
+        "type":"modal", "callback_id":"zack.write", "private_metadata":metadata,
+        "title":{"type":"plain_text","text":"Write an answer"},
+        "submit":{"type":"plain_text","text":"Send"},
+        "blocks":[{"type":"input","block_id":"answer","label":{"type":"plain_text","text":"Answer"},
+            "element":{"type":"plain_text_input","action_id":"text","multiline":true,"max_length":3000}}]
+    });
+    app.slack
+        .call(
+            &bot,
+            "views.open",
+            json!({"trigger_id":trigger,"view":view}),
+        )
+        .await
+        .map_err(|_| Unavailable)?;
+    Ok(())
+}
+
 /// Check current Slack membership before taking the workspace write lock.
 pub(crate) async fn confirm(
     app: &App,

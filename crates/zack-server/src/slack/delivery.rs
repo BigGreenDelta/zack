@@ -247,7 +247,6 @@ fn disposition(failure: Failure, attempt: i32, jitter: u8) -> (&'static str, &'s
     match failure {
         Skip(reason) => ("skipped", reason, 0),
         Quiet(delay) => ("pending", "quiet_hours", delay),
-        Retry("reconciled", _) => ("pending", "reconciled", 0),
         Retry(reason, after) => {
             let backoff = (1_i64 << attempt.min(10)) + i64::from(jitter % 4);
             ("pending", reason, after.max(backoff.min(900)))
@@ -286,7 +285,7 @@ async fn tick(app: &App, ws: Id) -> Result<bool, ErrorCode> {
         uncertain=uncertain AND NOT $8,attempts=attempts-CASE WHEN $5='quiet_hours' THEN 1 ELSE 0 END
         WHERE workspace_id=$1 AND id=$2 AND lease=$3 AND status='claimed'")
       .bind(ws).bind(j.id).bind(j.lease).bind(state).bind(why).bind(&ts)
-      .bind(seconds as f64).bind(state=="sent" || matches!(why,Some("post_rate_limited"|"reconciled")))
+      .bind(seconds as f64).bind(state=="sent" || why==Some("post_rate_limited"))
       .execute(&mut *tx).await.map_err(db)?;
     if finished.rows_affected() == 1 && j.redaction && ts.is_some() {
         sqlx::query(
@@ -629,7 +628,9 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
                 return Err(Retry("unknown_delivery", 0));
             }
         }
-        return Err(Retry("reconciled", 0));
+        if !enabled_for(app, j.person) {
+            return Err(Retry("pilot_changed", 0));
+        }
     }
     if !enabled_for(app, j.person) {
         return Err(Skip("not_enabled"));
@@ -865,16 +866,18 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     .iter()
                     .map(|o| o.as_str().map(crate::spelled))
                     .collect();
-                if let Some(labels) = labels
-                    && labels.len() <= 24
-                    && labels.iter().all(|s| s.chars().count() <= 75)
-                    && !crate::hides(&body)
-                    && app.config.slack_signing_secret.is_some()
-                {
-                    for (i, label) in labels.iter().enumerate() {
-                        buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
-                          "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
+                if !crate::hides(&body) && app.config.slack_signing_secret.is_some() {
+                    if let Some(labels) = labels
+                        && labels.len() <= 23
+                        && labels.iter().all(|s| s.chars().count() <= 75)
+                    {
+                        for (i, label) in labels.iter().enumerate() {
+                            buttons.push(json!({"type":"button","text":{"type":"plain_text","text":label},
+                                "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
+                        }
                     }
+                    buttons.push(json!({"type":"button","text":{"type":"plain_text","text":"Write an answer"},
+                        "action_id":"zack.write","value":answer_value(app,j.id,r.get("rev"),&body,WRITE)}));
                 }
                 body["question"]
                     .as_str()

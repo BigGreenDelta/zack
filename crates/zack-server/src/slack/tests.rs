@@ -19,6 +19,7 @@ const CANARY: &str = "synthetic-slack-canary";
 #[derive(Default)]
 struct Fake {
     posts: Vec<(Instant, Value)>,
+    views: Vec<Value>,
     edits: Vec<Value>,
     error: u16,
     revoked: bool,
@@ -101,6 +102,10 @@ async fn fake(
         "conversations.history" => {
             let oldest = q["oldest"].as_str().unwrap_or("0").parse::<f64>().unwrap();
             json!({"ok":true,"has_more":f.truncated,"messages":f.posts.iter().filter(|(_,m)|m["channel"]==q["channel"] && m["ts"].as_str().unwrap().parse::<f64>().unwrap()>=oldest).map(|(_,m)|m).collect::<Vec<_>>()})
+        }
+        "views.open" => {
+            f.views.push(args);
+            json!({"ok":true,"view":{"id":"V1"}})
         }
         "chat.postMessage" => {
             match std::mem::take(&mut f.error) {
