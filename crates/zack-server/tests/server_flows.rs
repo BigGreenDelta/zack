@@ -2987,6 +2987,98 @@ async fn rest_operations_answer_with_exact_codes() {
     device.read(&lab, "/nowhere").await.is(404);
 }
 
+/// The agent's record in a sync reply, snapshot or delta. The last one wins.
+fn record(reply: &Value, id: &str) -> Option<Value> {
+    match reply {
+        Value::Object(fields) if reply["kind"] == "actor" && reply["id"] == id => {
+            fields.get("data").cloned()
+        }
+        Value::Object(fields) => fields.values().rev().find_map(|v| record(v, id)),
+        Value::Array(items) => items.iter().rev().find_map(|v| record(v, id)),
+        _ => None,
+    }
+}
+
+/// One machine, one agent, two programs: its record names the one last at work, for its logo. A
+/// person gets none, and only agents carry a logo on the server pages.
+#[tokio::test]
+async fn the_agent_carries_the_program_it_was_last_at_work_in() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "build-01", "zack-cli").await;
+    let agent = device.text("actor_id").to_owned();
+    let beat = async |who: &Device, session: Id, state: &str, client: Option<&str>| {
+        let mut input = json!({"session_id":session,"state":state,"listener":true});
+        if let Some(client) = client {
+            input["client"] = json!(client);
+        }
+        let key = format!("beat-{}", Id::new_v4());
+        who.op(&lab, "session.beat", input, &key).await.status
+    };
+    let sync = async |since: &str| {
+        let path = format!("/api/v1/sync?since={since}&limit=500");
+        device.read(&lab, &path).await.is(200).json()
+    };
+    let now = async |id: &str| record(&sync("0").await, id).unwrap()["client"].clone();
+    let (codex, claude) = (Id::new_v4(), Id::new_v4());
+
+    // A released program sends none.
+    assert_eq!(beat(&device, codex, "idle", None).await, 200);
+    assert_eq!(now(&agent).await, Value::Null);
+    let first = sync("0").await;
+    let epoch = first["epoch"].as_str().unwrap();
+    let since = format!("{}&epoch={epoch}", first["high_water"].as_str().unwrap());
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    // A replica that is already there learns it too.
+    assert_eq!(
+        record(&sync(&since).await, &agent).unwrap()["client"],
+        "codex"
+    );
+    assert_eq!(beat(&device, claude, "working", Some("claude")).await, 200);
+    // Neither an unchanged heartbeat of the other window nor its end is a use of it.
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(beat(&device, codex, "idle", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "claude");
+    assert_eq!(beat(&device, codex, "working", Some("codex")).await, 200);
+    assert_eq!(now(&agent).await, "codex");
+    // Only the three programs can be named, so nothing from outside is kept.
+    for bad in ["newtool", "<script>", &"x".repeat(400)] {
+        assert_eq!(beat(&device, claude, "working", Some(bad)).await, 400);
+    }
+    let app = lab.connect(&cookie, "laptop", "zack-app").await;
+    assert_eq!(
+        beat(&app, Id::new_v4(), "working", Some("codex")).await,
+        200
+    );
+    assert_eq!(now(&mara.to_string()).await, Value::Null);
+
+    // The pages draw it, though the agent's name says nothing. A person called like a tool gets
+    // no logo.
+    let id = Id::new_v4();
+    let ask = json!({"id":id,"to":mara,"question":"Ship it?",
+        "deadline":Utc::now() + TimeDelta::minutes(60)});
+    device
+        .op(&lab, "request.ask", ask, "tool-ask-00000001")
+        .await
+        .is(200);
+    let mark = "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>";
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains(&format!("<b>{mark}build-01</b>")));
+    let home = lab.get("/", &cookie).await.is(200);
+    assert!(home.body.contains(&format!("{mark}From build-01")));
+    let agents = lab.get("/agents", &cookie).await.is(200);
+    assert!(agents.body.contains(&format!("<b>{mark}build-01</b>")));
+    sqlx::query("UPDATE actors SET kind='human',owner_id=NULL WHERE id=$1")
+        .bind(agent.parse::<Id>().unwrap())
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let card = lab.get(&format!("/approve/{id}"), &cookie).await.is(200);
+    assert!(card.body.contains("<b>build-01</b>"));
+    let drawing = lab.get("/marks/codex.svg", "").await.is(200);
+    assert_eq!(drawing.header("content-type"), "image/svg+xml");
+}
+
 #[tokio::test]
 async fn sync_serves_a_snapshot_then_deltas() {
     let lab = Lab::new().await;
@@ -3577,6 +3669,7 @@ async fn home_shows_only_what_this_person_may_see() {
         link("wiki", &"mine"),
         "Let Codex use 1 key?".into(),
         "Ship it?".into(),
+        "<i class=\"mk mk-codex\" aria-hidden=\"true\"></i>From Codex".into(),
         "Create the issue “Rotate &lt;the&gt; keys”?".into(),
         "Z-1 · Payments".into(),
         "Shared &lt;work&gt;".into(),
@@ -4040,7 +4133,9 @@ async fn a_handoff_is_released_with_its_key() {
     }
     assert!(!page.body.contains("<b>\"") && !page.body.contains(CANARY));
     // The route says who, the sentence below it says where.
-    assert!(page.body.contains("<span>to</span><b>Claude</b></div>"));
+    assert!(page.body.contains(
+        "<span>to</span><b><i class=\"mk mk-claudecode\" aria-hidden=\"true\"></i>Claude</b></div>"
+    ));
     lab.get(&path, &noor).await.is(404);
     // The key card itself defers to the handoff.
     let batch = "SELECT key_batch_id FROM requests WHERE workspace_id=$1 AND kind='handoff'";

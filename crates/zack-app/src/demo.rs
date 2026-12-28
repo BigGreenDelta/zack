@@ -16,6 +16,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         boss: String::new(),
         short: s(short),
         gone: false,
+        client: String::new(),
         remote: None,
     }
 }

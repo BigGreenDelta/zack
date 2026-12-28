@@ -702,7 +702,10 @@ async fn a_colleague_joins_with_one_link() {
         .is(303);
     assert_eq!(done.header("location"), "/download");
     let cookie = done.cookie("zack_session");
-    lab.get("/", &cookie).await.is(200).says("Call the bakery");
+    lab.get("/find", &cookie)
+        .await
+        .is(200)
+        .says("Call the bakery");
     lab.get(&path, "").await.is(404).says(GONE);
     let row = sqlx::query("SELECT role,verified_email FROM actors WHERE id=$1")
         .bind(noor)
@@ -1420,7 +1423,8 @@ async fn the_same_address_is_a_new_person_who_sees_nothing_old() {
     // Every way a person reads, each with its own answer.
     let seen = async |cookie: &str| {
         let mut all = vec![
-            ("home", lab.get("/", cookie).await.body),
+            ("issues", lab.get("/find", cookie).await.body),
+            ("wiki", lab.get("/find?show=wiki", cookie).await.body),
             (
                 "sync",
                 lab.get("/api/v1/sync?since=0&limit=500", cookie).await.body,
