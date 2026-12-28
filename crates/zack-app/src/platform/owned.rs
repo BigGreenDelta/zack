@@ -164,6 +164,20 @@ fn patiently(act: impl Fn() -> io::Result<()>) -> bool {
     false
 }
 
+/// A rename that waits for a virus scanner, which looks into new files and blocks their folder.
+fn shift(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    for _ in 0..if cfg!(windows) { 40 } else { 0 } {
+        match fs::rename(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// A name nobody uses yet: `notes.txt`, then `notes.txt.kept`, then `notes.txt.kept-2`.
 fn free(path: PathBuf) -> PathBuf {
     if !there(&path) {
@@ -349,7 +363,7 @@ fn interrupted(root: &Path) -> impl Iterator<Item = (PathBuf, Record)> + use<> {
 fn absorb(old: &Path, was: &Record, root: &Path) -> io::Result<()> {
     for rel in was.strangers(old) {
         if !same_folder(&old.join(&rel), &root.join(&rel)) {
-            fs::rename(old.join(&rel), into_place(&rel, root)?)?;
+            shift(old.join(&rel), into_place(&rel, root)?)?;
         }
     }
     was.clear(old);
@@ -382,7 +396,7 @@ pub fn place(tree: &Path, root: &Path, version: &str) -> io::Result<()> {
     if !there(root)
         && let Some((left, _)) = interrupted(root).next()
     {
-        fs::rename(left, root)?;
+        shift(left, root)?;
         return place(tree, root, version);
     }
     let mut new = Record::scan(tree, root, version)?;
@@ -393,13 +407,13 @@ pub fn place(tree: &Path, root: &Path, version: &str) -> io::Result<()> {
     let Some(old) = old else {
         // `may_take` allows an empty folder.
         let _ = fs::remove_dir(root);
-        return fs::rename(tree, root);
+        return shift(tree, root);
     };
     let unique = uuid::Uuid::new_v4().simple();
     let aside = root.with_file_name(format!(".before-{unique}"));
-    fs::rename(root, &aside)?;
-    if let Err(e) = fs::rename(tree, root) {
-        fs::rename(&aside, root)?;
+    shift(root, &aside)?;
+    if let Err(e) = shift(tree, root) {
+        shift(&aside, root)?;
         return Err(e);
     }
     absorb(&aside, &old, root)?;

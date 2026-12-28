@@ -161,6 +161,14 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
 
+    /// The message boxes come from a library Windows only gives to a program that names it here.
+    /// Without this it does not start at all, the installer included.
+    #[test]
+    fn the_windows_manifest_names_what_the_message_boxes_need() {
+        let manifest = include_str!("../../assets/zack-app.manifest");
+        assert!(manifest.contains("Microsoft.Windows.Common-Controls\" version=\"6."));
+    }
+
     #[test]
     fn the_desktop_side_outlives_the_workspace_on_screen() {
         let mut s = State::mock();

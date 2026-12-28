@@ -37,6 +37,15 @@ function Window {
     Start-Sleep -Milliseconds 250
   }
 }
+# Runs a step of the installer without a word on screen. True if it ended well, else its error is noted.
+function Run($program, [string[]]$with) {
+  $said = Join-Path $env:TEMP 'zack-said.txt'
+  $p = Start-Process $program -ArgumentList $with -PassThru -RedirectStandardError $said
+  $null = $p.Handle # Or there is no exit code later.
+  if (-not $p.WaitForExit(60000)) { Note '      it never ended'; $p.Kill(); return $false }
+  if ($p.ExitCode -ne 0) { Note "      $($p.ExitCode): $("$(Get-Content $said -Raw)".Trim())" }
+  $p.ExitCode -eq 0
+}
 function Entry {
   Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
     Get-ItemProperty | Where-Object DisplayName -like 'Zack*' | Select-Object -First 1
@@ -57,11 +66,11 @@ $foreign = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Zack.lnk"
 $foreign.TargetPath = 'C:\Windows\notepad.exe'; $foreign.Save()
 New-Item -ItemType Directory -Force "$programs\.Zack.old-notes" | Out-Null
 Set-Content "$programs\.Zack.old-notes\notes.txt" 'mine'
-$p = Start-Process $Setup -ArgumentList '--quiet', '--no-launch' -PassThru
-Check 'Zack installs beside them' ($p.WaitForExit(60000) -and $p.ExitCode -eq 0)
+Check 'Zack installs beside them' (Run $Setup '--quiet', '--no-launch')
 Check 'their link handler stays' ((Handler) -eq $theirs)
 Check 'their shortcut stays' ((Leads "$menu\Zack.lnk") -like '*notepad.exe')
 Check 'Zack has a shortcut of its own' ((Leads "$menu\Zack (app).lnk") -like '*zack-app.exe')
+if (-not (Entry)) { exit 1 }
 cmd /c "$((Entry).UninstallString) --quiet"
 foreach ($i in 1..40) { if (-not (Entry)) { break }; Start-Sleep -Milliseconds 500 }
 Check 'uninstalling leaves all of it' (((Handler) -eq $theirs) -and (Test-Path "$menu\Zack.lnk") -and
@@ -69,8 +78,9 @@ Check 'uninstalling leaves all of it' (((Handler) -eq $theirs) -and (Test-Path "
 Start-Sleep 3
 Remove-Item 'HKCU:\Software\Classes\zack' -Recurse; Remove-Item "$menu\Zack.lnk"
 
-$p = Start-Process $Setup -ArgumentList '--quiet', '--no-launch' -PassThru
-Check 'the installer ends well' ($p.WaitForExit(60000) -and $p.ExitCode -eq 0)
+$ok = Run $Setup '--quiet', '--no-launch'
+Check 'the installer ends well' $ok
+if (-not $ok) { exit 1 }
 $entry = Entry
 Check 'Zack is in Apps & features' ($null -ne $entry)
 Note ($entry | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, InstallLocation, UninstallString | Out-String).Trim()
@@ -82,18 +92,15 @@ Check 'zack:// belongs to Zack' ((Get-ItemProperty 'HKCU:\Software\Classes\zack\
 # Files Zack did not bring survive a second install and the uninstall.
 $root = Split-Path $target
 Set-Content "$root\notes.txt" 'mine'
-$p = Start-Process $Setup -ArgumentList '--quiet', '--no-launch' -PassThru
-Check 'installing again keeps a foreign file' ($p.WaitForExit(60000) -and $p.ExitCode -eq 0 -and (Test-Path "$root\notes.txt"))
+Check 'installing again keeps a foreign file' ((Run $Setup '--quiet', '--no-launch') -and (Test-Path "$root\notes.txt"))
 # A folder of another program, with a receipt that would pass for ours.
 $other = Join-Path $env:TEMP 'OtherApp'
 New-Item -ItemType Directory -Force "$other\app" | Out-Null
 Set-Content "$other\app\other.txt" 'theirs'
 @{ app = 'zack'; app_id = 'io.github.duozokker.zack'; artifact = 'desktop'; channel = 'stable'; method = 'direct'; root = "$other\app" } |
   ConvertTo-Json | Set-Content "$other\app\install.json"
-$p = Start-Process $Setup -ArgumentList '--quiet', '--no-launch', '--root', $other -PassThru
-Check 'a folder of another program is refused' ($p.WaitForExit(60000) -and $p.ExitCode -ne 0 -and -not (Test-Path "$other\app\zack-app.exe"))
-$p = Start-Process $target -ArgumentList '--uninstall', '--quiet', '--root', "$other\app" -PassThru
-Check 'and not uninstalled' ($p.WaitForExit(60000) -and $p.ExitCode -ne 0 -and (Get-Content "$other\app\other.txt") -eq 'theirs')
+Check 'a folder of another program is refused' (-not (Run $Setup '--quiet', '--no-launch', '--root', $other) -and -not (Test-Path "$other\app\zack-app.exe"))
+Check 'and not uninstalled' (-not (Run $target '--uninstall', '--quiet', '--root', "$other\app") -and (Get-Content "$other\app\other.txt") -eq 'theirs')
 [Drawing.Icon]::ExtractAssociatedIcon($target).ToBitmap().Save((Join-Path (Resolve-Path $Out) 'icon.png'))
 
 $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
