@@ -1365,6 +1365,7 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "page.review"
             && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
@@ -3527,7 +3528,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                         db.name(&author),
                         at.get(..10).unwrap_or(&at)
                     ),
-                    superseded: day(&f.data["valid_until"]),
+                    superseded: f.data["valid_until"]
+                        .as_str()
+                        .and_then(|end| end.parse::<zack_proto::Time>().ok())
+                        .filter(|end| *end <= Utc::now())
+                        .map(|end| short(end.date_naive())),
                 };
                 (at, fact)
             })

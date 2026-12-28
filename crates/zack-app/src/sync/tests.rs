@@ -4930,11 +4930,13 @@ fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
             "fact",
             "three",
             json!({"page":"one","source_ref":"page:two","source":"The plan",
-            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z"}),
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
         ),
     ];
     let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
     let fact = &db.page("notes").unwrap().facts[0];
+    assert_eq!(fact.superseded, None);
     assert_eq!(fact.source, "The plan");
     assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
     assert_eq!(fact.quote.as_deref(), Some("Open in April"));

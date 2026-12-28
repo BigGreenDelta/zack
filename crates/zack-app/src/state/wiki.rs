@@ -1012,6 +1012,7 @@ impl State {
             parent: parent.map(Into::into),
             editor: "you, now".into(),
             md: md.clone(),
+            review: Default::default(),
             facts: vec![],
             back: vec![],
             remote,

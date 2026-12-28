@@ -892,7 +892,7 @@ pub(super) async fn issue_page(
 }
 
 /// Only server paths are links. A supplied label or quote is always plain text.
-fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>) -> String {
+fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>, full: bool) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(&reference), 400);
     let path = match &fact.source_ref {
@@ -915,7 +915,7 @@ fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>) -> Str
     let quote = fact
         .quote
         .as_ref()
-        .map(|q| format!(" · “{}”", cut(q, 4000)));
+        .map(|q| format!(" · “{}”", cut(q, if full { 4000 } else { 320 })));
     format!("{source}{}", quote.unwrap_or_default())
 }
 
@@ -1012,18 +1012,20 @@ async fn wiki_page(
     );
     let mut facts = Bounded::new(room(10_000));
     let parents = parents(app, caller, &known.items).await?;
+    let mut shortened = false;
     for fact in &known.items {
+        shortened |= !full && fact.quote.as_ref().is_some_and(|q| q.chars().count() > 320);
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
             "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
             fact.valid_from.format("%b %-d, %Y"),
-            citation(fact, &parents),
+            citation(fact, &parents, full),
             words(kind.as_str().unwrap_or_default())
         ));
     }
     if !facts.html.is_empty() {
-        let more = if facts.full || known.cursor.is_some() {
+        let more = if facts.full || shortened || known.cursor.is_some() {
             part(full)
         } else {
             ""
@@ -1057,7 +1059,7 @@ mod tests {
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
         }))
         .unwrap();
-        let html = citation(&fact, &Default::default());
+        let html = citation(&fact, &Default::default(), false);
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));

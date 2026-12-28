@@ -1301,7 +1301,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                AND op<>'page.review' AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
         }
@@ -1765,6 +1765,25 @@ mod tests {
                 Some("0")
             );
         }
+    }
+
+    #[test]
+    fn a_review_never_follows_a_receipt_to_an_unseen_revision() {
+        let mut store = Store::open(None).unwrap();
+        for action in ["fix", "check"] {
+            store
+                .push(&Pending {
+                    op: "page.review".into(),
+                    key: action.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","action":action}),
+                })
+                .unwrap();
+        }
+        store.settle("fix", None, Some((A, "1", "2"))).unwrap();
+        let pending = store.pending().unwrap();
+        assert_eq!(pending[0].base_rev, "1");
+        assert_eq!(pending[0].input["expected"], "1");
     }
 
     #[test]
