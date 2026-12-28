@@ -673,7 +673,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
     // The main button of each dialog that holds something, so that none is overlooked.
     for main in [
         "Conflict, Copy draft",
-        "Conflict, Use mine",
+        "Conflict, Close",
         "Evidence, Send",
         "NewIssue, Create",
         "NewProject, Create",
@@ -1322,4 +1322,31 @@ fn how_long_a_frame_takes_with_two_thousand_contacts() {
         &mut ui,
         &|ui, _| ui.key(Key::Down),
     );
+}
+
+#[test]
+fn an_answer_cannot_land_on_the_next_question() {
+    let mut ui = Ui::new();
+    let question = |key: &str, rev: &str| {
+        Overlay::Conflict(Box::new(Pending {
+        key:key.into(), op:"project.save".into(), base_rev:rev.into(),
+        input:serde_json::json!({"id":"missing","expected":rev,"name":"Shop","goal":"Keep these words"}),
+    }.into()))
+    };
+    ui.0.update(|s, _| s.ov = Some(question("first", "1")));
+    ui.rest();
+    ui.words("It is not there any more.");
+    ui.words("Copy draft");
+    assert!(!ui.has("retry-first"));
+    let (x, y) = ui.0.find("keep-first").unwrap();
+    ui.0.pointer_down(x, y);
+    ui.0.update(|s, _| s.ov = Some(question("second", "1")));
+    ui.rest();
+    ui.0.pointer_up(x, y);
+    ui.rest();
+    assert!(ui.has("keep-second"));
+    ui.0.update(|s, _| s.ov = Some(question("third", "0")));
+    ui.rest();
+    ui.words("Could not create it. Copy your draft to try again.");
+    assert!(!ui.has("retry-third"));
 }
