@@ -1009,13 +1009,8 @@ impl State {
                     items.push(item(&icons::PAGE, "Move to the top", act));
                 }
                 items.push(item(&icons::PAGE, "Archive", Do::Archive(page.clone())));
-                self.ov = Some(Overlay::Menu(Menu {
-                    title: p.name.clone(),
-                    items,
-                    sel: 0,
-                    anchor: format!("page-{page}"),
-                    back: None,
-                }));
+                let title = p.name.clone();
+                self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }
             Do::Rename(page) => {
                 self.apply(Act::OpenPage(page));
@@ -1252,13 +1247,7 @@ impl State {
                 if !LANGUAGES.contains(&&*now) {
                     items.insert(1, item(&now));
                 }
-                self.ov = Some(Overlay::Menu(Menu {
-                    title: "Language".into(),
-                    sel: items.iter().position(|i| i.on).unwrap_or(0),
-                    items,
-                    anchor: format!("lang-{id}"),
-                    back: None,
-                }));
+                self.menu(About::Nothing, "Language", &format!("lang-{id}"), items);
             }
             Do::SetLanguage(id, l) => {
                 self.wiki.ed.set_language(id, &l);
@@ -1345,13 +1334,7 @@ impl State {
                 act: Act::Wiki(act),
             });
         }
-        self.ov = Some(Overlay::Menu(Menu {
-            title: String::new(),
-            sel: items.iter().position(|i| i.on).unwrap_or(0),
-            items,
-            anchor: format!("handle-{id}"),
-            back: None,
-        }));
+        self.menu(About::Nothing, "", &format!("handle-{id}"), items);
     }
 
     fn ask_history(&mut self, cursor: Option<String>) {
@@ -1890,7 +1873,7 @@ impl State {
                     self.wiki.ed.place(Caret::at(top, 0));
                     self.wiki_changed();
                 } else {
-                    self.go_to(0, false);
+                    self.go_to_block(0, false);
                 }
                 true
             }
@@ -1898,7 +1881,7 @@ impl State {
         }
     }
     /// Put the caret into block `n`, at its start or end. A block without text is picked instead.
-    fn go_to(&mut self, n: usize, end: bool) {
+    fn go_to_block(&mut self, n: usize, end: bool) {
         let Some(b) = self.wiki.ed.doc.blocks.get(n).cloned() else {
             return;
         };
@@ -2124,7 +2107,7 @@ impl State {
                     }
                     return b.kind.is_verbatim();
                 }
-                self.go_to(to, up);
+                self.go_to_block(to, up);
                 if self.wiki.ed.picked.is_some() {
                     self.leave(tx);
                 } else if let (Some(x), Some(s)) =
@@ -2151,7 +2134,7 @@ impl State {
                 let Some(to) = to.filter(|n| *n < self.wiki.ed.doc.blocks.len()) else {
                     return false;
                 };
-                self.go_to(to, left);
+                self.go_to_block(to, left);
                 if self.wiki.ed.picked.is_some() {
                     self.leave(tx);
                 }
