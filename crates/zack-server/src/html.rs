@@ -123,6 +123,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/setup.md", routing::get(setup))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
+        .layer(axum::middleware::from_fn(crate::lang::speak))
         .layer(tower_http::compression::CompressionLayer::new())
 }
 /// Icons and the manifest. Browsers may keep them for a day. scripts/desktop/icons.py makes the
@@ -261,7 +262,8 @@ fn sized(
     main: &str,
 ) -> Response {
     let mut html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"Home\">{WORDMARK}</a></header><main>{main}</main></body></html>",
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"Home\">{WORDMARK}</a></header><main>{main}</main></body></html>",
+        zack_i18n::tag(),
         esc(title)
     );
     if html.len() >= limit {

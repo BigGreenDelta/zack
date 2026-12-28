@@ -346,6 +346,7 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    Language(zack_i18n::Choice),
     /// 0 solid to 100 clear.
     Glass(u8),
     /// Choose a look by its id.
@@ -665,6 +666,7 @@ pub struct State {
     sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
+    language: zack_i18n::Choice,
     /// The switch in the theme popover.
     pub sounds: bool,
     /// Where a sound goes. Nowhere, unless this is the app itself.
@@ -831,6 +833,7 @@ impl State {
             sight: Default::default(),
             chord: None,
             prefs: None,
+            language: Default::default(),
             sounds: true,
             play: |_| {},
             loaded: None,
@@ -894,6 +897,7 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w.split_once(':').unwrap_or((w, "")) {
                     ("silent", _) => self.sounds = false,
+                    ("language", id) => self.language = zack_i18n::Choice::parse(id),
                     ("board", _) => self.board = true,
                     ("group", name) => self.group = by(name).unwrap_or(self.group),
                     ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
@@ -901,6 +905,7 @@ impl State {
                 }
             }
         }
+        zack_i18n::follow(self.language);
         self.prefs = Some(path);
         self.play = crate::sound::play;
         self
@@ -2097,6 +2102,7 @@ impl State {
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        self.language = old.language;
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
@@ -2138,6 +2144,8 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
+        let language = self.language.id();
+        word(!language.is_empty(), format!("language:{language}"));
         word(self.board, "board".into());
         word(self.group != By::Status, format!("group:{:?}", self.group));
         word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
@@ -2968,6 +2976,7 @@ impl State {
                 | Act::OpenUrl(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
+                | Act::Language(_)
                 | Act::Mini
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
@@ -3813,6 +3822,15 @@ impl State {
                 self.sound(Sound::Answer);
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Language(choice) => {
+                self.language = choice;
+                zack_i18n::follow(choice);
+                self.save_prefs();
+                // The rows are worded when they are read, so they are read again.
+                if let Some(live) = &mut self.live {
+                    live.refresh();
+                }
+            }
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),
             Act::Look(id) => {
                 if let Some(e) = self.t.shelf.find(&id) {

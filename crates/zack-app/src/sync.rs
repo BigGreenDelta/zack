@@ -2981,6 +2981,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             }
         }
         let mut of = names.clone();
+        zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
         said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();

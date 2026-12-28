@@ -1,4 +1,7 @@
 //! Zack desktop: a native Rune app over a local replica.
+#[macro_use]
+extern crate zack_i18n;
+
 pub mod actions;
 pub mod app;
 pub mod demo;

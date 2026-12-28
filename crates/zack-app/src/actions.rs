@@ -7,6 +7,7 @@ use crate::state::lists::By;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
+use zack_i18n::Choice;
 
 /// What an action is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -248,6 +249,15 @@ fn app(s: &State) -> Vec<Row> {
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
     ]);
+    // Each language is named in itself, so it is found from either side.
+    v.extend(
+        [
+            ("Language of the system · Sprache des Systems", Choice::System),
+            ("Language: English", Choice::English),
+            ("Sprache: Deutsch", Choice::German),
+        ]
+        .map(|(name, to)| c(&icons::PALETTE, name, "", Act::Language(to))),
+    );
     if s.demo {
         v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
     }
