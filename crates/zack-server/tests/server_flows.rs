@@ -30,6 +30,9 @@ use zack_server::{
 };
 use zack_vault::VaultRoot;
 
+#[path = "pages/phone.rs"]
+mod phone;
+
 const ORIGIN: &str = "http://127.0.0.1:3000";
 const GITHUB: &str = "github-test-secret";
 const SLACK: &str = "slack-test-secret";
@@ -458,7 +461,20 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    let low = page.body.to_lowercase();
+    let mut low = page.body.to_lowercase();
+    if page.header("content-type").starts_with("text/html") {
+        // One round trip, also without compression.
+        assert!(page.body.len() < 15_000, "{name}: {}", page.body.len());
+        // Our own file is the only script there may be, once and by its address.
+        if let Some(at) = low.find("<script src=\"/assets/app-") {
+            let end = at + low[at..].find("</script>").unwrap() + "</script>".len();
+            let tag = low[at..end].to_owned();
+            assert!(tag.ends_with(".js\" defer></script>"), "{name}: {tag}");
+            low.replace_range(at..end, "");
+        }
+        assert_eq!(low.matches("rel=\"stylesheet\"").count(), 1, "{name}");
+        assert!(!low.contains("<style"), "{name}");
+    }
     for bad in [
         "<script",
         "javascript:",
@@ -480,7 +496,8 @@ fn check_page(name: &str, page: &Res) {
             "{name} lacks the wordmark"
         );
         let policy = page.header("content-security-policy");
-        assert!(policy.starts_with("default-src 'none'; style-src 'sha256-"));
+        assert!(policy.starts_with("default-src 'none'; style-src 'self'; script-src 'self';"));
+        assert!(!policy.contains("unsafe"), "{name}");
     }
 }
 
@@ -2837,7 +2854,7 @@ async fn home_shows_only_what_this_person_may_see() {
     ] {
         assert!(page.body.contains(&text), "{text}");
     }
-    for chip in ["Key", "Question", "Proposal", "Todo"] {
+    for chip in ["Key", "Question", "Proposal", "Todo", "Private"] {
         assert!(
             page.body
                 .contains(&format!("<span class=\"chip\">{chip}</span>")),
@@ -2979,13 +2996,16 @@ async fn read_only_pages_stay_small_whatever_they_hold() {
     }
     let home = lab.get("/", &cookie).await.is(200);
     check_page("home, hostile", &home);
-    assert_eq!(home.body.matches(" more in the Zack app.").count(), 3);
+    assert!(home.body.contains(">Show more</a>"));
     let open = lab.get(&format!("/issues/{issue}"), &cookie).await.is(200);
     check_page("issue, hostile", &open);
-    assert!(open.body.contains("older in the Zack app."));
+    assert!(open.body.contains(">Show more</a>") && open.body.contains(">Read on →</a>"));
     let wiki = lab.get("/wiki/p25", &cookie).await.is(200);
     check_page("wiki page, hostile", &wiki);
-    assert!(wiki.body.contains("This is not all of it."));
+    assert!(wiki.body.contains(">Read on →</a>"));
+    for page in [&home, &open, &wiki] {
+        assert!(!page.body.contains("in the Zack app"));
+    }
 }
 
 #[tokio::test]
@@ -3037,12 +3057,15 @@ async fn pages_fit_a_phone_and_travel_compressed() {
         "(prefers-color-scheme:dark)\" content=\"#0B0C0F\"",
         "href=\"/apple-touch-icon.png\"",
         "href=\"/manifest.webmanifest\"",
-        "env(safe-area-inset-bottom)",
         // The wordmark leads home from everywhere.
         "<header><a href=\"/\"",
     ] {
         assert!(page.body.contains(text), "{text}");
     }
+    let style = page.body.split("rel=\"stylesheet\" href=\"").nth(1);
+    let style = style.unwrap().split('"').next().unwrap();
+    let style = lab.get(style, "").await.is(200);
+    assert!(style.body.contains("env(safe-area-inset-bottom)"));
     let request = Request::get("/").header(header::ACCEPT_ENCODING, "gzip, br");
     let reply = lab.router.clone();
     let reply = reply.oneshot(request.body(Body::empty()).unwrap());
@@ -3591,7 +3614,7 @@ async fn changes_too_large_for_the_page_cannot_be_approved_there() {
     let (owner, cookie) = lab.owner().await;
     let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let notice = "Change too large for quick approval — review full diff in Zack desktop app";
+    let notice = "This change is too long for one card.";
     let id = Id::new_v4();
     let page = |expected: &str, title: &str, markdown: &str| {
         json!({ "id": id, "expected": expected, "slug": "refunds", "title": title,
