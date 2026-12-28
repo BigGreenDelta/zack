@@ -115,7 +115,6 @@ pub(super) fn popover(s: &State, size: (f32, f32)) -> El {
     let looks = col().gap(NEXT).children(rows);
     let looks = pane("looks")
         .h(tall + 4.0)
-        .shrink(0.0)
         .child(looks.px(NEXT / 3.0).py(2.0))
         .role("radiogroup")
         .label("Theme");

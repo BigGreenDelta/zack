@@ -168,20 +168,6 @@ fn every_turn_of_a_look_goes_back_with_one_press() {
     let looks = |ui: &Ui| ui.s().t.text();
     ui.keys("V");
     let mut was = vec![looks(&ui)];
-    // Every look is in view, on a small window the list of them scrolls.
-    let seen = |ui: &Ui| {
-        ui.0.elements()
-            .iter()
-            .any(|e| e.key.as_deref() == Some("looks") && e.rect[3] > 30.0)
-    };
-    assert!(
-        seen(&ui)
-            && seen(&{
-                let mut small = Ui::sized(1000.0, 600.0);
-                small.keys("V");
-                small
-            })
-    );
     ui.click("theme-evening");
     was.push(looks(&ui));
     ui.click("accent-ember");
@@ -614,4 +600,17 @@ fn a_picture_of_ones_own_lies_behind_the_glass_and_goes_back() {
     assert!(!ui.has("glass-picture"));
     assert_eq!(ui.s().t.seeds.glass, 0);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_ready_looks_are_in_view_and_scroll_on_a_small_window() {
+    for (w, h) in [(1440.0, 900.0), (1000.0, 600.0)] {
+        let mut ui = Ui::sized(w, h);
+        ui.keys("V");
+        let all = ui.0.elements();
+        let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+        let (looks, whole) = (of("looks").unwrap().rect, of("theme-popover").unwrap().rect);
+        assert!(looks[3] >= 30.0, "{looks:?}");
+        assert!(whole[1] >= 0.0, "{whole:?} at {h}");
+    }
 }
