@@ -1550,43 +1550,24 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
 
 // Download and setup
 
-/// What `.github/workflows/desktop-release.yml` builds: name, target, whether the
-/// command exists there, and the archive of the desktop app.
-const PLATFORMS: [(&str, &str, bool, &str); 4] = [
+/// What `.github/workflows/desktop-release.yml` builds: name, target of the command, and the app.
+const PLATFORMS: [(&str, &str, &str); 3] = [
+    ("macOS, Apple silicon", "aarch64-apple-darwin", "Zack.dmg"),
+    ("macOS, Intel", "x86_64-apple-darwin", "Zack.dmg"),
     (
-        "macOS, Apple silicon",
-        "aarch64-apple-darwin",
-        true,
-        "tar.gz",
+        "Linux, x86-64",
+        "x86_64-unknown-linux-gnu",
+        "Zack-linux-x64.tar.gz",
     ),
-    ("macOS, Intel", "x86_64-apple-darwin", true, "tar.gz"),
-    ("Linux, x86-64", "x86_64-unknown-linux-gnu", true, "tar.gz"),
-    ("Windows, x86-64", "x86_64-pc-windows-msvc", false, "zip"),
 ];
-/// Links to the files of one release. App archives carry its version, which only a
-/// base ending in the release tag tells.
+/// Links to the files of one release: the commands and the apps.
 fn links(base: &str) -> (String, String) {
-    let base = base.trim_end_matches('/');
-    let version = base
-        .rsplit('/')
-        .next()
-        .and_then(|tag| tag.strip_prefix("v2-desktop-"))
-        .filter(|v| !v.is_empty());
-    let item = |name: &str, file: String| {
-        format!(
-            "<li><a href=\"{}/{}\">{name}</a></li>",
-            esc(base),
-            esc(&file)
-        )
-    };
+    let base = esc(base.trim_end_matches('/'));
+    let item = |name: &str, file: &str| format!("<li><a href=\"{base}/{file}\">{name}</a></li>");
     let (mut commands, mut apps) = (String::new(), String::new());
-    for (name, target, command, archive) in PLATFORMS {
-        if command {
-            commands += &item(name, format!("zack-{target}"));
-        }
-        if let Some(version) = version {
-            apps += &item(name, format!("zack-v2-{version}-{target}.{archive}"));
-        }
+    for (name, target, app) in PLATFORMS {
+        commands += &item(name, &format!("zack-{target}"));
+        apps += &item(name, app);
     }
     (commands, apps)
 }
@@ -1617,12 +1598,10 @@ async fn download(State(app): AppRef) -> Response {
     let origin = esc(&app.core.public_origin);
     let body = match release(&app) {
         Some((base, _)) => {
-            let (commands, mut apps) = links(&base);
-            if !apps.is_empty() {
-                apps = format!(
-                    "<h2>Desktop app</h2><p>The app is not signed by Apple or Microsoft yet, so your system warns when you open it.</p><ul>{apps}</ul>"
-                );
-            }
+            let (commands, apps) = links(&base);
+            let apps = format!(
+                "<h2>Desktop app</h2><p>The app is not signed by Apple yet, so your Mac warns when you open it. Windows comes next.</p><ul>{apps}</ul>"
+            );
             format!(
                 "<h1>Get zack</h1><p>One native binary for your terminal and your agents.</p><h2>macOS and Linux</h2><pre>curl -fsSL {origin}/install.sh | sh</pre><p>The script checks the release signature before it installs anything.</p><h2>Command only</h2><ul>{commands}</ul>{apps}<p><a href=\"{0}/SHA256SUMS\">Checksums</a> and <a href=\"{0}/SHA256SUMS.sig\">signature</a></p><h2>Connect</h2><pre>zack connect --url {origin}</pre>",
                 esc(&base)
@@ -1763,21 +1742,17 @@ mod tests {
         let mut built: Vec<_> = workflow
             .lines()
             .filter_map(|l| l.split_once("- { target: ")?.1.split_once(','))
-            .map(|(target, rest)| (target, rest.contains("cli: true")))
+            .map(|(target, _)| target)
             .collect();
-        let mut offered: Vec<_> = PLATFORMS.iter().map(|p| (p.1, p.2)).collect();
+        let mut offered: Vec<_> = PLATFORMS.iter().map(|p| p.1).collect();
         built.sort();
         offered.sort();
         assert_eq!(built, offered);
-        for (_, target, _, archive) in PLATFORMS {
-            assert_eq!(archive == "zip", target.contains("windows"));
-        }
+        assert!(!workflow.contains("Zack-windows"));
         let (commands, apps) = links("https://x.test/releases/download/v2-desktop-0.1.0/");
         assert_eq!(commands.matches("<a ").count(), 3);
         assert!(commands.contains("/v2-desktop-0.1.0/zack-aarch64-apple-darwin\""));
-        assert!(apps.contains("/zack-v2-0.1.0-x86_64-pc-windows-msvc.zip\""));
-        assert!(apps.contains("/zack-v2-0.1.0-x86_64-unknown-linux-gnu.tar.gz\""));
-        // Without the tag the archive names are unknown, so none are offered.
-        assert_eq!(links("https://cdn.x.test/zack").1, "");
+        assert!(apps.contains("/v2-desktop-0.1.0/Zack.dmg\""));
+        assert!(apps.contains("/v2-desktop-0.1.0/Zack-linux-x64.tar.gz\""));
     }
 }

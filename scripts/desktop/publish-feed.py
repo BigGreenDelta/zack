@@ -29,7 +29,6 @@ CHANNEL = "app-updates"
 FILES = {
     "darwin-aarch64": "Zack-macos.zip",
     "darwin-x86_64": "Zack-macos.zip",
-    "windows-x86_64": "Zack-windows-x64.zip",
     "linux-x86_64-zst": "Zack-linux-x64.tar.zst",
     "linux-x86_64-appimage": "Zack-linux-x64.AppImage",
 }

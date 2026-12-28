@@ -609,8 +609,10 @@ fn outcome(v: &View) -> Option<String> {
     Some(match v {
         View::UpToDate | View::Idle => format!("Zack {} is the newest version", super::VERSION),
         View::Downloading(v) => format!("Downloading Zack {v}"),
-        View::Ready(v) | View::Installed(v) => format!("Zack {v} is ready. Restart to update"),
-        View::DownloadRequired(v) => format!("Zack {v} is ready, download it"),
+        // The button in the sidebar says what comes next, a restart or a download.
+        View::Ready(v) | View::Installed(v) | View::DownloadRequired(v) => {
+            format!("Zack {v} is ready")
+        }
         View::Disabled => "This copy of Zack cannot look for updates".into(),
         View::Error(e) => {
             tracing::warn!("update check: {e}");

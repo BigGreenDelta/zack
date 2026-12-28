@@ -3727,24 +3727,21 @@ async fn download_links_name_released_files() {
         .collect();
     let workflow = include_str!("../../../.github/workflows/desktop-release.yml");
     assert!(workflow.contains("SHA256SUMS"));
+    // The list of the job that signs them.
+    let list = workflow.split_once("files=(").unwrap().1;
+    let list = list.split_once("\n          )").unwrap().0;
     let mut built = HashSet::from(["SHA256SUMS".to_owned(), "SHA256SUMS.sig".to_owned()]);
-    for line in workflow.lines() {
-        let Some((_, row)) = line.split_once("- { target: ") else {
-            continue;
-        };
-        let target = row.split(',').next().unwrap();
-        let kind = if target.contains("windows") {
-            "zip"
-        } else {
-            "tar.gz"
-        };
-        built.insert(format!("zack-v2-0.3.0-{target}.{kind}"));
-        if row.contains("cli: true") {
-            built.insert(format!("zack-{target}"));
+    for word in list.split_whitespace() {
+        match word.split_once('{').map(|(a, b)| (a, b.split_once('}').unwrap())) {
+            Some((before, (all, after))) => {
+                built.extend(all.split(',').map(|one| format!("{before}{one}{after}")));
+            }
+            None => _ = built.insert(word.to_owned()),
         }
     }
     println!("downloads: {files:?}");
-    assert!(files.len() >= 7);
+    assert!(files.len() >= 7, "{files:?}");
+    assert!(page.body.contains("Windows comes next"));
     for file in files {
         assert!(built.contains(file), "{file} is never released");
     }
