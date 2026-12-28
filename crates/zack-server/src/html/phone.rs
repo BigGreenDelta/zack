@@ -327,8 +327,15 @@ pub(super) async fn write(
     let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
     let key = format!("page:{}", hex::encode(sha256(form.csrf.as_bytes())));
     let deadline = Deadline::now() + DEADLINE;
-    let source = api::Source::Rest(None);
-    api::run(app, caller, op, input, Some(key), deadline, source).await
+    let run = async |input| {
+        let source = api::Source::Rest(None);
+        api::run(app, caller, op, input, Some(key.clone()), deadline, source).await
+    };
+    match run(input.clone()).await {
+        // Two taps at the same moment: the first one is saved now, and this asks for its answer.
+        Err(ErrorCode::InvalidInput | ErrorCode::StaleRevision) => run(input).await,
+        done => done,
+    }
 }
 /// The id of what this form creates.
 fn born(form: &Form) -> Id {
