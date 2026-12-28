@@ -179,19 +179,25 @@ fn env_root() -> Result<PathBuf> {
 }
 impl Store {
     pub fn from_env() -> Result<Self> {
-        Self::open(env_root()?)
+        let root = env_root()?;
+        let home = ["ZACK_TEST_HOME", "HOME"].map(std::env::var_os);
+        match home.into_iter().flatten().find(|h| Path::new(h).is_dir()) {
+            Some(home) => Self::open_at_home(root, Path::new(&home), &Accounts::here(), false),
+            None => Self::open(root),
+        }
     }
-    /// For `zack connect`, see `Dir::trusted_or_closed`.
+    /// For `zack connect`, see `Dir::trusted_at_home`.
     pub fn from_env_for_setup(home: &Path) -> Result<Self> {
-        Self::open_for_setup(env_root()?, home, &Accounts::here())
+        Self::open_at_home(env_root()?, home, &Accounts::here(), true)
     }
-    pub fn open_for_setup(
+    pub fn open_at_home(
         root: impl AsRef<Path>,
         home: &Path,
         accounts: &Accounts,
+        close: bool,
     ) -> Result<Self> {
         Self::open_in(root.as_ref(), |above| {
-            Dir::trusted_or_closed(above, home, accounts)
+            Dir::trusted_at_home(above, home, accounts, close)
         })
     }
     /// Nothing is created or repaired before every directory above has passed.

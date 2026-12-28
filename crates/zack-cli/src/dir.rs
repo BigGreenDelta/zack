@@ -162,22 +162,24 @@ impl Dir {
     pub fn trusted(path: &Path) -> Result<Self> {
         Self::walk(path, &Trust::new(Below::Profile))
     }
-    /// The same walk for `zack connect`. A umask of 002 leaves folders such as ~/.config writable
-    /// for the user's group. Below `home` that right is taken away where the folder is the user's
-    /// and nobody else is in the group. Returns those folders too.
-    pub fn trusted_or_closed(
+    /// The same walk for a person whose umask of 002 leaves folders writable for a group that
+    /// only this person is in. The home folder is accepted like that. `close` is for
+    /// `zack connect`: folders below the home, such as ~/.config, lose that right. Returns them.
+    pub fn trusted_at_home(
         path: &Path,
         home: &Path,
         accounts: &Accounts,
+        close: bool,
     ) -> Result<(Self, Vec<PathBuf>)> {
         let mut trust = Trust::new(Below::Profile);
-        trust.close = Some(Close {
+        trust.alone = Some(Alone {
             home: fs::canonicalize(home).at(home.display())?,
             accounts,
+            close,
             closed: RefCell::default(),
         });
         let dir = Self::walk(path, &trust)?;
-        let closed = trust.close.map(|c| c.closed.into_inner());
+        let closed = trust.alone.map(|a| a.closed.into_inner());
         Ok((dir, closed.unwrap_or_default()))
     }
     /// The same walk for the directory of an export, which refuses every link. Missing
@@ -456,6 +458,27 @@ impl Dir {
         file.write_all(bytes).at(what.display())?;
         file.sync_all().at(what.display())
     }
+    /// Copies bytes to a private file of this name, or of the next free one. What already is
+    /// there stays, unless it is the same copy. Returns the name once the copy was read back.
+    pub fn keep(&self, name: &str, bytes: &[u8]) -> Result<String> {
+        let mut free = name.to_owned();
+        for n in 2.. {
+            let made = self.create_new(&free, bytes, 0o600);
+            let same = self.read_private(&free).is_ok_and(|copy| *copy == bytes);
+            match made {
+                Err(e) if !e.is_taken() => {
+                    // Whatever has this name now is the unfinished copy.
+                    let _ = self.remove(&free);
+                    return Err(e);
+                }
+                _ if same => break,
+                Ok(()) => return Err(Error::invalid("The copy could not be read back.")),
+                Err(_) => free = format!("{name}.{n}"),
+            }
+        }
+        self.handle.sync_all().at(self.path.display())?;
+        Ok(free)
+    }
     /// Refuses to put a file in place of a link or a directory.
     pub fn check_replaceable(&self, name: impl AsRef<OsStr>) -> Result<()> {
         let path = self.path.join(name.as_ref());
@@ -601,11 +624,12 @@ struct Trust<'a> {
     below: Below,
     me: u32,
     hidden: Option<u32>,
-    close: Option<Close<'a>>,
+    alone: Option<Alone<'a>>,
 }
-struct Close<'a> {
+struct Alone<'a> {
     home: PathBuf,
     accounts: &'a Accounts,
+    close: bool,
     closed: RefCell<Vec<PathBuf>>,
 }
 /// The accounts and groups of this computer, in the form of /etc/passwd and /etc/group.
@@ -646,12 +670,18 @@ impl Accounts {
                 .all(|l| field(l, 3) != gid || field(l, 0) == me)
     }
 }
-impl Close<'_> {
-    /// Takes the group's right away if only the user can have used it. Others never had one here.
-    fn close(&self, dir: &Dir, meta: &Metadata) -> Result<bool> {
-        let below = dir.path.starts_with(&self.home) && dir.path != self.home;
+impl Alone<'_> {
+    /// Whether only the user can have used the group's right to this directory.
+    fn accepts(&self, dir: &Dir, meta: &Metadata) -> Result<bool> {
         let mine = meta.uid() == effective_uid() && self.accounts.only(meta.uid(), meta.gid());
-        if !below || !mine || meta.mode() & 0o002 != 0 {
+        if !mine || meta.mode() & 0o002 != 0 {
+            return Ok(false);
+        }
+        // How the home itself is set up is not for Zack to change.
+        if dir.path == self.home {
+            return Ok(true);
+        }
+        if !self.close || !dir.path.starts_with(&self.home) {
             return Ok(false);
         }
         // The handle of a walk cannot change anything.
@@ -670,7 +700,7 @@ impl Trust<'_> {
             below,
             me: effective_uid(),
             hidden: hidden_root(),
-            close: None,
+            alone: None,
         }
     }
     fn owner(&self, meta: &Metadata, path: &Path) -> Result<()> {
@@ -694,8 +724,8 @@ impl Trust<'_> {
         self.owner(&meta, &dir.path)?;
         let mode = meta.mode();
         if mode & 0o1000 == 0 && mode & 0o022 != 0 {
-            if let Some(close) = &self.close
-                && close.close(dir, &meta)?
+            if let Some(alone) = &self.alone
+                && alone.accepts(dir, &meta)?
             {
                 return Ok(());
             }

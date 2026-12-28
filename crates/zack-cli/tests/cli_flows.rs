@@ -18,7 +18,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use zack_cli::{
-    adapters::{self, Homes, Launch, Outcome, backup_path},
+    adapters::{self, Copies, Homes, Launch, Outcome},
     client::{Client, REFRESH_BUDGET, Reply},
     connect, daemon,
     dir::{Access, Accounts, Dir},
@@ -547,6 +547,8 @@ fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
     let root = config.join("zack");
     let gid = fs::metadata(&config).unwrap().gid();
     let alone = accounts(gid, "", "");
+    let open = |home: &Path, who: &Accounts, close| Store::open_at_home(&root, home, who, close);
+    let setup = |home: &Path, who: &Accounts| open(home, who, true);
 
     // Somebody else is in the group, by membership or as their first group.
     let eve = format!("eve:x:4242:{gid}::/home/eve:/bin/sh\n");
@@ -555,36 +557,47 @@ fn setup_closes_a_folder_that_only_the_users_own_group_could_write() {
         accounts(gid, "ada,eve", ""),
         accounts(gid, "", &eve),
     ] {
-        let why = Store::open_for_setup(&root, &home, &shared).err().unwrap();
+        let why = setup(&home, &shared).err().unwrap();
         assert!(why.to_string().contains("chmod go-w"), "{why}");
     }
     // A group of another name, or one that this computer cannot look up.
     let mut staff = accounts(gid, "", "");
     staff.group = staff.group.replace("ada:", "staff:");
     for unknown in [staff, Accounts::default()] {
-        assert!(Store::open_for_setup(&root, &home, &unknown).is_err());
+        assert!(setup(&home, &unknown).is_err());
     }
     // Everybody can write, or the folder is not below the home.
     chmod(&config, 0o777);
-    assert!(Store::open_for_setup(&root, &home, &alone).is_err());
+    assert!(setup(&home, &alone).is_err());
     chmod(&config, 0o775);
     let elsewhere = temp.0.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
-    // The home itself stays as it is, too.
-    assert!(Store::open_for_setup(&root, &elsewhere, &alone).is_err());
-    assert!(Store::open_for_setup(&root, &config, &alone).is_err());
+    assert!(setup(&elsewhere, &alone).is_err());
+    // Only setup changes anything.
+    assert!(open(&home, &alone, false).is_err());
     assert_eq!(mode(&config), 0o775, "nothing changed so far");
     assert!(!root.exists());
     assert!(Store::open(&root).is_err());
 
     // Alone in the group. The folder closes once, and every other command works from then on.
-    let store = Store::open_for_setup(&root, &home, &accounts(gid, "ada", "")).unwrap();
+    let store = setup(&home, &accounts(gid, "ada", "")).unwrap();
     let real = fs::canonicalize(&config).unwrap();
     assert_eq!(store.closed(), [real]);
     assert_eq!((mode(&config), mode(&root)), (0o755, 0o700));
-    let store = Store::open_for_setup(&root, &home, &alone).unwrap();
+    let store = setup(&home, &alone).unwrap();
     assert!(store.closed().is_empty());
     Store::open(&root).unwrap();
+
+    // The home itself is accepted like that, also by every other command, and stays as it is.
+    chmod(&home, 0o775);
+    for close in [true, false] {
+        assert!(open(&home, &alone, close).unwrap().closed().is_empty());
+        assert!(open(&home, &accounts(gid, "eve", ""), close).is_err());
+        assert!(open(&home, &accounts(gid, "", &eve), close).is_err());
+    }
+    assert_eq!(mode(&home), 0o775);
+    chmod(&home, 0o777);
+    assert!(setup(&home, &alone).is_err(), "everybody can write");
 }
 /// The command itself, with the accounts of this computer.
 #[tokio::test]
@@ -1013,6 +1026,14 @@ async fn writes_keep_one_key_through_retries() {
 
 // Client configuration
 
+fn install_clients(homes: &Homes, store: &Store, launch: &Launch) -> Vec<adapters::Report> {
+    adapters::install_clients(homes, store, &Copies::of(store), launch)
+}
+/// Where the file is as it was before Zack.
+fn copy_of(bench: &Bench, path: &Path) -> PathBuf {
+    let dir = bench.store.root().join("config-backup");
+    dir.join(path.file_name().unwrap())
+}
 fn launch(id: &str, code: bool) -> Launch {
     Launch::new(Path::new("/opt/zack/bin/zack"), id, code).unwrap()
 }
@@ -1038,7 +1059,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
     fs::set_permissions(&files[0].0, fs::Permissions::from_mode(0o644)).unwrap();
     let homes = Homes::at(&home.0);
     let first = launch(PROFILE, false);
-    let reports = adapters::install_clients(&homes, &bench.store, &first);
+    let reports = install_clients(&homes, &bench.store, &first);
     let names: Vec<_> = reports.iter().map(|r| r.name).collect();
     assert_eq!(
         names,
@@ -1082,8 +1103,8 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
         "key order stays"
     );
     for (path, before) in &files {
-        assert_eq!(fs::read_to_string(backup_path(path)).unwrap(), *before);
-        assert_eq!(mode(&backup_path(path)), 0o600);
+        assert_eq!(fs::read_to_string(copy_of(&bench, path)).unwrap(), *before);
+        assert_eq!(mode(&copy_of(&bench, path)), 0o600);
     }
     assert_eq!(mode(&files[0].0), 0o644, "the file keeps its own mode");
 
@@ -1095,7 +1116,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
     };
     let before = snapshot();
     assert!(
-        adapters::install_clients(&homes, &bench.store, &first)
+        install_clients(&homes, &bench.store, &first)
             .iter()
             .all(|r| r.outcome == Outcome::Unchanged)
     );
@@ -1110,7 +1131,7 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
         ),
     )
     .unwrap();
-    let reports = adapters::install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", true));
+    let reports = install_clients(&homes, &bench.store, &launch("other-0a1b2c3d", true));
     assert!(
         reports.iter().all(|r| r.outcome == Outcome::Updated),
         "{reports:?}"
@@ -1137,8 +1158,7 @@ fn foreign_entries_and_broken_files_stay_untouched() {
         home.write(".config/opencode/opencode.json", r#"{"mcp":{"zack":{"type":"remote","url":"u"}}}"#),
     ];
     let before: Vec<_> = files.iter().map(|p| fs::read(p).unwrap()).collect();
-    let reports =
-        adapters::install_clients(&Homes::at(&home.0), &bench.store, &launch(PROFILE, false));
+    let reports = install_clients(&Homes::at(&home.0), &bench.store, &launch(PROFILE, false));
     for (i, report) in reports.iter().enumerate() {
         match &report.outcome {
             Outcome::Collision(entry) if i != 3 => {
@@ -1148,7 +1168,7 @@ fn foreign_entries_and_broken_files_stay_untouched() {
             other => panic!("{}: {other:?}", report.name),
         }
         assert_eq!(fs::read(&files[i]).unwrap(), before[i]);
-        assert!(!backup_path(&files[i]).exists());
+        assert!(!copy_of(&bench, &files[i]).exists());
     }
     assert_eq!(reports.len(), 5);
 }
@@ -1174,7 +1194,7 @@ fn a_link_to_a_missing_file_stops_only_its_own_client() {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&missing, link).unwrap();
     }
-    let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
     let text = "it is a link to a file that is missing";
     assert_eq!(why(&reports, "Cursor"), text);
     assert_eq!(why(&reports, "OpenCode"), text);
@@ -1195,21 +1215,26 @@ fn a_read_only_file_stops_only_its_own_client() {
     let codex = bench.home.write(".codex/config.toml", CODEX);
     let cursor = bench.home.write(".cursor/mcp.json", CURSOR);
     let set = |mode| fs::set_permissions(&codex, fs::Permissions::from_mode(mode)).unwrap();
-    let install = || adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    let install = || install_clients(&homes, &bench.store, &launch(PROFILE, false));
     set(0o444);
     let reports = install();
     assert_eq!(why(&reports, "Codex"), "the file is read-only");
     assert!(fs::read_to_string(&cursor).unwrap().contains(PROFILE));
     assert_eq!(fs::read_to_string(&codex).unwrap(), CODEX);
     assert_eq!(mode(&codex), 0o444);
-    assert!(!backup_path(&codex).exists());
+    assert!(!copy_of(&bench, &codex).exists());
 
     // An entry that could not be taken back is still known when the file can be written again.
     set(0o644);
     install();
     set(0o444);
     let gone = adapters::remove_clients(&homes, &bench.store);
-    assert_eq!(why(&gone, "Codex"), "the file is read-only");
+    let codex_stays = |g: &adapters::Gone| g.stays && g.text.starts_with("Codex still has");
+    assert_eq!(
+        gone.iter().filter(|g| codex_stays(g)).count(),
+        1,
+        "{gone:?}"
+    );
     assert_eq!(fs::read_to_string(&cursor).unwrap(), CURSOR);
     set(0o644);
     adapters::remove_clients(&homes, &bench.store);
@@ -1256,7 +1281,7 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
             // The second connect changes the entry that the first one wrote.
             for code in [false, true] {
                 let launch = launch(PROFILE, code);
-                let reports = adapters::install_clients(&homes, &bench.store, &launch);
+                let reports = install_clients(&homes, &bench.store, &launch);
                 assert!(reports.iter().all(|r| r.ok()), "{reports:?}");
             }
             for (path, before) in files.iter().zip(&text) {
@@ -1270,7 +1295,7 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
             adapters::remove_clients(&homes, &bench.store);
             for (path, before) in files.iter().zip(&text) {
                 assert_eq!(fs::read_to_string(path).unwrap(), *before);
-                assert!(!backup_path(path).exists());
+                assert!(!copy_of(&bench, path).exists());
             }
             assert!(!bench.home.0.join(".claude.json").exists());
         }
@@ -1282,13 +1307,13 @@ fn disconnect_leaves_every_file_byte_for_byte_as_it_was() {
     let path = bench
         .home
         .write(".cursor/mcp.json", "{\n  \"mcpServers\": {}\n}\n");
-    adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    install_clients(&homes, &bench.store, &launch(PROFILE, false));
     let text = fs::read_to_string(&path).unwrap();
     let more = text.replace("\"mcpServers\"", "\"theme\": 1,\n  \"mcpServers\"");
     fs::write(&path, more).unwrap();
     adapters::remove_clients(&homes, &bench.store);
     let text = fs::read_to_string(&path).unwrap();
-    assert_eq!(text, "{\n  \"theme\": 1,\n  \"mcpServers\": {}\n}\n");
+    assert_eq!(text, "{\n  \"theme\": 1,\n  \"mcpServers\": {\n  }\n}\n");
 }
 
 /// A listener of version 1 marked its table with a comment, also in files with Windows line ends.
@@ -1305,7 +1330,7 @@ fn the_comment_of_version_one_goes_with_its_table() {
         let bench = Bench::new();
         let homes = Homes::at(&bench.home.0);
         let path = bench.home.write(".codex/config.toml", &ends(&text));
-        adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+        install_clients(&homes, &bench.store, &launch(PROFILE, false));
         adapters::remove_clients(&homes, &bench.store);
         let left = fs::read_to_string(&path).unwrap();
         assert_eq!(left, ends("# top\nmodel = \"o3\"\n"));
@@ -1338,7 +1363,7 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
     let read = || files.each_ref().map(|p| fs::read_to_string(p).unwrap());
     let before = read();
     for code in [false, true] {
-        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, code));
+        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, code));
         assert_eq!(reports.len(), 5);
         assert!(
             reports
@@ -1352,7 +1377,7 @@ fn a_custom_wrapper_named_zack_is_a_collision() {
     // Our own entry is recorded. Once someone changes it, it is theirs.
     fs::write(&files[2], "{}").unwrap();
     let cursor = |code| {
-        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, code));
+        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, code));
         reports
             .into_iter()
             .find(|r| r.name == "Cursor")
@@ -1380,7 +1405,7 @@ fn switching_the_surface_keeps_comments_inside_argv() {
     let homes = Homes::at(&bench.home.0);
     let codex = bench.home.write(".codex/config.toml", "");
     let opencode = bench.home.write(".config/opencode/opencode.jsonc", "{}");
-    adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
+    install_clients(&homes, &bench.store, &launch(PROFILE, false));
     let with = |path: &Path, note: &str| {
         let id = format!("\"{PROFILE}\"");
         let text = fs::read_to_string(path).unwrap();
@@ -1388,7 +1413,7 @@ fn switching_the_surface_keeps_comments_inside_argv() {
     };
     with(&codex, "# my profile");
     with(&opencode, "// my profile");
-    let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, true));
+    let reports = install_clients(&homes, &bench.store, &launch(PROFILE, true));
     assert!(
         reports.iter().all(|r| r.outcome == Outcome::Updated),
         "{reports:?}"
@@ -3531,8 +3556,8 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let before = tree(home);
     let homes = Homes::at(home);
     let run = || {
-        let reports = adapters::install_clients(&homes, &bench.store, &launch(PROFILE, false));
-        let cleaned = zack_cli::legacy::clean(&homes);
+        let reports = install_clients(&homes, &bench.store, &launch(PROFILE, false));
+        let cleaned = zack_cli::legacy::clean(&homes, &Copies::of(&bench.store));
         let skills = adapters::install_skills(&homes, &bench.store);
         (reports, cleaned, skills)
     };
@@ -3556,13 +3581,20 @@ fn a_version_one_home_is_cleaned_and_connected() {
     let after = tree(home);
     for (path, bytes) in &after {
         let old = String::from_utf8_lossy(bytes).contains("/.nvm/");
-        let backup = path.to_string_lossy().ends_with(".zack.bak");
+        let backup = path.to_string_lossy().contains("config-backup");
         assert!(backup || !old, "{} still starts version 1", path.display());
-        if backup {
-            let name = path.to_string_lossy().replace(".zack.bak", "");
-            assert_eq!(bytes, &before[Path::new(&name)], "the backup of {name}");
-            assert_eq!(mode(&home.join(path)), 0o600);
-        }
+    }
+    // Every changed file is in Zack's own folder as it was, and nothing is next to it.
+    let root = bench.store.root();
+    let names = fs::read(root.join("config-backup.json")).unwrap();
+    let names: BTreeMap<PathBuf, String> = serde_json::from_slice(&names).unwrap();
+    assert!(names.len() > 7, "{names:?}");
+    let real = fs::canonicalize(home).unwrap();
+    for (place, name) in &names {
+        let copy = root.join("config-backup").join(name);
+        let old = &before[place.strip_prefix(&real).unwrap()];
+        assert_eq!(&fs::read(&copy).unwrap(), old, "{}", place.display());
+        assert_eq!(mode(&copy), 0o600);
     }
     // What the person wrote is still there, down to the byte where only removals happened.
     assert_eq!(
@@ -3622,7 +3654,9 @@ fn a_version_one_home_is_cleaned_and_connected() {
 
     // Taking everything back leaves the person's files and nothing of ours.
     let reports = adapters::remove_clients(&homes, &bench.store);
-    assert_eq!(reports.len(), 7, "{reports:?}");
+    let gone = |g: &&adapters::Gone| g.text.contains(" disconnected");
+    assert_eq!(reports.iter().filter(gone).count(), 7, "{reports:?}");
+    assert!(reports.iter().all(|g| !g.stays), "{reports:?}");
     let left = tree(home);
     for (path, bytes) in &left {
         let name = path.to_string_lossy();
@@ -3658,7 +3692,7 @@ fn an_edited_old_skill_and_a_foreign_hook_stay() {
         .home
         .write(".agents/skills/.zack-skills-ledger.json", ledger);
     let work = bench.home.write("work/a", "mine");
-    let cleaned = zack_cli::legacy::clean(&Homes::at(home));
+    let cleaned = zack_cli::legacy::clean(&Homes::at(home), &Copies::of(&bench.store));
     let claude = cleaned.iter().find(|c| c.name == "Claude Code").unwrap();
     assert!(claude.kept[0].contains("zack-handoff") && claude.kept[0].contains("changed"));
     assert_eq!(fs::read_to_string(skill).unwrap(), "my own version");

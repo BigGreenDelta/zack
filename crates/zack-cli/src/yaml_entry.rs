@@ -230,8 +230,8 @@ pub fn write(text: &str, launch: &Launch) -> Parsed<String> {
     }
     Ok(out)
 }
-/// Removes the entry, and the section once nothing else is in it.
-pub fn remove(text: &str) -> Parsed<String> {
+/// Removes the entry. With `made`, the section goes too once not even a comment is in it.
+pub fn remove(text: &str, made: bool) -> Parsed<String> {
     let lines = lines(text);
     let Some(Found {
         header,
@@ -242,7 +242,11 @@ pub fn remove(text: &str) -> Parsed<String> {
     else {
         return Ok(text.into());
     };
-    let from = if others { from } else { header };
+    let plain = lines[header].text.trim_end() == format!("{KEY}:");
+    let noted = |l: &Line| l.indent() > 0 && l.text.trim().starts_with('#');
+    let after = lines[to..].iter().take_while(|l| l.silent());
+    let bare = plain && !others && !lines[header + 1..from].iter().chain(after).any(noted);
+    let from = if made && bare { header } else { from };
     let mut out = text.to_owned();
     out.replace_range(lines[from].start..lines[to - 1].end(), "");
     Ok(out)
@@ -285,7 +289,7 @@ mod tests {
             assert_eq!(read(&text), Ok(Entry::Found(Some(launch("/z")))));
             let moved = write(&text, &launch("/new")).unwrap();
             assert_eq!(moved, after.replace("/z\"", "/new\""));
-            let gone = remove(&text).unwrap();
+            let gone = remove(&text, !before.contains(KEY)).unwrap();
             assert_eq!(gone.trim_end(), before.trim_end());
         }
     }
@@ -323,12 +327,12 @@ mod tests {
                 added.starts_with(&format!("{text}mcp_servers:\n")),
                 "{added}"
             );
-            assert_eq!(remove(&added).unwrap(), text);
+            assert_eq!(remove(&added, true).unwrap(), text);
             // Next to a real section it changes nothing either.
             let both = format!("{text}mcp_servers:\n  other:\n    url: https://x\n");
             let added = write(&both, &launch("/z")).unwrap();
             assert_eq!(read(&added), Ok(Entry::Found(Some(launch("/z")))));
-            assert_eq!(remove(&added).unwrap(), both);
+            assert_eq!(remove(&added, true).unwrap(), both);
         }
     }
     #[test]

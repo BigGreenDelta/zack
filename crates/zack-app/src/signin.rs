@@ -34,6 +34,34 @@ pub fn file(root: &Path) -> PathBuf {
     root.join("app").join("profile.json")
 }
 
+/// Nobody can say for whom the agents act. That is not the same as nobody.
+const UNKNOWN: &str = "The agents on this computer may still belong to somebody else.";
+const UNFINISHED: &str = "The agents on this computer are not connected yet.";
+fn question(profile: &Path) -> PathBuf {
+    profile.with_file_name("agents.json")
+}
+/// What is still open about the agents since the person's own sign-in in this file. It stays
+/// until a later sign-in settles it.
+pub fn still_open(profile: &Path) -> Option<String> {
+    if profile.parent().and_then(Path::file_name) != Some("app".as_ref()) {
+        return None;
+    }
+    let text = match std::fs::read(question(profile)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        file => file.ok(),
+    };
+    let text = text.and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+    let text = text.and_then(|v| Some(v["text"].as_str()?.to_owned()));
+    Some(text.unwrap_or_else(|| UNKNOWN.into()))
+}
+/// Whether agents may have a sign-in here already.
+fn agents_here(root: &Path) -> bool {
+    match std::fs::read_dir(root.join("profiles")) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// An agent client on this computer and what happened to it, in words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
@@ -57,7 +85,7 @@ pub enum Step {
 }
 pub enum News {
     Step(Step),
-    /// The third is a sentence for the person, when the agents acted for somebody else before.
+    /// The third is for the person: whose agents these were before, and what is still open.
     Done(Box<Login>, Vec<Agent>, Option<String>),
 }
 /// A sign-in on its way. Dropping it cancels.
@@ -80,8 +108,8 @@ pub struct Options {
     pub second: Wait,
 }
 
-/// The server that `install.sh` came from, else the one that a release was built for. A build from
-/// source has none. The CLI reads the same.
+/// The server that `install.sh` came from, else the one that a release was built for. The public
+/// release and a build from source have none. The CLI reads the same.
 pub fn server(root: &Path) -> Option<String> {
     let named = std::fs::read_to_string(root.join("server")).ok();
     let named = named.and_then(|text| canonical_origin(&text).ok());
@@ -186,6 +214,7 @@ impl Agents {
 async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> {
     let origin = &options.origin;
     let http = http_client(origin)?;
+    let had = agents_here(&options.root);
     let mut agents = options
         .cli
         .as_ref()
@@ -198,6 +227,8 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     let with = first
         .as_ref()
         .and_then(|e| e["device_code"].as_str().map(str::to_owned));
+    let mut problems = vec![];
+    problems.extend(first.as_ref().and_then(problem));
     // For whom the agents act until now, when they already have a sign-in.
     let before = first.filter(|e| e.get("person").is_some());
 
@@ -282,24 +313,26 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
     });
     let path = file(&options.root);
     let saved = |e: std::io::Error| format!("The sign-in was not saved. {}: {e}", path.display());
+    // Until the command has said how it ended, this is all that is known. A window that closes
+    // now finds it at the next start.
+    let mut done = options.cli.is_none() && !had;
+    if !done {
+        let text = if had { UNKNOWN } else { UNFINISHED };
+        save(&question(&path), &json!({"text":text})).map_err(saved)?;
+    }
     save(&path, &profile).map_err(saved)?;
     let login = Login::from_profile(&path)?;
 
     let person = login.profile.as_ref().map(|p| p.actor_id.to_string());
     let person = person.unwrap_or_default();
-    let mixed = before.filter(|e| e["person"] != *person);
+    let same = before.as_ref().is_some_and(|e| e["person"] == *person);
+    let mixed = before.filter(|_| !same);
     let whose = |e: &Value, k: &str| match e[k].as_str() {
         Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
         _ => "somebody else".to_owned(),
     };
-    // Until the command says that it changed them.
-    let mut note = mixed.as_ref().map(|e| {
-        let name = whose(e, "name");
-        format!("The agents here still act for {name}. Run zack connect --switch")
-    });
-    let mut found = vec![];
+    let (mut found, mut line) = (vec![], None);
     if let Some(agents) = &mut agents {
-        let mut line = None;
         agents.tell(&person);
         tell(News::Step(Step::Agents(vec![], None)));
         // The command says when it is done. If it hangs, the workspace opens anyway.
@@ -320,16 +353,46 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
                     line = Some(format!(
                         "Your agents act for you now, no longer for {name}."
                     ));
-                    note = line.clone();
                     tell(News::Step(Step::Agents(vec![], line.clone())));
                 }
-                Some("done") => break,
-                _ => {}
+                Some("done") => {
+                    done = true;
+                    break;
+                }
+                _ => problems.extend(problem(&event)),
             }
         }
     }
+    let open = match &mixed {
+        Some(e) if done && line.is_none() => Some(format!(
+            "The agents on this computer still act for {}.",
+            whose(e, "name")
+        )),
+        _ if done => None,
+        _ if had && !same && line.is_none() => Some(UNKNOWN.into()),
+        _ => Some(UNFINISHED.into()),
+    };
+    let settled = open.is_none() && problems.is_empty();
+    let lines: Vec<String> = line.into_iter().chain(open).chain(problems).collect();
+    let note = (!lines.is_empty()).then(|| lines.join(" "));
+    let file = question(&path);
+    let written = match settled {
+        true if file.exists() => std::fs::remove_file(&file),
+        true => Ok(()),
+        false => save(&file, &json!({"text":note})),
+    };
+    if let Err(e) = written {
+        tracing::warn!("{}: {e}", file.display());
+    }
     tell(News::Done(login.into(), found, note));
     Ok(())
+}
+/// What the command could not do, in one line.
+fn problem(event: &Value) -> Option<String> {
+    let text = event["text"]
+        .as_str()
+        .filter(|_| event["event"] == "problem")?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 fn refused(code: &str) -> String {
     match code {

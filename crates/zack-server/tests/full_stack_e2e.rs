@@ -890,14 +890,16 @@ async fn the_desktop_replica_hydrates_and_follows() {
 }
 
 /// Presses the button on the first screen of the app and approves in the browser, once.
-async fn app_sign_in(
-    stack: &Stack,
-    home: &Temp,
-) -> (
+async fn app_sign_in(stack: &Stack, home: &Temp) -> SignedIn {
+    app_sign_in_by(stack, home, Some("")).await
+}
+type SignedIn = (
     zack_app::sync::Login,
     Vec<zack_app::signin::Agent>,
     Option<String>,
-) {
+);
+/// `first` is what a shell does before it becomes the command. Without it there is no command.
+async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> SignedIn {
     use zack_app::signin;
     fs::create_dir_all(home.0.join(".claude")).unwrap();
     fs::create_dir_all(home.0.join(".codex")).unwrap();
@@ -906,17 +908,18 @@ async fn app_sign_in(
     // command never sees the files of whoever runs the tests.
     let cli = home.0.join("sealed-zack");
     let script = format!(
-        "#!/bin/sh\nexec env -i PATH=/usr/bin:/bin HOME='{0}' ZACK_HOME='{1}' ZACK_TEST_HOME='{0}' '{2}' \"$@\"\n",
+        "#!/bin/sh\n{3}\nexec env -i PATH=/usr/bin:/bin HOME='{0}' ZACK_HOME='{1}' ZACK_TEST_HOME='{0}' '{2}' \"$@\"\n",
         home.0.display(),
         root.display(),
-        zack_binary().await.display()
+        zack_binary().await.display(),
+        first.unwrap_or_default()
     );
     fs::write(&cli, script).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     let options = signin::Options {
         origin: stack.origin.clone(),
         root,
-        cli: Some(cli),
+        cli: first.map(|_| cli),
         second: Duration::from_secs(1),
     };
     let handle = signin::start(options, || {}).unwrap();
@@ -1039,6 +1042,95 @@ async fn another_person_in_the_app_takes_the_agents_along() {
     assert!(note.unwrap().ends_with("no longer for noor."));
     assert_eq!(profile()["profile_id"], before["profile_id"]);
     assert_eq!(stack.count(alive).await, 1);
+}
+
+/// Adds somebody to the workspace whose browser approves from now on.
+async fn noor(stack: &mut Stack) -> Id {
+    let person = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,name,handle,kind,role,verified_email)
+         VALUES($1,'noor','noor','human','member','noor@example.test') RETURNING id",
+    )
+    .bind(stack.ws)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    stack.cookie = stack.session("noor@example.test").await;
+    person
+}
+/// The command that connects the agents may end early, hang or be missing. Then the app does not
+/// know for whom the agents act, and it says so until a later sign-in settles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unclear_answer_about_the_agents_is_never_taken_for_nobody() {
+    use zack_app::signin::still_open;
+    let mut stack = Stack::new().await;
+    let home = Temp::new();
+    let own = home.0.join("zack/app/profile.json");
+    // Nobody had agents here, so there is nobody else to name.
+    let (_, _, note) = app_sign_in_by(&stack, &home, Some("exit 1")).await;
+    let text = "The agents on this computer are not connected yet.";
+    assert_eq!(
+        (note.as_deref(), still_open(&own).as_deref()),
+        (Some(text), Some(text))
+    );
+    let (_, _, note) = app_sign_in(&stack, &home).await;
+    assert_eq!((note, still_open(&own)), (None, None));
+
+    let person = noor(&mut stack).await;
+    let text = "The agents on this computer may still belong to somebody else.";
+    // Before its first line, after it, and no command at all.
+    let speaks = "echo '{\"event\":\"cleaned\",\"text\":\"x\"}'; exit 1";
+    for first in [Some("exit 1"), Some(speaks), None] {
+        let (login, agents, note) = app_sign_in_by(&stack, &home, first).await;
+        assert_eq!(login.profile.as_ref().unwrap().actor_id, person);
+        assert!(agents.is_empty());
+        assert_eq!(note.as_deref(), Some(text), "{first:?}");
+        // The window reads the same at the next start.
+        let handle = zack_app::sync::start(login, None, || {}).unwrap();
+        assert_eq!(handle.agents.as_deref(), Some(text), "{first:?}");
+    }
+    // The button starts the sign-in again, and this time the agents come along.
+    let (_, agents, note) = app_sign_in(&stack, &home).await;
+    assert!(agents.iter().all(|a| a.ok), "{agents:?}");
+    let note = note.unwrap();
+    assert!(
+        note.starts_with("Your agents act for you now, no longer for "),
+        "{note}"
+    );
+    assert_eq!(still_open(&own), None);
+}
+/// Whatever the command could not do reaches the person, and stays until it is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn problems_of_the_command_stay_in_the_app_until_they_are_solved() {
+    use zack_app::signin::still_open;
+    let stack = Stack::new().await;
+    let home = Temp::new();
+    let root = home.0.join("zack");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    // Where the old file should go is something else.
+    let (place, old) = (
+        root.join("v1-backup"),
+        root.join("ops-0123456789abcdef01234567.json"),
+    );
+    fs::write(&place, "not a folder").unwrap();
+    fs::write(&old, "old").unwrap();
+    let (login, agents, note) = app_sign_in(&stack, &home).await;
+    assert!(agents.iter().all(|a| a.ok), "{agents:?}");
+    let note = note.unwrap();
+    assert!(
+        note.starts_with("Old files of version 1 were not moved."),
+        "{note}"
+    );
+    let handle = zack_app::sync::start(login, None, || {}).unwrap();
+    assert_eq!(handle.agents, Some(note));
+
+    fs::remove_file(&place).unwrap();
+    let (_, _, note) = app_sign_in(&stack, &home).await;
+    assert_eq!(
+        (note, still_open(&root.join("app/profile.json"))),
+        (None, None)
+    );
+    assert!(!old.exists());
 }
 
 /// The button on the first screen of the app: one approval in the browser, then the person is
@@ -1177,3 +1269,6 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     let ended = ended.expect("the sweep must not hold the process").unwrap();
     assert!(ended.success(), "{}", stack.log.lock().unwrap());
 }
+
+#[path = "desktop/writes.rs"]
+mod writes;

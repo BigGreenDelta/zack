@@ -6,6 +6,8 @@ type Parsed<T> = Result<T, String>;
 struct Statement {
     /// Where its line starts, indentation included.
     start: usize,
+    /// Behind its line break.
+    end: usize,
     /// Full key path from the document root.
     path: Vec<String>,
     kind: Kind,
@@ -170,6 +172,7 @@ fn scan(text: &str) -> Parsed<Vec<Statement>> {
             s.end_line()?;
             found.push(Statement {
                 start,
+                end: s.at,
                 path: table.clone(),
                 kind: if array { Kind::ArrayTable } else { Kind::Table },
             });
@@ -183,6 +186,7 @@ fn scan(text: &str) -> Parsed<Vec<Statement>> {
             s.end_line()?;
             found.push(Statement {
                 start,
+                end: s.at,
                 path,
                 kind: Kind::Pair { value },
             });
@@ -358,52 +362,42 @@ pub fn write(text: &str, table: &[&str], command: &str, args: &[String]) -> Pars
     })
 }
 
-/// Removes the table with its subtables, and `note` in front of it if that line is there.
+/// Removes the lines of the table and its subtables, and `note` in front of it if that line is
+/// there. Blank lines and comments around them stay, because the next line may need them.
 pub fn remove(text: &str, table: &[&str], note: &str) -> Parsed<String> {
     if !matches!(read(text, table)?, Entry::Table { .. }) {
         return Ok(text.into());
     }
-    let headers: Vec<(usize, bool)> = scan(text)?
-        .into_iter()
-        .filter(|s| !matches!(s.kind, Kind::Pair { .. }))
-        .map(|s| {
-            (
-                s.start,
-                s.path
-                    .iter()
-                    .map(String::as_str)
-                    .take(table.len())
-                    .eq(table.iter().copied()),
-            )
-        })
-        .collect();
+    let mut parts: Vec<std::ops::Range<usize>> = vec![];
+    let mut ours = false;
+    for s in scan(text)? {
+        if matches!(s.kind, Kind::Pair { .. }) {
+            // A pair belongs to the header above it.
+            if let Some(part) = parts.last_mut().filter(|_| ours) {
+                part.end = s.end;
+            }
+            continue;
+        }
+        let path = s.path.iter().take(table.len());
+        ours = path.map(String::as_str).eq(table.iter().copied());
+        if ours {
+            parts.push(s.start..s.end);
+        }
+    }
     let mut out = text.to_owned();
-    for (i, (start, _)) in headers.iter().enumerate().rev().filter(|(_, h)| h.1) {
-        let end = headers.get(i + 1).map_or(text.len(), |h| h.0);
-        // Comments right in front of the next table belong to that one.
-        let body = &text[*start..end];
-        let mut keep = body.len();
-        for line in body.split_inclusive('\n').rev() {
-            if i + 1 < headers.len() && line.trim_start().starts_with('#') {
-                keep -= line.len();
-            } else {
-                break;
+    for mut part in parts.into_iter().rev() {
+        let above = &text[..part.start];
+        if let Some(rest) = above.strip_suffix('\n').unwrap_or(above).strip_suffix(note)
+            && !note.is_empty()
+            && (rest.is_empty() || rest.ends_with('\n'))
+        {
+            part.start = rest.len();
+            // At the end of the file the blank line in front came with the note.
+            if part.end == text.len() && rest.ends_with("\n\n") {
+                part.start -= 1;
             }
         }
-        let above = &text[..*start];
-        let above = above.strip_suffix('\n').unwrap_or(above);
-        let above = above.strip_suffix('\r').unwrap_or(above);
-        let from = match above.strip_suffix(note) {
-            Some(rest) if !note.is_empty() && (rest.is_empty() || rest.ends_with('\n')) => {
-                rest.len()
-            }
-            _ => *start,
-        };
-        out.replace_range(from..start + keep, "");
-    }
-    // The blank line that `write` put in front.
-    if out.ends_with("\n\n") && !text.ends_with("\n\n") {
-        out.pop();
+        out.replace_range(part, "");
     }
     Ok(out)
 }
@@ -466,9 +460,11 @@ mod tests {
         for (before, after) in [
             (
                 "a = 1 # x\n\n# note\n[m.zack]\ncommand = \"z\"\n[m.zack.env]\nA = \"1\"\n\n# mine\n[m.other]\nb = 2\n",
-                "a = 1 # x\n\n# mine\n[m.other]\nb = 2\n",
+                "a = 1 # x\n\n\n# mine\n[m.other]\nb = 2\n",
             ),
-            ("a = 1\n\n[m.zack]\nb = 2\n", "a = 1\n"),
+            ("a = 1\n\n# note\n[m.zack]\nb = 2\n", "a = 1\n"),
+            ("a = 1\n\n[m.zack]\nb = 2\n", "a = 1\n\n"),
+            ("a = 1\n\n[m.zack]\nb = 2\n[m.x]\n", "a = 1\n\n[m.x]\n"),
             ("[m.zack]\nb = 2\n", ""),
             ("[m.zacky]\nb = 2\n", "[m.zacky]\nb = 2\n"),
             (
