@@ -209,7 +209,7 @@ export async function readChat(id?: string) {
     printed = undefined;
     const text = parts.join("\n\n");
     const own =
-      /^\[?[/$](?:[\w-]+:)*(?:save-asap|fast-save|save)(?![\w-])(?:\]\([^)\n]*\))?/.exec(
+      /^\[?[/$](?:[\w-]+:)*(?:mcp__[\w.-]+__)?(?:save-asap|fast-save|save)(?![\w-])(?:\]\([^)\n]*\))?/.exec(
         text,
       );
     messages.push({

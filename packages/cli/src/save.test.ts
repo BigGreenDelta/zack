@@ -466,6 +466,37 @@ it("keeps a failed command note and later work while stripping injected mail", a
   expect(sent().text).not.toMatch(/mail body|context|Agent mail/);
 });
 
+it.each([
+  ["mcp__zack__save", "asap keep the whole note", true],
+  ["mcp__my-server__save", "срочно keep this too", true],
+  ["mcp__my_server__save", "ordinary note\nsecond line", false],
+  ["mcp__zack__save-asap", "file this first", true],
+] as const)(
+  "reads Claude Code command arguments for /%s",
+  async (name, note, urgent) => {
+    await write([
+      user(1, "Subject"),
+      user(
+        2,
+        `<command-message>${name}</command-message>
+<command-name>/${name}</command-name>
+<command-args>${note}</command-args>`,
+      ),
+      user(
+        3,
+        `Zack chat save request.\nInstructions\n/save ${note.split(" ")[0]}`,
+        { isMeta: true },
+      ),
+      assistant(4, call),
+    ]);
+    const args = name.endsWith("-asap") ? ["--urgent"] : [];
+    await save([...args, "--from-command"], empty);
+    expect(sent().meta).toMatchObject({ urgent, note });
+    expect(sent().text).toContain(`Note from the user: ${note}`);
+    expect(sent().text).not.toMatch(/mcp__|Instructions|<command-/);
+  },
+);
+
 it("uses the MCP note without copying the prompt into the transcript", async () => {
   await write([
     user(1, "Subject"),
