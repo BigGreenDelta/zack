@@ -724,6 +724,25 @@ impl Worker {
         if !self.shown {
             return Ok(());
         }
+        // An answer goes out with the restore counter of the replica. Before the restored rows are here
+        // that is still the one the server refused, and it would refuse the answer as well.
+        let refused = |w: &mut Work| w.kept.first()?.remote.get("restores").cloned();
+        if self.store.work(page, refused)? == Some(json!(self.store.restore_counter()?)) {
+            self.held.insert(page.into());
+            return Ok(());
+        }
+        self.held.remove(page);
+        self.tell_now(page)
+    }
+    /// The restored rows are on screen, so whatever waited for them can be answered now.
+    pub(super) fn tell_held(&mut self) {
+        for page in std::mem::take(&mut self.held) {
+            if let Err(e) = self.tell_now(&page) {
+                tracing::warn!("kept edit: {e}");
+            }
+        }
+    }
+    fn tell_now(&mut self, page: &str) -> rusqlite::Result<()> {
         let mut now = self.store.work(page, |w| w.shown())?;
         if let Some(k) = &mut now {
             let queue = self.store.pending()?;
