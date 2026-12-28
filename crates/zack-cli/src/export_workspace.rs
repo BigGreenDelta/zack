@@ -482,6 +482,8 @@ struct Fact {
 
 /// A file of the export as its path parts.
 type Place = Vec<String>;
+/// Rows by the time they are from.
+type Dated = Vec<(String, Id)>;
 
 struct IssueRef {
     number: u32,
@@ -517,9 +519,9 @@ struct Book {
     children: HashMap<Id, Vec<Id>>,
     relations: HashMap<Id, Vec<(&'static str, Id)>>,
     /// Comment ids per issue, oldest first.
-    comments: HashMap<Id, Vec<(String, Id)>>,
+    comments: HashMap<Id, Dated>,
     /// Fact ids per page, oldest first.
-    facts: BTreeMap<Id, Vec<(String, Id)>>,
+    facts: BTreeMap<Id, Dated>,
     newest: String,
     private: usize,
 }
@@ -749,8 +751,8 @@ impl Book {
             }
         }
     }
-    /// A reference as a link, or as it is written when it leads out of the export.
-    fn source(&self, spool: &Spool, from: &[String], reference: &str) -> Result<String> {
+    /// A reference as a link, when it leads to something in this export.
+    fn source(&self, spool: &Spool, from: &[String], reference: &str) -> Result<Option<String>> {
         if let Some(id) = reference
             .strip_prefix("comment:")
             .and_then(|id| id.parse::<Id>().ok())
@@ -760,16 +762,15 @@ impl Book {
                 .is_some_and(|c| c.contains_key(&id))
         {
             let comment: Comment = spool.get("comment", id)?;
-            return Ok(format!(
+            return Ok(Some(format!(
                 "a comment by {} on {}",
                 self.person(comment.author),
                 self.issue_link(from, comment.issue)
-            ));
+            )));
         }
-        Ok(self.target(reference).map_or_else(
-            || plain(reference),
-            |(label, place)| link(&label, from, place),
-        ))
+        Ok(self
+            .target(reference)
+            .map(|(label, place)| link(&label, from, place)))
     }
     /// Text written in Zack, with its links turned into links between these files.
     fn markdown(&self, from: &[String], text: &str) -> String {
@@ -954,6 +955,7 @@ impl Book {
                         "\n> Evidence: {} ({})\n",
                         plain(&evidence.note),
                         self.source(spool, from, &evidence.source_ref)?
+                            .unwrap_or_else(|| plain(&evidence.source_ref))
                     ));
                     if let Some(quote) = evidence.quote {
                         text.push_str(&format!("> \"{}\"\n", plain(&quote)));
@@ -995,7 +997,7 @@ impl Book {
         text.push_str(&self.markdown(from, body));
         let mut back = vec![];
         for reference in &page.backlinks {
-            back.push(self.source(spool, from, reference)?);
+            back.extend(self.source(spool, from, reference)?);
         }
         back.sort();
         back.dedup();
@@ -1110,7 +1112,7 @@ impl Book {
         if self.facts.is_empty() {
             text.push_str("\nNone.\n");
         }
-        let mut pages: Vec<(Option<&PageRef>, &Vec<(String, Id)>)> = self
+        let mut pages: Vec<(Option<&PageRef>, &Dated)> = self
             .facts
             .iter()
             .map(|(page, facts)| (self.pages.get(page), facts))
@@ -1143,6 +1145,7 @@ impl Book {
                 text.push_str(&format!(
                     "  Source: {}\n",
                     self.source(spool, from, &fact.source_ref)?
+                        .unwrap_or_else(|| plain(&fact.source_ref))
                 ));
             }
         }
@@ -1313,8 +1316,8 @@ fn rewrite_line(line: &str, link: &impl Fn(&str) -> Option<String>, out: &mut St
     while let Some(at) = rest.find(['\\', '`', '[', '{']) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let taken = if rest.starts_with('\\') {
-            let next = rest[1..].chars().next().map_or(0, char::len_utf8);
+        let taken = if let Some(escaped) = rest.strip_prefix('\\') {
+            let next = escaped.chars().next().map_or(0, char::len_utf8);
             out.push_str(&rest[..1 + next]);
             1 + next
         } else if rest.starts_with('`') {
