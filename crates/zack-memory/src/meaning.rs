@@ -619,5 +619,7 @@ mod tests {
             ["Gilt z. B. ab dem 14. Januar.", "Danach nicht."]
         );
         assert_eq!(split(&"Ein Satz. ".repeat(100_000)).len(), MOST);
+        // One line without a break. Looking back at every letter would take minutes.
+        assert_eq!(split(&"x".repeat(1_000_000)).len(), MOST);
     }
 }
