@@ -223,6 +223,41 @@ default_tools_approval_mode = "approve"
         return done.stdout
 
 
+class Server:
+    """An OpenCode server that somebody started for themselves, without the background service."""
+
+    def __init__(self, day, agent):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = str(free.getsockname()[1])
+        self.agent, self.url, self.password = agent, f"http://127.0.0.1:{port}", uuid.uuid4().hex
+        log = open(day.dir / f"opencode-{port}.log", "ab")
+        self.process = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", port],
+                                        env={**agent.env, "OPENCODE_PASSWORD": self.password}, cwd=agent.work,
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        day.open.append(self)
+
+        def up():
+            with contextlib.suppress(OSError):
+                socket.create_connection(("127.0.0.1", int(port)), 1).close()
+                return True
+
+        until("the OpenCode server", up)
+
+    def say(self, words):
+        """A new session that is told this. Returns its id."""
+        call = lambda path, body: self.agent.run("opencode", "--server", self.url, "api", "POST", path, "--data",
+                                                 json.dumps(body), OPENCODE_PASSWORD=self.password)
+        session = json.loads(call("/api/session", {"location": {"directory": str(self.agent.work)}}))["data"]["id"]
+        call(f"/api/session/{session}/prompt", {"text": words})
+        return session
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(10)
+
+
 def schema():
     """Migrates an empty database, as the first start of a server does."""
     url = os.environ["DATABASE_URL"]
@@ -421,6 +456,21 @@ def claude_closed(day):
 
 
 @case("claude")
+def claude_withdrawn(day):
+    """The owner takes the question back. There is no answer, so nobody goes on."""
+    id, words = day.ask()
+    window = day.a.claude("claude-withdrawn", words)
+    day.asked(id)
+    time.sleep(3)
+    window.close()
+    time.sleep(2)
+    day.owner("request.stop", {"id": id, "expected": day.request(id)["rev"], "reason": "Not needed any more"})
+    day.never(id)
+    if day.receipt(id):
+        raise Wrong("the card says something about a session that got no answer")
+
+
+@case("claude")
 def two_sessions(day):
     """Two sessions of one connection. One is closed, and only that one asked."""
     other = day.a.claude("two-other", "Hello")
@@ -490,6 +540,33 @@ def codex_without_daemon(day):
     day.asked(id)
     day.answer(id)
     day.once(id, "resumed", "Codex")
+
+
+@case("opencode")
+def opencode_own_server(day):
+    """The session is in a server of its own, with its own port and password."""
+    id, words = day.ask()
+    Server(day, day.b).say(words)
+    day.asked(id)
+    time.sleep(3)
+    day.answer(id)
+    day.once(id, "delivered", "OpenCode")
+
+
+@case("opencode")
+def opencode_stopped(day):
+    """That server ended long before the answer, and there is no background service."""
+    id, words = day.ask()
+    server = Server(day, day.b)
+    server.say(words)
+    day.asked(id)
+    time.sleep(3)
+    server.close()
+    time.sleep(2)
+    day.answer(id)
+    day.once(id, "resumed", "OpenCode")
+    if day.b.run("opencode", "service", "status").strip() != "stopped":
+        raise Wrong("Zack started a background service that nobody asked for")
 
 
 @case("opencode")

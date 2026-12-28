@@ -221,7 +221,12 @@ impl Asks {
         };
         let found = found.into_iter().filter_map(|r| {
             let ask = self.get(r["id"].as_str()?.parse().ok()?).ok()??;
-            settled(ask.role, r["state"].as_str()?).then_some(ask)
+            let state = r["state"].as_str()?;
+            if void(state) {
+                self.done(ask.request);
+                return None;
+            }
+            settled(ask.role, state).then_some(ask)
         });
         found.collect()
     }
@@ -258,6 +263,11 @@ pub fn got(op: &str, data: &Value) -> Option<Id> {
     let asked = op == "key.request" && data["state"] == "pending";
     let id = asked.then(|| data["id"].as_str())??;
     id.parse().ok()
+}
+/// Ended without an answer: taken back, or nobody decided in time. There is nothing to go on
+/// with, so it starts no session and no card says that one works again.
+pub fn void(state: &str) -> bool {
+    matches!(state, "withdrawn" | "expired")
 }
 /// Whether a request in this state still lets its session wait.
 pub fn settled(role: Role, state: &str) -> bool {

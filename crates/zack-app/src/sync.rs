@@ -441,6 +441,8 @@ struct Worker {
     /// Server receipts keyed by the exact local write that produced them.
     done: HashMap<String, String>,
     uncertain: HashSet<String>,
+    /// Events that were answers. The server takes none of them back.
+    answers: HashSet<String>,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<String, (String, String)>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -511,6 +513,7 @@ impl Worker {
             seen: 0,
             done: HashMap::new(),
             uncertain: HashSet::new(),
+            answers: HashSet::new(),
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             vault_open: false,
@@ -915,6 +918,9 @@ impl Worker {
                     self.leases_dirty |= p.op.starts_with("key.");
                     let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
+                        if p.op == "request.answer" {
+                            self.answers.insert(e.into());
+                        }
                         self.done.insert(p.key.clone(), e.into());
                     }
                     self.uncertain.remove(&p.key);
@@ -964,6 +970,13 @@ impl Worker {
                         }
                     }
                     let why = match e["code"].as_str() {
+                        _ if p.op == "event.undo"
+                            && p.input["event_id"]
+                                .as_str()
+                                .is_some_and(|e| self.answers.contains(e)) =>
+                        {
+                            "An answer is final, because the agent may already work with it. Write a comment if something has changed.".to_string()
+                        }
                         _ if p.op == "event.undo" => {
                             "Could not undo. Check the latest changes.".to_string()
                         }

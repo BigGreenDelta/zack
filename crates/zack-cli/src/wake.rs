@@ -380,9 +380,13 @@ impl Waker {
                 self.decided(&ask, found["outcome"]["text"] == GO_ON)?;
                 continue;
             }
+            if asks::void(state) {
+                self.asks.done(*id);
+                continue;
+            }
             ask.answered = Some(Answered {
                 at: crate::now(),
-                person: ask.person && !matches!(state, "expired" | "fallback"),
+                person: ask.person && state != "fallback",
             });
             self.asks.save(&ask)?;
         }
@@ -553,10 +557,18 @@ impl Waker {
         }
         // A record is written a moment after the fact.
         let settled = age > Duration::from_secs(5);
+        let host = desk.seat.host;
         let lost = match wake.route {
             Route::Inbox => match self.place(&desk.seat) {
                 // The process there remembers the id, so this cannot arrive twice.
-                Place::Here(_) if !wake.sent => return self.send(desk, wake).await.map(Some),
+                Place::Here(_) if !wake.sent && (host == Host::Claude || age < COMMAND) => {
+                    return self.send(desk, wake).await.map(Some);
+                }
+                // Its server refuses it, and asking on would not change that.
+                Place::Here(_) if !wake.sent => {
+                    desk.failed = TRIES;
+                    true
+                }
                 Place::Here(_) => false,
                 Place::Elsewhere if self.started.elapsed() < GATHER => false,
                 Place::Elsewhere | Place::Closed => settled,
@@ -596,7 +608,8 @@ impl Waker {
     }
     /// The text is in the session's own record, or the agent has read every answer.
     async fn proof(&self, seat: &Seat, wake: &Wake) -> Result<Proof> {
-        if wake.route == Route::Server && wake.sent {
+        // OpenCode confirms each message. The others say nothing.
+        if seat.host == Host::Opencode && wake.route != Route::Resume && wake.sent {
             return Ok(Proof::Told);
         }
         let mut unread = false;
@@ -605,6 +618,15 @@ impl Waker {
         }
         if !unread {
             return Ok(Proof::Told);
+        }
+        if seat.host == Host::Opencode {
+            // As long as something has the session open, its own server is the one to ask.
+            if matches!(self.place(seat), Place::Here(_)) || !self.free(seat)? {
+                return Ok(Proof::NotTold);
+            }
+            return Ok(record(seat)
+                .await
+                .map_or(Proof::Unknown, |said| took(&said, &wake.text)));
         }
         let (seat, text, from) = (seat.clone(), wake.text.clone(), wake.from);
         Ok(blocking(move || seat.told(&text, from)).await)
@@ -693,7 +715,21 @@ impl Waker {
                     None => return self.leave(desk, asks),
                 }
             }
-            (Host::Opencode, _) => Route::Server,
+            (Host::Opencode, Place::Here(_)) => Route::Inbox,
+            (Host::Opencode, place) => {
+                let open = matches!(place, Place::Elsewhere);
+                if open && self.started.elapsed() < GATHER {
+                    return Ok(CHECK);
+                }
+                if service_runs(&desk.seat).await {
+                    Route::Server
+                } else if open || record(&desk.seat).await.is_none() {
+                    // A session that it does not know would be made up by the start.
+                    return self.leave(desk, asks);
+                } else {
+                    Route::Resume
+                }
+            }
         };
         let requests: Vec<Id> = asks.iter().map(|a| a.request).collect();
         let seat = desk.seat.clone();
@@ -768,7 +804,9 @@ impl Waker {
         };
         let args: Vec<&str> = match seat.host {
             Host::Claude => vec!["-p", "--resume", &seat.session, text],
-            _ => vec![
+            // With a server that ends together with the turn.
+            Host::Opencode => vec!["--standalone", "run", "--session", &seat.session, text],
+            Host::Codex => vec![
                 "exec",
                 "resume",
                 "--skip-git-repo-check",
@@ -1030,7 +1068,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     }
 }
 /// The client's own command as the session knew it, with nothing of Zack's in its environment.
-fn client_command(seat: &Seat) -> Result<tokio::process::Command> {
+pub(crate) fn client_command(seat: &Seat) -> Result<tokio::process::Command> {
     let program: PathBuf = seat::program(seat).ok_or_else(|| {
         Error::invalid(format!("the command {} was not found", seat.host.command()))
     })?;
@@ -1054,12 +1092,59 @@ async fn command(seat: &Seat, wake: &Wake) -> Result<()> {
             command.arg("--resume");
         }
         _ => {
-            let id = format!("msg_zack{}", wake.id.simple());
-            let body = json!({"id":id,"text":wake.text,"description":"Zack"});
-            let path = format!("/api/session/{}/synthetic", seat.session);
-            command.args(["api", "POST", &path, "--data", &body.to_string()]);
+            // Without a service this command would start one.
+            if !service_runs(seat).await {
+                return Err(Error::invalid("its background service ended"));
+            }
+            command.args(message(seat, wake.id, &wake.text));
         }
     }
+    finish(seat, command).await
+}
+/// A message under an id of ours, which OpenCode takes only once.
+pub(crate) fn message(seat: &Seat, wake: Id, text: &str) -> [String; 5] {
+    let id = format!("msg_zack{}", wake.simple());
+    let body = json!({"id":id,"text":text,"description":"Zack"});
+    let path = format!("/api/session/{}/synthetic", seat.session);
+    ["api", "POST", &path, "--data", &body.to_string()].map(String::from)
+}
+/// What OpenCode has of this session, newest first. `None` if it does not know the session. It is
+/// read with a server that ends again.
+async fn record(seat: &Seat) -> Option<Vec<Value>> {
+    let path = format!("/api/session/{}/message", seat.session);
+    let said = said(seat, &["--standalone", "api", "GET", &path]).await?;
+    let said: Value = serde_json::from_slice(&said).ok()?;
+    said["data"].as_array().cloned()
+}
+/// A message can be stored without a turn. Only what the agent did after it is a proof.
+fn took(said: &[Value], text: &str) -> Proof {
+    let told = said
+        .iter()
+        .skip_while(|m| m["type"] != "assistant")
+        .any(|m| {
+            matches!(m["type"].as_str(), Some("user" | "synthetic"))
+                && m["text"].as_str().is_some_and(|t| t.contains(text))
+        });
+    if told { Proof::Told } else { Proof::NotTold }
+}
+/// Asked first, because every other command would start the service.
+async fn service_runs(seat: &Seat) -> bool {
+    let status = said(seat, &["service", "status"]).await;
+    status.is_some_and(|s| !String::from_utf8_lossy(&s).trim().starts_with("stopped"))
+}
+async fn said(seat: &Seat, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = client_command(seat).ok()?;
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(COMMAND, command.output()).await;
+    let output = output.ok()?.ok()?;
+    output.status.success().then_some(output.stdout)
+}
+/// Runs it to its end.
+pub(crate) async fn finish(seat: &Seat, mut command: tokio::process::Command) -> Result<()> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1075,5 +1160,26 @@ async fn command(seat: &Seat, wake: &Wake) -> Result<()> {
     match status.success() {
         true => Ok(()),
         false => Err(Error::invalid(format!("{name} ended with {status}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_message_is_no_proof_until_the_agent_did_something() {
+        let row = |kind: &str, text: &str| json!({"type":kind,"text":text});
+        let (ours, reply) = (row("synthetic", "Zack: one"), row("assistant", ""));
+        let old = row("user", "Hello");
+        let is = |said: &[&Value]| {
+            let said: Vec<Value> = said.iter().map(|v| (*v).clone()).collect();
+            took(&said, "Zack: one")
+        };
+        // Newest first.
+        assert_eq!(is(&[&reply, &ours, &reply, &old]), Proof::Told);
+        assert_eq!(is(&[&ours, &reply, &old]), Proof::NotTold);
+        assert_eq!(is(&[&reply, &old]), Proof::NotTold);
+        assert_eq!(is(&[]), Proof::NotTold);
     }
 }

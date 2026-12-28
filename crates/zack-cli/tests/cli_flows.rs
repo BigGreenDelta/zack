@@ -4040,6 +4040,7 @@ impl Desk {
             path: Some(format!("{}:/usr/bin:/bin", path.display())),
             hosted: false,
             machine: seat::machine().into(),
+            server: None,
         }
     }
     fn asks(&self) -> Asks {
@@ -4098,6 +4099,42 @@ async fn answers_wake_the_closed_session_that_asked_once() {
     assert!(!desk.told(&synced, "resumed") && !desk.told(&synced, "open_session"));
     let env = fs::read_to_string(desk.bench.home.0.join("env")).unwrap();
     assert_eq!(env, "ZACK_WOKEN=1\n");
+}
+
+/// Nobody decided, so there is nothing to go on with. A stated fallback is a decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_without_an_answer_wakes_nobody() {
+    let desk = Desk::new(CLAUDE_LINE).await;
+    let put = |n: u128, state: &str| {
+        let id = desk.answered(n, true, desk.seat(n));
+        let state = (state.into(), String::new());
+        desk.states.lock().unwrap().insert(id.clone(), state);
+        id
+    };
+    let ended = [put(121, "withdrawn"), put(122, "expired")];
+    let fallback = put(123, "fallback");
+    let (mut child, _) = listener(&desk.bench).await;
+    until("the receipt", || desk.told(&fallback, "resumed")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    child.kill().await.unwrap();
+    let starts = desk.starts();
+    assert!(
+        starts.len() == 1 && starts[0].contains(&fallback),
+        "{starts:?}"
+    );
+    for id in &ended {
+        for state in ["resumed", "delivered", "working", "open_session"] {
+            assert!(!desk.told(id, state), "{state}");
+        }
+        assert!(desk.asks().get(id.parse().unwrap()).unwrap().is_none());
+    }
+    // An agent that sees it for itself is not reported as one that goes on either.
+    let seat = desk.seat(124);
+    desk.asks()
+        .begin(Id::from_u128(124), Role::Asked, true, seat)
+        .unwrap();
+    let list = json!({"items":[{"id":Id::from_u128(124),"state":"withdrawn"}]});
+    assert!(desk.asks().answers("request.list", &list).is_empty());
 }
 
 /// A session that was started again still works when the next answer comes. It is no failure, and

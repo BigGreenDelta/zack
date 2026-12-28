@@ -9,6 +9,7 @@ use crate::{
     daemon,
     error::{Error, Result},
     seat::{self, Host, Seat},
+    wake,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -280,6 +281,9 @@ impl Bridge {
         if held(&self.posted).contains(&wake) {
             return Posted::Done;
         }
+        if self.host == Host::Opencode {
+            return self.pass(message, wake, text).await;
+        }
         // The inbox belongs to the window, and the window can show another session by now.
         match claude(true).await {
             Some((seat, _)) if message["session"] == seat.session.as_str() => {}
@@ -292,6 +296,34 @@ impl Bridge {
             }
             Err(e) => {
                 eprintln!("Zack cannot reach the inbox of this session: {e}");
+                Posted::Failed
+            }
+        }
+    }
+}
+impl Bridge {
+    /// OpenCode's server started this process, so its address and its password are here. The same
+    /// id arrives only once, however often it is sent.
+    async fn pass(&self, message: &Value, wake: Id, text: &str) -> Posted {
+        let session = message["session"].as_str().unwrap_or_default();
+        let seat = held(&self.seen).get(session).map(|(seat, _)| seat.clone());
+        let Some(seat) = seat else {
+            return Posted::Gone;
+        };
+        let sent = async {
+            let server = seat::opencode_server()
+                .ok_or_else(|| Error::invalid("the address of its server is not known"))?;
+            let mut command = wake::client_command(&seat)?;
+            command.args(server).args(wake::message(&seat, wake, text));
+            wake::finish(&seat, command).await
+        };
+        match sent.await {
+            Ok(()) => {
+                held(&self.posted).insert(wake);
+                Posted::Done
+            }
+            Err(e) => {
+                eprintln!("Zack cannot reach this session: {e}");
                 Posted::Failed
             }
         }

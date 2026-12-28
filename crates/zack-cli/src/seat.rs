@@ -75,6 +75,9 @@ pub struct Seat {
     /// The computer it is on, because people keep their settings in synced folders.
     #[serde(default)]
     pub machine: String,
+    /// OpenCode: the server that held the session when it asked, see `server`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 /// What the session's own record says about a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +121,11 @@ impl Seat {
                     Err(_) => Some(false),
                 }
             }
-            Host::Opencode => None,
+            Host::Opencode => {
+                let known = self.server.as_deref()?;
+                let pid = known.split(' ').next()?.parse().ok()?;
+                Some(server(pid).as_deref() == Some(known))
+            }
         }
     }
     /// Length of the session's own record. `None` if this folder does not know the session.
@@ -361,6 +368,7 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
         path: var("PATH").and_then(|p| p.into_string().ok()),
         hosted: hosted(Host::Claude),
         machine: machine().into(),
+        server: None,
     };
     let above = ancestors();
     let mine = |entries: Vec<Entry>| {
@@ -407,8 +415,51 @@ pub fn hosted(host: Host) -> bool {
         Host::Claude => var("CLAUDE_CODE_ENTRYPOINT").is_some_and(|v| v != "cli"),
         // An app server that is not Codex's own daemon belongs to an editor or an app.
         Host::Codex => hosted_codex(&[std::os::unix::process::parent_id()]),
-        Host::Opencode => has(&arguments(std::os::unix::process::parent_id()), "--stdio"),
+        // With `--standalone` it is OpenCode itself that talks to its server this way.
+        Host::Opencode => {
+            let above = ancestors();
+            let is = |n: usize, what| above.get(n).is_some_and(|pid| has(&arguments(*pid), what));
+            is(0, "--stdio") && !is(1, "--standalone")
+        }
     }
+}
+
+/// A process and when it began, because numbers are used again.
+fn server(pid: u32) -> Option<String> {
+    let began = match cfg!(target_os = "linux") {
+        true => stat(pid)?.get(19)?.clone(),
+        false => ps(pid, "lstart=")?,
+    };
+    Some(format!("{pid} {began}"))
+}
+/// How a command reaches the OpenCode server that started this process. Its own background service
+/// needs no address. `None` if the server does not say where it listens.
+pub fn opencode_server() -> Option<Vec<String>> {
+    address(&arguments(std::os::unix::process::parent_id()))
+}
+fn address(args: &[String]) -> Option<Vec<String>> {
+    if args.iter().any(|a| a == "--service") {
+        return Some(vec![]);
+    }
+    let value = |name: &str| {
+        let next = args.iter().skip_while(|a| *a != name).nth(1);
+        let joined = || {
+            args.iter()
+                .find_map(|a| a.strip_prefix(&format!("{name}=")))
+        };
+        next.map(String::as_str).or_else(joined)
+    };
+    if !args.iter().any(|a| a == "serve") {
+        return None;
+    }
+    let host = match value("--hostname") {
+        None | Some("0.0.0.0" | "::") => "127.0.0.1".into(),
+        Some(host) if host.contains(':') => format!("[{host}]"),
+        Some(host) => host.to_owned(),
+    };
+    // Without one it takes this. If it had to move, the wrong server refuses the password or the id.
+    let port: u16 = value("--port").unwrap_or("4096").parse().ok()?;
+    (port != 0).then(|| vec!["--server".into(), format!("http://{host}:{port}")])
 }
 
 /// The session that made this call, for the clients that say so.
@@ -440,6 +491,7 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
         path: var("PATH").and_then(|p| p.into_string().ok()),
         hosted: hosted(host),
         machine: machine().into(),
+        server: (host == Host::Opencode).then(|| server(above)).flatten(),
     })
 }
 /// The session whose shell runs this process, if an agent and not a person does.
@@ -500,4 +552,28 @@ pub fn program(seat: &Seat) -> Option<PathBuf> {
             .map(|dir| dir.join(seat.host.command()))
             .find(|file| file.is_absolute() && file.is_file())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_an_opencode_server_is_in_its_command() {
+        let of = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            address(&args).map(|a| a.join(" "))
+        };
+        let at = |url: &str| Some(format!("--server http://{url}"));
+        assert_eq!(of("opencode serve --port 5000"), at("127.0.0.1:5000"));
+        assert_eq!(
+            of("opencode serve --hostname=0.0.0.0"),
+            at("127.0.0.1:4096")
+        );
+        assert_eq!(of("opencode serve --hostname ::1 --port=7"), at("[::1]:7"));
+        assert_eq!(of("opencode serve --service"), Some(String::new()));
+        // It took a free one and tells only the program that started it.
+        assert_eq!(of("opencode serve --stdio --port 0"), None);
+        assert_eq!(of("sh -c something"), None);
+    }
 }

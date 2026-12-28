@@ -369,6 +369,26 @@ async fn desktop_writes() {
         card.receipt == zack_app::model::Receipt::None,
         "no undo of a later change"
     );
+    ui.state.apply(Act::Undo { sure: true });
+    until(&mut ui, "the refusal", |s| {
+        let said = s.toast.as_ref().map_or("", |t| &t.text);
+        said.contains("An answer is final") && s.ask(&q).is_none()
+    })
+    .await;
+    let input = json!({"id":q,"expected":"2","reason":"Changed my mind"});
+    let request = stack
+        .browser(Method::POST, "/api/v1/op/request.stop")
+        .header(CONTENT_TYPE, JSON)
+        .header("idempotency-key", format!("owner-{}", Id::new_v4()));
+    let refused = stack.send(request.body(input.to_string())).await.is(409);
+    let refused = refused.json()["error"].take();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("An answer is final")
+    );
+    assert!(refused["next_step"].as_str().unwrap().contains("comment"));
     ui.state.question.text = "Still needed?".into();
     act!(Act::Ask(id.clone()));
     let q = ui.state.db.inbox[0].id.clone();
