@@ -2285,7 +2285,6 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
     let (_out, rx) = mpsc::channel();
     let mut handle = Handle {
         origin: String::new(),
-        bound: false,
         legacy: vec![],
         agents: None,
         tx,
