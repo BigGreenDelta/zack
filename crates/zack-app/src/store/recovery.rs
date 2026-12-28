@@ -130,15 +130,32 @@ impl Store {
             .map_err(unreadable)?
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(unreadable)?;
-        files.sort_by_key(std::fs::DirEntry::file_name);
+        // Old editors have no timestamps of their own. Join drafts from the
+        // oldest cache first, including commits still in SQLite's write-ahead log.
+        files.retain(|entry| {
+            let path = entry.path();
+            bound(&path)
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.ends_with(".sqlite3") && !name.starts_with("work-"))
+        });
+        files.sort_by_cached_key(|entry| {
+            let modified = |path: &Path| {
+                path.symlink_metadata()
+                    .ok()
+                    .filter(|m| m.len() > 0)
+                    .and_then(|m| m.modified().ok())
+            };
+            let path = entry.path();
+            let time = modified(&path).max(modified(&path.with_extension("sqlite3-wal")));
+            (time, entry.file_name())
+        });
         for entry in files {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
                 continue;
             };
-            if !bound(&path) || !name.ends_with(".sqlite3") || name.starts_with("work-") {
-                continue;
-            }
             let prior = sources.get(name);
             let mut imported = prior.cloned().flatten().unwrap_or_default();
             let old = match read_source(&entry, name, who, &mut imported) {
@@ -296,7 +313,7 @@ fn read_source(
         // receipt. Only those successors can safely follow its revision in settle.
         let mut sent_on = optional("sent_on")?;
         if sent_on.is_none()
-            && matches!(pending.op.as_str(), "page.save" | "project.save")
+            && pending.is_save()
             && let Some(id) = pending.input["id"].as_str()
             && !saves.insert((pending.op.clone(), id.to_owned(), pending.base_rev.clone()))
             && !undo
@@ -730,12 +747,18 @@ mod tests {
         let who = person("same");
         let mut old = Store::open(Some(&dir.join(who.file_name())))?;
         assert!(old.bind(&who)?);
-        for op in ["page.save", "project.save"] {
-            for number in [1, 2] {
+        let saves = [
+            ("page.save", "title"),
+            ("project.save", "name"),
+            ("contact.save", "name"),
+            ("note.save", "text"),
+        ];
+        for (op, field) in saves {
+            for number in [1, 2, 3] {
                 old.push(&pending(
                     &format!("{op}{number}"),
                     op,
-                    json!({"id":op,"expected":"1","title":number.to_string()}),
+                    json!({"id":op,"expected":"1",(field):number.to_string()}),
                 ))?;
             }
         }
@@ -744,16 +767,18 @@ mod tests {
         drop(old);
         let mut dest = Store::open(Some(&dir.join(who.work_file())))?;
         assert!(dest.bind(&who)? && dest.resume(&who)?);
-        for op in ["page.save", "project.save"] {
-            dest.settle(&format!("{op}1"), None, Some((op, "1", "2")))?;
+        for (from, to, left) in [("1", "2", 2), ("2", "3", 1)] {
+            for (op, _) in saves {
+                dest.settle(&format!("{op}{from}"), None, Some((op, from, to)))?;
+            }
+            let writes = dest.pending()?;
+            assert_eq!(writes.len(), saves.len() * left);
+            assert!(
+                writes
+                    .iter()
+                    .all(|p| p.base_rev == to && p.input["expected"] == to)
+            );
         }
-        let writes = dest.pending()?;
-        assert_eq!(writes.len(), 2);
-        assert!(
-            writes
-                .iter()
-                .all(|p| p.base_rev == "2" && p.input["expected"] == "2")
-        );
         drop(dest);
         std::fs::remove_dir_all(dir).unwrap();
         Ok(())
@@ -789,7 +814,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zack-app-{}", uuid::Uuid::new_v4()));
         let who = person("new");
         let file = dir.join(who.work_file());
-        for login in ["one", "two"] {
+        let mut order = ["one", "two"];
+        order.sort_by_key(|login| std::cmp::Reverse(person(login).file_name()));
+        for (index, login) in order.into_iter().enumerate() {
             let old = person(login);
             let mut s = Store::open(Some(&dir.join(old.file_name())))?;
             assert!(s.bind(&old)?);
@@ -809,6 +836,15 @@ mod tests {
                 Some("4"),
             )?;
             s.db.execute_batch("ALTER TABLE pending DROP COLUMN sent_on")?;
+            drop(s);
+            let modified = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000 + index as u64 * 60);
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(old.file_name()))
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
         }
         let other = Identity {
             actor_id: "you".into(),
@@ -854,7 +890,7 @@ mod tests {
         let text = first.drafts()?.unwrap();
         assert_eq!(text["dialogs"].as_array().unwrap().len(), 2);
         let words = text["comments"]["i"].as_str().unwrap();
-        assert!(words.contains("one") && words.contains("two"));
+        assert_eq!(words, order.join("\n\n"));
         assert_eq!(text["comments"]["here"], "in this file");
         assert_eq!(export(&file)?.len(), 6);
         first.settle(&existing.key, None, None)?;
