@@ -106,7 +106,11 @@ impl State {
             })
             .collect();
         proofs.extend(self.refused_proofs.iter().map(waiting));
-        json!({"comments": comments, "refused": refused, "answers": typed_in(&self.reply),
+        let mut contacts = self.contacts.half.clone();
+        contacts.extend(self.contacts.typed_half());
+        let line = Some(&self.contacts.add).filter(|e| typed(e));
+        let lines: Vec<_> = line.iter().map(|e| &e.text).collect();
+        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
             "dialogs": dialogs, "proofs": proofs})
     }
 
@@ -135,6 +139,11 @@ impl State {
             }
             for p in list("refused") {
                 all.add("comment", &[&p.to_string()]);
+            }
+            for (kind, of) in [("note", "contacts"), ("new contact", "contact_lines")] {
+                for v in list(of) {
+                    all.add(kind, &[&v.to_string()]);
+                }
             }
             for (kind, of) in [("comment", "comments"), ("answer", "answers")] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
@@ -214,6 +223,13 @@ impl State {
         self.refused_proofs
             .extend(list("proofs").iter().map(write_of));
         self.returning.extend(list("dialogs"));
+        self.contacts.half.extend(list("contacts"));
+        self.contacts.take_half();
+        if let Some(line) = d["contact_lines"][0].as_str()
+            && !typed(&self.contacts.add)
+        {
+            self.contacts.add = TextEdit::new(line);
+        }
         self.offer_comment();
     }
     /// One dialog at a time comes back, once nothing else is open.

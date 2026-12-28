@@ -167,15 +167,16 @@ fn patiently(act: impl Fn() -> io::Result<()>) -> bool {
 /// A rename that waits for a virus scanner, which looks into new files and blocks their folder.
 fn shift(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
-    for _ in 0..if cfg!(windows) { 40 } else { 0 } {
+    let mut tries = if cfg!(windows) { 40 } else { 0 };
+    loop {
         match fs::rename(from, to) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(e) if tries > 0 && e.kind() == io::ErrorKind::PermissionDenied => {
+                tries -= 1;
                 std::thread::sleep(Duration::from_millis(250));
             }
             done => return done,
         }
     }
-    fs::rename(from, to)
 }
 
 /// A name nobody uses yet: `notes.txt`, then `notes.txt.kept`, then `notes.txt.kept-2`.

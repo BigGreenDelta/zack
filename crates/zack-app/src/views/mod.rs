@@ -1,5 +1,6 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
+pub mod contacts;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
@@ -130,7 +131,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         Screen::Inbox => inbox::view(s, room),
         Screen::My | Screen::Issues => issues::view(s, cx, room),
-        Screen::Projects => projects::view(s, cx),
+        Screen::Projects => projects::view(s, cx, room),
         Screen::Views => projects::saved_views(s),
         Screen::Wiki => wiki::view(s, room),
         Screen::Agents => agents::view(s),
