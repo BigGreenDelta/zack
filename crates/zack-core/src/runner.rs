@@ -7,7 +7,7 @@ use crate::{Call, Core, Tx, issue_ready, issue_visible, sync};
 use sqlx::Row;
 use zack_proto::{
     ErrorCode, Id,
-    runner::{Files, Handed, Known, Leaving, Left, Task, Work},
+    runner::{Files, Handed, Known, Leaving, Left, Talk, Task, Work},
 };
 
 /// More than this waits its turn.
@@ -44,7 +44,8 @@ macro_rules! last_change {
 macro_rules! asks {
     () => {
         "EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.requester_id=$2
-           AND r.body->>'notice' IS DISTINCT FROM 'true' AND r.state IN ('pending','open','pending_release','released'))"
+           AND r.body->>'notice' IS DISTINCT FROM 'true' AND r.state IN ('pending','open','pending_release','released')
+           AND NOT EXISTS(SELECT FROM talk_shares s WHERE s.workspace_id=$1 AND s.request_id=r.id))"
     };
 }
 
@@ -97,6 +98,8 @@ macro_rules! asked {
     };
 }
 
+pub(crate) mod talk;
+
 /// What connection $5 of the viewer may start, how the issue in `known` stands, and which of `held`
 /// it has to give away.
 pub async fn work(
@@ -140,8 +143,9 @@ async fn leaving(
         " OR EXISTS(SELECT FROM audit_events r JOIN proposals p ON p.workspace_id=$1 AND 'proposal:'||p.id=r.subjects[1]
                WHERE r.workspace_id=$1 AND r.sync_seq=given.sync_seq AND r.op='proposal.resolve' AND p.author_id=$3)) THEN
              (SELECT f.folder FROM work_folders f JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id
-               WHERE f.workspace_id=$1 AND f.connection_id=$5 AND f.project_id=i.project_id AND q.starts_work) END AS folder
-         FROM issues i JOIN actors t ON t.workspace_id=$1 AND t.id=i.assignee_id AND t.kind='agent' LEFT JOIN ",
+               WHERE f.workspace_id=$1 AND f.connection_id=$5 AND f.project_id=i.project_id AND q.starts_work) END AS folder,
+             CASE WHEN t.kind='human' THEN t.name END AS person
+         FROM issues i JOIN actors t ON t.workspace_id=$1 AND t.id=i.assignee_id LEFT JOIN ",
         began!(),
         " JOIN ",
         begun!(),
@@ -163,6 +167,7 @@ async fn leaving(
         number: row.get("number"),
         folder: row.get("folder"),
         gone: row.get("gone"),
+        person: row.get("person"),
     };
     Ok(rows.iter().map(leaving).collect())
 }
@@ -193,6 +198,7 @@ impl Core {
             waits: false,
         };
         crate::issues::hand_over(&mut tx, call, &input).await?;
+        talk::ask_to_share(&mut tx, call, input.issue).await?;
         let key = format!("left:{}", input.run);
         let (_, hint) = sync::publish(&mut tx, who, &key).await?;
         tx.commit().await.map_err(db)?;
@@ -215,7 +221,8 @@ pub(crate) async fn starts(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<bool, Err
 pub(crate) async fn tasks(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Task>, ErrorCode> {
     let rows = asked!(viewer,
         "SELECT i.id,i.number,i.rev,i.project_id,f.folder,files.after AS files,files.created_at AS files_at,
-           (SELECT a.name FROM actors a WHERE a.workspace_id=$1 AND a.id=begun.actor_id AND a.id<>$2) AS before FROM issues i
+           (SELECT a.name FROM actors a WHERE a.workspace_id=$1 AND a.id=begun.actor_id AND a.id<>$2) AS before,
+           talk.steps AS talk_steps,talk.keys AS talk_keys,talk.open AS talk_open FROM issues i
          JOIN projects q ON q.workspace_id=$1 AND q.id=i.project_id AND q.starts_work
          JOIN work_folders f ON f.workspace_id=$1 AND f.connection_id=$5 AND f.project_id=i.project_id
          JOIN ",
@@ -228,7 +235,9 @@ pub(crate) async fn tasks(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Task>,
              WHERE e.workspace_id=$1 AND e.subjects[1]='issue:'||i.id AND e.op='runner.left' AND c->>'field'='handover'
              ORDER BY e.sync_seq DESC LIMIT 1) files ON true LEFT JOIN ",
         begun!(),
-        " begun ON true WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND ",
+        " begun ON true LEFT JOIN ",
+        talk::last_talk!(),
+        " talk ON true WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND ",
         issue_visible!(),
         " AND ",
         persons_word!("given"),
@@ -259,6 +268,12 @@ pub(crate) async fn tasks(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Task>,
             commit,
             at: row.get("files_at"),
         });
+        let steps: Option<i32> = row.get("talk_steps");
+        let talk = steps.map(|steps| Talk {
+            steps: steps.into(),
+            keys: row.get("talk_keys"),
+            open: row.get("talk_open"),
+        });
         let from: Option<String> = row.get("before");
         Task {
             id: row.get("id"),
@@ -266,7 +281,7 @@ pub(crate) async fn tasks(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Task>,
             rev: row.get::<i64, _>("rev").to_string(),
             project: row.get("project_id"),
             folder: row.get("folder"),
-            handed: from.map(|from| Handed { from, files }),
+            handed: from.map(|from| Handed { from, files, talk }),
         }
     };
     Ok(rows.iter().map(task).collect())

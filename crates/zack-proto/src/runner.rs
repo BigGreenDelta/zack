@@ -25,6 +25,9 @@ pub struct Leaving {
     pub folder: Option<String>,
     /// Somebody else is at it already.
     pub gone: bool,
+    /// The person who has it now, if it is a person.
+    #[serde(default)]
+    pub person: Option<String>,
 }
 /// What a computer says once when it gives a run away.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,11 +38,29 @@ pub struct Left {
     /// All its files, on the remote.
     pub commit: Option<String>,
 }
+/// What the session of an agent has said and done so far on an issue.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    pub issue: Id,
+    pub steps: Vec<crate::dto::Step>,
+    /// How many keys were taken out of it.
+    pub keys: u32,
+}
 /// Who had it before, and the last files that somebody handed over.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Handed {
     pub from: String,
     pub files: Option<Files>,
+    #[serde(default)]
+    pub talk: Option<Talk>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Talk {
+    pub steps: i64,
+    pub keys: i64,
+    /// This agent may read it. Otherwise the person it came from was asked.
+    pub open: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Files {

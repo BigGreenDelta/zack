@@ -355,6 +355,7 @@ impl Core {
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
+            Input::TalkRead(v) => serde_json::to_value(runner::talk::read(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
                 serde_json::to_value(issues::issue_create(tx, call, *v).await?)

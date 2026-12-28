@@ -44,34 +44,35 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 22 | `issue.transition` | write | `V,status:Status,evidence?:Proof` | `Issue` | zack_write |
 | 23 | `issue.relate` | write | `V,to:Id,relation:Relation,remove:bool` | `Edge` | zack_write |
 | 24 | `issue.comment` | write | `id:Id,issue:Id,body:str,evidence?:Proof,link_pr?:PrTarget` | `Comment` | zack_write |
-| 25 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
-| 26 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
-| 27 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
-| 28 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
-| 29 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
-| 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
-| 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
-| 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
-| 35 | `request.claim` | write | `V` | `Request` | zack_write |
-| 36 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
-| 37 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
-| 38 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
-| 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
-| 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
-| 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
-| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
-| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
-| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
-| 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
-| 46 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
-| 47 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
-| 48 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
-| 49 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
-| 50 | `key.receive` | destructive | `V` | `Secret` | none |
-| 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
-| 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 25 | `talk.read` | read | `issue:Id,from?:u32` | `TalkReadOutput` | zack_read |
+| 26 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
+| 27 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
+| 28 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
+| 29 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
+| 30 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
+| 31 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
+| 32 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 33 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
+| 34 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
+| 35 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
+| 36 | `request.claim` | write | `V` | `Request` | zack_write |
+| 37 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
+| 38 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
+| 39 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
+| 40 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
+| 41 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
+| 42 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
+| 43 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
+| 44 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
+| 45 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
+| 46 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
+| 47 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
+| 48 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
+| 49 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
+| 50 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
+| 51 | `key.receive` | destructive | `V` | `Secret` | none |
+| 52 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
+| 53 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
 
 ## Shared records
 
@@ -312,7 +313,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","talk.read","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

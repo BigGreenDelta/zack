@@ -1963,6 +1963,53 @@ record! {
     }
 }
 pub type PageHistoryOutput = List<PageVersion>;
+/// Who or what a step of a session was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Person,
+    Agent,
+    Command,
+    Files,
+}
+record! {
+    /// One step of a session, in words that every person and every agent can read.
+    pub struct Step {
+        pub kind: StepKind,
+        pub text: String,
+        pub at: Option<Time>,
+        /// The command did not work.
+        pub failed: Option<bool>,
+    }
+}
+record! {
+    pub struct TalkReadInput {
+        pub issue: Id,
+        /// Read on from this step. Without it you get the ones that count most.
+        pub from: Option<u32>,
+    }
+}
+record! {
+    pub struct TalkStep {
+        pub n: u32,
+        pub by: String,
+        pub kind: StepKind,
+        pub text: String,
+        pub at: Option<Time>,
+        pub failed: Option<bool>,
+    }
+}
+record! {
+    pub struct TalkReadOutput {
+        pub note: String,
+        pub steps: Vec<TalkStep>,
+        pub total: u32,
+        /// How many keys were taken out before it left the computer.
+        pub keys: u32,
+        pub left_out: Option<String>,
+        pub next: Option<u32>,
+    }
+}
 record! {
     pub struct FactListInput {
         pub page: Id,

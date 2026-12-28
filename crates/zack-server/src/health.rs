@@ -44,6 +44,8 @@ const TABLES: [&str; 20] = [
     "contacts",
     "contact_notes",
     "key_calls",
+    "talks",
+    "talk_shares",
     "invites",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login

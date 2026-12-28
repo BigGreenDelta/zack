@@ -1690,6 +1690,9 @@ pub async fn issue_transition(
         false => again.then(|| ("status", None, Some("in_progress".into()))),
     };
     record_with(tx, call, "issue.transition", Some(&old), &saved, more).await?;
+    if again {
+        crate::runner::talk::ask_to_share(tx, call, input.id).await?;
+    }
     Ok(Saved::Done(saved.issue))
 }
 /// Back to `todo` for the agent that a person gave it to. `Core::leave` checked who asks.

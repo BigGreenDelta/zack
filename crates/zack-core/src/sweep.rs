@@ -53,6 +53,14 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
+    // What was said about an issue goes a month after it is closed. Nobody has a copy to tell.
+    sqlx::query(
+        "DELETE FROM talks t USING issues i WHERE i.workspace_id=t.workspace_id AND i.id=t.issue_id
+           AND i.status IN ('done','canceled') AND i.updated_at<now()-interval '30 days'",
+    )
+    .execute(&core.pool)
+    .await
+    .map_err(db)?;
     let mut report = SweepReport::default();
     for workspace in workspaces {
         match sweep_workspace(core, workspace).await {

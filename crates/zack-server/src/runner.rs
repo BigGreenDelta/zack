@@ -14,13 +14,14 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 use zack_core::{access::Viewer, runner};
-use zack_proto::{ErrorCode, Id, runner::Left};
+use zack_proto::{ErrorCode, Id, runner::{Left, Said}};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/runner", routing::get(work))
         .route("/api/v1/runner/stop", routing::post(stop))
         .route("/api/v1/runner/left", routing::post(left))
+        .route("/api/v1/runner/talk", routing::post(talk))
 }
 
 #[derive(Deserialize)]
@@ -65,6 +66,14 @@ async fn left(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let who = installation(&app, &parts, &body).await?;
     let input: Left = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.leave(who, input).await?;
+    Ok(json(200, "{}"))
+}
+
+async fn talk(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let input: Said = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    app.core.talk(who, input).await?;
     Ok(json(200, "{}"))
 }
 
