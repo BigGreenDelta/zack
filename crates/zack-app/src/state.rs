@@ -875,12 +875,26 @@ impl State {
         s.live = Some(handle);
         s
     }
-    /// Remember theme, accent and the sound switch on this device, and be heard.
+    /// Remember the look, the sound switch and how lists are shown on this device, and be heard.
     pub fn with_prefs(mut self, path: std::path::PathBuf) -> Self {
         self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
-            self.sounds = !text.split_whitespace().any(|w| w == "silent");
+            let by = |name| {
+                By::ALL
+                    .map(|b| b.0)
+                    .into_iter()
+                    .find(|b| format!("{b:?}") == name)
+            };
+            for w in text.split_whitespace().skip(1) {
+                match w.split_once(':').unwrap_or((w, "")) {
+                    ("silent", _) => self.sounds = false,
+                    ("board", _) => self.board = true,
+                    ("group", name) => self.group = by(name).unwrap_or(self.group),
+                    ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
+                    _ => {}
+                }
+            }
         }
         self.prefs = Some(path);
         self.play = crate::sound::play;
@@ -2066,19 +2080,24 @@ impl State {
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
     pub(crate) fn lock(&mut self, text: String) {
         let mut s = Self::new(Db::empty(), Theme::Dark, Accent::Steel);
-        (s.t, s.mini) = (self.t.clone(), self.mini);
+        s.on_this_device(self);
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
-        s.prefs = self.prefs.take();
-        (s.sounds, s.play) = (self.sounds, self.play);
         s.live = self.live.take();
-        s.shell = std::mem::take(&mut self.shell);
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
         *self = s;
     }
 
+    /// What belongs to this device and not to a workspace.
+    fn on_this_device(&mut self, old: &mut Self) {
+        self.t = old.t.clone();
+        self.prefs = old.prefs.take();
+        self.shell = std::mem::take(&mut old.shell);
+        (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+    }
     fn look_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.prefs.as_ref()?.with_file_name("looks"))
     }
@@ -2107,12 +2126,21 @@ impl State {
         self.save_prefs();
     }
     fn save_prefs(&self) {
-        let silent = if self.sounds { "" } else { " silent" };
+        let mut text = self.t.text();
+        let mut word = |said: bool, w: String| {
+            if said {
+                text = format!("{text} {w}");
+            }
+        };
+        word(!self.sounds, "silent".into());
+        word(self.board, "board".into());
+        word(self.group != By::Status, format!("group:{:?}", self.group));
+        word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(p, format!("{}{silent}\n", self.t.text())) {
+            if let Err(e) = std::fs::write(p, text + "\n") {
                 tracing::warn!("theme not saved: {e}");
             }
         }
@@ -2821,10 +2849,8 @@ impl State {
         };
         let before = self.before_news();
         let mut s = Self::live(handle);
-        (s.t, s.mini, s.ids) = (self.t.clone(), self.mini, self.ids);
-        (s.sounds, s.play) = (self.sounds, self.play);
-        s.prefs = self.prefs.take();
-        s.shell = std::mem::take(&mut self.shell);
+        s.on_this_device(self);
+        s.ids = self.ids;
         *self = s;
         self.after_news(before, true);
         let names = |ok: bool| -> Vec<&str> {
@@ -3439,8 +3465,14 @@ impl State {
                 }
             }
             Act::Mention(n) => self.write_mention(n),
-            Act::GroupBy(by) => self.group = by,
-            Act::SortBy(by) => self.sort = by,
+            Act::GroupBy(by) => {
+                self.group = by;
+                self.save_prefs();
+            }
+            Act::SortBy(by) => {
+                self.sort = by;
+                self.save_prefs();
+            }
             Act::Fold(s) => {
                 if !self.fold.remove(&s) {
                     self.fold.insert(s);
@@ -3450,6 +3482,7 @@ impl State {
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
             Act::Board(b) => {
                 self.board = b;
+                self.save_prefs();
                 if !self.ordered().iter().any(|i| i.id == self.cur) {
                     self.cur = self.first();
                 }
@@ -3864,12 +3897,10 @@ impl State {
                 }
             }
             Act::ResetDemo => {
-                let (t, prefs, demo) = (self.t.clone(), self.prefs.take(), self.demo);
-                let shell = std::mem::take(&mut self.shell);
-                let heard = (self.sounds, self.play);
-                *self = Self::mock();
-                (self.t, self.prefs, self.demo, self.shell) = (t, prefs, demo, shell);
-                (self.sounds, self.play) = heard;
+                let mut s = Self::mock();
+                s.on_this_device(self);
+                s.demo = self.demo;
+                *self = s;
             }
             Act::Connect => {
                 // Nobody is signed in there, so an address stays in this window and on no disk.
@@ -3886,12 +3917,9 @@ impl State {
                 }
             }
             Act::Sample => {
-                let (t, prefs) = (self.t.clone(), self.prefs.take());
-                let shell = std::mem::take(&mut self.shell);
-                let heard = (self.sounds, self.play);
-                *self = Self::demo();
-                (self.t, self.prefs, self.shell) = (t, prefs, shell);
-                (self.sounds, self.play) = heard;
+                let mut s = Self::demo();
+                s.on_this_device(self);
+                *self = s;
             }
             Act::Retry(key) => {
                 let mut reviewed = None;
