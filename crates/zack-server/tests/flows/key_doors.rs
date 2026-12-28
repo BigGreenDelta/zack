@@ -1424,3 +1424,89 @@ async fn a_page_leaves_out_what_nobody_sees() {
     );
     assert!(page.body.contains(">yes<") && page.body.contains(">one two<"));
 }
+
+/// Hands the only connection of this pool to the request that waits for it, and takes it back
+/// when that request gives it up. So the request gets on by one step.
+async fn one_step(
+    pool: &PgPool,
+    held: sqlx::pool::PoolConnection<sqlx::Postgres>,
+) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
+    // The pool serves whoever came first. The request came first, then this.
+    let settle = || tokio::time::sleep(Duration::from_millis(30));
+    settle().await;
+    let next = tokio::spawn(pool.acquire());
+    settle().await;
+    drop(held);
+    next.await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_second_tap_never_denies_what_the_first_one_decided() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    // The second tap goes through a server with one connection, which this test holds.
+    let options: PgConnectOptions = std::env::var("DATABASE_URL").unwrap().parse().unwrap();
+    let narrow = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.options([("role", "zack_runtime")]))
+        .await
+        .unwrap();
+    let mut core = Core::new(narrow.clone(), Some(root()));
+    core.public_origin = ORIGIN.into();
+    core.dev_mode = true;
+    let slow = Arc::new(lab.restarted(core, ServerConfig::default()));
+
+    // The first tap comes through completely in every gap between two steps of the second.
+    for gap in 0.. {
+        assert!(gap < 40, "the second tap never came to its decision");
+        let id = Id::new_v4();
+        let ask = json!({ "id": id, "to": owner, "question": "Ship it?", "options": ["Yes", "Wait"],
+            "recommended": "Wait", "fallback": "I wait", "deadline": Utc::now() + TimeDelta::hours(1) });
+        agent
+            .op(&lab, "request.ask", ask, &format!("two-taps-{gap:08}"))
+            .await
+            .is(200);
+        let path = format!("/approve/{id}");
+        let page = lab.get(&path, &cookie).await.is(200);
+        let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+        let mut held = narrow.acquire().await.unwrap();
+        let second = tokio::spawn({
+            let (slow, path, cookie) = (slow.clone(), path.clone(), cookie.clone());
+            let (csrf, rev) = (csrf.clone(), rev.clone());
+            async move {
+                let yes = [
+                    ("csrf", &csrf[..]),
+                    ("rev", &rev[..]),
+                    ("action", "option:0"),
+                ];
+                slow.submit(&path, &cookie, &yes).await
+            }
+        });
+        for _ in 0..gap {
+            held = one_step(&narrow, held).await;
+        }
+        let yes = [
+            ("csrf", &csrf[..]),
+            ("rev", &rev[..]),
+            ("action", "option:0"),
+        ];
+        lab.submit(&path, &cookie, &yes).await.is(303);
+        let outcome = "SELECT coalesce(outcome->>'text','') FROM requests WHERE id=$1";
+        let said = async || -> String {
+            let said = sqlx::query_scalar(outcome).bind(id);
+            said.fetch_one(&lab.pool).await.unwrap()
+        };
+        let first_decided = said().await == "Yes";
+        drop(held);
+        let second = second.await.unwrap();
+        assert_eq!(second.status, 303, "gap {gap}: {}", second.body);
+        assert_eq!(second.header("location"), path);
+        assert_eq!(said().await, "Yes");
+        if !first_decided {
+            // Here the second tap had spent the form, so it was the one that decided.
+            assert!(gap > 3, "it reads the session, the card and the form first");
+            break;
+        }
+    }
+}
