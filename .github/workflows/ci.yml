@@ -146,10 +146,10 @@ jobs:
 
   # Required status check aggregator for main. Runs even if a job failed or was
   # cancelled, because GitHub counts a skipped required check as passed. A draft
-  # has no check at all: it cannot be merged, and leaving draft starts a full run.
+  # leaves out the image, so this fails on a draft until a full run has passed.
   check:
     needs: [lint, test, image]
-    if: ${{ always() && !github.event.pull_request.draft }}
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
