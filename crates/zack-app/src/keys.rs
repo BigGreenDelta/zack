@@ -3,7 +3,7 @@ use crate::model::*;
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
-use rune::{Key, KeyEvent, KeyFallback, Tx};
+use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
 enum K<'a> {
     Char(&'a str),
@@ -72,8 +72,8 @@ fn behind(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     true
 }
 
-/// The only keys that go through while somebody types for a question that is gone: they close or
-/// hide the window, or are nothing but a modifier or a lock. Any other key waits, known here or not.
+/// The only keys that go through while a broken-off reply holds the keyboard: they close or hide the
+/// window, or are nothing but a modifier or a lock. Any other key does nothing, known here or not.
 fn passes(e: &KeyEvent, tx: &Tx) -> bool {
     let window = matches!(
         tx.key_fallback(),
@@ -90,8 +90,13 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let k = key(e);
-    let through = tx.text_focused() || passes(e, tx);
-    if s.typed(through, tx) {
+    if s.broken().is_some() && !passes(e, tx) {
+        tx.instant();
+        if matches!(k, K::Esc) && e.mods == Mods::default() && !tx.key_repeat() {
+            s.go_on();
+        } else {
+            s.held_back(e.is_command('c'), tx);
+        }
         return true;
     }
     if tx.key_repeat() && commands(s, &k, e, tx) {
@@ -125,7 +130,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if matches!(k, K::Esc) {
             tx.instant();
             tx.blur();
-            s.done_typing();
             if s.editing.is_some() {
                 s.run(Act::EndEdit, tx);
             } else {
