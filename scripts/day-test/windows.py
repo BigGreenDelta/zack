@@ -252,7 +252,7 @@ def words():
     """What makes the model ask the owner."""
     id = str(uuid.uuid4())
     call = {"op": "request.ask", "idempotency_key": f"ask-{id}", "input": question(id)}
-    return id, "DO " + json.dumps({"name": "zack_request", "arguments": call})
+    return id, "DO " + json.dumps({"name": "zack_write", "arguments": call})
 
 
 def asked(id, window=None):

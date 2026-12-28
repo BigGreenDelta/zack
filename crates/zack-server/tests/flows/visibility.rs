@@ -248,13 +248,6 @@ impl Cell {
             cell.writes
                 .push(("page.save", text, Id::new_v4().to_string()));
         }
-        // A drawn edge would keep the creation of a page from being undone.
-        if fate == Private && !matches!(kind, "contact_note" | "request") {
-            let edge = json!({"from":format!("page:{own}"),"to":format!("{kind}:{id}"),"predicate":cell.quote,
-                "source_ref":format!("page:{own}"),"expected":"0","remove":false});
-            cell.writes
-                .push(("graph.link", edge, Id::new_v4().to_string()));
-        }
         // The next step of somebody else's contact.
         if kind == "issue" {
             let mut friend = contact(Id::new_v4(), project, "Friend", "workspace");
@@ -277,9 +270,9 @@ impl Cell {
             cell.proposal = Some(sent.json()["data"]["id"].as_str().unwrap().to_owned());
         }
 
-        for (tool, op, input) in cell.large() {
+        for (op, input) in cell.large() {
             let args = json!({ "op": op, "input": input });
-            let (answer, error) = bob.agent.tool(lab, "/mcp", tool, args).await;
+            let (answer, error) = bob.agent.tool(lab, "/mcp", "zack_read", args).await;
             assert!(!error, "{op}: {answer}");
             let file = answer["file"].as_str();
             cell.files
@@ -291,14 +284,10 @@ impl Cell {
         cell.since = (at("high_water"), at("epoch"));
         cell
     }
-    fn large(&self) -> [(&'static str, &'static str, Value); 2] {
+    fn large(&self) -> [(&'static str, Value); 2] {
         [
-            (
-                "zack_issue",
-                "issue.get",
-                json!({"ref":format!("issue:{}", self.board)}),
-            ),
-            ("zack_workspace", "event.list", json!({"limit":100})),
+            ("issue.get", json!({"ref":format!("issue:{}", self.board)})),
+            ("event.list", json!({"limit":100})),
         ]
     }
 
@@ -312,7 +301,7 @@ impl Cell {
                 .map(|q| json!({ "query": q }))
                 .to_vec(),
             "directory" | "project.list" | "inbox.list" | "proposal.list" | "request.list"
-            | "issue.list" | "skill.export" => vec![json!({})],
+            | "issue.list" => vec![json!({})],
             "event.list" => vec![json!({"limit":100}), json!({ "subject": this })],
             "contact.list" => vec![
                 json!({"project":self.project}),
@@ -334,9 +323,6 @@ impl Cell {
             "page.history" => [self.page, self.id].map(|p| json!({ "page": p })).to_vec(),
             "fact.list" => [self.page, self.root.1]
                 .map(|p| json!({"page":p,"history":true}))
-                .to_vec(),
-            "graph.get" => [own, this]
-                .map(|r| json!({"ref":r,"direction":"both"}))
                 .to_vec(),
             // These know no text of a record: the operations, keys and connectors. Waiting answers
             // with the signals that sync has.
@@ -379,12 +365,12 @@ impl Cell {
         ] {
             out.push((format!("sync {path}"), side.app.read(lab, &path).await.body));
         }
-        for (tool, op, input) in self.large() {
+        for (op, input) in self.large() {
             let args = json!({ "op": op, "input": input });
-            let (answer, _) = side.agent.tool_full(lab, "/mcp", tool, args).await;
+            let (answer, _) = side.agent.tool_full(lab, "/mcp", "zack_read", args).await;
             out.push((format!("mcp {op}"), answer.to_string()));
         }
-        for (file, (_, op, _)) in self.files.iter().zip(self.large()) {
+        for (file, (op, _)) in self.files.iter().zip(self.large()) {
             let params = json!({ "uri": format!("{file}?limit=262144") });
             let read = side.agent.rpc(lab, "/mcp", "resources/read", params).await;
             out.push((format!("file of {op}"), read.to_string()));
@@ -607,7 +593,7 @@ async fn of_issue(lab: &Lab, side: &Side, id: Id) -> Vec<(&'static str, String)>
     let input = json!({"ref":format!("issue:{id}")});
     let key = Id::new_v4().to_string();
     let args = json!({"op":"issue.get","input":input});
-    let (told, _) = side.agent.tool_full(lab, "/mcp", "zack_issue", args).await;
+    let (told, _) = side.agent.tool_full(lab, "/mcp", "zack_read", args).await;
     let mut out = vec![("their agent", told.to_string())];
     for (way, device) in [("app", &side.app), ("agent, REST", &side.agent)] {
         let res = device.op(lab, "issue.get", input.clone(), &key).await;

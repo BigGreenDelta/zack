@@ -445,7 +445,7 @@ pub(super) async fn needs(
            SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
-                  CASE r.kind WHEN 'ask' THEN r.body->>'question' WHEN 'takeover' THEN r.body->>'instruction' END AS title,
+                  CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
                   CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
@@ -461,8 +461,7 @@ pub(super) async fn needs(
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'
                  AND (coalesce(r.deadline>now(),true) OR r.body->>'fallback' IS NOT NULL)
-               WHEN 'takeover' THEN r.state='pending' AND EXISTS(SELECT FROM requests p
-                 WHERE p.workspace_id=$1 AND p.id=r.parent_id AND p.state='released' AND p.deadline>now())
+               WHEN 'takeover' THEN false
                ELSE r.state='pending' AND coalesce(r.deadline>now(),true) END
            UNION ALL
            SELECT p.id,p.op,p.created_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
@@ -495,7 +494,6 @@ pub(super) fn chip(kind: &str) -> &'static str {
         "key" => "Key",
         "handoff" => "Handoff",
         "ask" => "Question",
-        "takeover" => "Takeover",
         "approval" => "Approval",
         _ => "Proposal",
     }
@@ -514,7 +512,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let title = match kind {
             "key" => key_question(&receiver, keys),
             "handoff" => release_question(&receiver),
-            "ask" | "takeover" => title,
+            "ask" => title,
             "approval" => APPROVAL_QUESTION.into(),
             op => proposal_question(op, &title, Some(&title)),
         };

@@ -72,7 +72,7 @@ def after(body, text):
     if re.search(r'left\W+[1-9]', text):
         want = {"op": "request.list", "input": {"answered": True}}
         for space, name in tools(body):
-            if name.endswith("zack_request"):
+            if name.endswith("zack_read"):
                 return {"name": name, "arguments": want, "space": space}
     return None
 
@@ -91,10 +91,10 @@ def plan(body):
     asked, woken = re.search(r"DO (\{.*\})", said), WAKE.search(said)
     if ALL.search(said) or MULTI.search(said):
         is_wake = True
-        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"answered": True}}}
+        want = {"name": "zack_read", "arguments": {"op": "request.list", "input": {"answered": True}}}
     elif woken:
         is_wake = True
-        want = {"name": "zack_request", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
+        want = {"name": "zack_read", "arguments": {"op": "request.list", "input": {"id": woken[1]}}}
     elif asked:
         want = json.loads(asked[1])
     if want:

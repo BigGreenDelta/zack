@@ -1,6 +1,6 @@
 //! The one door. Nothing outside of this file removes, renames or replaces a file of this
 //! computer. `clippy.toml` forbids the calls of the standard library, and those of `dir.rs` are
-//! private to this module. There are three ways in:
+//! private to this module. There are two ways in:
 //!
 //! 1. Files among those of other tools. `take` removes a thing that still is what the receipt says,
 //!    `shift` renames one, `put` replaces a file, and `edit_file` changes one of another tool: read,
@@ -8,7 +8,6 @@
 //!    touched, and neither is a link: the file behind it changes in its own folder.
 //! 2. `own`: the state in Zack's private folder, which it rewrites all the time, and the
 //!    unfinished folder of `zack export`.
-//! 3. `export`: the files of `zack skill export`, in the folder that the person names.
 //!
 //! Old copies of Zack itself leave through `trash`, whole and only to where the person finds them.
 #![allow(clippy::disallowed_methods)]
@@ -62,10 +61,6 @@ pub mod own {
     pub fn rename(dir: &Dir, from: &str, to: &str) -> io::Result<()> {
         dir.rename(from.as_ref(), to.as_ref())
     }
-}
-/// Writes one file of `zack skill export`, over an earlier one but over no link and no folder.
-pub fn export(dir: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
-    dir.replace(name, bytes, 0o644, || dir.check_replaceable(name))
 }
 
 /// What has to be true of a thing right before it goes.

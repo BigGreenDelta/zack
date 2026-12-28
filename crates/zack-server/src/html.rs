@@ -1020,7 +1020,6 @@ async fn submitted_as<T: serde::de::DeserializeOwned>(
 enum Kind {
     Ask,
     Handoff,
-    Takeover,
     Approval,
     Key,
     Proposal,
@@ -1399,7 +1398,6 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     let kind = match row.get("kind") {
         "ask" => Kind::Ask,
         "handoff" => Kind::Handoff,
-        "takeover" => Kind::Takeover,
         "approval" => Kind::Approval,
         "key" => Kind::Key,
         _ => return Ok(None),
@@ -1544,12 +1542,6 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
                     "The requested keys changed since. You can release the work without them.";
                 found.context.insert(0, lost.into());
             }
-        }
-        Kind::Takeover => {
-            found.question = field("instruction").unwrap_or_default();
-            found
-                .context
-                .extend(field("where").map(|w| format!("Where: {w}")));
         }
         Kind::Approval => {
             found.question = APPROVAL_QUESTION.into();
@@ -2148,10 +2140,8 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             Some(answer(Reply::ReleaseWithKey { minutes }))
         }
         (Kind::Handoff, "without_key") => Some(answer(Reply::ReleaseWithoutKey)),
-        (Kind::Handoff | Kind::Takeover | Kind::Approval, "reject") => {
-            Some(answer(Reply::Reject {}))
-        }
-        (Kind::Takeover | Kind::Approval, "approve") => Some(answer(Reply::Approve {})),
+        (Kind::Handoff | Kind::Approval, "reject") => Some(answer(Reply::Reject {})),
+        (Kind::Approval, "approve") => Some(answer(Reply::Approve {})),
         (Kind::Ask, "answer") => {
             let text = form.answer.trim();
             if text.is_empty() || text.chars().count() > 4000 {

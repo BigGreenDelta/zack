@@ -51,7 +51,6 @@ pub struct Options {
     /// Default: the server of the current profile, else `home_server`.
     pub url: Option<String>,
     pub mode: Mode,
-    pub code: bool,
     pub daemon: bool,
     pub label: Option<String>,
     pub exe: PathBuf,
@@ -173,7 +172,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         }
     }
 
-    let launch = Launch::new(&options.exe, &id, options.code)?;
+    let launch = Launch::new(&options.exe, &id)?;
     let (lines, runner) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
@@ -203,7 +202,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
         Some(Err(why)) => problems.push(why),
     }
-    if let Err(e) = verify(&launch, store, options.code).await {
+    if let Err(e) = verify(&launch, store).await {
         problems.push(format!("The Zack server for agents does not start. {e}"));
     }
     if options.daemon {
@@ -365,6 +364,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 .collect();
             let ok = parts.is_empty();
             let connected = mine().next().is_some() && ok;
+            let old: Vec<String> = mine()
+                .filter(|r| r.ok())
+                .filter_map(|r| {
+                    Some(format!(
+                        "{} in {} holds tool names that no longer exist. Zack has two tools now: zack_read, which only reads, and zack_write. Name there what you allow, then restart {name}",
+                        r.old_names?,
+                        r.path.display()
+                    ))
+                })
+                .collect();
             if connected {
                 parts.push(
                     if changed {
@@ -385,8 +394,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             let mut text = parts.join(", ");
             let skill = format!("{name} skill");
             let own = skills.iter().filter(|r| r.name == skill && !r.ok());
-            for note in cleaned()
-                .flat_map(|c| c.kept.iter().cloned())
+            let useful = connected && old.is_empty();
+            for note in old
+                .into_iter()
+                .chain(cleaned().flat_map(|c| c.kept.iter().cloned()))
                 .chain(own.map(|r| match &r.outcome {
                     Outcome::Failed(why) => format!("The skill was not written: {why}"),
                     _ => format!("{} is your own version, so it stayed", r.path.display()),
@@ -396,10 +407,10 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             Line {
                 name,
-                ok,
+                ok: ok && (useful || !connected),
                 text,
-                new: connected && changed,
-                connected,
+                new: useful && changed,
+                connected: useful,
             }
         })
         .collect()
@@ -1125,12 +1136,7 @@ fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Opt
 }
 
 /// Starts the installed command the way a client does and checks both handshake replies.
-async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
-    let expected = if code {
-        zack_proto::MCP_CODE_TOOLS_LIST_JSON
-    } else {
-        zack_proto::MCP_GROUPED_TOOLS_LIST_JSON
-    };
+async fn verify(launch: &Launch, store: &Store) -> Result<()> {
     let mut command = tokio::process::Command::new(&launch.command);
     command
         .args(&launch.args)
@@ -1159,7 +1165,7 @@ async fn verify(launch: &Launch, store: &Store, code: bool) -> Result<()> {
         let hello: Value = serde_json::from_str(&first).unwrap_or_default();
         let second = lines.next_line().await.at("stdout")?.unwrap_or_default();
         let named = hello["result"]["serverInfo"]["name"] == "zack";
-        if named && second.contains(expected) {
+        if named && second.contains(zack_proto::MCP_TOOLS_LIST_JSON) {
             Ok(())
         } else {
             Err(failed())

@@ -372,7 +372,7 @@ class Day:
         id = id or str(uuid.uuid4())
         soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
         owner = self.owner("directory", {"actor": self.a.agent["actor"]})["items"][0]["owner"]
-        call = {"name": "zack_request", "arguments": {
+        call = {"name": "zack_write", "arguments": {
             "op": "request.ask", "idempotency_key": key or f"ask-{uuid.uuid4()}",
             "input": {"id": id, "to": to or owner, "question": "Publish the price page?", "options": ["Yes", "No"],
                       "deadline": soon}}}

@@ -22,9 +22,9 @@ scripts/verify-all.sh                               # format, lints and tests, a
 
 ## Talk to a server
 
-An operation has the same name everywhere: `zack issue list` in a shell, `issue.list` over HTTP, and `zack_issue` with `op: "issue.list"` over MCP. `zack ops --names` lists all of them, `zack ops --name issue.update` prints the exact fields of one.
+An operation has the same name everywhere: `zack issue list` in a shell, `issue.list` over HTTP, and `zack_read` with `op: "issue.list"` over MCP. `zack ops` lists all of them, `zack ops --name issue.update` prints the exact fields of one.
 
-MCP runs over stdin with `zack mcp`, or at `https://<your server>/mcp`. At `/mcp/code` there are two tools instead: `execute` runs up to 20 reads, `apply` runs up to 20 writes and saves all of them or none.
+MCP runs over stdin with `zack mcp`, or at `https://<your server>/mcp`. It has two tools: `zack_read` changes nothing, so a client can allow it once for good, and `zack_write` does the rest. Tools, instruction and skill are together under 2,000 bytes, and a test keeps them there.
 
 ## Pictures
 
