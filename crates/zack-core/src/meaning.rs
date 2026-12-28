@@ -16,6 +16,7 @@ pub(crate) async fn search(
     input: Box<SearchInput>,
 ) -> Result<Output, ErrorCode> {
     let question = question(core, &input).await;
+    let _slot = crate::read_slot().await;
     let mut tx = core.read(p).await?;
     // A revoked connection reads nothing, whatever the operation checks itself.
     access::Viewer::load(&mut tx, p).await?;
