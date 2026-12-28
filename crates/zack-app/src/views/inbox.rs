@@ -385,7 +385,7 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
                 t.ink2,
             )))
             .child(para(
-                &format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
+                format!("{} {}.", a.to, zack_proto::may_use(a.keys.len())),
                 META,
                 t.ink3,
             ))
@@ -394,7 +394,7 @@ fn facts(s: &State, a: &Ask, tight: bool) -> El {
                     1 => k.says.clone(),
                     _ => format!("{}: {}", k.name, k.says),
                 };
-                para(&text, META, t.ink3)
+                para(text, META, t.ink3)
             }));
         rows.push(("Key", key));
         rows.push(("Access", access(s, a, false, tight)));

@@ -676,6 +676,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seats_count_for_an_actor_and_for_a_workspace() {
+        let desk = Desk::new(None);
+        let id = Id::from_u128;
+        // Another connection of the same agent is the same agent.
+        let mut taken: Vec<_> = (0..4).map(|_| desk.enter(id(1), id(1)).unwrap()).collect();
+        assert!(desk.enter(id(1), id(1)).is_none());
+        for actor in 2..=4 {
+            taken.extend((0..4).map(|_| desk.enter(id(1), id(actor)).unwrap()));
+        }
+        assert!(desk.enter(id(1), id(5)).is_none(), "the workspace is full");
+        assert!(desk.enter(id(2), id(5)).is_some(), "another one is not");
+        taken.clear();
+        assert!(desk.enter(id(1), id(1)).is_some());
+        assert!(crate::lock(&desk.open).is_empty());
+    }
+
+    #[test]
     fn only_addresses_of_the_open_internet_count_as_public() {
         for text in [
             "1.1.1.1",

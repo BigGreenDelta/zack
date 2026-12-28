@@ -404,7 +404,10 @@ impl Shop {
     /// One tool call that the installation signed.
     async fn tool(&self, path: &str, name: &str, arguments: Value) -> (Value, bool) {
         let call = tool_call(name, arguments);
-        let reply = self.lab.send(self.signed(path, &call, "")).await;
+        let reply = self
+            .lab
+            .send(self.signed(path, &call, "tool-000000000000001"))
+            .await;
         tool_result(&reply.is(200))
     }
     /// Until the seats of answers that nobody reads any more are free.
@@ -437,6 +440,7 @@ async fn save(lab: &Lab, cookie: &str, key: &str, more: &[(&str, &str)]) -> Res 
         ("name", name),
         ("value", KEY),
     ];
+    fields.retain(|(name, _)| more.iter().all(|(other, _)| other != name));
     fields.extend(more);
     lab.submit("/keys", cookie, &fields).await
 }
@@ -719,7 +723,9 @@ async fn the_answer_comes_without_the_key() {
         let mut body = vec![];
         // Nothing but data, so no trailer goes on.
         while let Some(piece) = piece(echo.body_mut()).await {
-            body.extend(piece.unwrap());
+            let piece = piece.unwrap();
+            assert!(!piece.is_empty(), "a trailer");
+            body.extend(piece);
         }
         let echo = Res {
             status: echo.status(),
@@ -857,7 +863,7 @@ async fn calls_are_limited_in_number_and_time() {
 /// The answers stay open and are not read, as a client that hangs would do it.
 #[tokio::test]
 async fn an_answer_nobody_reads_ends_in_time() {
-    let shop = Shop::new("bearer").await;
+    let shop = &Shop::new("bearer").await;
     shop.release(false).await;
     let until = |time: &str| {
         let sql = format!(
@@ -865,7 +871,6 @@ async fn an_answer_nobody_reads_ends_in_time() {
         );
         async move { shop.lab.exec(&sql).await }
     };
-    let shop = &shop;
     until("6 seconds").await;
     let mut open = Vec::new();
     for _ in 0..4 {
@@ -978,7 +983,11 @@ async fn the_page_says_where_a_key_may_be_used() {
     assert!(page.body.contains("<details><summary>Where may it be used"));
     let used = async |name: &str| {
         let input = json!({ "ref": format!("pay/{name}") });
-        let meta = shop.agent.op(lab, "key.get", input, "").await.is(200);
+        let meta = shop
+            .agent
+            .op(lab, "key.get", input, "read-000000000000001")
+            .await
+            .is(200);
         meta.json()["data"]["use"].take()
     };
     let stored = json!({ "host": HOST, "place": "header:x-api-key" });
@@ -1056,9 +1065,15 @@ async fn an_older_cli_gets_the_answers_it_knows() {
     shop.release(false).await;
     shop.call(get("/v1/refunds")).await.is(200);
     let path = "/api/v1/op/key.list";
-    let old = shop.lab.send(shop.signed(path, &json!({}), "")).await;
+    let old = shop
+        .lab
+        .send(shop.signed(path, &json!({}), "read-000000000000001"))
+        .await;
     let old = old.is(200).json()["data"]["items"][0].take();
-    let new = shop.agent.op(&shop.lab, "key.list", json!({}), "").await;
+    let new = shop
+        .agent
+        .op(&shop.lab, "key.list", json!({}), "read-000000000000001")
+        .await;
     let new = new.is(200).json()["data"]["items"][0].take();
     assert_eq!(new["leases"][0]["calls"]["count"], 1);
     assert_eq!(new["keys"][0]["use"]["host"], HOST);
