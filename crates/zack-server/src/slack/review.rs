@@ -887,3 +887,6 @@ async fn own_completion_only_wakes_waiting_agent() {
 
 #[path = "readiness.rs"]
 mod readiness;
+
+#[path = "rollout.rs"]
+mod rollout;

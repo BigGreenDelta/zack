@@ -183,6 +183,7 @@ struct Job {
     attempt: i32,
     expired: bool,
     redaction: bool,
+    tap_failed: bool,
     batch: bool,
     uncertain: bool,
     post_outcome: Option<String>,
@@ -227,6 +228,7 @@ async fn claim(app: &App, ws: Id) -> Result<Option<Job>, ErrorCode> {
             .into(),
         attempt: r.get("attempts"),
         expired: r.get("expired"),
+        tap_failed: r.get::<Value, _>("template_args")["tap_failed"] == true,
         redaction: r.get::<Value, _>("template_args").get("redact").is_some(),
         batch: r.get::<Option<Id>, _>("slack_batch").is_some(),
         uncertain: r.get("uncertain"),
@@ -942,6 +944,15 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
             format!("{fallback} updated.")
         } else {
             return Err(Skip("superseded"));
+        };
+        let text = if j.tap_failed && target && state != "answered" && r.get::<bool, _>("public") {
+            if state == "pending" && r.get::<bool, _>("timely") || state == "fallback" {
+                format!("Your answer did not arrive. Please try again.\n{text}")
+            } else {
+                "Your answer did not arrive. This question has closed.".into()
+            }
+        } else {
+            text
         };
         // The approval page belongs to the target, not the requester.
         let path = if target {

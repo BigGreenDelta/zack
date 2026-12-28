@@ -1190,7 +1190,7 @@ async fn answer_button(
 pub(crate) async fn recover_answer(app: &App, ws: Id) -> Result<(), ErrorCode> {
     let mut tx = app.scoped(ws, Id::nil()).await?;
     let pending:Option<Id>=sqlx::query_scalar(
-        "UPDATE connector_deliveries SET attempts=attempts+1,slack_next_attempt=now()+interval '30 seconds'
+        "UPDATE connector_deliveries SET attempts=attempts+1,slack_next_attempt=now()+make_interval(secs=>least(900,30*(1<<least(attempts,5))))
          WHERE workspace_id=$1 AND id=(
            SELECT d.id FROM connector_deliveries d JOIN connectors c ON c.workspace_id=d.workspace_id AND c.id=d.connector_id
            WHERE d.workspace_id=$1 AND d.state='pending' AND d.safe_payload->>'type'='answer'
@@ -1209,12 +1209,39 @@ async fn process_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Pro
     let result = apply_answer(app, ws, delivery).await;
     if let Err(ref err) = result {
         let mut tx = app.scoped(ws, Id::nil()).await?;
-        sqlx::query("UPDATE connector_deliveries SET state=CASE WHEN $3 AND attempts<8 THEN 'pending' ELSE 'failed' END
-            WHERE workspace_id=$1 AND id=$2 AND state='pending'")
-            .bind(ws).bind(delivery).bind(err.0.code==ErrorCode::Unavailable).execute(&mut *tx).await.map_err(db)?;
+        crate::slack::lock(&mut tx, ws).await?;
+        let failed:Option<bool>=sqlx::query_scalar("UPDATE connector_deliveries d SET state=CASE WHEN $3 AND EXISTS(
+              SELECT FROM notification_outbox o JOIN requests r ON r.workspace_id=o.workspace_id
+                AND r.id=split_part(o.item,':',2)::uuid
+              WHERE o.workspace_id=d.workspace_id AND o.id=(d.safe_payload->'tap'->>'outbox')::uuid
+                AND r.archived_at IS NULL AND (r.state='fallback' OR (r.state='pending' AND r.deadline>now())))
+              THEN 'pending' ELSE 'failed' END
+            WHERE workspace_id=$1 AND id=$2 AND state='pending' RETURNING state='failed'")
+            .bind(ws).bind(delivery).bind(err.0.code==ErrorCode::Unavailable).fetch_optional(&mut *tx).await.map_err(db)?;
+        if failed == Some(true) {
+            refresh_tap(&mut tx, ws, delivery, true).await?;
+        }
         tx.commit().await.map_err(db)?;
     }
     result
+}
+
+// A tap can outlive the card revision or the request. Queue the refresh
+// atomically with settlement and only for the already addressed DM.
+async fn refresh_tap(tx: &mut Tx<'_>, ws: Id, delivery: Id, failed: bool) -> Result<(), ErrorCode> {
+    sqlx::query("INSERT INTO notification_outbox(workspace_id,event_id,connector_id,destination,template_args,recipient,item,commit_seq)
+        SELECT o.workspace_id,o.event_id,o.connector_id,'tap:'||d.id::text,
+            jsonb_build_object('event','edit','tap_failed',$3::bool),o.recipient,o.item,w.sync_seq
+        FROM connector_deliveries d JOIN notification_outbox o ON o.workspace_id=d.workspace_id
+            AND o.id=(d.safe_payload->'tap'->>'outbox')::uuid AND o.connector_id=d.connector_id
+        JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active AND o.recipient=ANY(w.slack_people)
+        JOIN connectors c ON c.workspace_id=w.id AND c.id=o.connector_id AND c.enabled
+        WHERE d.workspace_id=$1 AND d.id=$2 AND ($3 OR NOT EXISTS(
+          SELECT FROM notification_outbox n WHERE n.workspace_id=w.id AND n.item=o.item
+          AND n.connector_id=o.connector_id AND n.recipient=o.recipient AND n.status='pending'
+          AND n.template_args->>'event'='edit'))
+        ON CONFLICT DO NOTHING").bind(ws).bind(delivery).bind(failed).execute(&mut **tx).await.map_err(db)?;
+    Ok(())
 }
 
 async fn apply_answer(app: &App, ws: Id, delivery: Id) -> Result<Response, Problem> {
