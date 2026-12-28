@@ -1797,6 +1797,10 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         let base = base.as_deref().unwrap_or_default();
         format!("<a class=\"p\" href=\"{base}/{file}\">{label}</a>")
     };
+    // These files know no server. `install.sh` writes down the one it came from.
+    let address = format!(
+        "<p>Zack asks for the address of your server. Enter this one and press Sign in.</p><pre class=\"line\">{origin}</pre>"
+    );
     let main = match (machine, &base) {
         (Machine::Phone, _) => format!(
             "<h1>Zack runs on your computer</h1><p>Open <b>{origin}/download</b> there. On this phone you can already decide what waits for you.</p><a class=\"p\" href=\"/\">Open your inbox</a>"
@@ -1805,14 +1809,14 @@ async fn download(State(app): AppRef, request: Request) -> Response {
             "<h1>Get Zack</h1><p>This server has no signed release yet. Build the command from the source checkout, then connect it.</p><pre>cargo install --locked --path crates/zack-cli</pre><pre class=\"line\">zack connect --url {origin}</pre>"
         ),
         (Machine::Mac, _) if app.config.release_notarized => format!(
-            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications, open it and press Sign in.</p>{}<details><summary>Install with one command</summary>{line}{signs}</details>",
+            "<h1>Get Zack for Mac</h1><p>Drag Zack to Applications and open it.</p>{}{address}<details><summary>Install with one command</summary>{line}{signs}</details>",
             button("Zack.dmg", "Download for Mac")
         ),
         (Machine::Mac, _) => format!(
             "<h1>Get Zack for Mac</h1><p>Open Terminal, paste this line and press Return. Zack installs itself and opens.</p>{line}{signs}"
         ),
         (Machine::Windows, _) => format!(
-            "<h1>Get Zack for Windows</h1><p>Run the installer, open Zack and press Sign in.</p>{}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
+            "<h1>Get Zack for Windows</h1><p>Run the installer and open Zack.</p>{}{address}<p class=\"fine\">Zack is not signed by Microsoft yet, so Windows asks before it runs the installer. Agents connect on Mac and Linux for now.</p>",
             button("Zack-windows-x64-setup.exe", "Download for Windows")
         ),
         (Machine::Linux, _) => format!(

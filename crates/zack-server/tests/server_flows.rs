@@ -3773,6 +3773,7 @@ async fn the_download_page_offers_one_way_per_computer() {
     };
     // Until the first fold ends, a page has either the line to paste or one button.
     let line = format!("curl -fsSL {ORIGIN}/install.sh | sh</pre>");
+    let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let first = |body: &str| body.split("<details").next().unwrap().to_owned();
     // One press selects all of it, without a script.
     let body = page(&released, "(X11; Linux x86_64)").await;
@@ -3801,12 +3802,15 @@ async fn the_download_page_offers_one_way_per_computer() {
             "{agent}"
         );
         assert!(command || fold.contains(&format!("{button}\">")), "{agent}");
+        // The app from a file knows no server, so the page shows what to enter.
+        assert_eq!(fold.contains(&address), agent == windows, "{agent}");
         assert!(body.contains("og:title") && !body.contains("Get zack"));
     }
     // A disk image from a browser is a dead end until Apple knows it.
     assert!(!first(&page(&released, mac).await).contains("Zack.dmg"));
     let notarized = first(&page(&with_release(&lab, base, true), mac).await);
     assert!(notarized.contains("Zack.dmg\">Download for Mac</a>") && !notarized.contains("curl"));
+    assert!(notarized.contains(&address));
 }
 
 // Webhooks
