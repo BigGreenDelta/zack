@@ -771,7 +771,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
     let stack = Stack::new().await;
     let cli = stack.cli("Codex").await;
     for (path, catalog, bytes) in [
-        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_877),
+        ("/mcp", MCP_GROUPED_TOOLS_LIST_JSON, 2_929),
         ("/mcp/code", MCP_CODE_TOOLS_LIST_JSON, 830),
     ] {
         let reply = cli.rpc(&stack, path, "tools/list", json!({})).await;
@@ -799,7 +799,7 @@ async fn catalogs_are_frozen_and_every_operation_fits() {
         assert_eq!(value["data"]["items"][0]["name"], op.name, "offloaded");
         mcp.push((result.to_string().len(), op.name));
     }
-    assert_eq!((rest.len(), mcp.len()), (55, 52));
+    assert_eq!((rest.len(), mcp.len()), (58, 55));
     rest.sort();
     mcp.sort();
     println!("BYTES largest ops over REST: {:?}", &rest[rest.len() - 5..]);
@@ -1004,6 +1004,9 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
     let ended = ended.expect("the sweep must not hold the process").unwrap();
     assert!(ended.success(), "{}", stack.log.lock().unwrap());
 }
+
+#[path = "desktop/contacts.rs"]
+mod contacts;
 
 #[path = "desktop/writes.rs"]
 mod writes;
